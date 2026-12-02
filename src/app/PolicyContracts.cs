@@ -29,8 +29,6 @@ namespace AntigravityGeminiDns {
  public sealed record TrustGrant(string Id, string OperatorIdentity, string EndpointIdentity, string PackId,
   string PackRevision, ImmutableArray<string> Scenarios, ImmutableArray<string> Scopes,
   bool Autonomous, DateTimeOffset ExpiresUtc, bool Revoked);
- public sealed record SessionLease(string Id, string Owner, string Mode, ImmutableArray<string> Scopes,
-  DateTimeOffset ExpiresUtc, string DurablePhase, ImmutableArray<string> SharedReferences, string RestorePolicy);
  public sealed record BindingRequest(string ScenarioId, RouteKind Route, string ProviderId, string LeaseId,
   ImmutableArray<string> AuthorizedScopes, ImmutableArray<string> Exclusions);
  public sealed record PolicyBinding(string Namespace, RouteKind Route, string EndpointIdentity,
@@ -156,7 +154,7 @@ namespace AntigravityGeminiDns {
   }
   // The scenario that names the selection of the three services (a non-empty union; the first three are the older cumulative levels).
   public static string LegacyScenarioId(AppSettings s){
-   bool core=s.Core||(!s.Gemini&&!s.Google);
+   bool core=s.EffectiveCore||(!s.Gemini&&!s.Google);
    return core?(s.Google?(s.Gemini?"legacy.google":"legacy.core-browser"):s.Gemini?"legacy.gemini":"legacy.core"):s.Gemini?(s.Google?"legacy.gemini-browser":"legacy.gemini-only"):"legacy.browser-only";
   }
   public static AppSettings RestorePreferences(LegacyScenarioMigration migration,AppSettings current) {

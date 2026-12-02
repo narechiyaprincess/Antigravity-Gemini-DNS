@@ -18,3 +18,4 @@
 
 # Preserve the approved source export byte-for-byte, including embedded resources.
 /src/** -text whitespace=cr-at-eol
+/tools/** -text whitespace=cr-at-eol

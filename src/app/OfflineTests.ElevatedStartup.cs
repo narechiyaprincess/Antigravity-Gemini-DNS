@@ -22,6 +22,25 @@ namespace AntigravityGeminiDns {
    Check(xml.Contains("LogonTrigger")&&xml.Contains("InteractiveToken")&&xml.Contains("--minimized")&&xml.Contains("PT0S")&&!xml.Contains("SYSTEM"),"elevated startup: the task is a logon task of the user, interactive, started minimised, never as SYSTEM");
    var amp=ElevatedStartup.ParseTaskXml(ElevatedStartup.BuildTaskXml(sid,@"C:\Program Files\A&B <x>\AntigravityGeminiDns.exe".Replace("<x>","x")));
    Check(amp!=null&&amp.Value.Exe.Contains("A&B"),"elevated startup: XML special characters in the path are escaped, not interpreted");
+   try{
+    string realSid=System.Security.Principal.WindowsIdentity.GetCurrent().User.Value;
+    string realAcct=Environment.UserDomainName+"\\"+Environment.UserName;
+    string winXml=ElevatedStartup.BuildTaskXml(realSid,exe).Replace("<Enabled>true</Enabled>","");
+    int tAt=winXml.IndexOf("<LogonTrigger>",StringComparison.Ordinal);
+    if(tAt>=0){int sAt=winXml.IndexOf(realSid,tAt,StringComparison.Ordinal);if(sAt>=0)winXml=winXml.Substring(0,sAt)+realAcct+winXml.Substring(sAt+realSid.Length);}
+    var winParsed=ElevatedStartup.ParseTaskXml(winXml);
+    Check(winParsed!=null&&winParsed.Value.Highest&&winParsed.Value.Enabled&&winParsed.Value.Sid==realSid,"elevated startup: recognizes Windows-canonicalized DOMAIN\\User LogonTrigger without explicit Enabled tag");
+    string winPrincipalXml=winXml.Replace("<UserId>"+realSid+"</UserId>","<UserId>"+realAcct+"</UserId>");
+    var winPrincipalParsed=ElevatedStartup.ParseTaskXml(winPrincipalXml);
+    Check(winPrincipalParsed!=null&&winPrincipalParsed.Value.Highest&&winPrincipalParsed.Value.Enabled&&winPrincipalParsed.Value.Sid==realSid,"elevated startup: recognizes Windows-canonicalized DOMAIN\\User in Principal too");
+   }catch(Exception ex){Check(false,"elevated startup: Windows-canonicalized trigger threw "+ex.Message);}
+   {
+    var pfSec=new System.Security.AccessControl.DirectorySecurity();
+    pfSec.SetSecurityDescriptorSddlForm("O:BAD:AI(A;OICIIO;GA;;;CO)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)");
+    Check(!ElevatedStartup.UsersCanWrite(pfSec),"elevated startup: standard Program Files SDDL with InheritOnly CREATOR OWNER GA is accepted as safe");
+    pfSec.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(new System.Security.Principal.SecurityIdentifier("S-1-5-32-545"),System.Security.AccessControl.FileSystemRights.WriteData,System.Security.AccessControl.InheritanceFlags.None,System.Security.AccessControl.PropagationFlags.None,System.Security.AccessControl.AccessControlType.Allow));
+    Check(ElevatedStartup.UsersCanWrite(pfSec),"elevated startup: Users WriteData is still strictly rejected as unsafe");
+   }
    foreach(string bad in new[]{"AntigravityGeminiDns.exe",@"C:\x\a.bat",@"C:\x\a"".exe","",null,"C:\\x\\a\n.exe"})
     Check(!ElevatedStartup.ValidExePath(bad),"elevated startup: path refused: "+(bad??"null").Replace("\n","\\n"));
    foreach(string bad in new[]{"S-1-5-18","S-1-5-32-544","garbage","","S-1-5-21-1-2-3-4\"&calc"}) {
@@ -80,7 +99,7 @@ namespace AntigravityGeminiDns {
     System.IO.File.Delete(copy);Check(!ElevatedStartup.CopyMatches(copy,expected),"elevated startup: missing protected EXE cannot pass final verification");
    }finally{System.IO.Directory.Delete(lockDirectory,true);}
    // the elevated step itself: whatever the test process's rights, a foreign account or a malformed call must change nothing
-   int code0=ElevatedStartup.RunCli(new[]{"--elevated-startup-enable","S-1-5-21-1-2-3-4"});int code1=ElevatedStartup.RunCli(new[]{"--elevated-startup-disable","S-1-5-21-1-2-3-4"});
+   int code0=ElevatedStartup.RunCli(new[]{"--elevated-startup-enable","S-1-5-21-1-2-3-4","--startup-operation-id",Guid.NewGuid().ToString("N"),"--startup-not-after-ms",DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds().ToString(System.Globalization.CultureInfo.InvariantCulture)});int code1=ElevatedStartup.RunCli(new[]{"--elevated-startup-disable","S-1-5-21-1-2-3-4","--startup-operation-id",Guid.NewGuid().ToString("N"),"--startup-not-after-ms",DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds().ToString(System.Globalization.CultureInfo.InvariantCulture)});
    Check((code0==ElevatedStartup.NotAdmin||code0==ElevatedStartup.AccountMismatch)&&(code1==ElevatedStartup.NotAdmin||code1==ElevatedStartup.AccountMismatch),"elevated startup: the elevated step refuses without administrator rights and for another account");
    Check(ElevatedStartup.RunCli(new[]{"--elevated-startup-enable"})==ElevatedStartup.Failed&&ElevatedStartup.RunCli(new[]{"--elevated-startup-other","x"})==ElevatedStartup.Failed,"elevated startup: malformed calls are refused");
    Check(!ElevatedStartup.InstallDir.StartsWith(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),StringComparison.OrdinalIgnoreCase)&&ElevatedStartup.InstalledExe.StartsWith(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),StringComparison.OrdinalIgnoreCase),"elevated startup: the protected copy lives under Program Files, not in a user-writable folder");
@@ -91,11 +110,11 @@ namespace AntigravityGeminiDns {
     foreach(bool en in new[]{false,true}) {
      L.En=en;
      using var form=new MainForm(true);
-     form.Show();Application.DoEvents();form.SelectTab(2);Application.DoEvents();
+     form.Show();Application.DoEvents();form.SelectTab(3);Application.DoEvents();
      var fake=new FakeElevatedBackend();string notice=null;form.Notice=t=>notice=t;form.ElevatedBackend=fake;
      form.ApplyElevatedInfo(new ElevatedStartupInfo(ElevatedStartupState.Off,null,"FAKE"));
-     Check(!form.ElevatedOn&&form.ElevatedSubtitle==(en?"Confirm once in Windows":"Один раз подтвердить в Windows"),"elevated startup window: off by default, says what one confirmation does "+en);
-     var rows=form.SettingsRows;Check(rows.All(r=>r.Width>0&&r.Height>0)&&rows[7].Top>=rows[1].Bottom-1&&rows[3].Top>=rows[7].Bottom-1,"elevated startup window: the new row sits between autostart and the tray row without overlap "+en);
+     Check(!form.ElevatedOn&&form.ElevatedSubtitle=="","elevated startup window: off by default without repetitive subtitle "+en);
+     var rows=form.SettingsRows;Check(rows.All(r=>r.Width>0&&r.Height>0)&&rows[2].Top>=rows[1].Bottom-1&&rows[3].Top>=rows[2].Bottom-1,"elevated startup window: the new row sits between autostart and the tray row without overlap "+en);
      AutostartHelper.SetEnabled(true,Environment.ProcessPath);
      form.SwitchElevatedAsync(true,false).GetAwaiter().GetResult();
      Check(fake.Enables==1&&form.ElevatedOn&&form.AutostartOn&&notice==null&&!AutostartHelper.IsEnabled(Environment.ProcessPath),"elevated startup window: on = one confirmation, the plain Run entry is removed so two copies cannot start "+en);
@@ -103,7 +122,7 @@ namespace AntigravityGeminiDns {
      Check(!form.ElevatedOn&&form.AutostartOn&&form.ElevatedSubtitle==(en?"Copy is out of date: switch on to update":"Копия устарела: включите, чтобы обновить"),"elevated startup window: a stale copy shows off with the update hint, autostart stays on "+en);
      fake.State=ElevatedStartupState.Off;fake.EnableResult=ElevatedStartup.Cancelled;form.ApplyElevatedInfo(new ElevatedStartupInfo(ElevatedStartupState.Off,null,"FAKE"));
      form.SwitchElevatedAsync(true,false).GetAwaiter().GetResult();
-     Check(!form.ElevatedOn&&notice==(en?"The Windows confirmation was cancelled: nothing was changed.":"Подтверждение Windows отменено: ничего не изменено.")&&!AutostartHelper.IsEnabled(Environment.ProcessPath),"elevated startup window: a refused confirmation changes nothing and says so "+en);
+     Check(!form.ElevatedOn&&notice==(en?"The startup operation was cancelled.":"Операция автозапуска отменена.")&&form.ElevatedSubtitle==(en?"Administrator rights required (UAC)":"Нужны права администратора (UAC)")&&!AutostartHelper.IsEnabled(Environment.ProcessPath),"elevated startup window: a refused confirmation retains state, explains cancellation, and shows contextual UAC note "+en);
      notice=null;fake.EnableResult=ElevatedStartup.TaskFailed;form.SwitchElevatedAsync(true,false).GetAwaiter().GetResult();
      Check(!form.ElevatedOn&&notice!=null&&fake.State==ElevatedStartupState.Off,"elevated startup window: a failed task creation is reported and the switch stays off "+en);
      notice=null;fake.EnableResult=ElevatedStartup.Ok;form.SwitchElevatedAsync(true,false).GetAwaiter().GetResult();

@@ -19,7 +19,7 @@ namespace AntigravityGeminiDns {
    for(int repeat=0;repeat<3;repeat++)using(var window=new MainForm(true)){
     window.Show();Pump(30);
     foreach(int tab in new[]{0,1,2,3,4}){window.SelectTab(tab);Pump(10);}
-    window.ShowCustomPanelForTest();Pump(10);window.KeyForTest(Keys.Escape);
+    window.SmokeVisualLogs();Pump(10);window.KeyForTest(Keys.Escape);
     window.ShowBrowserPanelForTest(false);Pump(10);window.BrowserCancelForTest();
     using(var preview=new ReportPreviewForm("Resource lifecycle fixture\r\n"+new string('x',2000))){preview.Show(window);Pump(20);preview.Close();}
     window.Close();

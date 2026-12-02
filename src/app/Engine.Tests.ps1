@@ -2,22 +2,30 @@ param([string]$ScratchPath)
 $ErrorActionPreference='Stop'
 if(!$ScratchPath){throw 'Provide -ScratchPath under a disposable work directory'}
 . (Join-Path $PSScriptRoot 'Engine.ps1') -LibraryOnly
-$script:Tests=0;$script:AllRoots=@();$script:FakeRules=@();$script:FakeDoh=@();$script:Writes=0;$script:FailAfterRule=$false;$script:FailDohAt=0;$script:DohAdds=0
+$script:RealHostsConflict=${function:Test-HostsConflict}
+$script:Tests=0;$script:AllRoots=@();$script:FakeRules=@();$script:FakeDoh=@();$script:Writes=0;$script:FailAfterRule=$false;$script:FailDohAt=0;$script:DohAdds=0;$script:RuleReads=0;$script:EffectiveReads=0;$script:DohReads=0
 function Check($Value,$Label){if(!$Value){throw ('FAIL '+$Label)};$script:Tests++;Write-Output ('PASS '+$Label)}
 function Reject($Call,$Expected,$Label){$caught=$false;try{& $Call | Out-Null}catch{if($_.Exception.Message -notlike ('*'+$Expected+'*')){throw};$caught=$true};Check $caught $Label}
 function Reset-Mocks {
  $script:Root=Join-Path $ScratchPath ([guid]::NewGuid().ToString('N'));$script:AllRoots+= $script:Root
- $script:StatePath=Join-Path $script:Root 'state.json';$script:FakeRules=@();$script:FakeDoh=@();$script:Writes=0;$script:FailAfterRule=$false;$script:FailDohAt=0;$script:DohAdds=0;$script:BadNetwork=$false;$script:NetworkCalls=0
+ $script:StatePath=Join-Path $script:Root 'state.json';$script:FakeRules=@();$script:FakeDoh=@();$script:Writes=0;$script:FailAfterRule=$false;$script:FailDohAt=0;$script:DohAdds=0;$script:BadNetwork=$false;$script:NetworkCalls=0;$script:RuleReads=0;$script:EffectiveReads=0;$script:DohReads=0
+ $script:CacheFlushRuleCounts=@()
 }
 # Never flush the real host resolver cache from an offline fixture.
-function Clear-DnsResolverCache {return $true}
-function Get-Rules {return $script:FakeRules}
-function Get-Effective {return @($script:FakeRules | Select-Object Namespace,NameServers)}
-function Get-Doh {return $script:FakeDoh}
+function Clear-DnsResolverCache {$script:CacheFlushRuleCounts+=@($script:FakeRules).Count;return $true}
+function Get-Rules {$script:RuleReads++;return $script:FakeRules}
+function Get-Effective {$script:EffectiveReads++;return @($script:FakeRules | Select-Object Namespace,NameServers)}
+function Get-Doh {$script:DohReads++;return $script:FakeDoh}
+function Get-GpoNrptRules {return @()}
 function Test-HostsConflict {return $false}
 function Assert-Capabilities($Encrypted){}
 function Initialize-StateDirectory {[IO.Directory]::CreateDirectory($script:Root) | Out-Null}
-function Get-Network {$script:NetworkCalls++;return [pscustomobject]@{Candidates=@(foreach($ip in $script:Servers){[pscustomobject]@{Server=$ip;DohValidated=(!$script:BadNetwork);PlainValidated=(!$script:BadNetwork);TargetA=@('179.254.166.174');TargetAnswers=[pscustomobject]@{'daily-cloudcode-pa.googleapis.com'=@('179.254.166.174');'generativelanguage.googleapis.com'=@('179.254.166.175')}}})}}
+function Get-Network {
+ $script:NetworkCalls++
+ $answers=@{'daily-cloudcode-pa.googleapis.com'=@('179.254.166.174');'generativelanguage.googleapis.com'=@('179.254.166.175')}
+ foreach($target in $script:GeminiHosts){if(!$answers.ContainsKey($target)){$answers[$target]=@('179.254.166.174')}}
+ return [pscustomobject]@{Candidates=@(foreach($ip in $script:Servers){[pscustomobject]@{Server=$ip;DohValidated=(!$script:BadNetwork);PlainValidated=(!$script:BadNetwork);TargetA=@('179.254.166.174');TargetAnswers=[pscustomobject]$answers}})}
+}
 function Get-SystemAnswers($Domain) {if($Domain -eq 'generativelanguage.googleapis.com'){return @('179.254.166.175')};return @('179.254.166.174')}
 function Get-DnsClientServerAddress {return @()}
 function Add-DnsClientDohServerAddress {
@@ -51,9 +59,76 @@ Check ($script:FakeRules.Count -eq 0 -and $script:FakeDoh.Count -eq 0 -and (Read
 $writes=$script:Writes;Restore-State (Read-State) | Out-Null
 Check ($script:Writes -eq $writes) 'Restore twice no-op'
 
-Reset-Mocks;$script:FakeRules=@([pscustomobject]@{Name='{00000000-0000-0000-0000-000000000001}';Namespace=@('.googleapis.com');NameServers='1.1.1.1';DisplayName='Foreign';Comment='Foreign'})
-Reject {Enable-State $true $false} 'NRPT_CONFLICT' 'foreign parent NRPT fails closed'
-Check ($script:Writes -eq 0 -and $script:FakeRules.Count -eq 1) 'foreign policy preserved'
+Reset-Mocks;$script:FakeRules=@([pscustomobject]@{Name='{00000000-0000-0000-0000-000000000001}';Namespace=@('daily-cloudcode-pa.googleapis.com');NameServers='9.9.9.9';DisplayName='Foreign';Comment='Foreign'})
+$partialRes=Enable-State $true $false
+Check ($partialRes.State -eq 'Partial active' -and $partialRes.Active -and $partialRes.Code -eq 'PARTIAL_BRIDGE_ACTIVE' -and (Same-Set $partialRes.AppliedTargets @('generativelanguage.googleapis.com')) -and (Same-Set $partialRes.SkippedTargets @('daily-cloudcode-pa.googleapis.com'))) 'single foreign identical-namespace NRPT activates partial bridge for unblocked targets'
+Check ($script:FakeRules.Count -eq 2 -and @($script:FakeRules | Where-Object {$_.Comment -eq 'Foreign'}).Count -eq 1) 'foreign policy preserved during partial bridge'
+# Removing the foreign conflict makes upgrade available and re-enabling upgrades to full DNS active
+$script:FakeRules=@($script:FakeRules | Where-Object {$_.Comment -ne 'Foreign'})
+$upStatus=Get-Status
+Check ($upStatus.State -eq 'Partial active' -and $upStatus.UpgradeAvailable) 'clearing foreign conflict surfaces UpgradeAvailable'
+$fullRes=Enable-State $true $false
+Check ($fullRes.State -eq 'DNS active' -and $fullRes.Active -and !$fullRes.Partial -and $script:FakeRules.Count -eq 2) 're-enabling upgrades partial bridge to full DNS active'
+Restore-State (Read-State) | Out-Null
+
+Reset-Mocks;$script:FakeRules=@(
+ [pscustomobject]@{Name='{00000000-0000-0000-0000-000000000001}';Namespace=@('daily-cloudcode-pa.googleapis.com');NameServers='9.9.9.9';DisplayName='Foreign';Comment='Foreign'},
+ [pscustomobject]@{Name='{00000000-0000-0000-0000-00000000000f}';Namespace=@('generativelanguage.googleapis.com');NameServers='9.9.9.9';DisplayName='Foreign2';Comment='Foreign2'}
+)
+Reject {Enable-State $true $false} 'NRPT_CONFLICT' 'all targets blocked by foreign identical-namespace NRPT fails closed'
+Check ($script:Writes -eq 0 -and $script:FakeRules.Count -eq 2) 'all-blocked foreign policies preserved'
+
+# Field fixture: AG Unlocker overlaps daily-cloudcode-pa.googleapis.com while suffix (.googleapis.com) and generativelanguage.googleapis.com can coexist in partial mode.
+Reset-Mocks
+$savedTargets=@($script:Targets)
+$script:FakeRules=@(foreach($hostName in 'cloudcode-pa.googleapis.com','daily-cloudcode-pa.googleapis.com','aicode.googleapis.com'){
+ [pscustomobject]@{Name=('{'+[guid]::NewGuid().ToString()+'}');Namespace=@($hostName);NameServers=@('127.0.0.53','192.0.2.53','198.51.100.53');DisplayName='AG Unlocker';Comment='AG_UNLOCKER_NRPT_V2'}
+})
+$fieldRules=@($script:FakeRules | ForEach-Object {Rule-Fingerprint $_})
+$script:Targets=@($script:GoogleNamespaces)+$savedTargets
+$ctx=Get-AssistedContext
+$exactHit=@($ctx.Status.Conflicts | Where-Object {'daily-cloudcode-pa.googleapis.com' -in $_.Namespace})
+Check ($ctx.ConflictKind -eq 'SameNamespace' -and $exactHit.Count -eq 1 -and $exactHit[0].Kind -eq 'SameNamespace') 'exact AG Unlocker collision stays visible even with suffix target first'
+Check ((Same-Set $ctx.ConflictTargets @('daily-cloudcode-pa.googleapis.com')) -and $ctx.Status.CanPartialActivate -and (Same-Set $exactHit[0].NameServers @('127.0.0.53','192.0.2.53','198.51.100.53'))) 'foreign conflict reports affected exact scope, CanPartialActivate, and canonical resolver strings'
+Check ($exactHit[0].Source -eq 'AgUnlockerMarker') 'known comment projects a source marker through assisted status'
+$fieldPartial=Enable-State $true $false
+Check ($fieldPartial.State -eq 'Partial active' -and $fieldPartial.Active -and ('daily-cloudcode-pa.googleapis.com' -in $fieldPartial.SkippedTargets) -and ('.googleapis.com' -in $fieldPartial.AppliedTargets)) 'AG Unlocker field scope activates partial bridge while coexisting on suffix'
+Check ((@($script:FakeRules | Where-Object {$_.Comment -eq 'AG_UNLOCKER_NRPT_V2'}).Count -eq 3)) 'AG Unlocker field rules preserved during partial bridge'
+Restore-State (Read-State) | Out-Null
+Check ((Same-Set $fieldRules @($script:FakeRules | ForEach-Object {Rule-Fingerprint $_}))) 'AG Unlocker field rules preserved intact after restore'
+$script:Targets=$savedTargets
+$coreCtx=Get-AssistedContext
+Check (Same-Set $coreCtx.ConflictTargets @('daily-cloudcode-pa.googleapis.com')) 'core-only scope has one precise foreign collision'
+Check (Same-Set (Get-Status).ConflictTargets $coreCtx.ConflictTargets) 'status refresh preserves the precisely affected namespace'
+$script:Targets=@($script:GeminiHosts)
+$geminiCtx=Get-AssistedContext
+Check (!$geminiCtx.ForeignConflict -and $geminiCtx.ConflictTargets.Count -eq 0) 'Gemini Desktop scope can coexist with these AG Unlocker rules'
+Enable-State $true $false | Out-Null
+$script:Targets=$savedTargets
+$pendingCore=Get-AssistedContext
+Check ('AgUnlockerMarker' -in $pendingCore.ConflictSources -and !$pendingCore.Status.Conflicts.Count) 'requested Core scope reports its conflict source while current Gemini-only status is clear'
+Restore-State (Read-State) | Out-Null
+$script:Targets=$savedTargets
+Reset-Mocks
+$script:FakeRules=@([pscustomobject]@{Name='{00000000-0000-0000-0000-00000000000a}';Namespace=@('DAILY-CLOUDCODE-PA.GOOGLEAPIS.COM.');NameServers='9.9.9.9';Comment='unrelated marker';DisplayName='Foreign'})
+$dottedStatus=Get-Status
+Check ($dottedStatus.ConflictKind -eq 'SameNamespace' -and !$dottedStatus.Conflicts[0].Source -and (Same-Set $dottedStatus.ConflictTargets @('daily-cloudcode-pa.googleapis.com'))) 'rooted exact namespace reports conflict and an unknown comment is not attributed'
+Check ((Get-NamespaceRelation '.googleapis.com.' 'daily-cloudcode-pa.googleapis.com') -eq 'ForeignBroader' -and (Get-NamespaceRelation '.' 'daily-cloudcode-pa.googleapis.com') -eq 'ForeignBroader') 'normalizing a final dot preserves rooted suffix and root precedence'
+$script:FakeRules+=@([pscustomobject]@{Name='{00000000-0000-0000-0000-00000000000b}';Namespace=@('generativelanguage.googleapis.com');NameServers='9.9.9.9';Comment='unrelated marker';DisplayName='Foreign2'})
+Reject {Enable-State $true $false} 'NRPT_CONFLICT' 'all targets blocked by rooted foreign namespaces refuses Apply'
+Check ($script:Writes -eq 0) 'rooted foreign namespaces are preserved'
+Reset-Mocks
+$savedTemplate=$script:Template
+$script:Template='https://profile.example.test/dns-query'
+$off=Get-AssistedContext
+Check ($off.Status.Code -eq 'NOT_CONFIGURED' -and $off.Status.Resolver -eq '' -and $off.Status.Template -eq $script:Template) 'unconfigured bridge does not attribute the candidate template to the default resolver'
+$script:Template=$savedTemplate
+# DNS Coexistence: broader local NRPT (.googleapis.com and .) safely coexist with specific AGDNS rules
+Reset-Mocks;$script:FakeRules=@([pscustomobject]@{Name='{00000000-0000-0000-0000-0000000000b1}';Namespace=@('.googleapis.com');NameServers='9.9.9.9';DisplayName='Corp';Comment='Corp'},[pscustomobject]@{Name='{00000000-0000-0000-0000-0000000000b2}';Namespace=@('.');NameServers='9.9.9.9';DisplayName='VpnRoot';Comment='Vpn'})
+$coexRes=Enable-State $true $false
+Check ($coexRes.State -eq 'DNS active' -and $coexRes.Active -and $script:FakeRules.Count -eq 4) 'broader local NRPT (.googleapis.com and .) coexists cleanly with AGDNS rules'
+Restore-State (Read-State) | Out-Null
+Check ($script:FakeRules.Count -eq 2 -and @($script:FakeRules | Where-Object {$_.Comment -in @('Corp','Vpn')}).Count -eq 2) 'restore removes only AGDNS rules and preserves broader local rules'
 Reset-Mocks;$script:FakeRules=@([pscustomobject]@{Name='{00000000-0000-0000-0000-000000000002}';Namespace=@('unrelated.example');NameServers='1.1.1.1';DisplayName='Foreign';Comment='Foreign'})
 Enable-State $true $false | Out-Null;Restore-State (Read-State) | Out-Null
 Check ($script:FakeRules.Count -eq 1 -and $script:FakeRules[0].Comment -eq 'Foreign') 'unrelated NRPT survives apply/restore'
@@ -61,9 +136,11 @@ Check ($script:FakeRules.Count -eq 1 -and $script:FakeRules[0].Comment -eq 'Fore
 Reset-Mocks;$script:FailDohAt=2
 Reject {Enable-State $true $false} 'APPLY_FAILED_ROLLED_BACK' 'failure between DoH registrations rolled back'
 Check ($script:FakeDoh.Count -eq 0 -and $script:FakeRules.Count -eq 0 -and (Read-State).Phase -eq 'Restored') 'partial DoH transaction recovered'
+Check ($script:CacheFlushRuleCounts.Count -eq 0) 'apply compensation before the first NRPT rule leaves DNS cache alone'
 Reset-Mocks;$script:FailAfterRule=$true
 Reject {Enable-State $true $false} 'APPLY_FAILED_ROLLED_BACK' 'crash after policy creation before GUID journal'
 Check ($script:FakeRules.Count -eq 0 -and $script:FakeDoh.Count -eq 0) 'pending owner marker recovers policy'
+Check (($script:CacheFlushRuleCounts -join ',') -eq '0') 'apply compensation invalidates cache only after removing the owned rule'
 
 Reset-Mocks
 $script:FakeDoh=@([pscustomobject]@{ServerAddress=$script:Servers[0];DohTemplate=$script:Template;AutoUpgrade=$true;AllowFallbackToUdp=$false})
@@ -225,4 +302,77 @@ Set-Autostart $false | Out-Null
 Check ($script:TaskDeletes -eq 1 -and !(Get-AutostartStatus).Enabled) 'owned task disable deletes exactly the validated task'
 Set-Autostart $true 'Task' | Out-Null
 Check ($script:TaskRegistrations -eq 1 -and (Get-AutostartStatus).Enabled) 'absent task creation uses current identity without Force'
+
+# DNS Coexistence Matrix (Cases 1..10)
+# Case 4: compatible identical-namespace foreign rule is reused and preserved across enable + restore
+Reset-Mocks
+$compatForeign=[pscustomobject]@{Name='{00000000-0000-0000-0000-0000000000c4}';Namespace=@('daily-cloudcode-pa.googleapis.com');NameServers=@($script:Servers[0]);NameEncoding='Disable';DirectAccessEnabled=$false;DnsSecValidationRequired=$false;DisplayName='ThirdParty';Comment='ThirdParty'}
+$script:FakeRules=@($compatForeign)
+$ctxCompat=Get-AssistedContext
+Check (!$ctxCompat.ForeignConflict -and @($ctxCompat.Status.CompatibleRules).Count -eq 1) 'compatible foreign identical-namespace rule does not trigger ForeignConflict'
+$stCompat=Enable-State $true $false
+Check ($stCompat.Active -and $stCompat.State -eq 'DNS active' -and @($script:FakeRules | Where-Object {$_.Name -eq '{00000000-0000-0000-0000-0000000000c4}'}).Count -eq 1 -and $script:FakeRules.Count -eq 2) 'compatible foreign rule adopted and missing target rule created without duplicating'
+Restore-State (Read-State) | Out-Null
+Check ($script:FakeRules.Count -eq 1 -and $script:FakeRules[0].Name -eq '{00000000-0000-0000-0000-0000000000c4}') 'restore preserves adopted compatible foreign rule'
+
+# Case 9: Windows GPO policy (effective policy unmatched by local Get-Rules) refuses even if broader (.)
+Reset-Mocks
+$origGetEff=${function:Get-Effective}
+function Get-Effective { return @([pscustomobject]@{Namespace=@('.');NameServers='8.8.8.8'}) + @(& $origGetEff) }
+$ctxGpo=Get-AssistedContext
+Check ($ctxGpo.ForeignConflict -and $ctxGpo.ConflictCode -eq 'NRPT_GPO_CONFLICT' -and $ctxGpo.Status.Code -eq 'NRPT_GPO_CONFLICT') 'unmatched effective GPO root rule detected as NRPT_GPO_CONFLICT'
+Reject {Enable-State $true $false} 'NRPT_GPO_CONFLICT' 'GPO policy fails closed before writes'
+Check ($script:Writes -eq 0) 'GPO conflict performs zero writes'
+function Get-Effective { & $origGetEff }
+
+# Case 10: stale/orphaned AgDns:* rule cleaned automatically on Enable/Retry without touching foreign rules
+Reset-Mocks
+$staleOwner='deadbeef000011112222333344445555'
+$staleRule=[pscustomobject]@{Name='{00000000-0000-0000-0000-0000000000d1}';Namespace=@('daily-cloudcode-pa.googleapis.com');NameServers='192.0.2.99';DisplayName=('AgDns '+$staleOwner);Comment=('AgDns:'+$staleOwner)}
+$corpRule=[pscustomobject]@{Name='{00000000-0000-0000-0000-0000000000d2}';Namespace=@('.googleapis.com');NameServers='9.9.9.9';DisplayName='Corp';Comment='Corp'}
+$script:FakeRules=@($staleRule,$corpRule)
+$ctxStale=Get-AssistedContext
+Check (!$ctxStale.ForeignConflict -and $ctxStale.StaleAgdnsCount -eq 1) 'stale AgDns rule does not block coordinator and is flagged as stale'
+$stRecovered=Enable-State $true $false
+Check ($stRecovered.Active -and @($script:FakeRules | Where-Object {$_.Name -eq '{00000000-0000-0000-0000-0000000000d1}'}).Count -eq 0 -and @($script:FakeRules | Where-Object {$_.Name -eq '{00000000-0000-0000-0000-0000000000d2}'}).Count -eq 1 -and $script:FakeRules.Count -eq 3) 'enable cleans only stale AgDns rule and preserves broader foreign rule'
+$writesBeforeRetry=$script:Writes
+$stRetry=Enable-State $true $false
+Check ($stRetry.Active -and $script:Writes -eq $writesBeforeRetry -and $script:FakeRules.Count -eq 3) 'repeat connect/retry after cleanup is idempotent with zero extra writes'
+Restore-State (Read-State) | Out-Null
+Check ($script:FakeRules.Count -eq 1 -and $script:FakeRules[0].Comment -eq 'Corp') 'restore leaves broader foreign rule intact'
+
+# Case 7: Active VPN adapter intercepting DNS answers surfaces VPN_DNS_BLOCKED and rolls back cleanly
+Reset-Mocks
+$origGetAns=${function:Get-SystemAnswers};$origVpn=${function:Get-ActiveVpnAdapters}
+function Get-SystemAnswers([string]$Domain,[string]$Type='A') { return @('10.8.0.53') }
+function Get-ActiveVpnAdapters { return @('AmneziaVPN Wintun Tunnel') }
+Reject {Enable-State $true $false} 'VPN_DNS_BLOCKED' 'active VPN DNS interception reports VPN_DNS_BLOCKED and rolls back'
+Check ($script:FakeRules.Count -eq 0 -and $script:FakeDoh.Count -eq 0 -and (Read-State).Phase -eq 'Restored') 'VPN DNS block triggers full rollback'
+function Get-SystemAnswers([string]$Domain,[string]$Type='A') { & $origGetAns $Domain $Type }
+function Get-ActiveVpnAdapters { & $origVpn }
+
+# Case 6 & 5b: Hosts file conflict via real parser -> HOSTS_CONFLICT; narrower foreign rule under suffix scope -> NRPT_CONFLICT
+Reset-Mocks
+$tempHosts=Join-Path $ScratchPath 'test-hosts.txt'
+[IO.File]::WriteAllText($tempHosts,"127.0.0.1 localhost`r`n10.0.0.5 daily-cloudcode-pa.googleapis.com # VPN block`r`n")
+function Test-HostsConflict($Scope=$null) { & $script:RealHostsConflict $Scope $tempHosts }
+$ctxHosts=Get-AssistedContext
+Check ($ctxHosts.ForeignConflict -and $ctxHosts.ConflictCode -eq 'HOSTS_CONFLICT' -and $ctxHosts.Status.Code -eq 'HOSTS_CONFLICT') 'hosts override classifies cleanly as HOSTS_CONFLICT'
+Reject {Enable-State $true $false} 'HOSTS_CONFLICT' 'hosts conflict fails closed before writes'
+function Test-HostsConflict($Scope=$null) { return $false }
+
+# An effective policy may use the same namespace as an owned rule and still override its servers.
+Reset-Mocks
+Enable-State $true $false | Out-Null
+$state=Read-State
+$rules=@(Get-Rules)
+$effective=@(Get-Effective)
+$normal=Analyze-DnsRules $rules $effective $state
+Check (!$normal.HasBlockingConflict) 'matching effective owned rows are not conflicts'
+$effective[0].NameServers=@('192.0.2.53')
+$override=Analyze-DnsRules $rules $effective $state
+Check ($override.HasAnyConflict -and $override.CanPartialActivate -and $override.ConflictCode -eq 'NRPT_GPO_CONFLICT') 'same namespace with overriding effective servers is foreign policy'
+Check (!(Test-VpnDnsInterception @([pscustomobject]@{A=@()}) @('Wintun')) -and
+ (Test-VpnDnsInterception @([pscustomobject]@{A=@('10.10.0.53')}) @('Wintun'))) 'empty DNS result does not establish VPN interception'
+
 Write-Output ('ENGINE_OFFLINE_PASS '+$script:Tests)

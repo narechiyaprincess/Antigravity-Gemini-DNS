@@ -45,28 +45,7 @@ $progContent = Get-Content (Join-Path $sourceRoot 'Program.cs') -Raw
 $c02CliParsesBoth = ($progContent -match 'args\.Contains\("--servers"\)' -and $progContent -match 'args\.Contains\("--template"\)')
 Assert-Condition $c02CliParsesBoth 'T3_C02' 'CLI parser binds both custom servers and custom template simultaneously' 'F02+F03' -DefectId 'F03' -FailureMessage 'Program.cs CLI ignores both --servers and --template'
 
-# ==============================================================================
-# T3_C03: CNAME-First Ordering (F07) + IPv6 AAAA Record (F05)
-# ==============================================================================
-$c03Packet = New-SyntheticDnsResponse -QuestionDomain 'api.example' -QuestionType 28 -Id 6003 -AnswerRecords @(
-    (New-CNameRecord 'api.example' 'ipv6-backend.example'),
-    (New-AAAARecord 'ipv6-backend.example' '2001:db8::cafe:1')
-)
-$c03Res = Parse-SyntheticWirePacketOrderIndependent $c03Packet 'api.example' 28 6003
-$c03Valid = ($c03Res.Code -eq 'DNS_OK' -and $c03Res.Addresses -contains '2001:db8::cafe:1')
-Assert-Condition $c03Valid 'T3_C03' 'CNAME preceding IPv6 AAAA record resolves 16-byte address correctly' 'F05+F07'
-
-# ==============================================================================
-# T3_C04: A-First Ordering (F07) + Multi-Hop Alias + IPv6 (F05)
-# ==============================================================================
-$c04Packet = New-SyntheticDnsResponse -QuestionDomain 'api.example' -QuestionType 28 -Id 6004 -AnswerRecords @(
-    (New-AAAARecord 'edge2.example' '2001:db8::beef:2'),
-    (New-CNameRecord 'api.example' 'edge1.example'),
-    (New-CNameRecord 'edge1.example' 'edge2.example')
-)
-$c04Res = Parse-SyntheticWirePacketOrderIndependent $c04Packet 'api.example' 28 6004
-$c04Valid = ($c04Res.Code -eq 'DNS_OK' -and $c04Res.Addresses -contains '2001:db8::beef:2')
-Assert-Condition $c04Valid 'T3_C04' 'AAAA preceding multi-hop CNAME aliases resolves IPv6 endpoint correctly' 'F05+F07'
+# (T3_C03..C04 SyntheticWire AAAA+CNAME order-independence covered natively by OfflineTests.WireBounds.cs in --self-test)
 
 # ==============================================================================
 # T3_C05: DoH Probe Privacy (F06) + Partial Server Subset (F04)
@@ -108,28 +87,27 @@ $script:ProfileName = 'dns.malw.link'
 Enable-State $true $false | Out-Null
 $p1RulesCount = $script:MockRules.Count
 
-# 2. Attempt migration to P2 with preflight network failure
-$script:Servers = @('185.185.185.185', '185.185.185.186')
-$script:Template = 'https://xbox-dns.ru/dns-query'
-$script:ProfileName = 'xbox-dns.ru'
+# 2. Attempt migration to secondary provider with preflight network failure
+$script:Servers = @('198.51.100.53', '198.51.100.54')
+$script:Template = 'https://alt.example.test/dns-query'
+$script:ProfileName = 'alt.example.test'
 $script:MockNetworkFailure = $true
 try {
     Enable-State $true $false | Out-Null
 } catch {}
 
-# In safe lifecycle: P1 rules MUST be retained if P2 preflight fails
-# In current defect (F04): line 211 Restore-State tears down P1 before line 216 Get-Network
+# In safe lifecycle: P1 rules MUST be retained if replacement preflight fails
 $p1Preserved = ($script:MockRules.Count -eq $p1RulesCount -and (Read-State).ProfileName -eq 'dns.malw.link')
-Assert-Condition $p1Preserved 'T3_C08' 'Failing P2 candidate preflight preserves existing active P1 bridge' 'F04+P1+P2' -DefectId 'F04' -FailureMessage 'Engine.ps1 tears down active P1 bridge before validating replacement P2 endpoint'
+Assert-Condition $p1Preserved 'T3_C08' 'Failing replacement candidate preflight preserves existing active P1 bridge' 'F04+P1+P2' -DefectId 'F04' -FailureMessage 'Engine.ps1 tears down active P1 bridge before validating replacement endpoint'
 
 # ==============================================================================
-# T3_C09: Provider Migration P2 -> P3 with Partial Availability (F04, P2, P3)
+# T3_C09: Provider Migration Secondary -> P3 with Partial Availability (F04, P2, P3)
 # ==============================================================================
 Reset-MockEnvironment (Join-Path $ScratchPath 't3_c09')
-# 1. Activate P2
-$script:Servers = @('185.185.185.185')
-$script:Template = 'https://xbox-dns.ru/dns-query'
-$script:ProfileName = 'xbox-dns.ru'
+# 1. Activate secondary provider
+$script:Servers = @('198.51.100.53')
+$script:Template = 'https://alt.example.test/dns-query'
+$script:ProfileName = 'alt.example.test'
 Enable-State $true $false | Out-Null
 
 # 2. Migrate to P3 where 1 of 2 servers validates
@@ -160,17 +138,7 @@ try {
 }
 Assert-Condition $c10Blocked 'T3_C10' 'Corrupt journal fails closed and blocks apply of custom profile' 'F02+F04'
 
-# ==============================================================================
-# T3_C11: CNAME Circular Loop Guard (F07) + Synthetic DoH Reply Stream (F06)
-# ==============================================================================
-$c11Packet = New-SyntheticDnsResponse -QuestionDomain 'doh.example' -QuestionType 1 -Id 6011 -AnswerRecords @(
-    (New-CNameRecord 'doh.example' 'hop1.example'),
-    (New-CNameRecord 'hop1.example' 'hop2.example'),
-    (New-CNameRecord 'hop2.example' 'doh.example')
-)
-Assert-ThrowsException {
-    Parse-SyntheticWirePacketOrderIndependent $c11Packet 'doh.example' 1 6011
-} 'loop' 'T3_C11' 'Synthetic DoH reply stream with circular CNAME terminates via loop guard' 'F06+F07'
+# (T3_C11 SyntheticWire CNAME cycle check covered natively by OfflineTests.WireBounds.cs in --self-test)
 
 # ==============================================================================
 # T3_C12: IPv6 Resolver Endpoint (F05) + URL Validation (P3)
@@ -193,9 +161,9 @@ Assert-Condition ($mixedServers.Count -eq 2 -and $hasV4 -and $hasV6) 'T3_C13' 'E
 # T3_C14: Active Bridge Preflight Failure Shield (F04) + P2 Provider (P2)
 # ==============================================================================
 Reset-MockEnvironment (Join-Path $ScratchPath 't3_c14')
-$script:Servers = @('185.185.185.185')
-$script:Template = 'https://xbox-dns.ru/dns-query'
-$script:ProfileName = 'xbox-dns.ru'
+$script:Servers = @('198.51.100.53')
+$script:Template = 'https://alt.example.test/dns-query'
+$script:ProfileName = 'alt.example.test'
 Enable-State $true $false | Out-Null
 $p2ActiveRules = $script:MockRules.Count
 # Transient network outage during periodic recheck

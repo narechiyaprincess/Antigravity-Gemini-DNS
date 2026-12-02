@@ -15,7 +15,9 @@ namespace AntigravityGeminiDns {
 
   sealed class ScenarioNet:IBootstrapNet {
    public string[] Sys=new string[0];public bool SysFail,SysHang,CrossHang;public int SysDelay,CrossDelay;public CrossResult[] Cross=new CrossResult[0];public HashSet<string> TlsOk=new HashSet<string>(),DohOk=new HashSet<string>();public bool DohHang;public string[] DohAsked=new string[0];
-   static async Task<T> Delayed<T>(int ms,CancellationToken ct,T value){if(ms>0)await Task.Delay(ms,ct);return value;}
+   int _active,_maxConcurrent;public bool ConcurrentResolvers=>_maxConcurrent>=2;
+   void RecordEnter(){int c=Interlocked.Increment(ref _active);int prev;do{prev=_maxConcurrent;if(c<=prev)break;}while(Interlocked.CompareExchange(ref _maxConcurrent,c,prev)!=prev);}
+   async Task<T> Delayed<T>(int ms,CancellationToken ct,T value){RecordEnter();try{if(ms>0)await Task.Delay(ms,ct);return value;}finally{Interlocked.Decrement(ref _active);}}
    public Task<string[]> SystemResolve(string host,CancellationToken ct){if(SysFail)throw new InvalidOperationException("system resolver unreachable");if(SysHang)return new TaskCompletionSource<string[]>().Task;return Delayed(SysDelay,ct,Sys);}
    public Task<CrossResult[]> CrossCheck(string host,CancellationToken ct){if(CrossHang)return new TaskCompletionSource<CrossResult[]>().Task;return Delayed(CrossDelay,ct,Cross);}
    public Task<TlsInfo> TlsOnName(string ip,int port,string host,CancellationToken ct)=>Task.FromResult(TlsOk.Contains(ip)?new TlsInfo{Ok=true,PolicyErrors="None"}:new TlsInfo{Ok=false,Error="AuthenticationException: certificate name mismatch",PolicyErrors="RemoteCertificateNameMismatch"});
@@ -39,7 +41,7 @@ namespace AntigravityGeminiDns {
     if(r.TryGetProperty("discoveryMs",out var d))o.Discovery=TimeSpan.FromMilliseconds(d.GetInt32());
     var sw=System.Diagnostics.Stopwatch.StartNew();
     var plan=Task.Run(()=>AddressResolver.ResolveAsync(template,new string[0],(s,t)=>Task.FromResult(new string[0]),t=>Bootstrap.PinnedAsync(t,default,net,o))).GetAwaiter().GetResult();
-    return new{plan.Source,plan.Servers,plan.Error,DohAsked=net.DohAsked,ElapsedMs=sw.ElapsedMilliseconds,BudgetMs=(int)o.Budget.TotalMilliseconds};
+    return new{plan.Source,plan.Servers,plan.Error,DohAsked=net.DohAsked,ConcurrentResolvers=net.ConcurrentResolvers,ElapsedMs=sw.ElapsedMilliseconds,BudgetMs=(int)o.Budget.TotalMilliseconds};
    }
   }
 

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -14,6 +14,7 @@ namespace AntigravityGeminiDns {
  public static partial class OfflineTests {
   static int passed;
   static void Check(bool value,string label){if(!value)throw new Exception("FAIL "+label);Console.WriteLine("PASS "+label);passed++;}
+  static ProfileResult CloneMeasuredProfile(ProfileResult measured)=>JsonSerializer.Deserialize<ProfileResult>(JsonSerializer.Serialize(measured,Program.JsonOptions),Program.JsonOptions);
   static void Reject(Action action,string label){try{action();}catch(ArgumentException){Check(true,label);return;}catch(FormatException){Check(true,label);return;}throw new Exception("FAIL accepted "+label);}
   static byte[] Answer(string host,int type,byte[] ip){var q=Wire.Query(host,type,1234);q[2]=129;q[3]=128;q[7]=1;var b=new List<byte>(q);b.AddRange(new byte[]{192,12,0,(byte)type,0,1,0,0,0,60,0,(byte)ip.Length});b.AddRange(ip);return b.ToArray();}
   static void AppendName(List<byte> b,string name){foreach(var part in name.Split('.')){b.Add((byte)part.Length);b.AddRange(Encoding.ASCII.GetBytes(part));}b.Add(0);}
@@ -24,16 +25,17 @@ namespace AntigravityGeminiDns {
   // provider catalog (versioned data)
   static void RunCatalogTests() {
    var cat=ProfileCatalog.BuiltIn;
-   Check(cat.Schema==1&&!string.IsNullOrWhiteSpace(cat.Version)&&cat.Profiles.Length>=6,"catalog: embedded profiles.json loads with a version and at least six profiles");
-   Check(new[]{"dns.malw.link","dns.comss.one","geohide.ru","dns.bezmezhau.com","dns.zapret.moe","eu.geohide.ru"}.All(id=>cat.Find(id)!=null),"catalog: the two anchors (malw, comss) plus GeoHide, BezMezhau, Zapret and GeoHide EU are present");
-   Check(new[]{"xbox-dns.ru","dns.dns-ai.ru","dns-ai","P2","P5"}.All(n=>cat.Find(n)==null&&cat.FindRetired(n)!=null)&&!Program.KnownProfiles.ContainsKey("xbox-dns.ru")&&!Program.KnownProfiles.ContainsKey("P5"),"catalog: xbox-dns.ru and dns.dns-ai.ru are retired: no built-in, slot or alias resolves to them, and the retired list still knows the old names");
-   Check(cat.Default=="dns.malw.link"&&!cat.Find("dns.malw.link").Experimental&&!cat.Find("dns.comss.one").Experimental&&new[]{"dns.zapret.moe","eu.geohide.ru","geohide.ru"}.All(id=>cat.Find(id).Experimental),"catalog: the anchors stay the default and recommendable; new and degraded profiles are experimental (never recommended before a Good verdict)");
+   Check(cat.Schema==1&&!string.IsNullOrWhiteSpace(cat.Version)&&cat.Profiles.Length==22&&cat.Profiles.Count(p=>!p.Reserve)==10&&cat.Profiles.Count(p=>p.Reserve)==12,"catalog: embedded profiles.json loads with a version and 22 profiles (10 primary + 12 reserve)");
+   Check(new[]{"dns.malw.link","dns.bezmezhau.com","free.pereval.top","dns.dagami.ru","luma.dagami.ru","dns.dns-ai.ru","cf.dns-ai.ru","eu.geohide.ru","dns.zapret.moe","doh.dagami.ru-2053"}.All(id=>cat.Find(id)!=null&&!cat.Find(id).Reserve),"catalog: all 10 mandatory primary Smart DNS endpoints are present in primary pool");
+   Check(new[]{"sync.bezmezhau.com","d.webshiftvpn.ru","dns.magicdns.ru","ad.dagami.ru","dns.commonnet.work","doh.dagami.ru","geohide.ru","dns.geohide.ru","us.geohide.ru","dns.wlrus.cfd","dns.astracat.ru","dns.astracat.network"}.All(id=>cat.Find(id)!=null&&cat.Find(id).Reserve),"catalog: all 12 documented reserve Smart DNS endpoints are present in reserve pool");
+   Check(new[]{"xbox-dns.ru","dns.comss.one","comss","P2","P3"}.All(n=>cat.Find(n)==null&&cat.FindRetired(n)!=null)&&!Program.KnownProfiles.ContainsKey("xbox-dns.ru")&&!Program.KnownProfiles.ContainsKey("dns.comss.one")&&!Program.KnownProfiles.ContainsKey("P3"),"catalog: xbox-dns.ru and dns.comss.one are retired: no built-in, slot or alias resolves to them, and the retired list still knows the old names");
+   Check(cat.Default=="dns.malw.link"&&!cat.Find("dns.malw.link").Experimental&&!cat.Find("dns.bezmezhau.com").Experimental&&!cat.Find("free.pereval.top").Experimental&&!cat.Find("dns.dagami.ru").Experimental&&!cat.Find("luma.dagami.ru").Experimental&&!cat.Find("sync.bezmezhau.com").Experimental&&!cat.Find("d.webshiftvpn.ru").Experimental&&!cat.Find("dns.magicdns.ru").Experimental&&!cat.Find("ad.dagami.ru").Experimental,"catalog: live-verified 4/4 Smart DNS endpoints are non-experimental while partial/unverified nodes remain experimental");
    Check(cat.Profiles.All(p=>Uri.TryCreate(p.Template,UriKind.Absolute,out var u)&&u.Scheme==Uri.UriSchemeHttps&&u.AbsolutePath=="/dns-query"&&u.Query.Length==0&&u.UserInfo.Length==0)&&cat.Profiles.Select(p=>p.Slot).Distinct().Count()==cat.Profiles.Length,"catalog: every DoH template is a plain https URL on /dns-query and every slot is unique");
    Check(cat.Find("dns.bezmezhau.ru")==null&&cat.Pending.Any(p=>p.Id=="dns.bezmezhau.ru"),"catalog: the legacy dns.bezmezhau.ru is kept as a pending note, not confused with dns.bezmezhau.com");
    string liveJson=System.Text.Encoding.UTF8.GetString(ScriptStore.Embedded("profiles.json"));
-   Reject(()=>ProfileCatalog.Parse(liveJson.Replace("\"id\": \"xbox-dns.ru\", \"slot\": \"P2\"","\"id\": \"xbox-dns.ru\", \"slot\": \"P3\"")),"catalog: a retired slot that collides with a live profile is refused");
-   Reject(()=>ProfileCatalog.Parse(liveJson.Replace("\"id\": \"dns.dns-ai.ru\", \"slot\": \"P5\", \"aliases\": [\"dns-ai\"]","\"id\": \"dns.dns-ai.ru\", \"slot\": \"P5\", \"aliases\": [\"zapret\"]")),"catalog: a retired alias that collides with a live alias is refused");
-   foreach(var (saved,custom,expected,label) in new[]{("xbox-dns.ru","","dns.malw.link","retired id"),("P5","","dns.malw.link","retired slot"),("dns-ai","","dns.malw.link","retired alias"),("dns.comss.one","","dns.comss.one","live id"),("P3","","P3","live slot"),("","","dns.malw.link","empty name"),(AppSettings.CustomProfileId,"https://xbox-dns.ru/dns-query",AppSettings.CustomProfileId,"own profile on a retired host")}) {
+   Reject(()=>ProfileCatalog.Parse(liveJson.Replace("\"id\": \"xbox-dns.ru\", \"slot\": \"P2\"","\"id\": \"xbox-dns.ru\", \"slot\": \"P6\"")),"catalog: a retired slot that collides with a live profile is refused");
+   Reject(()=>ProfileCatalog.Parse(liveJson.Replace("\"id\": \"dns.comss.one\", \"slot\": \"P3\", \"aliases\": [\"comss\"]","\"id\": \"dns.comss.one\", \"slot\": \"P3\", \"aliases\": [\"zapret\"]")),"catalog: a retired alias that collides with a live alias is refused");
+   foreach(var (saved,custom,expected,label) in new[]{("xbox-dns.ru","","dns.malw.link","retired id"),("dns.comss.one","","dns.malw.link","retired comss id"),("P3","","dns.malw.link","retired slot"),("comss","","dns.malw.link","retired alias"),("geohide","","geohide","live reserve alias"),("dns.bezmezhau.com","","dns.bezmezhau.com","live id"),("P6","","P6","live slot"),("","","dns.malw.link","empty name"),(AppSettings.CustomProfileId,"https://xbox-dns.ru/dns-query",AppSettings.CustomProfileId,"own profile on a retired host")}) {
     var st=new AppSettings{NoSave=true,ProfileIdentityVersion=1,Profile=saved,CustomName=custom.Length>0?"mine":"",CustomTemplate=custom};st.NormalizeProfileIdentity();
     Check(st.Profile==expected&&st.CustomTemplate==custom,"settings migration: "+label+" '"+saved+"' -> "+expected+", own profile fields untouched");
    }
@@ -49,8 +51,44 @@ namespace AntigravityGeminiDns {
     string r0=EvidenceContext.RevisionOf(Pc(true),5);
     Check(EvidenceContext.RevisionOf(Pc(false),5)==r0&&EvidenceContext.RevisionOf(Pc(true,teredo:"2001:0:9::9"),5)==r0&&EvidenceContext.RevisionOf(Pc(true,radmin:false),5)==r0,"network revision: a blinking second Wi-Fi, a Teredo address and an overlay LAN adapter with its own gateway do not change the network");
     Check(EvidenceContext.RevisionOf(Pc(true,eth:"192.168.0.20"),5)!=r0&&EvidenceContext.RevisionOf(Pc(true,tun:"172.19.0.9"),5)!=r0&&EvidenceContext.RevisionOf(Pc(true),11)!=r0,"network revision: the primary adapter's address, the VPN tunnel and a move of the primary route do change it");
+    var vpnTunnel=Pc(true).Concat(new[]{Nic("vpn-tun",T,true,12,"10.8.0.2",true)}).ToArray();
+    Check(EvidenceContext.RevisionOf(vpnTunnel,5)!=r0,"network revision: non-Teredo Tunnel VPN adapter counts (TD-03)");
     var epoch=new ScenarioNetworkEpoch();var c1=epoch.Capture("x").Network;epoch.Observe();epoch.Observe();
     Check(epoch.Capture("x").Network==c1,"network epoch: address events without a real revision change do not move the epoch");epoch.Dispose();
+   }
+   {
+    // B2-03: candidate health scoring / route guard unit assertions
+    // 1. 20 unrelated interface churns produce 0 false stales:
+    EvidenceContext.NicView Nic(string id,System.Net.NetworkInformation.NetworkInterfaceType t,bool up,int ix,string addr,bool gw,string[] dns=null,string[] dhcp=null)=>new(id,t,up,ix,new[]{addr},dns??new[]{"192.168.0.1"},gw?new[]{"192.168.0.1"}:new string[0],gw,dhcp);
+    var E=System.Net.NetworkInformation.NetworkInterfaceType.Ethernet;var W=System.Net.NetworkInformation.NetworkInterfaceType.Wireless80211;
+    var baseEth=Nic("eth",E,true,5,"192.168.0.10",true);
+    string baseRev=EvidenceContext.RevisionOf(new[]{baseEth},5);
+    bool all20Pass=true;
+    for(int churn=1;churn<=20;churn++){
+     var secondaryWifi=Nic("wifi",W,churn%2==0,11,"192.168.0."+(20+churn),churn%3==0);
+     string rev=EvidenceContext.RevisionOf(new[]{baseEth,secondaryWifi},5);
+     if(rev!=baseRev){all20Pass=false;break;}
+    }
+    Check(all20Pass,"route guard: 20 unrelated network interface churns on secondary adapter produce 0 false stales");
+
+    // 2. Same-gateway new network roaming differentiation via NicView (IPs, DNS, DHCP):
+    var roamSameGwDiffIp=Nic("eth",E,true,5,"192.168.0.99",true);
+    var roamSameGwDiffDns=Nic("eth",E,true,5,"192.168.0.10",true,dns:new[]{"1.1.1.1"});
+    var roamSameGwDiffDhcp=Nic("eth",E,true,5,"192.168.0.10",true,dhcp:new[]{"192.168.0.254"});
+    Check(EvidenceContext.RevisionOf(new[]{roamSameGwDiffIp},5)!=baseRev&&
+          EvidenceContext.RevisionOf(new[]{roamSameGwDiffDns},5)!=baseRev&&
+          EvidenceContext.RevisionOf(new[]{roamSameGwDiffDhcp},5)!=baseRev,
+          "route guard: roaming to same gateway with different IP, DNS, or DHCP differentiates network revision");
+
+    // 3. RouteContext snapshot type and split routes / dual-stack / API error states:
+    var snapV4=RouteContext.Capture(new[]{"127.0.0.1"});
+    Check(snapV4!=null&&snapV4.IsValid&&snapV4.Hash!=null&&snapV4.Routes.Length==1&&snapV4.Routes[0].StartsWith("127.0.0.1@"),"route context: snapshot capture produces valid hash and bound routes");
+    var snapDual=RouteContext.Capture(new[]{"127.0.0.1","::1"});
+    Check(snapDual!=null&&snapDual.IsValid&&snapDual.Routes.Length==2,"route context: dual-stack capture handles both IPv4 and IPv6 loopback targets");
+    Check(EvidenceContext.RouteContext(new[]{"999.999.999.999"})==null&&
+          EvidenceContext.RouteContext(new[]{"not_an_ip"})==null&&
+          EvidenceContext.RouteContext(new[]{"127.0.0.1","invalid-addr"})==null,
+          "route context: invalid IP address formats return null honest Unknown (fail-closed)");
    }
    {
     string ok="{\"State\":\"DNS active\",\"Active\":true,\"JournalPhase\":\"Active\",\"DnsCacheFlushed\":true,\"Template\":\"https://dns.malw.link/dns-query\",\"Targets\":[\"a.example\",\"b.example\"],\"Servers\":[\"1.2.3.4\"]}";
@@ -62,9 +100,9 @@ namespace AntigravityGeminiDns {
    }
    string retiredError=null;try{Program.ParseNetworkArgs(new[]{"--network","--profile","xbox-dns.ru"});}catch(ArgumentException e){retiredError=e.Message;}
    Check(retiredError!=null&&retiredError.Contains("retired"),"CLI: --profile with a retired name is refused and says it was retired");
-   Check(cat.Find("P1").Id=="dns.malw.link"&&cat.Find("P4").Id=="geohide.ru"&&cat.Find("bezmezhau").Id=="dns.bezmezhau.com"&&Program.KnownProfiles["P6"].Template=="https://dns.bezmezhau.com/dns-query","catalog: slots and aliases resolve to the same pinned profile");
+   Check(cat.Find("P1").Id=="dns.malw.link"&&cat.Find("P9").Id=="free.pereval.top"&&cat.Find("bezmezhau").Id=="dns.bezmezhau.com"&&Program.KnownProfiles["P6"].Template=="https://dns.bezmezhau.com/dns-query","catalog: slots and aliases resolve to the same pinned profile");
    Check(cat.Profiles.All(p=>p.Servers.All(Program.PublicIp)&&p.Template.StartsWith("https://")),"catalog: every pinned server is a public IP and every template is https");
-   Check(cat.Pending.Any(p=>p.Id=="dns.astracat.ru"&&p.Template.Contains(":8443/")&&!string.IsNullOrWhiteSpace(p.Reason))&&cat.Find("dns.astracat.ru")==null,"catalog: Astracat stays pending with a recorded reason until an IP is verified");
+   Check(cat.Find("dns.astracat.ru")!=null&&cat.Find("dns.astracat.ru").Reserve&&cat.Find("dns.astracat.ru").Experimental&&cat.Pending.Any(p=>p.Id=="router.comss.one"&&!string.IsNullOrWhiteSpace(p.Reason)),"catalog: Astracat is verified in the reserve pool (experimental) while unrouted endpoints stay pending with recorded reasons");
    string good="{\"schema\":1,\"default\":\"a.test\",\"targets\":[\"one.example.test\",\"two.example.test\"],\"version\":\"t\",\"profiles\":[{\"id\":\"a.test\",\"slot\":\"P1\",\"template\":\"https://a.test/dns-query\",\"servers\":[\"193.233.112.67\"]}]}";
    Check(ProfileCatalog.Parse(good).Profiles.Length==1,"catalog: minimal valid document parses");
    Check(cat.Targets.Length==2&&cat.Targets.All(h=>h.EndsWith(".googleapis.com"))&&Program.Targets.SequenceEqual(cat.Targets)&&Program.Target==cat.Targets[0]&&cat.DefaultProfile!=null&&Program.Servers.SequenceEqual(cat.DefaultProfile.Servers)&&Program.DefaultTemplate==cat.DefaultProfile.Template,"catalog: protected domains and the default profile are read from profiles.json only");
@@ -109,6 +147,32 @@ namespace AntigravityGeminiDns {
     Check(Has("S-1-5-18",System.Security.AccessControl.FileSystemRights.FullControl)&&Has("S-1-5-32-544",System.Security.AccessControl.FileSystemRights.FullControl),"scripts: protected ACL gives SYSTEM and Administrators full control");
     Check(Has("S-1-5-32-545",System.Security.AccessControl.FileSystemRights.ReadAndExecute)&&!rules.Any(x=>x.IdentityReference.Value=="S-1-5-32-545"&&(x.FileSystemRights&writeBits)!=0)&&rules.All(x=>x.IdentityReference.Value=="S-1-5-18"||x.IdentityReference.Value=="S-1-5-32-544"||x.IdentityReference.Value=="S-1-5-32-545"),"scripts: protected ACL gives Users read/execute only and nobody else any access");
     Check(acl.AreAccessRulesProtected,"scripts: protected ACL does not inherit from the parent directory");
+    // S9: two operations can stage one directory at once (a status poll and a click, two windows). A replace blocked by
+    // another reader is not a failure when the bytes already there are exactly the verified bytes this write installs;
+    // foreign bytes are still refused and the staged file is left untouched.
+    var race=ScriptStore.Prepare(false,Path.Combine(root,"race"));
+    string enginePath=race.Script("Engine.ps1");byte[] good=File.ReadAllBytes(enginePath);string goodHash=ScriptStore.Sha256(good);
+    using(var held=new FileStream(enginePath,FileMode.Open,FileAccess.Read,FileShare.Read)) {
+     bool wrote=false;try{ScriptStore.WriteVerified(enginePath,good,goodHash);wrote=true;}catch{}
+     Check(wrote,"scripts: a replace blocked by another reader succeeds when the bytes there are already the verified ones");
+     byte[] foreign={1,2,3};bool refused=false;try{ScriptStore.WriteVerified(enginePath,foreign,ScriptStore.Sha256(foreign));}catch(IOException){refused=true;}catch(UnauthorizedAccessException){refused=true;}
+     Check(refused&&ScriptStore.Sha256File(enginePath)==goodHash,"scripts: a replace blocked by another reader with foreign bytes is refused and leaves the staged file untouched");
+    }
+    string many=Path.Combine(root,"parallel");var failures=new System.Collections.Concurrent.ConcurrentBag<string>();
+    var workers=Enumerable.Range(0,6).Select(_=>new System.Threading.Thread(()=>{try{ScriptStore.Verify(ScriptStore.Prepare(false,many));}catch(Exception ex){failures.Add(ex.GetType().Name+": "+ex.Message);}})).ToArray();
+    foreach(var worker in workers)worker.Start();foreach(var worker in workers)worker.Join();
+    Check(failures.Count==0,"scripts: six operations staging one directory at the same time all succeed ("+failures.Count+" refused: "+string.Join("; ",failures)+")");
+    // S9: a program file that still exists but cannot be read is refused; only a file that is gone is "nothing to compare".
+    string locked=Path.Combine(root,"unreadable.exe");File.WriteAllBytes(locked,new byte[]{9,9,9});
+    var deny=new System.Security.AccessControl.FileSystemAccessRule(System.Security.Principal.WindowsIdentity.GetCurrent().User,System.Security.AccessControl.FileSystemRights.ReadData,System.Security.AccessControl.AccessControlType.Deny);
+    bool unreadableRefused=false;
+    try{
+     var descriptor=new System.Security.AccessControl.FileSecurity();descriptor.AddAccessRule(deny);new FileInfo(locked).SetAccessControl(descriptor);
+     try{ScriptStore.CheckRunningImage(new byte[]{9,9,9},locked);}catch(IOException e){unreadableRefused=e.Message.StartsWith("SCRIPT_TAMPERED");}
+    }finally{try{File.Delete(locked);}catch{}}
+    Check(unreadableRefused,"scripts: a program file that still exists but cannot be read is refused instead of skipped");
+    bool missingTolerated=true;try{ScriptStore.CheckRunningImage(new byte[]{1},Path.Combine(root,"gone-after-start.exe"));}catch{missingTolerated=false;}
+    Check(missingTolerated,"scripts: a program file that is gone after start is still nothing to compare");
    }finally{try{Directory.Delete(root,true);}catch{}}
   }
 
@@ -124,6 +188,8 @@ namespace AntigravityGeminiDns {
     try {
      string self=Environment.ProcessPath;
      string ours1=Path.Combine(dir,"ours1.exe");File.Copy(self,ours1,true);
+     // The fixture owns this disposable copy. Optical provisioning can propagate ReadOnly.
+     File.SetAttributes(ours1,File.GetAttributes(ours1)&~FileAttributes.ReadOnly);
      string gone=Path.Combine(dir,"gone","AntigravityGeminiDns.exe");
      void SeedEntry(string target){using var key=Microsoft.Win32.Registry.CurrentUser.CreateSubKey(isoKey);key.SetValue(AutostartHelper.ValueName,"\""+target+"\" --minimized");}
      Check(AutostartHelper.SamePath(src,src.ToUpperInvariant())&&!AutostartHelper.SamePath(src,ours1)&&AutostartHelper.SamePath("\""+src+"\"",src),"autostart: path comparison ignores case and quotes");
@@ -195,7 +261,7 @@ namespace AntigravityGeminiDns {
   static void RunBenchmarkBudgetTests() {
    string d1=Program.Targets[0],d2=Program.Targets[1];
    var sv=new[]{"193.233.112.67","193.233.112.68"};
-   Check(new BenchOptions().TotalBudgetMs==10000&&new BenchOptions().RequestTimeoutMs==2500&&new BenchOptions().MaxParallel==6,"benchmark budget: the user's run is limited to 10 s; per-request timeout and parallelism are unchanged");
+   Check(new BenchOptions().TotalBudgetMs==10000&&new BenchOptions().RequestTimeoutMs==2500&&new BenchOptions().MaxParallel==4,"benchmark budget: the user's run is limited to 10 s; per-request timeout and parallelism match worker cap");
    object Hang(string id)=>Prof(id,sv,new object[]{new{ok=true,ms=40,delay=60000}},new object[]{new{ms=40,delay=60000,packet=B64(d1,"193.233.112.67")}},new object[]{new{ms=40,delay=60000,packet=B64(d2,"193.233.112.88")}});
    object Healthy(string id)=>Prof(id,sv,new object[]{new{ok=true,ms=40}},new[]{Ok(d1,40,"193.233.112.67")},new[]{Ok(d2,40,"193.233.112.88")});
    // one healthy profile and five hanging ones: six profiles, so all of them hold a slot from the start (MaxParallel = 6)
@@ -265,7 +331,7 @@ namespace AntigravityGeminiDns {
    Check(R("partial").Verdict=="Partial"&&R("partial").Alive&&!R("partial").DomainsOk&&!R("partial").Selectable&&R("partial").Domains.Single(x=>x.Host==d2).Error!=null,"benchmark: profile that fails one Google domain is Partial");
    Check(R("dead").Verdict=="Dead"&&!R("dead").Alive&&R("dead").Score==0&&R("dead").Attempts==1,"benchmark: dead profile is detected after a single round (circuit breaker)");
    // ranking: two "Good" profiles, the faster one leads even when the other scores a few points more (pool rotation lowers stability, not quality)
-   {var fast=new ProfileResult{Id="fast",Verdict="Good",Selectable=true,Recommendable=true,Score=97,MedianMs=50,P95Ms=90};var slow=new ProfileResult{Id="slow",Verdict="Good",Selectable=true,Recommendable=true,Score=100,MedianMs=86,P95Ms=106};var flaky=new ProfileResult{Id="flaky",Verdict="Flaky",Selectable=false,Recommendable=false,Score=99,MedianMs=10};
+   {var fast=CloneMeasuredProfile(R("good"));fast.Id="fast";fast.Score=97;fast.MedianMs=50;fast.P95Ms=90;var slow=CloneMeasuredProfile(R("good"));slow.Id="slow";slow.Score=100;slow.MedianMs=86;slow.P95Ms=106;var flaky=new ProfileResult{Id="flaky",Verdict="Flaky",Selectable=false,Recommendable=false,Score=99,MedianMs=10};
     var ranked=new[]{slow,flaky,fast};Benchmark.RankForTest(ranked);
     Check(fast.Rank==1&&fast.Best&&slow.Rank==2&&flaky.Rank==3,"benchmark ranking: among profiles that passed every check the faster one is best; a failing profile stays behind whatever its latency");}
    Check(R("shifty").Verdict=="Flaky"&&R("shifty").Stability<=0.5+1e-9&&R("shifty").Availability==1&&!R("shifty").Selectable,"benchmark: unstable answers lower stability, mark Flaky and block selection");
@@ -341,12 +407,12 @@ namespace AntigravityGeminiDns {
    foreach(string code in new[]{"BOOTSTRAP_NO_ADDRESS","DOH_NO_VALIDATED_ENDPOINT","DNS_TIMEOUT_OR_UNREACHABLE_OR_TLS_FAILURE"}){var gi=CodeTable.Lookup(code);shown.Add(("gemini "+code,gi.Title,gi.Text+"\n"+CodeTable.GeminiAction));}
    var bad=new List<string>();
    foreach(float dpi in new[]{96f,120f,144f,192f})foreach(var s in shown) {
-    // main page: title 16 pt semibold on one line (380 units, 20 units of margin), status text 9 pt in 332 x 50 units (three lines at most)
-    if(TextWidth(s.Title,Theme.Family(16,true),16,dpi)>(380-20)*dpi/96f)bad.Add(s.Name+" title@"+dpi);
+    // main page: title 16 pt semibold on one line (376 units, 20 units of margin), status text 9 pt in 332 x 50 units (three lines at most)
+    if(TextWidth(s.Title,Theme.Family(16,true),16,dpi)>(376-20)*dpi/96f)bad.Add(s.Name+" title@"+dpi);
     if(TextHeight(s.Body,Theme.Family(9f,false),9f,dpi,332)>50*dpi/96f+0.5f)bad.Add(s.Name+" body@"+dpi);
    }
-   // info page: the description is laid out by its measured height, but stays within six lines of 9 pt at the card's text width (316 units)
-   foreach(float dpi in new[]{96f,120f,144f,192f})foreach(var sc0 in new[]{MainForm.BridgeScope.Core,MainForm.BridgeScope.All})if(TextHeight(MainForm.InfoTextFor(sc0),Theme.Family(9f,false),9f,dpi,316)>MainForm.InfoTextMaxH*dpi/96f+0.5f)bad.Add("info "+sc0+"@"+dpi);
+   // info page: the description is laid out by its measured height, stays within six lines of 9 pt at the page's text width (340 units)
+   foreach(float dpi in new[]{96f,120f,144f,192f})foreach(var sc0 in new[]{MainForm.BridgeScope.Core,MainForm.BridgeScope.All})if(TextHeight(MainForm.InfoTextFor(sc0),Theme.Family(9f,false),9f,dpi,340)>96*dpi/96f+0.5f)bad.Add("info "+sc0+"@"+dpi);
    Check(bad.Count==0,"text fit: every status title is one line and every status text is at most three lines at 100/125/150/200 % DPI"+(bad.Count==0?"":" — "+string.Join("; ",bad)));
    // buttons of the main page in every state: one main button, on top, nothing overlapping
    using(var form=new MainForm(true)) {
@@ -378,7 +444,8 @@ namespace AntigravityGeminiDns {
    Func<string,string> withG=g=>good.Replace("\"version\":\"t\"","\"geminiTargets\":["+g+"],\"version\":\"t\"");
    Check(ProfileCatalog.Parse(withG("\"g1.example.test\",\"g2.example.test\"")).TargetsFor(true).Length==4&&ProfileCatalog.Parse(good).GeminiTargets.Length==0,"gemini: a catalog with two Gemini hosts parses (four hosts in all); without the key the Gemini set is empty");
    Reject(()=>ProfileCatalog.Parse(withG("\"*.example.test\"")),"gemini: a wildcard among the Gemini hosts is refused");
-   Reject(()=>ProfileCatalog.Parse(withG("\"g1.example.test\",\"g2.example.test\",\"g3.example.test\"")),"gemini: more than four hosts in all (core plus Gemini) are refused");
+   Check(ProfileCatalog.Parse(withG("\"g1.example.test\",\"g2.example.test\",\"g3.example.test\"")).TargetsFor(true).Length==5,"gemini: catalog permits up to 8 total exact hosts (TD-02)");
+   Reject(()=>ProfileCatalog.Parse(withG(string.Join(",",Enumerable.Range(1,7).Select(i=>"\"g"+i+".example.test\"")))),"gemini: more than eight hosts in all (core plus Gemini) are refused");
    Reject(()=>ProfileCatalog.Parse(withG("\"one.example.test\"")),"gemini: a Gemini host that repeats a core host is refused");
    // the flag and the host set move together; the host set never comes from the command line
    bool was=Program.Gemini;
@@ -431,7 +498,7 @@ namespace AntigravityGeminiDns {
     try {
      Check(!form.GeminiOn&&form.GeminiToggleEnabled&&!Program.Gemini,"gemini window: the toggle is off by default and usable"+(form.GeminiToggleEnabled&&!Program.Gemini?"":" (on="+form.GeminiOn+" enabled="+form.GeminiToggleEnabled+" flag="+Program.Gemini+" "+form.ButtonStateForTest+")"));
      form.SetGeminiForTest(true);
-     Check(form.GeminiOn&&Program.Targets.Length==4&&form.ScopeSelected==MainForm.BridgeScope.CoreGemini&&form.ScopePicker.IsOn(0)&&form.ScopePicker.IsOn(1)&&!form.ScopePicker.IsOn(2)&&form.ScopePicker.Items[1]=="Gemini","gemini window: on -> four hosts everywhere and «Antigravity/Gemini» under the status");
+     Check(form.GeminiOn&&Program.Targets.Length==4&&form.ScopeSelected==MainForm.BridgeScope.CoreGemini&&form.ScopePicker.IsOn(0)&&form.ScopePicker.IsOn(3)&&!form.ScopePicker.IsOn(4),"gemini window: on -> four hosts everywhere and «Antigravity/Gemini» under the status");
      form.SetGeminiForTest(false);
      Check(!form.GeminiOn&&Program.Targets.Length==2&&form.ScopeSelected==MainForm.BridgeScope.Core&&form.ScopePicker.Items[0]=="Antigravity","gemini window: off again -> two hosts, «Antigravity» only");
      form.SmokeState("drift");Check(!form.GeminiToggleEnabled,"gemini window: while a bridge needs repair the toggle waits");
@@ -506,26 +573,25 @@ namespace AntigravityGeminiDns {
      Check(!form.MainTexts.Any(t=>t=="Пинг"||t=="DNS"||t.StartsWith("Адреса")||t.Contains("Сетевые проверки")||t.Contains("не проверена")),"main: no «Пинг» and «DNS» rows, no address source and no 'not checked' rows on the main page");
      var bb=form.BridgeBounds;int cw=form.ClientSize.Width;
      Check(form.BridgeSubtle&&bb.Width<=form.ProfileBounds.Width&&Math.Abs(bb.Left+bb.Width/2-cw/2)<=2,"main: disconnect keeps the quiet treatment and aligns with the provider field");
-     Check(!form.DetailsLinkVisible,"main: «Подробнее» is not a permanent footer: a working bridge has nothing to read there");
+     Check(!form.DetailsLinkVisible,"main: «Подробнее» link is removed from the Bridge tab");
      foreach(string mode in new[]{"idle","checking","busy","recovery","conflict","wmi","drift","switch","noprovider","active-unchecked"}){
       form.SmokeState(mode);
-      bool details=mode=="recovery"||mode=="conflict"||mode=="wmi"||mode=="noprovider";   // only a state with a message to read, and no other main action in its place
-      Check(form.ProfilePingTextNow==""&&form.DetailsLinkVisible==details,"main: state "+mode+" -> no ping in the field, «Подробнее» "+(details?"shown":"hidden"));
+      Check(form.ProfilePingTextNow==""&&!form.DetailsLinkVisible,"main: state "+mode+" -> no ping in the field, «Подробнее» stays hidden");
      }
      form.SmokeState("idle");
-     Check(!form.BridgeSubtle&&form.PrimaryButtons==1,"main: «Подключить мост» is the one solid main button");
-     Check(form.BridgeText=="Подключить мост"&&form.BridgeFill==Theme.GreenSolid&&form.BridgeEnabled,"main: «Подключить мост» is green and enabled");
+     Check(form.PrimaryButtons==1,"main: «Подключить мост» is the one primary button");
+     Check(form.BridgeText=="Подключить мост"&&form.BridgeFill==Theme.Accent&&form.BridgeEnabled,"main: «Подключить мост» is Primary (#4266C4) and enabled");
      form.SmokeState("active");
-     Check(form.BridgeText=="Отключить мост"&&form.BridgeFill==Theme.Red&&form.BridgeSubtle&&form.BridgeEnabled&&form.PrimaryButtons==1,"main: «Отключить мост» is red (quiet) and enabled");
+     Check(form.BridgeText=="Отключить мост"&&form.BridgeFill==Theme.Red&&form.BridgeSubtle&&form.BridgeEnabled&&form.PrimaryButtons==1,"main: «Отключить мост» keeps quiet subtle red treatment");
      form.SmokeState("busy");
-     Check(!form.BridgeEnabled,"main: an operation in progress disables the bridge button (neutral disabled fill)");
+     Check(!form.BridgeEnabled,"main: an operation in progress disables the bridge button");
      form.SmokeState("idle");
-     Check(form.BridgeFill==Theme.GreenSolid&&form.BridgeEnabled,"main: connected -> busy -> disconnected returns to the green connect button");
-     Check(MainForm.BridgeFillFor(false,false,false)==Theme.GreenSolid&&MainForm.BridgeFillFor(false,false,true)==Theme.Red&&MainForm.BridgeFillFor(false,true,true)==Theme.Danger&&MainForm.BridgeFillFor(true,false,true)==Theme.Soft,"main: bridge colour follows one state source (connect green, disconnect red, recovery solid red)");
+     Check(form.BridgeFill==Theme.Accent&&form.BridgeEnabled,"main: connected -> busy -> disconnected returns to Primary connect button");
+     Check(MainForm.BridgeFillFor(false,false,false)==Theme.Accent&&MainForm.BridgeFillFor(false,false,true)==Theme.Red&&MainForm.BridgeFillFor(false,true,true)==Theme.Accent&&MainForm.BridgeFillFor(true,false,true)==Theme.Raised,"main: bridge colour keeps Primary connect/recovery and subtle Red disconnect");
      form.SmokeState("recovery");
-     Check(!form.BridgeSubtle&&form.BridgeText=="Восстановить","main: «Восстановить» keeps the solid colour (it has to be done)");
+     Check(form.BridgeFill==Theme.Accent&&form.BridgeText=="Восстановить","main: «Восстановить» keeps Primary fill");
      form.SmokeState("drift");
-     Check(form.FixVisible&&form.FixFill==Theme.AmberSolid&&form.PrimaryButtons==1&&form.PrimaryButtonOnTop,"main: a bridge that needs repair shows the yellow «Починить» in the main slot instead of «Отключить мост»");
+     Check(form.FixVisible&&form.FixFill==Theme.Accent&&form.PrimaryButtons==1&&form.PrimaryButtonOnTop,"main: a bridge that needs repair shows Primary «Починить» in the main slot instead of «Отключить мост»");
      form.SmokeState("active");form.ShowConnectionUnavailable(new AssistedResult(AssistedOutcome.Refused,"CONNECTION_SELECTION_TIMEOUT",false,"NONE",null));
      Check(form.StatusText=="Мост подключён"&&form.BridgeText=="Отключить мост"&&!form.FixVisible,"main: a switch that timed out keeps the working bridge and says so, not «требует исправления»");
      {
@@ -552,9 +618,9 @@ namespace AntigravityGeminiDns {
       calls=0;got=null;
      }
      form.SmokeState("idle");
-     string active="{\"State\":\"DNS active\",\"Active\":true,\"JournalPhase\":\"Active\",\"Servers\":[\"83.220.169.155\"],\"Template\":\"https://dns.comss.one/dns-query\"}";
+     string active="{\"State\":\"DNS active\",\"Active\":true,\"JournalPhase\":\"Active\",\"Servers\":[\"143.20.64.55\"],\"Template\":\"https://dns.bezmezhau.com/dns-query\"}";
      form.PresentForTest(active);Application.DoEvents();
-     Check(calls==1&&got!=null&&got.SequenceEqual(new[]{"83.220.169.155"})&&form.ProfilePingTextNow=="37 мс"&&form.ProfilePingDotNow==Theme.Green,"main: the status of a working bridge starts one ping of its active addresses, shown in the profile field");
+     Check(calls==1&&got!=null&&got.SequenceEqual(new[]{"143.20.64.55"})&&form.ProfilePingTextNow=="37 мс"&&form.ProfilePingDotNow==Theme.Green,"main: the status of a working bridge starts one ping of its active addresses, shown in the profile field");
      form.PresentForTest(active);Application.DoEvents();
      Check(calls==1,"main: a fresh ping is not repeated on every status");
      next=260;Pump(form.MeasureSpeedForTest(true));
@@ -571,7 +637,7 @@ namespace AntigravityGeminiDns {
      // the list of profiles: every row carries a ping («—» until known); opening it measures in the background (three at a time, none while busy), and the window stays usable
      {
       int listCalls=0,running=0,maxRunning=0;var asked=new List<string>();
-      form.SpeedSource=async(tmpl,servers,ct)=>{lock(asked){listCalls++;running++;maxRunning=Math.Max(maxRunning,running);asked.Add(tmpl);}await System.Threading.Tasks.Task.Delay(120);lock(asked)running--;return new SpeedResult{Ms=tmpl.Contains("comss")?300:tmpl.Contains("geohide")?1:55,Proxy="157.22.177.90",Utc=DateTime.UtcNow};};
+      form.SpeedSource=async(tmpl,servers,ct)=>{lock(asked){listCalls++;running++;maxRunning=Math.Max(maxRunning,running);asked.Add(tmpl);}await System.Threading.Tasks.Task.Delay(120);lock(asked)running--;return new SpeedResult{Ms=tmpl.Contains("bezmezhau")?300:tmpl.Contains("geohide")?1:55,Proxy="157.22.177.90",Utc=DateTime.UtcNow};};
       form.SmokeState("idle");form.PresentForTest("{\"State\":\"Not configured\",\"JournalPhase\":\"Restored\"}");Application.DoEvents();
       var withServers=Enumerable.Range(0,form.ProfileCount).Where(i=>ProfileCatalog.BuiltIn.Profiles.ElementAtOrDefault(i)?.Servers.Length>0).ToList();
       Check(Enumerable.Range(0,form.ProfileCount).All(i=>form.ProfilePingText(i)==""),"profile list: before anything is measured every row is «—» (no number is invented)");
@@ -579,8 +645,8 @@ namespace AntigravityGeminiDns {
       Check(startedIn<80&&!task.IsCompleted,"profile list: measuring starts in the background and does not hold the window ("+startedIn+" ms)");
       Pump(task,8000);
       Check(task.IsCompleted&&listCalls==withServers.Count&&maxRunning>=2&&maxRunning<=3,"profile list: every profile with an address is measured once, at most three at a time ("+listCalls+" of "+withServers.Count+", "+maxRunning+" at once)");
-      int comssI=Enumerable.Range(0,form.ProfileCount).First(i=>ProfileCatalog.BuiltIn.Profiles[i].Template.Contains("comss"));
-      Check(form.ProfilePingText(comssI)=="300 мс"&&form.ProfilePingDot(comssI)==Theme.Amber&&withServers.Where(i=>!ProfileCatalog.BuiltIn.Profiles[i].Template.Contains("comss")).All(i=>form.ProfilePingText(i).EndsWith(" мс")&&form.ProfilePingDot(i)==Theme.Green),"profile list: each row shows its own number, green up to 200 ms and amber above");
+      int comssI=Enumerable.Range(0,form.ProfileCount).First(i=>ProfileCatalog.BuiltIn.Profiles[i].Template.Contains("bezmezhau"));
+      Check(form.ProfilePingText(comssI)=="300 мс"&&form.ProfilePingDot(comssI)==Theme.Amber&&withServers.Where(i=>!ProfileCatalog.BuiltIn.Profiles[i].Template.Contains("bezmezhau")).All(i=>form.ProfilePingText(i).EndsWith(" мс")&&form.ProfilePingDot(i)==Theme.Green),"profile list: each row shows its own number, green up to 200 ms and amber above");
       int before=listCalls;Pump(form.MeasureProfilesForTest(false),3000);
       Check(listCalls==before,"profile list: opening the list again within two minutes measures nothing again");
       Pump(form.MeasureProfilesForTest(true),8000);
@@ -589,26 +655,26 @@ namespace AntigravityGeminiDns {
       Check(listCalls==before,"profile list: nothing is measured while an operation runs");
       // the working bridge's own profile keeps its own measurement and is left out of the list's
       form.PresentForTest(active);Application.DoEvents();lock(asked)asked.Clear();Pump(form.MeasureProfilesForTest(true),8000);
-      Check(!asked.Any(a=>a.Contains("comss")),"profile list: the profile of the working bridge is not measured twice");
+      Check(!asked.Any(a=>a.Contains("dns.bezmezhau.com")),"profile list: the profile of the working bridge is not measured twice");
       form.PresentForTest("{\"State\":\"Not configured\",\"JournalPhase\":\"Restored\"}");Application.DoEvents();
       form.SpeedSource=null;
      }
+     form.SmokeState("idle");
      // main page: the profile field and «Через мост» (Antigravity / + Gemini Desktop / + Браузер) sit under the button, each under its own caption
-     Check(form.ProfileControl.Parent==form.ScopeControl.Parent&&form.ScopeBounds.Top>=form.BridgeBounds.Bottom&&form.ProfileBounds.Top>=form.ScopeBounds.Bottom&&form.ProfileCaptionText=="DNS-профиль"&&form.MainTexts.Contains("DNS выбранных сервисов использует мост"),"main: service selection precedes provider card; caption accurately describes DNS scope");
+     Check(form.ProfileControl.Parent==form.ScopeControl.Parent&&form.ScopeBounds.Top>=form.BridgeBounds.Bottom&&form.ProfileBounds.Top>=form.ScopeBounds.Bottom&&!form.ProfileCaptionVisibleForTest&&form.MainTexts.Contains("Выберите сервисы для подключения"),"main: service selection precedes provider card; cramped profile caption removed; caption accurately describes DNS scope");
      {var geo=form.MainGeometryProblems();Check(geo.Count==0,"main: the button, the profile field and the levels are one even block: equal gaps, equal fields, equal margins"+(geo.Count==0?"":" — "+string.Join("; ",geo)));}
-     form.SelectTab(2);Application.DoEvents();
-     Check(form.ToggleTexts.SequenceEqual(new[]{"Запускать при входе в Windows","Запуск от администратора","При автозапуске — сразу в трей","Крестик сворачивает в трей","Уведомлять о сбоях моста"})&&form.Toggles.All(t=>!string.IsNullOrEmpty(t.Subtitle)&&t.Icon!=IconKind.None),"settings: five switches with an icon and a line saying what each does");
-     Check(form.LanguageControl.Visible&&form.LanguageControl.Parent!=null&&form.LanguageControl.Parent.Visible&&form.LanguageControl.Width>0&&form.CustomRow.Text=="Свой DoH-провайдер"&&!form.CustomPanelVisible,"settings: language and the own provider are rows; the provider editor is closed");
-     form.ShowCustomPanelForTest();Check(form.CustomPanelVisible,"settings: the own provider opens its editor over the window");form.SelectTab(3);Check(!form.CustomPanelVisible,"settings: changing tab closes the editor");form.SelectTab(2);
-     // info: credit, version 1.0, platform; patcher download and its author; the contact row with the Telegram mark
+     form.SelectTab(3);Application.DoEvents();
+     Check(form.ToggleTexts.SequenceEqual(new[]{"Запуск вместе с Windows","Запуск от имени администратора","Запускать свёрнутым","Сворачивать в трей","Уведомления о сбоях"})&&form.Toggles.All(t=>t.Icon!=IconKind.None),"settings: five minimalist switches with icons and concise labels");
+     Check(form.LanguageControl.Visible&&form.LanguageControl.Parent!=null&&form.LanguageControl.Parent.Visible&&form.LanguageControl.Width>0&&form.ResetSettingsRow.Visible&&form.ResetSettingsRow.Text=="Сбросить настройки по умолчанию","settings: language and reset rows are visible in clean settings");
+     // info: AGDNS identity, version + arch, update block, two external links, authorship
      form.SelectTab(4);Application.DoEvents();
      var info=form.LabelsOf(4).Select(l=>l.Text).ToList();
-     Check(info.Any(t=>t=="Версия "+AppInfo.Version+"  ·  Windows x64")&&info.Contains("by @narechiyaprincess")&&!info.Any(t=>t.Contains("один файл")||t.Contains("откроется приложение")),"info: «by @narechiyaprincess», full feature version and Windows x64; no 'один файл' and no hint about how Telegram opens");
+     Check(info.Any(t=>t.StartsWith("Версия "+AppInfo.Version+"  ·  Windows "))&&info.Contains("AGDNS")&&info.Contains("Разработано @narechiyaprincess")&&!info.Any(t=>t.Contains("один файл")||t.Contains("откроется приложение")),"info: AGDNS, version + platform, authorship; no 'один файл' and no hint about how Telegram opens");
      var rows=form.InfoRows;
-     Check(rows[0].Text=="Скачать Antigravity Patcher"&&rows[1].Text=="@avencoresyt"&&rows[1].Kind==LinkRow.Mark.Telegram&&rows[2].Text=="@your_sister_loves_me"&&rows[2].Kind==LinkRow.Mark.Telegram&&rows.All(r=>r.Width>=rows[0].Parent.Width-(int)(40*sc)),"info: patcher download, the patcher author and the contact are full-width rows with the Telegram mark (no lone button in a corner)");
-     // every label of the settings and info pages fits its box at 100/125/150/200 %
+     Check(rows.Length==2&&rows[0].Text=="GitHub"&&rows[1].Text=="Новости и проекты"&&rows.All(r=>r.Width>=rows[0].Parent.Width-(int)(44*sc)),"info: strictly two compact external link rows (GitHub and News & projects) ["+string.Join(",",rows.Select(r=>r.Text+":"+r.Width+"/"+(r.Parent?.Width??0)))+" sc="+sc+"]");
+     // every label of the settings, patch and info pages fits its box at 100/125/150/200 %
      var bad=new List<string>();
-     foreach(int tab in new[]{2,4})foreach(var l in form.LabelsOf(tab))foreach(float dpi in new[]{96f,120f,144f,192f})if(l.Text.Length>0&&!l.AutoEllipsis&&!LabelFits(l,sc,dpi))bad.Add("tab"+tab+" «"+(l.Text.Length>30?l.Text.Substring(0,30)+"…":l.Text)+"»@"+dpi);
+     foreach(int tab in new[]{2,3,4})foreach(var l in form.LabelsOf(tab))foreach(float dpi in new[]{96f,120f,144f,192f})if(l.Text.Length>0&&!l.AutoEllipsis&&!LabelFits(l,sc,dpi))bad.Add("tab"+tab+" «"+(l.Text.Length>30?l.Text.Substring(0,30)+"…":l.Text)+"»@"+dpi);
      foreach(float dpi in new[]{96f,120f,144f,192f})if(!LabelFits(form.InfoLabel,sc,dpi))bad.Add("info text@"+dpi);
      // a switch row: icon tile 40, switch 58; title 10 pt and the second line 7.5 pt on one line each
      foreach(var t in form.Toggles)foreach(float dpi in new[]{96f,120f,144f,192f}){if(TextWidth(t.Text,Theme.Family(10,false),10,dpi)>(316-98)*dpi/96f)bad.Add("toggle «"+t.Text+"»@"+dpi);if(TextWidth(t.Subtitle,Theme.Family(7.5f,false),7.5f,dpi)>(316-98)*dpi/96f)bad.Add("toggle sub «"+t.Subtitle+"»@"+dpi);}
@@ -620,7 +686,7 @@ namespace AntigravityGeminiDns {
        float need=TextWidth(name,Theme.Family(9.5f,false),9.5f,dpi)+TextWidth(ping,Theme.Family(9f,false),9f,dpi)+(14+11+10+36)*dpi/96f;
        if(name.Length<24&&need>332*dpi/96f)bad.Add("field «"+name+"» + «"+ping+"»@"+dpi);
       }
-      if(TextWidth("Подключить через dns.bezmezhau.com",Theme.Family(10.5f,true),10.5f,dpi)+(int)((18+9+24)*dpi/96f)>(380-28)*dpi/96f)bad.Add("offer button@"+dpi);   // the actual maximum CTA width in UpdateButtons.Main
+      if(TextWidth("Подключить через dns.bezmezhau.com",Theme.Family(10.5f,true),10.5f,dpi)+(int)((18+9+24)*dpi/96f)>(376-28)*dpi/96f)bad.Add("offer button@"+dpi);   // the actual maximum CTA width in UpdateButtons.Main
      }
      Check(bad.Count==0,"text fit: settings and info labels, toggles, chips and the main button fit at 100/125/150/200 % DPI"+(bad.Count==0?"":" — "+string.Join("; ",bad)));
     } finally { form.Close(); }
@@ -643,7 +709,7 @@ namespace AntigravityGeminiDns {
    try {
     Program.Gemini=true;Program.Google=true;
     Check(Program.Targets.Length==cat.Targets.Length+cat.GeminiTargets.Length+cat.GoogleTargets.Length&&Program.Hosts.SequenceEqual(cat.TargetsFor(true))&&Program.Target==cat.Targets[0],"google: on -> rules for every host and suffix; every check (DoH, TLS, Windows answers) runs on the exact hosts only");
-    Check(Program.HasGoogle(Program.Targets)&&!Program.HasGoogle(cat.TargetsFor(true))&&MainForm.ScopeOf(Program.Targets)==MainForm.BridgeScope.All&&MainForm.ScopeOf(cat.TargetsFor(true))==MainForm.BridgeScope.CoreGemini&&MainForm.ScopeOf(cat.Targets)==MainForm.BridgeScope.Core,"google: a journal's scope is recognised (core, + Gemini, all Google)");
+    Check(Program.HasGoogle(Program.Targets)&&!Program.HasGoogle(cat.TargetsFor(true))&&MainForm.ScopeOf(Program.Targets)==(MainForm.BridgeScope.Core|MainForm.BridgeScope.Gemini|MainForm.BridgeScope.Google)&&MainForm.ScopeOf(cat.TargetsFor(true))==MainForm.BridgeScope.CoreGemini&&MainForm.ScopeOf(cat.Targets)==MainForm.BridgeScope.Core,"google: a journal's scope is recognised (core, + Gemini, all Google)");
     bool refused=false;try{Wire.SystemQuery(".google.com",1);}catch(ArgumentException){refused=true;}
     Check(refused,"google: a suffix is never queried as a host");
     Program.ValidateCliArgs(new[]{"--enable","--google"});Program.ValidateCliArgs(new[]{"--network","--google","--profile","P1"});
@@ -651,7 +717,7 @@ namespace AntigravityGeminiDns {
    } finally { Program.Gemini=g0;Program.Google=g1; }
    // the selector on the main page
    using(var form=new MainForm(true)) {
-    form.Show();Application.DoEvents();bool sg=Program.Gemini,sgo=Program.Google;
+    form.Show();Application.DoEvents();bool sc0=Program.Core,sg=Program.Gemini,sgo=Program.Google,si0=Program.Ide,scli0=Program.Cli;
     try {
      form.SetScopeForTest(MainForm.BridgeScope.Core);
      form.ClickScopeForTest(MainForm.BridgeScope.All);
@@ -659,16 +725,32 @@ namespace AntigravityGeminiDns {
      form.BrowserCancelForTest();
      Check(!form.BrowserPanelVisible&&!Program.Google&&!Program.Gemini&&form.ScopeSelected==MainForm.BridgeScope.Core,"google window: backing out of the browser question puts the selector back where it was");
      form.ClickScopeForTest(MainForm.BridgeScope.All);Pump(form.BrowserWork);form.SelectBrowserForTest("edge");Pump(form.BrowserWork);form.BrowserContinueForTest();
-     Check(Program.Google&&Program.Gemini&&form.ScopeSelected==MainForm.BridgeScope.All&&!form.BrowserPanelVisible&&form.ScopePicker.IsOn(2)&&form.ScopePicker.Items.Length==3,"google window: «+ Браузер» with no bridge, after the browser answer -> the next connect covers all of Google; the line under the status says so");
+     Check(Program.Google&&Program.Gemini&&form.ScopeSelected==MainForm.BridgeScope.All&&!form.BrowserPanelVisible&&form.ScopePicker.IsOn(4)&&form.ScopePicker.Items.Length==5,"google window: «+ Браузер» with no bridge, after the browser answer -> the next connect covers all of Google; the line under the status says so");
      form.ClickScopeForTest(MainForm.BridgeScope.CoreGemini);
-     Check(!Program.Google&&Program.Gemini&&form.ScopeSelected==MainForm.BridgeScope.CoreGemini&&!form.ScopePicker.IsOn(2)&&form.ScopePicker.Items[1]=="Gemini","google window: «+ Gemini» -> Antigravity/Gemini");
+     Check(!Program.Google&&Program.Gemini&&form.ScopeSelected==MainForm.BridgeScope.CoreGemini&&!form.ScopePicker.IsOn(4)&&form.ScopePicker.IsOn(3),"google window: «+ Gemini» -> Antigravity/Gemini");
      form.JournalReader=()=>"{\"Phase\":\"Active\"}";
      string all="[\""+string.Join("\",\"",cat.TargetsForGoogle())+"\"]";
      form.PresentForTest("{\"State\":\"DNS active\",\"Active\":true,\"JournalPhase\":\"Active\",\"Targets\":"+all+",\"Servers\":[],\"Template\":\"x\"}");
-     Check(form.ScopeSelected==MainForm.BridgeScope.All&&Program.Google,"google window: a bridge applied for all of Google moves the selector to «+ Браузер»");
+     Check(form.ScopeSelected==(MainForm.BridgeScope.Core|MainForm.BridgeScope.Gemini|MainForm.BridgeScope.Google)&&Program.Google,"google window: a bridge applied for all of Google moves the selector to include Browser");
      form.SmokeState("drift");Check(!form.ScopeControl.Enabled,"google window: while a bridge needs repair the selector waits");
      form.SmokeState("busy");Check(!form.ScopeControl.Enabled,"google window: no change of scope during an operation");
-    } finally { Program.Gemini=sg;Program.Google=sgo;form.Close(); }
+    } finally { Program.Core=sc0;Program.Gemini=sg;Program.Google=sgo;Program.Ide=si0;Program.Cli=scli0;form.Close(); }
+   }
+   // v1.2.0 5-profile persistence and CLI flags
+   {
+    var dflt=new AppSettings();
+    Check(dflt.Core&&dflt.Ide&&dflt.Cli&&dflt.EffectiveCore&&!dflt.Gemini&&!dflt.Google,"5-profile settings: default puts Core/Ide/Cli on and Gemini/Google off");
+    var legOff=JsonSerializer.Deserialize<AppSettings>("{\"Core\":false,\"Gemini\":true}",Program.JsonOptions);
+    legOff.NormalizeProfileIdentity();
+    Check(!legOff.Core&&!legOff.Ide&&!legOff.Cli&&!legOff.EffectiveCore&&legOff.Gemini,"5-profile settings: legacy Core=false inherits to absent Ide/Cli");
+    var partialCore=JsonSerializer.Deserialize<AppSettings>("{\"Core\":false,\"Ide\":true,\"Cli\":false}",Program.JsonOptions);
+    partialCore.NormalizeProfileIdentity();
+    Check(!partialCore.Core&&partialCore.Ide&&!partialCore.Cli&&partialCore.EffectiveCore,"5-profile settings: Ide-only turns EffectiveCore on cleanly");
+    bool sc=Program.Core,sgm=Program.Gemini,sgg=Program.Google,si=Program.Ide,scli=Program.Cli;
+    try{
+     Check(Program.Main(new[]{"--no-core","--ide","--help"})==0&&!Program.Core&&Program.Ide&&!Program.Cli&&Program.EffectiveCore,"5-profile CLI: --no-core --ide activates only Ide cleanly");
+     Check(Program.Main(new[]{"--no-core","--cli","--gemini-desktop","--browser","--help"})==0&&!Program.Core&&!Program.Ide&&Program.Cli&&Program.Gemini&&Program.Google&&Program.EffectiveCore,"5-profile CLI: --no-core --cli --gemini-desktop --browser preserves independent profile selection");
+    }finally{Program.Core=sc;Program.Gemini=sgm;Program.Google=sgg;Program.Ide=si;Program.Cli=scli;}
    }
    // a disabled button (an operation in progress) is still clearly a button
    using(var b=new PillButton{Text="Отключить мост",Bounds=new Rectangle(0,0,200,44)}) {
@@ -688,17 +770,16 @@ namespace AntigravityGeminiDns {
     Check(missing.Count==0,"english: every message code has an English title, text and action"+(missing.Count==0?"":" — "+string.Join(",",missing)));
     var bad=new List<string>();
     foreach(float dpi in new[]{96f,120f,144f,192f})foreach(var i in CodeTable.All.Where(x=>x.Code!="REPORT_SAVED")){var e=CodeTable.Lookup(i.Code);
-     if(TextWidth(e.Title,Theme.Family(16,true),16,dpi)>(380-20)*dpi/96f)bad.Add(i.Code+" title@"+dpi);
-     if(TextHeight(e.Text+"\n"+e.Action,Theme.Family(9f,false),9f,dpi,332)>48*dpi/96f+0.5f)bad.Add(i.Code+" body@"+dpi);}
+     if(TextWidth(e.Title,Theme.Family(16,true),16,dpi)>(376-20)*dpi/96f)bad.Add(i.Code+" title@"+dpi);
+     if(TextHeight(e.Text+"\n"+e.Action,Theme.Family(9f,false),9f,dpi,332)>50*dpi/96f+0.5f)bad.Add(i.Code+" body@"+dpi);}
     Check(bad.Count==0,"english: message titles are one line and texts at most three lines at 100–200 % DPI"+(bad.Count==0?"":" — "+string.Join("; ",bad)));
-    Check(NavBar.Labels.Select(L.T).SequenceEqual(new[]{"Bridge","Test","Settings","Logs","Info"})&&BenchTable.VerdictText("Good")=="Works"&&BridgeSpeed.ValueText(new SpeedResult{Ms=42})=="42 ms · fast","english: tabs, verdicts and the ping value");
+    Check(NavBar.Labels.Select(L.T).SequenceEqual(new[]{"Bridge","Test","Patch","Settings","Info"})&&BenchTable.VerdictText("Good")=="Works"&&BridgeSpeed.ValueText(new SpeedResult{Ms=42})=="42 ms · fast","english: tabs, verdicts and the ping value");
     using(var form=new MainForm(true)) {
      form.Show();Application.DoEvents();var left=new List<string>();
      void Scan(string where){foreach(var t in form.AllVisibleTexts())if(Cyr.IsMatch(t)&&t!="Русский"&&t!="Русский · English")   /* language names are written in their own language */left.Add(where+": «"+t+"»");}
      foreach(string mode in new[]{"idle","checking","busy","active","active-unchecked","recovery","conflict","wmi","drift","switch","noprovider"}){form.SmokeState(mode);Scan(mode);}
      form.SetScopeForTest(MainForm.BridgeScope.CoreGemini);Scan("scope gemini");form.SetScopeForTest(MainForm.BridgeScope.Core);
-     for(int tab=1;tab<5;tab++){form.SelectTab(tab);Application.DoEvents();Scan("tab"+tab);}
-     form.SelectTab(2);form.ShowCustomPanelForTest();Scan("custom");
+     for(int tab=1;tab<form.TabCount;tab++){form.SelectTab(tab);Application.DoEvents();Scan("tab"+tab);}
      foreach(string bid in new string[]{null,"chrome","edge","firefox","brave","other"}){form.SmokeBrowserPanel(bid,true);Scan("browser "+(bid??"none"));}
      form.BrowserCancelForTest();
      Check(left.Count==0,"english: no Russian text anywhere in the window (every state, every tab, the provider editor)"+(left.Count==0?"":" — "+string.Join("; ",left.Distinct().Take(12))));
@@ -726,7 +807,7 @@ namespace AntigravityGeminiDns {
     try {
      // start-up: the journal decides the first picture at once; a configured bridge is "checking", never green before the engine has confirmed it
      form.JournalReader=()=>"{\"Phase\":\"Active\"}";form.ShowJournalHintForTest();
-     Check(form.BridgeEnabled&&form.BridgeText=="Отключить мост"&&form.StatusText=="Мост подключён"&&!form.BridgeActive&&form.CheckingShown,"ux start: a configured bridge is shown at once with «Отключить мост» usable, as 'checking' and not green");
+     Check(form.BridgeEnabled&&form.BridgeText=="Отключить мост"&&form.StatusText=="Проверка DNS…"&&!form.BridgeActive&&form.CheckingShown,"ux start: a configured bridge is shown at once with «Отключить мост» usable, as 'checking' and not green");
      form.JournalReader=()=>"{\"Phase\":\"Restored\"}";form.ShowJournalHintForTest();
      Check(form.BridgeEnabled&&form.BridgeText=="Подключить мост"&&form.StatusText=="Мост отключён"&&!form.CheckingShown,"ux start: no bridge -> «Подключить мост» at once");
      form.JournalReader=()=>null;form.ShowJournalHintForTest();
@@ -767,6 +848,7 @@ namespace AntigravityGeminiDns {
    string journal="{\"Schema\":1,\"Owner\":\""+owner+"\",\"Phase\":\"Restoring\",\"Targets\":[\"one.example.test\",\"two.example.test\"],\"Servers\":[\"179.254.166.171\",\"164.5.224.81\"],"+
     "\"Rules\":[{\"Namespace\":\"one.example.test\",\"Name\":\""+g1+"\",\"Fingerprint\":\"x\"},{\"Namespace\":\"two.example.test\",\"Name\":\""+g2+"\",\"Fingerprint\":\"y\"}],"+
     "\"Doh\":[{\"Server\":\"179.254.166.171\",\"Template\":\"t\",\"Created\":true,\"Ownership\":\"Owned\"},{\"Server\":\"164.5.224.81\",\"Template\":\"t\",\"Created\":true,\"Ownership\":\"Owned\"},{\"Server\":\"9.9.9.9\",\"Template\":\"t\",\"Created\":false,\"Ownership\":\"Shared\"},{\"Server\":\"8.8.4.4\",\"Template\":\"t\",\"Created\":true,\"Ownership\":\"Pending\"},{\"Server\":\"1.0.0.1\",\"Template\":\"t\",\"Created\":true,\"Ownership\":\"Planned\"}]}";
+   RunB501DiagnosticsContracts(journal);
    string text=Recovery.BuildInstruction(journal);
    const string pk=@"HKLM\SYSTEM\CurrentControlSet\Services\Dnscache\Parameters\DnsPolicyConfig\",dk=@"HKLM\SYSTEM\CurrentControlSet\Services\Dnscache\Parameters\DohWellKnownServers\";
    Check(text!=null&&text.Contains(pk+g1)&&text.Contains(pk+g2),"recovery text: names the exact NRPT keys recorded in the journal");
@@ -843,11 +925,11 @@ namespace AntigravityGeminiDns {
   // 1.5-1: tray health check (fake probe / fake clock; nothing touches the system)
   sealed class FakeProbe:IHealthProbe {
    public string JournalText="{\"Schema\":1,\"Phase\":\"Active\"}";public Func<(int Code,string Output)> StatusFn;public Action OnStatus;
-   public int StatusCalls,ProviderCalls,SystemCalls;public string[] LastServers;public string LastTemplate;public TimeSpan? LastDeadline;public ProviderProbe Prov;public bool ProviderThrows;public Dictionary<string,string[]> Sys=new Dictionary<string,string[]>();
+   public int StatusCalls,ProviderCalls,SystemCalls;public string[] LastServers,LastProviderHosts;public string LastTemplate;public TimeSpan? LastDeadline;public ProviderProbe Prov;public bool ProviderThrows,RequireScopedSystem;public Dictionary<string,string[]> Sys=new Dictionary<string,string[]>();
    public string Journal()=>JournalText;
    public System.Threading.Tasks.Task<(int Code,string Output)> Status(TimeSpan deadline,CancellationToken ct){StatusCalls++;LastDeadline=deadline;ct.ThrowIfCancellationRequested();OnStatus?.Invoke();return System.Threading.Tasks.Task.FromResult(StatusFn());}
-   public System.Threading.Tasks.Task<ProviderProbe> Provider(string[] servers,string template,CancellationToken ct){ProviderCalls++;LastServers=servers;LastTemplate=template;if(ProviderThrows)throw new InvalidOperationException("offline");return System.Threading.Tasks.Task.FromResult(Prov);}
-   public System.Threading.Tasks.Task<string[]> SystemAnswers(string host,CancellationToken ct){SystemCalls++;return System.Threading.Tasks.Task.FromResult(Sys.TryGetValue(host,out var v)?v:new string[0]);}
+   public System.Threading.Tasks.Task<ProviderProbe> Provider(string[] servers,string template,CancellationToken ct){ProviderCalls++;LastServers=servers;LastTemplate=template;LastProviderHosts=Program.Hosts;if(ProviderThrows)throw new InvalidOperationException("offline");return System.Threading.Tasks.Task.FromResult(Prov);}
+   public System.Threading.Tasks.Task<string[]> SystemAnswers(string host,CancellationToken ct){SystemCalls++;if(RequireScopedSystem&&!Program.Hosts.Contains(host))throw new ArgumentException("scope");return System.Threading.Tasks.Task.FromResult(Sys.TryGetValue(host,out var v)?v:new string[0]);}
   }
   const string HealthyStatus="{\"State\":\"DNS active\",\"Code\":\"DNS_CONFIGURED_APPLICATION_NOT_TESTED\",\"Active\":true,\"JournalPhase\":\"Active\",\"Servers\":[\"203.0.113.9\",\"203.0.113.10\"],\"Template\":\"https://x.example.test/dns-query\"}";
   static string DriftStatus(string code)=>"{\"State\":\"Failed (restorable)\",\"Code\":\""+code+"\",\"Active\":false,\"JournalPhase\":\"Active\",\"Servers\":[\"203.0.113.9\"],\"Template\":\"https://x.example.test/dns-query\"}";
@@ -1030,6 +1112,22 @@ namespace AntigravityGeminiDns {
    const string ActiveJournal="{\"Schema\":1,\"Phase\":\"Active\",\"Servers\":[\"212.109.195.91\",\"83.220.169.155\",\"10.0.0.7\"],\"Template\":\"https://x.example.test/dns-query\"}";
    FakeProbe Light(){var p=HealthyProbe(o);p.JournalText=ActiveJournal;p.StatusFn=()=>throw new InvalidOperationException("the light check must never ask the engine");return p;}
    HealthReport Lc(HealthMonitor m)=>Sync(()=>m.CheckAsync(HealthTrigger.Light,default));
+   foreach(var applied in new[]{Program.TargetsOf(true,true,true),Program.TargetsOf(false,false,true)}) {
+    var checkHosts=Program.ProbeHostsForTargets(applied);
+    var scoped=HealthyProbe(new HealthOptions{Targets=checkHosts});
+    var appliedJson=",\"Targets\":"+JsonSerializer.Serialize(applied)+"}";
+    scoped.JournalText=ActiveJournal[..^1]+appliedJson;
+    scoped.StatusFn=()=>(0,HealthyStatus[..^1]+appliedJson);
+    scoped.RequireScopedSystem=true;
+    var selected=new HealthOptions{Targets=Program.TargetsOf(true,false,false)};
+    var monitor=new HealthMonitor(scoped,selected);
+    Program.InScope(true,false,false,()=>{
+     Check(Lc(monitor).Kind==HealthKind.Healthy&&scoped.LastProviderHosts.SequenceEqual(checkHosts),"light health follows the applied scope while a different selection is staged");
+     Check(Hc(monitor).Kind==HealthKind.Healthy&&scoped.SystemCalls==checkHosts.Length&&scoped.LastProviderHosts.SequenceEqual(checkHosts),"full health checks actual provider and Windows resolver scope together");
+     Check(!MainForm.CanRepairSelectedScope(scoped.JournalText),"automatic repair cannot apply a newly selected scope");
+     return true;
+    });
+   }
    var p1=Light();var m1=new HealthMonitor(p1,o);var r1=Lc(m1);
    Check(r1.Kind==HealthKind.Healthy&&r1.Light&&r1.Trigger==HealthTrigger.Light&&p1.StatusCalls==0&&p1.SystemCalls==0&&p1.ProviderCalls==1,"light health: a working provider -> Healthy, with no engine status (no CIM) and no resolver comparison, one provider probe");
    Check(p1.LastServers.SequenceEqual(new[]{"212.109.195.91","83.220.169.155"})&&p1.LastTemplate=="https://x.example.test/dns-query","light health: the addresses and template come from the journal; a private address in it is never contacted");
@@ -1172,6 +1270,13 @@ namespace AntigravityGeminiDns {
     var ri=form.CollectReportInput();
     Check(ri.ExeVersion==AppInfo.Version&&ri.CatalogVersion==ProfileCatalog.BuiltIn.Version&&!string.IsNullOrEmpty(ri.Os),"report: the window fills the report from the real EXE and catalog versions");
    }
+   var longOps=new[]{
+    new OperationEntry{Utc="2026-11-25T10:00:00Z",Action="switch-offer",Code="NO_WORKING_PROVIDER",Ok=false,Profile="dns.bezmezhau.com"},
+    new OperationEntry{Utc="2026-11-25T10:01:00Z",Action="switch-offer",Code="PROVIDER_SWITCH_OFFERED",Ok=true,Profile="dns.comss.one"},
+    new OperationEntry{Utc="2026-11-25T10:02:00Z",Action="failover-refused",Code="COOLDOWN",Ok=false,Profile="dns.malw.link"}
+   };
+   string longReport=SupportReport.Build(new ReportInput{GeneratedUtc=DateTime.UtcNow,ExeVersion=AppInfo.Version,CatalogVersion=ProfileCatalog.BuiltIn.Version,Operations=longOps});
+   Check(longReport.Contains("switch-offer      FAIL  NO_WORKING_PROVIDER")&&longReport.Contains("switch-offer      ok    PROVIDER_SWITCH_OFFERED")&&longReport.Contains("failover-refused  FAIL  COOLDOWN"),"report: long action names leave whitespace before status column");
   }
 
   // addresses without manual upkeep: bootstrap at connect time
@@ -1263,13 +1368,17 @@ namespace AntigravityGeminiDns {
    Check(new BootstrapOptions().Budget==TimeSpan.FromSeconds(20)&&new BootstrapOptions().Discovery<new BootstrapOptions().Budget,"bootstrap: the default budget is 20 seconds and the resolvers get only part of it");
 
    // the resolver list: documented public DoH plus the catalog providers by their pins (not the provider being searched), public addresses only
-   var list=LiveBootstrapNet.Resolvers("dns.comss.one");
-   var comssPins=ProfileCatalog.BuiltIn.Find("dns.comss.one").Servers;var malwPins=ProfileCatalog.BuiltIn.Find("dns.malw.link").Servers;
+   var list=LiveBootstrapNet.Resolvers("dns.bezmezhau.com");
+   var bezPins=ProfileCatalog.BuiltIn.Find("dns.bezmezhau.com").Servers;var malwPins=ProfileCatalog.BuiltIn.Find("dns.malw.link").Servers;
    Check(list.Any(r=>r.Template=="https://dns.adguard-dns.com/dns-query")&&list.Any(r=>r.Template=="https://unfiltered.adguard-dns.com/dns-query")&&list.Any(r=>r.Template=="https://dns.sb/dns-query")&&list.Any(r=>r.Server=="1.1.1.1")&&list.Any(r=>r.Server=="8.8.8.8")&&list.Any(r=>r.Server=="9.9.9.9"),"resolvers: the three earlier ones plus the AdGuard DNS and DNS.SB entries of their official pages");
-   Check(list.Any(r=>r.Server==malwPins[0]&&r.Template==ProfileCatalog.BuiltIn.Find("dns.malw.link").Template)&&!list.Any(r=>comssPins.Contains(r.Server)),"resolvers: other catalog providers ask by their pins; the provider being searched does not ask itself");
-   Check(list.All(r=>Program.PublicIp(r.Server)&&r.Template.StartsWith("https://"))&&list.Select(r=>r.Server+"|"+r.Template).Distinct().Count()==list.Length&&list.Length>=10&&!list.Any(r=>r.Template.Contains("yandex")),"resolvers: public addresses, https templates, no duplicates; Yandex stays out because its official page names no DoH host");
+   Check(list.Any(r=>r.Server==malwPins[0]&&r.Template==ProfileCatalog.BuiltIn.Find("dns.malw.link").Template)&&!list.Any(r=>bezPins.Contains(r.Server)),"resolvers: other catalog providers ask by their pins; the provider being searched does not ask itself");
+   Check(list.All(r=>Program.PublicIp(r.Server)&&r.Template.StartsWith("https://"))&&list.Select(r=>r.Server+"|"+r.Template).Distinct().Count()==list.Length&&list.Length>=9&&!list.Any(r=>r.Template.Contains("yandex")),"resolvers: public addresses, https templates, no duplicates; Yandex stays out because its official page names no DoH host");
    var catalogOnly=LiveBootstrapNet.Resolvers("nothing.example.test");
-   Check(ProfileCatalog.BuiltIn.Profiles.All(p=>p.Servers.Take(LiveBootstrapNet.PinsPerCatalogProvider).All(ip=>catalogOnly.Any(r=>r.Server==ip))),"resolvers: every catalog provider is represented by up to two pins");
+   bool RetiredPin(ProfileSpec p)=>string.Equals(p.Evidence?.PinPublication,"OPERATOR_REPORTED_RETIRED_PIN",StringComparison.OrdinalIgnoreCase);
+   var eligibleCatalog=ProfileCatalog.BuiltIn.Profiles.Where(p=>!p.Experimental&&!RetiredPin(p)).ToArray();
+   var excludedCatalog=ProfileCatalog.BuiltIn.Profiles.Where(p=>p.Experimental||RetiredPin(p)).ToArray();
+   Check(eligibleCatalog.All(p=>p.Servers.Take(LiveBootstrapNet.PinsPerCatalogProvider).All(ip=>catalogOnly.Any(r=>r.Server==ip))),"resolvers: every active non-experimental catalog provider is represented by up to two pins");
+   Check(excludedCatalog.Length>=3&&excludedCatalog.All(p=>!catalogOnly.Any(r=>string.Equals(r.Template,p.Template,StringComparison.OrdinalIgnoreCase))),"resolvers: experimental and retired-pin profiles stay out of bootstrap resolvers (TD-06)");
   }
 
   // last working addresses: pins -> saved (not older than 30 days, same preflight) -> bootstrap
@@ -1350,7 +1459,7 @@ namespace AntigravityGeminiDns {
    Check(withExp.Results.Single(r=>r.Id=="expgood").Verdict=="Good"&&withExp.Results.Single(r=>r.Id=="expgood").Recommendable&&withExp.Winner=="healthy","best choice: a faster Good experimental profile is recommendable but does not displace a Good confirmed one");
    var expOnly=Bench(JsonSerializer.Serialize(new{attempts=6,profiles=new object[]{halfdead,expGood}}));
    Check(expOnly.Winner=="expgood","best choice: an experimental profile that earns the Good verdict is recommended when no confirmed profile is Good");
-   Check(ProfileCatalog.BuiltIn.Profiles.Where(p=>p.Experimental).Select(p=>p.Slot).OrderBy(x=>x).SequenceEqual(new[]{"P4","P7","P8"}),"catalog: geohide.ru (degraded), dns.zapret.moe and eu.geohide.ru (new) carry the experimental flag, nothing else does");
+   Check(ProfileCatalog.BuiltIn.Profiles.Where(p=>!p.Experimental).Select(p=>p.Id).SequenceEqual(new[]{"dns.malw.link","dns.bezmezhau.com","free.pereval.top","dns.dagami.ru","luma.dagami.ru","sync.bezmezhau.com","d.webshiftvpn.ru","dns.magicdns.ru","ad.dagami.ru"}),"catalog: verified 4/4 Smart DNS endpoints are non-experimental while unverified/partial nodes carry the experimental flag");
   }
 
   // switch to a working provider: offered, never silent, trust first, experimental never offered
@@ -1385,7 +1494,7 @@ namespace AntigravityGeminiDns {
    Check(Find("deadone",default).Kind==SwitchKind.NoWorking,"switch: an empty pool is NoWorking, not a crash");
 
    // the pick itself (not only the pool in front of it): selectable, not experimental, not the failed profile, best rank first
-   ProfileResult PR(string id,int rank,bool selectable,bool exp)=>new ProfileResult{Id=id,Rank=rank,Selectable=selectable,Experimental=exp};
+   ProfileResult PR(string id,int rank,bool selectable,bool exp){var measured=CloneMeasuredProfile(a.Result);measured.Id=id;measured.Rank=rank;measured.Selectable=selectable;measured.Experimental=exp;return measured;}
    var handmade=new BenchRun{Results=new[]{PR("expfirst",1,true,true),PR("failed",2,true,false),PR("unfit",3,false,false),PR("late",5,true,false),PR("early",4,true,false)}};
    Check(ProviderSwitch.Pick(handmade,"failed").Id=="early"&&ProviderSwitch.Pick(new BenchRun{Results=new[]{PR("a",1,false,false),PR("b",2,true,true)}},"x")==null,"switch pick: skips experimental, the failed profile and unselectable ones, then takes the best rank");
 
@@ -1393,22 +1502,22 @@ namespace AntigravityGeminiDns {
    var cat=ProfileCatalog.BuiltIn;var now=new DateTime(2026,10,12,12,0,0,DateTimeKind.Utc);
    var geo=cat.Find("dns.bezmezhau.com");var saved=new List<SavedAddr>();
    SavedAddresses.Put(saved,geo.Template,new[]{"212.109.195.91",geo.Servers[0]},now.AddDays(-2));
-   SavedAddresses.Put(saved,cat.Find("dns.comss.one").Template,new[]{"212.109.195.92"},now.AddDays(-40));
+   SavedAddresses.Put(saved,cat.Find("dns.malw.link").Template,new[]{"212.109.195.92"},now.AddDays(-40));
    var pool=ProviderSwitch.Pool(cat,saved,now);
-   Check(pool.All(p=>!p.Experimental)&&!pool.Any(p=>p.Id=="geohide.ru"||p.Id=="dns.zapret.moe"||p.Id=="eu.geohide.ru")&&pool.Count==cat.Profiles.Count(x=>!x.Experimental),"switch pool: the experimental profiles of the catalog are left out");
+   Check(pool.All(p=>!p.Experimental)&&!pool.Any(p=>p.Id=="dns.astracat.ru"||p.Id=="dns.zapret.moe"||p.Id=="eu.geohide.ru")&&pool.Count==cat.Profiles.Count(x=>!x.Experimental),"switch pool: the experimental profiles of the catalog are left out");
    var geoPool=pool.Single(p=>p.Id=="dns.bezmezhau.com");
    Check(geoPool.Servers.Take(geo.Servers.Length).SequenceEqual(geo.Servers)&&geoPool.Servers.Contains("212.109.195.91")&&geoPool.Servers.Distinct().Count()==geoPool.Servers.Length,"switch pool: pins first, then the saved addresses of the profile, without duplicates");
-   Check(!pool.Single(p=>p.Id=="dns.comss.one").Servers.Contains("212.109.195.92"),"switch pool: a saved entry older than 30 days is not measured");
+   Check(!pool.Single(p=>p.Id=="dns.malw.link").Servers.Contains("212.109.195.92"),"switch pool: a saved entry older than 30 days is not measured");
 
    // which failures start a search for another provider
    Check(new[]{"BOOTSTRAP_NO_ADDRESS","BOOTSTRAP_TIMEOUT","DOH_NO_VALIDATED_ENDPOINT","DOH_NO_VALIDATED_ENDPOINT: preflight failed"}.All(ProviderSwitch.IsTrigger)&&!new[]{"BOOTSTRAP_FAILED","NRPT_CONFLICT","WMI_NOT_RESPONDING","UAC_CANCELLED","ENGINE_TIMEOUT","RECOVERY_REQUIRED","",null}.Any(ProviderSwitch.IsTrigger),"switch: only 'no usable address' failures start the search; a conflict, a dead WMI, a cancelled UAC or a missing connection do not");
 
    // carrying it out: trust first, then the ordinary enable; a refusal applies nothing
-   var order=new List<string>();var offer=new SwitchOffer{ProfileId="geohide.ru",FromId="dns.malw.link"};
+   var order=new List<string>();var offer=new SwitchOffer{ProfileId="dns.bezmezhau.com",FromId="dns.malw.link"};
    bool done=Sync(()=>ProviderSwitch.ApplyAsync(offer,id=>{order.Add("trust:"+id);return false;},id=>{order.Add("enable:"+id);return System.Threading.Tasks.Task.CompletedTask;}));
-   Check(!done&&order.SequenceEqual(new[]{"trust:geohide.ru"}),"switch apply: when the person declines the trust dialog nothing is enabled");
+   Check(!done&&order.SequenceEqual(new[]{"trust:dns.bezmezhau.com"}),"switch apply: when the person declines the trust dialog nothing is enabled");
    order.Clear();done=Sync(()=>ProviderSwitch.ApplyAsync(offer,id=>{order.Add("trust:"+id);return true;},id=>{order.Add("enable:"+id);return System.Threading.Tasks.Task.CompletedTask;}));
-   Check(done&&order.SequenceEqual(new[]{"trust:geohide.ru","enable:geohide.ru"}),"switch apply: trust is asked first, then the profile is enabled once");
+   Check(done&&order.SequenceEqual(new[]{"trust:dns.bezmezhau.com","enable:dns.bezmezhau.com"}),"switch apply: trust is asked first, then the profile is enabled once");
    order.Clear();Check(!Sync(()=>ProviderSwitch.ApplyAsync(null,id=>true,id=>{order.Add("x");return System.Threading.Tasks.Task.CompletedTask;}))&&order.Count==0,"switch apply: no offer, nothing happens");
 
    // messages
@@ -1626,7 +1735,7 @@ namespace AntigravityGeminiDns {
     Check(!AutostartHelper.IsEnabled(testExe),"Autostart disabled cleanly removes entry");
 
     using(var form=new MainForm(true)){
-     Check(form.AutostartControl!=null&&form.AutostartControl.Text=="Запускать при входе в Windows","MainForm embeds autostart checkbox control");
+     Check(form.AutostartControl!=null&&form.AutostartControl.Text=="Запуск вместе с Windows","MainForm embeds autostart checkbox control");
      Check(form.AutostartControl.Enabled,"MainForm autostart checkbox is initially enabled");
     }
 
@@ -1638,7 +1747,7 @@ namespace AntigravityGeminiDns {
    // Mutex abandonment, robustness and quoted arguments
    {
     var parsedQuoted=Program.ParseNetworkArgs(new[]{"--network","--template","\"https://dns.zapret.moe/dns-query\"","--profile","\"P7\""});
-    Check(parsedQuoted.Template=="https://dns.zapret.moe/dns-query"&&parsedQuoted.Servers!=null&&parsedQuoted.Servers.Contains("83.217.211.149"),"CLI accepts safely quoted template and profile arguments");
+    Check(parsedQuoted.Template=="https://dns.zapret.moe/dns-query"&&parsedQuoted.Servers!=null&&parsedQuoted.Servers.Contains("188.114.96.1"),"CLI accepts safely quoted template and profile arguments");
 
     string mutName="Local\\TestSingleInstance_"+Guid.NewGuid().ToString("N");
     using(var first=new Mutex(true,mutName,out bool firstNew))
@@ -1651,11 +1760,15 @@ namespace AntigravityGeminiDns {
    }
    }finally{AutostartHelper.KeyName=realKey;try{Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(@"Software\AgDnsTest",false);}catch{}}
 
-   RunSignedCatalogContracts();RunAssistedContracts();RunScenarioContracts();RunReliabilityTests();RunCatalogTests();RunContractTests();RunScriptStoreTests();RunInstallTests();RunBenchmarkTests();RunBenchmarkBudgetTests();RunBestChoiceTests();RunSwitchTests();RunConnectTests();RunResilientBootstrapTests();RunSavedAddressTests();RunRecoveryTests();RunReviewTests();RunHealthTests();RunLightHealthTests();RunReportTests();RunMessageTests();RunTextFitTests();RunGeminiTests();RunUxTests();RunFinalUiTests();RunScopeLangTests();RunBrowserTests();RunUiV3Tests();RunUiV4Tests();RunPortTests();RunDoctorTests();RunAutonomyTests();RunReleaseTests();
+   RunAddressContracts();RunWireBoundsContracts();RunSignedCatalogContracts();RunAssistedContracts();RunScenarioContracts();RunReliabilityTests();RunCatalogTests();RunCatalogEvidenceCore();System.Threading.Tasks.Task.Run(RunBenchmarkCoverageCore).GetAwaiter().GetResult();RunContractTests();RunScriptStoreTests();RunInstallTests();RunBenchmarkTests();RunBenchmarkBudgetTests();RunBestChoiceTests();RunSwitchTests();RunConnectTests();RunResilientBootstrapTests();RunSavedAddressTests();RunRecoveryTests();RunReviewTests();RunHealthTests();RunLightHealthTests();RunReportTests();RunMessageTests();RunTextFitTests();RunGeminiTests();RunUxTests();RunFinalUiTests();RunScopeLangTests();RunBrowserTests();RunUiV3Tests();RunUiV4Tests();RunPortTests();RunDoctorTests();RunAutonomyTests();RunReleaseTests();RunConflictResolutionTests();RunPatcherTests();RunEngineChannelTests();
 
    RunCloseoutUiTests();
    RunStage01TrustTests();RunStage01SystemTests();RunStage01BenchmarkTests();RunStage01UiTests();RunStage06Tests();RunStage07Tests();RunElevatedStartupTests();
    Console.WriteLine("OFFLINE_WIRE_PASS "+passed);return 0;
   }catch(Exception e){Console.WriteLine(e.Message);return 1;}}
+  public static int RunConflictResolutionOnly() {
+   try{passed=0;RunConflictResolutionTests();Console.WriteLine("CONFLICT_RESOLUTION_CS_PASS "+passed);return 0;}
+   catch(Exception e){Console.WriteLine(e.Message);return 1;}
+  }
  }
 }

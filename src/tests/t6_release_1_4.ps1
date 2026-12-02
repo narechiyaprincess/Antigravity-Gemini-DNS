@@ -28,8 +28,10 @@ $clean = Join-Path $ScratchPath 'clean_exe'
 if ($haveExe) { Copy-Item -LiteralPath $sourceExe -Destination $clean }
 $exe = Join-Path $clean (Split-Path -Leaf $sourceExe)
 
-function Invoke-Exe([string[]]$Arguments, [int]$TimeoutSec = 90, [hashtable]$Env = @{}) {
-    $psi = New-Object Diagnostics.ProcessStartInfo $exe
+function Invoke-Exe([string[]]$Arguments, [int]$TimeoutSec = 90, [hashtable]$Env = @{}, [string]$ToolOverride = '') {
+    # S5: the test stand lives in the test build; product behaviour stays on the shipped exe.
+    $tool = if ($ToolOverride) { $ToolOverride } elseif ($env:AGDNS_TEST_EXE -and $Arguments.Count -gt 0 -and @('--self-test','--ui-smoke','--ui-stress','--ui-surfaces','--benchmark-synthetic','--bootstrap-synthetic','--alternative-synthetic','--health-synthetic','--connect-synthetic') -contains $Arguments[0]) { $env:AGDNS_TEST_EXE } else { $exe }
+    $psi = New-Object Diagnostics.ProcessStartInfo $tool
     $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
     $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
     $psi.StandardOutputEncoding = [Text.Encoding]::UTF8; $psi.StandardErrorEncoding = [Text.Encoding]::UTF8
@@ -42,7 +44,7 @@ function Invoke-Exe([string[]]$Arguments, [int]$TimeoutSec = 90, [hashtable]$Env
     [pscustomobject]@{ Exit = $p.ExitCode; Out = $so.Result; Err = $se.Result }
 }
 function Invoke-Ps([string]$Command, [int]$TimeoutSec = 60, [string]$FileArgs = '', [hashtable]$Env = @{}) {
-    $psi = New-Object Diagnostics.ProcessStartInfo (Join-Path $PSHOME 'powershell.exe')
+    $psi = New-Object Diagnostics.ProcessStartInfo (Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe')
     $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
     foreach ($k in $Env.Keys) { $psi.EnvironmentVariables[$k] = [string]$Env[$k] }
     # -FileArgs: run a script file the way the exe does (-File), where $Command is the script path.
@@ -138,21 +140,21 @@ if ($haveExe) {
     Assert-Condition ($runC -and $runC.Winner -eq 'healthy' -and @($runC.Results | Where-Object { $_.Id -eq 'expgood' -and $_.Recommendable }).Count -eq 1) 'T6_B06' 'An experimental profile that earns the Good verdict is recommendable but does not displace a Good confirmed one' 'R14-4'
     $pl = Invoke-Exe @('--profiles-list'); $plj = $null; try { $plj = $pl.Out | ConvertFrom-Json } catch {}
     $expSlots = @($plj.Profiles | Where-Object { $_.Experimental } | ForEach-Object { $_.Slot } | Sort-Object)
-    Assert-Condition (($expSlots -join ',') -eq 'P4,P7,P8') 'T6_B07' 'The catalog flags exactly P4, P7 and P8 as experimental' 'R14-4'
+    Assert-Condition (($expSlots -join ',') -eq 'P12,P14,P15,P19,P20,P21,P22,P23,P24,P4,P5,P7,P8') 'T6_B07' 'The catalog flags unverified/partial Smart DNS candidates as experimental, leaving the 9 live-verified 4/4 endpoints confirmed' 'R14-4'
 }
 
 # ==============================================================================
 # R14-3: switching profiles never costs a working bridge (mock cmdlets, no live changes)
 # ==============================================================================
 $P1s = @('179.254.166.171', '164.5.224.81'); $P1t = 'https://dns.malw.link/dns-query'
-$P2s = @('185.185.185.185', '185.185.185.186'); $P2t = 'https://xbox-dns.ru/dns-query'
+$P2s = @('198.51.100.53', '198.51.100.54'); $P2t = 'https://alt.example.test/dns-query'
 function New-ActiveBridge([string]$name) {
     Reset-MockEnvironment (Join-Path $ScratchPath $name)
     $script:Servers = $P1s; $script:Template = $P1t; $script:ProfileName = 'dns.malw.link'
     return (Enable-State $true $false)
 }
 function Switch-ToP2 {
-    $script:Servers = $P2s; $script:Template = $P2t; $script:ProfileName = 'xbox-dns.ru'
+    $script:Servers = $P2s; $script:Template = $P2t; $script:ProfileName = 'alt.example.test'
     try { Enable-State $true $false | Out-Null; return 'NO_ERROR' } catch { return $_.Exception.Message }
 }
 function Test-P1Intact {
@@ -165,11 +167,12 @@ function Test-P1Intact {
 
 # (a) a conflict is found while the old bridge is still in place: nothing is removed
 New-ActiveBridge 't6_sw_a' | Out-Null
-$script:MockRules.Add([pscustomobject]@{ Name = '{00000000-0000-0000-0000-0000000000f1}'; Namespace = @('.googleapis.com'); NameServers = '1.1.1.1'; DisplayName = 'Foreign'; Comment = 'Foreign' })
+$script:MockRules.Add([pscustomobject]@{ Name = '{00000000-0000-0000-0000-0000000000f1}'; Namespace = @('daily-cloudcode-pa.googleapis.com'); NameServers = '9.9.9.9'; DisplayName = 'Foreign'; Comment = 'Foreign' })
+$script:MockRules.Add([pscustomobject]@{ Name = '{00000000-0000-0000-0000-0000000000f2}'; Namespace = @('generativelanguage.googleapis.com'); NameServers = '9.9.9.9'; DisplayName = 'Foreign2'; Comment = 'Foreign2' })
 $writesBefore = $script:MockWriteCount
 $msgA = Switch-ToP2
 $st = Read-State
-Assert-Condition ($msgA -like '*NRPT_CONFLICT*' -and $script:MockWriteCount -eq $writesBefore -and $st.Phase -eq 'Active' -and $st.ProfileName -eq 'dns.malw.link' -and $script:MockRules.Count -eq 3 -and $script:MockDoh.Count -eq 2 -and (Same-Set $script:MockDoh.ServerAddress $P1s)) 'T6_S01' 'Switch: a foreign NRPT conflict is detected before anything is removed (no writes, journal still Active on the old profile)' 'R14-3' -FailureMessage $msgA
+Assert-Condition ($msgA -like '*NRPT_CONFLICT*' -and $script:MockWriteCount -eq $writesBefore -and $st.Phase -eq 'Active' -and $st.ProfileName -eq 'dns.malw.link' -and $script:MockRules.Count -eq 4 -and $script:MockDoh.Count -eq 2 -and (Same-Set $script:MockDoh.ServerAddress $P1s)) 'T6_S01' 'Switch: a foreign NRPT conflict is detected before anything is removed (no writes, journal still Active on the old profile)' 'R14-3' -FailureMessage $msgA
 
 New-ActiveBridge 't6_sw_a2' | Out-Null
 $script:MockDoh.Add([pscustomobject]@{ ServerAddress = $P2s[0]; DohTemplate = 'https://someone-else.example/dns-query'; AutoUpgrade = $true; AllowFallbackToUdp = $false })
@@ -189,7 +192,7 @@ New-ActiveBridge 't6_sw_b' | Out-Null
 $script:MockFailDohAt = $script:MockDohAddCount + 1
 $msgB = Switch-ToP2
 Assert-Condition ($msgB -like 'PROFILE_SWITCH_FAILED_PREVIOUS_RESTORED*' -and $msgB -match 'dns\.malw\.link' -and (Test-P1Intact)) 'T6_S04' 'Switch: the new profile failed after the old one was removed -> the previous profile is applied again, verified and named in the result' 'R14-3' -FailureMessage $msgB
-Assert-Condition (@($script:MockRules | Where-Object { $_.NameServers -match '185\.185' }).Count -eq 0 -and @($script:MockDoh | Where-Object { $_.ServerAddress -in $P2s }).Count -eq 0) 'T6_S05' 'Switch: nothing of the failed new profile is left behind' 'R14-3'
+Assert-Condition (@($script:MockRules | Where-Object { $_.NameServers -match '198\.51\.100' }).Count -eq 0 -and @($script:MockDoh | Where-Object { $_.ServerAddress -in $P2s }).Count -eq 0) 'T6_S05' 'Switch: nothing of the failed new profile is left behind' 'R14-3'
 
 # (c) neither the new nor the previous profile can be applied: explicit RECOVERY_REQUIRED, no false success
 New-ActiveBridge 't6_sw_c' | Out-Null
@@ -203,7 +206,7 @@ $script:MockFailDohFrom = 0
 New-ActiveBridge 't6_sw_ok' | Out-Null
 $msgOk = Switch-ToP2
 $stOk = Read-State
-Assert-Condition ($msgOk -eq 'NO_ERROR' -and $stOk.Phase -eq 'Active' -and $stOk.ProfileName -eq 'xbox-dns.ru' -and (Same-Set $stOk.Servers $P2s) -and $script:MockRules.Count -eq 2 -and $script:MockDoh.Count -eq 2) 'T6_S07' 'Switch: a healthy switch replaces the profile and the journal names the new one' 'R14-3' -FailureMessage $msgOk
+Assert-Condition ($msgOk -eq 'NO_ERROR' -and $stOk.Phase -eq 'Active' -and $stOk.ProfileName -eq 'alt.example.test' -and (Same-Set $stOk.Servers $P2s) -and $script:MockRules.Count -eq 2 -and $script:MockDoh.Count -eq 2) 'T6_S07' 'Switch: a healthy switch replaces the profile and the journal names the new one' 'R14-3' -FailureMessage $msgOk
 
 $engineText = Get-Content -LiteralPath (Join-Path $sourceRoot 'Engine.ps1') -Raw
 $ei = $engineText.IndexOf('function Enable-State'); $enableBody = $engineText.Substring($ei, $engineText.IndexOf('function Get-ActiveProfileName') - $ei)
@@ -214,11 +217,11 @@ Assert-Condition ($posNet -gt 0 -and $posNet -lt $posConf -and $posConf -lt $pos
 # R14-2: catalog 1.4 and the engine side of connect-time addresses
 # ==============================================================================
 $byIdCat = @{}; foreach ($p in $cat.profiles) { $byIdCat[$p.id] = $p }
-$p3 = $byIdCat['dns.comss.one']
-Assert-Condition ((@($p3.servers) -join ',') -eq '195.133.25.16,212.109.195.93,94.250.253.55,185.146.157.78' -and $p3.bootstrap.date -eq '2026-10-26' -and (@($p3.servers | Where-Object { $_ -notin @($p3.bootstrap.pinned) }).Count -eq 0) -and $p3.bootstrap.tls) 'T6_A01' 'P3 pins are the four addresses that passed bootstrap on 2026-10-26, with provenance recorded' 'R14-2'
-Assert-Condition (($cat.pending | Where-Object { $_.id -eq 'dns.astracat.ru' }) -and -not $byIdCat.ContainsKey('dns.astracat.ru')) 'T6_A02' 'Astracat stays pending (not shipped as a pin)' 'R14-2'
+$p6 = $byIdCat['dns.bezmezhau.com']
+Assert-Condition ((@($p6.servers) -join ',') -eq '143.20.64.55,31.58.216.201' -and $p6.bootstrap.date -eq '2026-12-01' -and (@($p6.servers | Where-Object { $_ -notin @($p6.bootstrap.pinned) }).Count -eq 0) -and $p6.bootstrap.tls) 'T6_A01' 'P6 pins are the two addresses re-validated on 2026-12-01, with provenance recorded' 'R14-2'
+Assert-Condition ($byIdCat.ContainsKey('dns.astracat.ru') -and $byIdCat['dns.astracat.ru'].reserve -eq $true -and $byIdCat['dns.astracat.ru'].experimental -eq $true -and ($cat.pending | Where-Object { $_.id -eq 'dns.webshiftvpn.ru' })) 'T6_A02' 'Astracat is verified in reserve pool (experimental) while non-DoH candidates stay pending' 'R14-2'
 $expIds = @($cat.profiles | Where-Object { $_.PSObject.Properties['experimental'] -and $_.experimental } | ForEach-Object { $_.id } | Sort-Object)
-Assert-Condition (($expIds -join ',') -eq 'dns.zapret.moe,eu.geohide.ru,geohide.ru') 'T6_A03' 'The degraded geohide.ru and the new zapret/GeoHide EU profiles are experimental; no other profile is' 'R14-2'
+Assert-Condition (($expIds -join ',') -eq 'cf.dns-ai.ru,dns.astracat.network,dns.astracat.ru,dns.commonnet.work,dns.dns-ai.ru,dns.geohide.ru,dns.wlrus.cfd,dns.zapret.moe,doh.dagami.ru,doh.dagami.ru-2053,eu.geohide.ru,geohide.ru,us.geohide.ru') 'T6_A03' 'Unverified/partial profiles stay experimental while live-verified 4/4 Smart DNS endpoints are non-experimental' 'R14-2'
 
 $nameOnly = Invoke-Ps ". '$sourceRoot\Engine.ps1' -LibraryOnly -Template 'https://custom.example.test/dns-query'; 'servers=' + @(`$script:Servers).Count; try { Get-Network } catch { `$_.Exception.Message }"
 Assert-Condition ($nameOnly.Out -match 'servers=0' -and $nameOnly.Out -match 'NO_ADDRESSES_FOR_PROFILE') 'T6_A04' 'A name-only profile does not borrow the default profile''s IPs; the engine refuses to probe without addresses' 'R14-2' -FailureMessage ($nameOnly.Out + $nameOnly.Err)
@@ -243,18 +246,48 @@ $script:MockNetworkFailure = $false
 # R14-1: CIM hang gate, restore from Restoring, RESTORE_UNCONFIRMED instruction
 # ==============================================================================
 # Restore is always allowed from Restoring, and an interrupted restore can be repeated.
-New-ActiveBridge 't6_rs_a' | Out-Null
+Reset-MockEnvironment (Join-Path $ScratchPath 't6_rs_a')
+$script:Servers = $P1s; $script:Template = $P1t; $script:ProfileName = 'dns.malw.link'
+# One pre-existing matching registration is shared, never acquired by this journal.
+Add-DnsClientDohServerAddress -ServerAddress $P1s[1] -DohTemplate $P1t -AutoUpgrade $true -AllowFallbackToUdp $false | Out-Null
+Enable-State $true $false | Out-Null
+$beforeRestore = Read-State
+$failedIntent = $beforeRestore.Rules[0]
+$otherIntent = $beforeRestore.Rules[1]
+$failedRuleBefore = $script:MockRules[0] | ConvertTo-Json -Depth 10 -Compress
+$foreignRule = Add-DnsClientNrptRule -Namespace '.foreign.example.test' -NameServers '192.0.2.77' -DisplayName 'Foreign' -Comment 'Foreign' -PassThru
+Add-DnsClientDohServerAddress -ServerAddress '192.0.2.77' -DohTemplate 'https://foreign.example.test/dns-query' -AutoUpgrade $false -AllowFallbackToUdp $true | Out-Null
+$foreignRuleBefore = $foreignRule | ConvertTo-Json -Depth 10 -Compress
+$dohBefore = @($script:MockDoh | Sort-Object ServerAddress) | ConvertTo-Json -Depth 10 -Compress
+$journalDohBefore = @($beforeRestore.Doh) | ConvertTo-Json -Depth 10 -Compress
 $script:MockFailRemoveRuleAt = 1
 $firstRestore = ''; try { Restore-State (Read-State) | Out-Null; $firstRestore = 'NO_ERROR' } catch { $firstRestore = $_.Exception.Message }
 $mid = Read-State
-Assert-Condition ($firstRestore -like '*SIMULATED_REMOVE_FAILURE*' -and $mid.Phase -eq 'Restoring' -and $script:MockRules.Count -eq 2) 'T6_R01' 'An interrupted restore leaves the journal in Restoring with the rules still present' 'R14-1' -FailureMessage $firstRestore
+$remainingOwned = @($script:MockRules | Where-Object { $_.Comment -eq ('AgDns:' + $beforeRestore.Owner) })
+$failures = @(if ($mid.PSObject.Properties['RestoreFailures']) { $mid.RestoreFailures })
+$partialExact = ($firstRestore -like 'OWNED_RULES_REMAIN: SIMULATED_REMOVE_FAILURE_INJECTION*' -and
+    $mid.Phase -eq 'Restoring' -and $mid.Owner -eq $beforeRestore.Owner -and
+    $remainingOwned.Count -eq 1 -and $remainingOwned[0].Name -eq $failedIntent.Name -and
+    ($remainingOwned[0] | ConvertTo-Json -Depth 10 -Compress) -ceq $failedRuleBefore -and
+    @($script:MockRules | Where-Object { $_.Name -eq $otherIntent.Name }).Count -eq 0 -and
+    $failures.Count -eq 1 -and $failures[0].Code -eq 'OWNED_RULES_REMAIN' -and
+    $failures[0].Namespace -eq $failedIntent.Namespace -and $failures[0].Utc -and
+    (@($script:MockDoh | Sort-Object ServerAddress) | ConvertTo-Json -Depth 10 -Compress) -ceq $dohBefore -and
+    (@($mid.Doh) | ConvertTo-Json -Depth 10 -Compress) -ceq $journalDohBefore -and
+    (@($script:MockRules | Where-Object { $_.Name -eq $foreignRule.Name }) | ConvertTo-Json -Depth 10 -Compress) -ceq $foreignRuleBefore)
+Assert-Condition $partialExact 'T6_R01' 'Partial restore keeps exactly the failing owned identity and failure; removes the other owned rule; preserves all DoH, shared ownership and foreign rule' 'R14-1' -FailureMessage $firstRestore
 $script:MockFailRemoveRuleAt = 0
 $enableWhileRestoring = ''; try { $script:Servers = $P1s; $script:Template = $P1t; Enable-State $true $false | Out-Null; $enableWhileRestoring = 'NO_ERROR' } catch { $enableWhileRestoring = $_.Exception.Message }
 Assert-Condition ($enableWhileRestoring -like 'RECOVERY_REQUIRED*') 'T6_R02' 'A new connect is refused while the journal is in Restoring (restore first)' 'R14-1' -FailureMessage $enableWhileRestoring
+$retainedDohBefore = @($script:MockDoh | Where-Object { $_.ServerAddress -ne $P1s[0] } | Sort-Object ServerAddress) | ConvertTo-Json -Depth 10 -Compress
 Restore-State (Read-State) | Out-Null
-Assert-Condition ((Read-State).Phase -eq 'Restored' -and $script:MockRules.Count -eq 0 -and $script:MockDoh.Count -eq 0) 'T6_R03' 'Restore from the Restoring phase is always allowed and completes' 'R14-1'
+$restored = Read-State
+Assert-Condition ($restored.Phase -eq 'Restored' -and -not $restored.PSObject.Properties['RestoreFailures'] -and
+    $script:MockRules.Count -eq 1 -and ($script:MockRules[0] | ConvertTo-Json -Depth 10 -Compress) -ceq $foreignRuleBefore -and
+    (@($script:MockDoh | Sort-Object ServerAddress) | ConvertTo-Json -Depth 10 -Compress) -ceq $retainedDohBefore) 'T6_R03' 'Retry removes the last owned rule/owned DoH, clears failures, and preserves exact shared/foreign resources' 'R14-1'
+$retryBefore = (@($script:MockRules), @($script:MockDoh)) | ConvertTo-Json -Depth 10 -Compress
 $mid2 = Restore-State (Read-State)
-Assert-Condition ($mid2.Result -eq 'No-op') 'T6_R04' 'A repeated restore on a restored journal is a harmless no-op' 'R14-1'
+Assert-Condition ($mid2.Result -eq 'No-op' -and ((@($script:MockRules), @($script:MockDoh)) | ConvertTo-Json -Depth 10 -Compress) -ceq $retryBefore) 'T6_R04' 'A repeated restore is a no-op preserving shared/foreign resources' 'R14-1'
 
 # A journal written by 1.3.0 (same schema 1, no new fields) is read and restored by this engine.
 Reset-MockEnvironment (Join-Path $ScratchPath 't6_rs_130')
@@ -335,7 +368,7 @@ foreach ($f in 'Program.cs', 'Recovery.cs', 'Connect.cs') {
     foreach ($m in [regex]::Matches($text, '(?:Code|Error)="([A-Z][A-Z0-9_]+)"')) { $found[$m.Groups[1].Value] = $f }
     foreach ($m in [regex]::Matches($text, 'const string \w+="([A-Z][A-Z0-9_]+)"')) { $found[$m.Groups[1].Value] = $f }
 }
-$ignore = @('AUTH_REQUIRED_FOR_E2E_TEST')
+$ignore = @('AUTH_REQUIRED_FOR_E2E_TEST', 'AG_UNLOCKER_NRPT', 'AG_UNLOCKER_NRPT_V2', 'NOVA_DNS_UNBLOCK')
 $wanted = @($found.Keys | Where-Object { $_ -notin $ignore } | Sort-Object)
 Assert-Condition ($wanted.Count -ge 40) 'T6_E01' "The source scan found the engine/exe codes ($($wanted.Count) distinct)" 'R14-5' -FailureMessage ($wanted -join ',')
 
@@ -364,14 +397,22 @@ if ($haveExe) {
         try { $entries = @($zf.Entries | ForEach-Object { $_.FullName }) } finally { $zf.Dispose() }
         $sumsText = Get-Content -LiteralPath (Join-Path $distDir 'SHA256SUMS.txt') -Raw
         $zipHash2 = (Get-FileHash -LiteralPath $expectedZip -Algorithm SHA256).Hash.ToLowerInvariant()
-        Assert-Condition (($entries -join ',') -eq 'AntigravityGeminiDns.exe' -and $sumsText.ToLowerInvariant().Contains($zipHash2 + '  ' + (Split-Path $expectedZip -Leaf).ToLowerInvariant())) 'T6_P02' 'The archive holds only the exe and SHA256SUMS.txt lists the independently computed archive hash (hex case-insensitive)' 'R14-6'
+        $required = @('AntigravityGeminiDns.exe', 'LICENSE', 'docs/licenses/DOTNET-LICENSE.txt', 'docs/licenses/DOTNET-THIRD-PARTY-NOTICES.txt', 'docs/licenses/WINDOWS-DESKTOP-LICENSE.txt')
+        Assert-Condition ($entries.Count -eq $required.Count -and -not (Compare-Object $entries $required) -and $sumsText.ToLowerInvariant().Contains($zipHash2 + '  ' + (Split-Path $expectedZip -Leaf).ToLowerInvariant())) 'T6_P02' 'The archive contains exactly the product and license notices and its listed SHA-256 matches' 'R14-6'
     }
 }
 
-# CLI help lists the 1.4 read-only flags
+# CLI help lists the 1.4 read-only flags on release, and --ui-smoke --states on the test stand (S5 separation)
 if ($haveExe) {
     $help = Invoke-Exe @('--help')
     $helpOk = $help.Exit -eq 0
-    foreach ($flag in '--version', '--preflight', '--recovery-instructions', '--codes-list', '--states') { if ($help.Out -notmatch [regex]::Escape($flag)) { $helpOk = $false } }
-    Assert-Condition $helpOk 'T6_H01' '--help documents --version, --preflight, --recovery-instructions, --codes-list and --ui-smoke --states' 'R14-6' -FailureMessage $help.Out
+    foreach ($flag in '--version', '--preflight', '--recovery-instructions', '--codes-list') { if ($help.Out -notmatch [regex]::Escape($flag)) { $helpOk = $false } }
+    if ($env:AGDNS_TEST_EXE -and (Test-Path -LiteralPath $env:AGDNS_TEST_EXE)) {
+        if ($help.Out -match [regex]::Escape('--ui-smoke') -or $help.Out -match [regex]::Escape('--self-test')) { $helpOk = $false }
+        $testHelp = Invoke-Exe @('--help') -ToolOverride $env:AGDNS_TEST_EXE
+        $helpOk = $helpOk -and ($testHelp.Exit -eq 0) -and ($testHelp.Out -match [regex]::Escape('--ui-smoke')) -and ($testHelp.Out -match [regex]::Escape('--states'))
+    } elseif ($help.Out -match 'Тестовый стенд') {
+        foreach ($flag in '--ui-smoke', '--states') { if ($help.Out -notmatch [regex]::Escape($flag)) { $helpOk = $false } }
+    }
+    Assert-Condition $helpOk 'T6_H01' 'release --help documents --version, --preflight, --recovery-instructions, --codes-list (without test stand); test --help documents --ui-smoke --states' 'R14-6' -FailureMessage $help.Out
 }

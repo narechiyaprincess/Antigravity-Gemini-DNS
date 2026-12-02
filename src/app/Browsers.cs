@@ -24,6 +24,7 @@ namespace AntigravityGeminiDns {
   public BypassStatus Status;
   public string Code;       // why, for the log and for the tests: POLICY_ON, POLICY_OFF, USER_ON, USER_OFF, NO_CUSTOM_DNS, ...
   public bool ByPolicy;     // the setting comes from a policy, so the browser's own settings page cannot change it
+  public bool? BuiltInDnsClientEnabled;
  }
 
  // The places the check reads from. Live = this computer; a memory one stands in for tests and for the window's smoke renders.
@@ -40,7 +41,8 @@ namespace AntigravityGeminiDns {
   static IEnumerable<RegistryKey> Open(bool machine,string subKey) {
    if(machine){
     foreach(var view in new[]{RegistryView.Registry64,RegistryView.Registry32}){
-     RegistryKey k=null;try{k=RegistryKey.OpenBaseKey(RegistryHive.LocalMachine,view).OpenSubKey(subKey,false);}catch{}
+     RegistryKey k=null;
+     try{using var baseKey=RegistryKey.OpenBaseKey(RegistryHive.LocalMachine,view);k=baseKey.OpenSubKey(subKey,false);}catch{}
      if(k!=null)yield return k;
     }
    }else{
@@ -69,27 +71,6 @@ namespace AntigravityGeminiDns {
   }
   public bool FileExists(string path){try{return File.Exists(path);}catch{return false;}}
   public string Dir(string which)=>which=="AppData"?Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData):Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
- }
-
- // Test and smoke source: values set in code, nothing read from the computer.
- public sealed class MemoryBrowserEnv:IBrowserEnv {
-  readonly Dictionary<string,object> reg=new Dictionary<string,object>(StringComparer.OrdinalIgnoreCase);
-  readonly Dictionary<string,string> text=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
-  readonly HashSet<string> files=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-  public string LocalAppData=@"C:\Users\test\AppData\Local",AppData=@"C:\Users\test\AppData\Roaming";
-  static string K(bool machine,string key,string name)=>(machine?"M|":"U|")+key.Trim('\\')+"|"+(name??"");
-  public MemoryBrowserEnv SetReg(bool machine,string key,string name,object value){reg[K(machine,key,name)]=value;return this;}
-  public MemoryBrowserEnv SetText(string path,string content){text[path]=content;files.Add(path);return this;}
-  public MemoryBrowserEnv AddFile(string path){files.Add(path);return this;}
-  public string RegString(bool machine,string subKey,string name)=>reg.TryGetValue(K(machine,subKey,name),out var v)?v as string:null;
-  public int? RegDword(bool machine,string subKey,string name)=>reg.TryGetValue(K(machine,subKey,name),out var v)&&v is int i?i:(int?)null;
-  public string[] RegSubKeys(bool machine,string subKey) {
-   string prefix=(machine?"M|":"U|")+subKey.Trim('\\')+"\\";
-   return reg.Keys.Where(k=>k.StartsWith(prefix,StringComparison.OrdinalIgnoreCase)).Select(k=>k.Substring(prefix.Length).Split('|')[0].Split('\\')[0]).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-  }
-  public string ReadText(string path)=>text.TryGetValue(path,out var t)?t:null;
-  public bool FileExists(string path)=>files.Contains(path);
-  public string Dir(string which)=>which=="AppData"?AppData:LocalAppData;
  }
 
  public static class BrowserCatalog {
@@ -149,43 +130,63 @@ namespace AntigravityGeminiDns {
    if(b==null||b.Family==BrowserFamily.Other)return V(BypassStatus.Unknown,"OTHER");
    var k=List.FirstOrDefault(x=>x.Id==b.Id);
    if(k==null)return V(BypassStatus.Unknown,"OTHER");
-   try{return b.Family==BrowserFamily.Firefox?EvaluateFirefox(b,k,env):EvaluateChromium(k,env);}
+   try{return b.Family==BrowserFamily.Firefox?EvaluateFirefox(b,k,env):EvaluateChromium(b,k,env);}
    catch(Exception){return V(BypassStatus.Unknown,"NO_PROFILE");}
   }
 
   // The program that the settings button may start: a rooted path to an existing file whose name is that of a known browser (a registry entry of a program
   // the list does not know is shown in the list, but never started from here).
   public static bool CanOpenSettings(BrowserInfo b,IBrowserEnv env)=>b!=null&&b.Family!=BrowserFamily.Other&&!string.IsNullOrEmpty(b.SettingsUrl)&&ByExe(b.Exe)!=null&&Path.IsPathRooted(b.Exe??"")&&env.FileExists(b.Exe);
-  static BrowserVerdict V(BypassStatus s,string code,bool policy=false)=>new BrowserVerdict{Status=s,Code=code,ByPolicy=policy};
+  static BrowserVerdict V(BypassStatus s,string code,bool policy=false,bool? builtInDnsClientEnabled=null)=>new BrowserVerdict{Status=s,Code=code,ByPolicy=policy,BuiltInDnsClientEnabled=builtInDnsClientEnabled};
 
   // Chromium: the policy wins over the user's own setting. A built-in secure resolver is used when the mode is "secure" with servers, or "automatic" with servers
   // given explicitly; "automatic" without servers only upgrades the system's resolver, which Chromium does not do while Windows has name-resolution policy rules (NRPT).
-  static BrowserVerdict Classify(string mode,string templates,bool policy) {
+  static BrowserVerdict Classify(string mode,string templates,bool policy,bool? builtInDnsClientEnabled=null) {
    mode=(mode??"").Trim().ToLowerInvariant();bool servers=!string.IsNullOrWhiteSpace(templates);
    string src=policy?"POLICY":"USER";
-   if(mode=="secure"||mode=="custom")return servers?V(BypassStatus.Bypasses,src+"_ON",policy):V(BypassStatus.Unknown,"SECURE_NO_TEMPLATES",policy);
-   if(mode=="automatic")return servers?V(BypassStatus.Bypasses,src+"_ON",policy):V(BypassStatus.Follows,src+"_AUTOMATIC",policy);
-   return V(BypassStatus.Follows,src+"_OFF",policy);
+   if(mode=="secure"||mode=="custom")return servers?V(BypassStatus.Bypasses,src+"_ON",policy,builtInDnsClientEnabled):V(BypassStatus.Unknown,"SECURE_NO_TEMPLATES",policy,builtInDnsClientEnabled);
+   if(mode=="automatic")return servers?V(BypassStatus.Bypasses,src+"_ON",policy,builtInDnsClientEnabled):V(BypassStatus.Follows,src+"_AUTOMATIC",policy,builtInDnsClientEnabled);
+   return V(BypassStatus.Follows,src+"_OFF",policy,builtInDnsClientEnabled);
   }
-  static BrowserVerdict EvaluateChromium(Known k,IBrowserEnv env) {
+  static BrowserVerdict EvaluateChromium(BrowserInfo b,Known k,IBrowserEnv env) {
+   int? builtInPolicy=null;
+   if(k.Policy!=null)
+    foreach(bool machine in new[]{true,false}){
+     builtInPolicy=env.RegDword(machine,k.Policy,"BuiltInDnsClientEnabled");
+     if(builtInPolicy.HasValue)break;
+    }
+   if(builtInPolicy==0)return V(BypassStatus.Follows,"POLICY_BUILTIN_DNS_OFF",true,false);
+   bool? policyBuiltIn=builtInPolicy.HasValue?(bool?)(builtInPolicy.Value!=0):null;
    if(k.Policy!=null)
     foreach(bool machine in new[]{true,false}){
      string mode=env.RegString(machine,k.Policy,"DnsOverHttpsMode");
-     if(mode!=null)return Classify(mode,env.RegString(machine,k.Policy,"DnsOverHttpsTemplates"),true);
+     if(mode!=null)return Classify(mode,env.RegString(machine,k.Policy,"DnsOverHttpsTemplates"),true,policyBuiltIn);
     }
    string state=null;
-   foreach(string rel in k.LocalState){state=env.ReadText(Path.Combine(env.Dir(k.Roaming?"AppData":"LocalAppData"),rel));if(state!=null)break;}
-   if(state==null)return V(BypassStatus.Unknown,"NO_PROFILE");
+   var candidates=k.LocalState;
+   if(k.Id=="opera"&&(b.Exe??"").IndexOf("Opera GX",StringComparison.OrdinalIgnoreCase)>=0){
+    candidates=k.LocalState.OrderByDescending(p=>p.IndexOf("Opera GX",StringComparison.OrdinalIgnoreCase)>=0).ToArray();
+   }
+   foreach(string rel in candidates){state=env.ReadText(Path.Combine(env.Dir(k.Roaming?"AppData":"LocalAppData"),rel));if(state!=null)break;}
+   if(state==null)return V(BypassStatus.Unknown,"NO_PROFILE",false,policyBuiltIn);
+   bool? builtInLocal=null;
    try{
     using(var doc=JsonDocument.Parse(state)){
-     if(doc.RootElement.ValueKind==JsonValueKind.Object&&doc.RootElement.TryGetProperty("dns_over_https",out var d)&&d.ValueKind==JsonValueKind.Object){
-      string mode=d.TryGetProperty("mode",out var m)&&m.ValueKind==JsonValueKind.String?m.GetString():null;
-      string tpl=d.TryGetProperty("templates",out var t)&&t.ValueKind==JsonValueKind.String?t.GetString():null;
-      if(mode!=null||!string.IsNullOrWhiteSpace(tpl)){var r=Classify(mode,tpl,false);if(r.Status==BypassStatus.Bypasses||k.Full)return r;return V(BypassStatus.Unknown,"NOT_VERIFIED");}
+     if(doc.RootElement.ValueKind==JsonValueKind.Object){
+      if(doc.RootElement.TryGetProperty("async_dns",out var ad)&&ad.ValueKind==JsonValueKind.Object&&ad.TryGetProperty("enabled",out var ade)&&(ade.ValueKind==JsonValueKind.True||ade.ValueKind==JsonValueKind.False))builtInLocal=ade.GetBoolean();
+      else if(doc.RootElement.TryGetProperty("built_in_dns_client_enabled",out var bd)&&(bd.ValueKind==JsonValueKind.True||bd.ValueKind==JsonValueKind.False))builtInLocal=bd.GetBoolean();
+      bool? builtInEffective=policyBuiltIn??builtInLocal;
+      if(builtInEffective==false)return k.Full?V(BypassStatus.Follows,"USER_BUILTIN_DNS_OFF",false,false):V(BypassStatus.Unknown,"NOT_VERIFIED",false,false);
+      if(doc.RootElement.TryGetProperty("dns_over_https",out var d)&&d.ValueKind==JsonValueKind.Object){
+       string mode=d.TryGetProperty("mode",out var m)&&m.ValueKind==JsonValueKind.String?m.GetString():null;
+       string tpl=d.TryGetProperty("templates",out var t)&&t.ValueKind==JsonValueKind.String?t.GetString():null;
+       if(mode!=null||!string.IsNullOrWhiteSpace(tpl)){var r=Classify(mode,tpl,false,builtInEffective);if(r.Status==BypassStatus.Bypasses||k.Full)return r;return V(BypassStatus.Unknown,"NOT_VERIFIED",false,builtInEffective);}
+      }
+      return k.Full?V(BypassStatus.Follows,"NO_CUSTOM_DNS",false,builtInEffective):V(BypassStatus.Unknown,"NOT_VERIFIED",false,builtInEffective);
      }
     }
-   }catch{return V(BypassStatus.Unknown,"NO_PROFILE");}
-   return k.Full?V(BypassStatus.Follows,"NO_CUSTOM_DNS"):V(BypassStatus.Unknown,"NOT_VERIFIED");
+   }catch{return V(BypassStatus.Unknown,"NO_PROFILE",false,policyBuiltIn);}
+   return k.Full?V(BypassStatus.Follows,"NO_CUSTOM_DNS",false,policyBuiltIn):V(BypassStatus.Unknown,"NOT_VERIFIED",false,policyBuiltIn);
   }
 
   // Firefox: policy (registry, then policies.json next to the program), then the user's prefs.js of the default profile.
@@ -207,8 +208,12 @@ namespace AntigravityGeminiDns {
    string profile=FirefoxProfileDir(env.ReadText(Path.Combine(root,"profiles.ini")),root);
    if(profile==null)return V(BypassStatus.Unknown,"NO_PROFILE");
    string prefs=env.ReadText(Path.Combine(profile,"prefs.js"));
-   if(prefs==null)return V(BypassStatus.Unknown,"NO_PROFILE");
-   var m=Regex.Matches(prefs,@"user_pref\(\s*""network\.trr\.mode""\s*,\s*(\d+)\s*\)\s*;");
+   string userJs=env.ReadText(Path.Combine(profile,"user.js"));
+   if(prefs==null&&userJs==null)return V(BypassStatus.Unknown,"NO_PROFILE");
+   // Firefox applies user.js on top of prefs.js at every startup, so check user.js last (winning).
+   // Anchor to start-of-line so commented-out // user_pref(...) lines are ignored.
+   string combined=(prefs??"")+"\n"+(userJs??"");
+   var m=Regex.Matches(combined,@"(?m)^[ \t]*user_pref\(\s*""network\.trr\.mode""\s*,\s*(\d+)\s*\)\s*;");
    if(m.Count==0)return V(BypassStatus.Unknown,"DEFAULT_UNKNOWN");
    if(!int.TryParse(m[m.Count-1].Groups[1].Value,out int mode))return V(BypassStatus.Unknown,"DEFAULT_UNKNOWN");
    if(mode==2||mode==3)return V(BypassStatus.Bypasses,"USER_ON");

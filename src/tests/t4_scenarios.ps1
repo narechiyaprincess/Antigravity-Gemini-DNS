@@ -57,18 +57,18 @@ $script:ProfileName = 'dns.malw.link'
 Enable-State $true $false | Out-Null
 $p1Owner = (Read-State).Owner
 
-# 2. Trigger migration to P2 (xbox-dns.ru)
-$script:Servers = @('185.185.185.185', '185.185.185.186')
-$script:Template = 'https://xbox-dns.ru/dns-query'
-$script:ProfileName = 'xbox-dns.ru'
+# 2. Trigger migration to secondary provider
+$script:Servers = @('198.51.100.53', '198.51.100.54')
+$script:Template = 'https://alt.example.test/dns-query'
+$script:ProfileName = 'alt.example.test'
 $p2Result = Enable-State $true $false
 
-# 3. Verify clean handover: old P1 rules gone, new P2 rules active
+# 3. Verify clean handover: old P1 rules gone, new secondary rules active
 $s02State = Read-State
 $p2Owner = $s02State.Owner
 $s02Clean = ($s02State.Phase -eq 'Active' -and 
              $p1Owner -ne $p2Owner -and 
-             $s02State.Template -eq 'https://xbox-dns.ru/dns-query' -and 
+             $s02State.Template -eq 'https://alt.example.test/dns-query' -and 
              $script:MockRules.Count -eq 2 -and
              $script:MockDoh.Count -eq 2)
 Assert-Condition $s02Clean 'T4_S02' 'Scenario 2: Hot provider migration cleanly replaces rules and journal' 'P1+P2+Lifecycle'

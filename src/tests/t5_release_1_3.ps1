@@ -18,6 +18,8 @@ $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $sourceRoot 'Engine.ps1') -LibraryOnly
 $script:RunPath = 'HKCU:\Software\AgDnsTest\Run'  # isolated: tests never touch the user's real Run key
 . (Join-Path $PSScriptRoot 'helpers\TestHarness.ps1')
+. (Join-Path $PSScriptRoot 'helpers\UiSource.ps1')
+. (Join-Path $PSScriptRoot 'helpers\RegistryStand.ps1')
 . (Join-Path $PSScriptRoot 'helpers\SyntheticWire.ps1')
 . (Join-Path $PSScriptRoot 'helpers\MockCmdlets.ps1')
 
@@ -35,7 +37,9 @@ $exe = Join-Path $clean (Split-Path -Leaf $sourceExe)
 
 function Invoke-Exe([string[]]$Arguments, [int]$TimeoutSec = 90) {
     # System.Diagnostics.Process (not Start-Process): Windows PowerShell 5.1 loses ExitCode for Start-Process -PassThru.
-    $psi = New-Object Diagnostics.ProcessStartInfo $exe
+    # S5: the test stand lives in the test build; product behaviour stays on the shipped exe.
+    $tool = if ($env:AGDNS_TEST_EXE -and $Arguments.Count -gt 0 -and @('--self-test','--ui-smoke','--ui-stress','--ui-surfaces','--benchmark-synthetic','--bootstrap-synthetic','--alternative-synthetic','--health-synthetic','--connect-synthetic') -contains $Arguments[0]) { $env:AGDNS_TEST_EXE } else { $exe }
+    $psi = New-Object Diagnostics.ProcessStartInfo $tool
     $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
     $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
     $psi.StandardOutputEncoding = [Text.Encoding]::UTF8; $psi.StandardErrorEncoding = [Text.Encoding]::UTF8
@@ -71,15 +75,15 @@ foreach ($p in $cat.profiles) {
 Assert-Condition ($allPublic -and $allHttps) 'T5_C03' 'Every pinned server is a public IPv4 and every template is an https URL with a host name' 'R13-CAT'
 
 $byId = @{}; foreach ($p in $cat.profiles) { $byId[$p.id] = $p }
-Assert-Condition ($byId['geohide.ru'].template -eq 'https://geohide.ru/dns-query' -and $byId['dns.zapret.moe'].template -eq 'https://dns.zapret.moe/dns-query' -and $byId['dns.bezmezhau.com'].template -eq 'https://dns.bezmezhau.com/dns-query' -and -not $byId.ContainsKey('dns.dns-ai.ru') -and -not $byId.ContainsKey('xbox-dns.ru') -and @($cat.retired | ForEach-Object { $_.id }).Count -eq 2) 'T5_C04' 'GeoHide, Zapret and BezMezhau use their published DoH templates; DNS-AI and Xbox DNS are retired' 'R13-CAT'
+Assert-Condition ($byId['dns.bezmezhau.com'].template -eq 'https://dns.bezmezhau.com/dns-query' -and $byId['free.pereval.top'].template -eq 'https://free.pereval.top/dns-query' -and $byId['dns.zapret.moe'].template -eq 'https://dns.zapret.moe/dns-query' -and $byId['dns.dns-ai.ru'].template -eq 'https://dns.dns-ai.ru/dns-query' -and $byId['geohide.ru'].reserve -eq $true -and -not $byId.ContainsKey('dns.comss.one') -and -not $byId.ContainsKey('xbox-dns.ru') -and @($cat.retired | ForEach-Object { $_.id }).Count -eq 2) 'T5_C04' 'Updated candidate profiles use published DoH templates; Comss and Xbox DNS are retired while RU GeoHide is in reserve pool' 'R13-CAT'
 
-Assert-Condition (($cat.pending | Where-Object { $_.id -eq 'dns.astracat.ru' -and $_.template -eq 'https://dns.astracat.ru:8443/dns-query' -and $_.reason }) -and -not $byId.ContainsKey('dns.astracat.ru')) 'T5_C05' 'Astracat (:8443) is recorded as pending with a reason, not shipped as an unverified pin' 'R13-CAT'
+Assert-Condition ($byId.ContainsKey('dns.astracat.ru') -and $byId['dns.astracat.ru'].reserve -eq $true -and $byId['dns.astracat.ru'].experimental -eq $true -and ($cat.pending | Where-Object { $_.id -eq 'router.comss.one' -and $_.reason })) 'T5_C05' 'Astracat is verified in reserve pool (experimental) while unrouted endpoints stay pending with recorded reasons' 'R13-CAT'
 
-$p123 = @{ 'dns.malw.link' = '179.254.166.171,164.5.224.81'; 'dns.comss.one' = '195.133.25.16,212.109.195.93,94.250.253.55,185.146.157.78' }  # P3 pins validated by bootstrap on 2026-10-26.
+$p123 = @{ 'dns.malw.link' = '179.254.166.171,164.5.224.81'; 'dns.bezmezhau.com' = '143.20.64.55,31.58.216.201' }
 $pinsKept = $true; foreach ($k in $p123.Keys) { if (($byId[$k].servers -join ',') -ne $p123[$k]) { $pinsKept = $false } }
-Assert-Condition $pinsKept 'T5_C06' 'P1 pins are unchanged from 1.2.0; P3 carries the addresses validated by bootstrap on 2026-10-26' 'R13-CAT'
+Assert-Condition $pinsKept 'T5_C06' 'P1 pins are preserved and BezMezhau carries its 2026-11-26 validated pins' 'R13-CAT'
 
-$bootstrapped = @('geohide.ru', 'dns.bezmezhau.com', 'dns.comss.one', 'dns.zapret.moe', 'eu.geohide.ru') | ForEach-Object { $byId[$_] }
+$bootstrapped = @('dns.bezmezhau.com', 'free.pereval.top', 'dns.dagami.ru', 'dns.magicdns.ru', 'dns.zapret.moe', 'eu.geohide.ru') | ForEach-Object { $byId[$_] }
 $provenance = $true
 foreach ($p in $bootstrapped) { if (-not $p.bootstrap.date -or -not $p.bootstrap.crossCheck -or -not $p.bootstrap.tls -or (@($p.servers | Where-Object { $_ -notin @($p.bootstrap.pinned) }).Count -gt 0) -or (@($p.bootstrap.pinned | Where-Object { $_ -notin @($p.bootstrap.resolved) }).Count -gt 0)) { $provenance = $false } }
 Assert-Condition $provenance 'T5_C07' 'Each bootstrapped pin is a resolved address with recorded date, cross-check and TLS evidence' 'R13-CAT'
@@ -89,7 +93,7 @@ Assert-Condition ($byId['dns.bezmezhau.com'].note -match 'DoT' -and $byId['dns.b
 $progText = Get-Content -LiteralPath (Join-Path $sourceRoot 'Program.cs') -Raw
 Assert-Condition ($progText -notmatch '\["P2"\]=\(new\[\]' -and $progText -match 'ProfileCatalog\.BuiltIn\.Profiles') 'T5_C09' 'Program.cs builds KnownProfiles from the catalog instead of hard-coded provider tables' 'R13-CAT'
 
-Assert-Condition ($progText -match 'static async Task<string> FirstTls\(' -and $progText -match 'FirstTls\(h0\.Addresses,host,ct\)' -and $progText -match 'addresses\.Take\(4\)' -and $progText -notmatch 'Tls\(h0\.Addresses\[0\],host\)') 'T5_C10' 'Cancellable preflight TLS validation accepts any reachable answer address (up to four) instead of failing on one dead proxy address' 'R13-CAT'
+Assert-Condition ($progText -match 'static async Task<string> FirstTls\(' -and $progText -match '\(tlsProbe\?\?FirstTls\)\(h0\.Addresses,host,ct\)' -and $progText -match 'addresses\.Take\(4\)' -and $progText -notmatch 'Tls\(h0\.Addresses\[0\],host\)') 'T5_C10' 'Cancellable preflight TLS validation accepts any reachable answer address (up to four) instead of failing on one dead proxy address' 'R13-CAT'
 
 # ==============================================================================
 # R13-PORT: non-443 DoH templates (Astracat :8443) through the engine's registration path (mock cmdlets)
@@ -131,19 +135,29 @@ if ($haveExe) {
     $projectXml=Get-Content -LiteralPath (Join-Path $sourceRoot 'AntigravityGeminiDns.csproj') -Raw
     Assert-Condition ($exeSize -gt 0 -and $exeSize -lt 80MB -and $projectXml -match '<PublishSingleFile>true</PublishSingleFile>' -and $projectXml -match '<PublishTrimmed>false</PublishTrimmed>' -and $projectXml -match '<PublishReadyToRun>false</PublishReadyToRun>' -and $projectXml -match '<EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>') 'T5_E02' "Untrimmed compressed single-file configuration; size $([math]::Round($exeSize/1MB,1)) MiB below 80 MiB" 'R13-EXE'
 
-    $selfTest = Invoke-Exe @('--self-test') 150
+    # Shared --self-test pass across E2E tiers (T5_E03, T7_H11, T8_C08/C14/D06).
+    $standTool = if ($env:AGDNS_TEST_EXE) { $env:AGDNS_TEST_EXE } else { $exe }
+    $selfTest = Get-SharedSelfTestRun -ExePath $standTool
     $m = [regex]::Match([string]$selfTest.Out, 'OFFLINE_WIRE_PASS (\d+)')
-    Assert-Condition ($selfTest.Exit -eq 0 -and $m.Success -and [int]$m.Groups[1].Value -ge 97 -and $selfTest.Out -cnotmatch '(?m)^FAIL') 'T5_E03' "Built-in self-test passes from the lone exe ($($m.Groups[1].Value) checks)" 'R13-EXE' -FailureMessage ((([string]$selfTest.Out) -split "`n" | Where-Object { $_ -cmatch '^FAIL' } | Select-Object -First 3) -join ' | ') + " exit=$($selfTest.Exit) tail: " + ((([string]$selfTest.Out) -split "`n" | Select-Object -Last 2) -join ' | ')
+    $selfFailure=((([string]$selfTest.Out) -split "`n" | Where-Object { $_ -cmatch '^FAIL' } | Select-Object -First 3) -join ' | ') + " exit=$($selfTest.Exit) tail: " + ((([string]$selfTest.Out) -split "`n" | Select-Object -Last 2) -join ' | ')
+    Assert-Condition ($selfTest.Exit -eq 0 -and $m.Success -and [int]$m.Groups[1].Value -ge 97 -and $selfTest.Out -cnotmatch '(?m)^FAIL') 'T5_E03' "Built-in self-test passes from the lone exe ($($m.Groups[1].Value) checks)" 'R13-EXE' -FailureMessage $selfFailure
 
     $verify = Invoke-Exe @('--verify-scripts')
     $vj = $null; try { $vj = $verify.Out | ConvertFrom-Json } catch {}
-    $srcHashes = @{}; foreach ($n in 'Engine.ps1', 'Integration.ps1', 'EmergencyRestore.ps1') { $srcHashes[$n] = (Get-FileHash -LiteralPath (Join-Path $sourceRoot $n) -Algorithm SHA256).Hash }
-    $hashMatch = $vj -and $vj.Verified -and ($vj.Hashes.'Engine.ps1' -eq $srcHashes['Engine.ps1']) -and ($vj.Hashes.'Integration.ps1' -eq $srcHashes['Integration.ps1']) -and ($vj.Hashes.'EmergencyRestore.ps1' -eq $srcHashes['EmergencyRestore.ps1'])
+    $srcHashes = @{}; foreach ($n in 'Engine.ps1', 'Integration.ps1', 'EmergencyRestore.ps1', 'profiles.json') { $srcHashes[$n] = (Get-FileHash -LiteralPath (Join-Path $sourceRoot $n) -Algorithm SHA256).Hash }
+    $hashMatch = $vj -and $vj.Verified -and ($vj.Hashes.'Engine.ps1' -eq $srcHashes['Engine.ps1']) -and ($vj.Hashes.'Integration.ps1' -eq $srcHashes['Integration.ps1']) -and ($vj.Hashes.'EmergencyRestore.ps1' -eq $srcHashes['EmergencyRestore.ps1']) -and ($vj.Hashes.'profiles.json' -eq $srcHashes['profiles.json'])
     Assert-Condition ([bool]$hashMatch) 'T5_E04' 'Scripts embedded in the exe are byte-identical (SHA-256) to src\app\*.ps1' 'R13-EXE'
 
     $stage = if ($vj) { $vj.Directory } else { '' }
     $localBin = Join-Path $env:LOCALAPPDATA 'AntigravityDnsUnlocker\bin'
-    Assert-Condition ($stage -and $stage.StartsWith($localBin, [StringComparison]::OrdinalIgnoreCase) -and (Test-Path (Join-Path $stage 'Engine.ps1'))) 'T5_E05' 'Non-elevated runs stage the scripts under %LocalAppData%, not next to the exe' 'R13-EXE'
+    # Protected verification intentionally supplies a non-elevated-only isolated staging root (B0-02).
+    # Require the exact fingerprint child of that root; a neighbouring prefix or fallback to the profile is not acceptable.
+    $effectiveStageRoot = if ($env:AGDNS_TEST_STAGING_ROOT) { $env:AGDNS_TEST_STAGING_ROOT } else { $localBin }
+    $stageFingerprint = if ($vj -and $vj.Fingerprint -cmatch '^[A-F0-9]{64}$') { $vj.Fingerprint.Substring(0,16).ToLowerInvariant() } else { '' }
+    $expectedStage = if ($stageFingerprint) { Join-Path ([IO.Path]::GetFullPath($effectiveStageRoot)) $stageFingerprint } else { '' }
+    Assert-Condition ($stageFingerprint -and $stage -and [IO.Path]::GetFullPath($stage).TrimEnd('\') -ieq $expectedStage.TrimEnd('\') -and
+        [IO.Path]::GetFullPath($stage).TrimEnd('\') -ine [IO.Path]::GetFullPath($clean).TrimEnd('\') -and
+        (Get-FileHash -LiteralPath (Join-Path $stage 'Engine.ps1') -Algorithm SHA256).Hash -eq $srcHashes['Engine.ps1']) 'T5_E05' 'Non-elevated staging uses the exact effective root/fingerprint and verified Engine bytes, never the exe directory' 'R13-EXE'
 
     # Tamper with the staged copy: the next run must detect and replace it before launching anything.
     Add-Content -LiteralPath (Join-Path $stage 'Engine.ps1') -Value '# tampered'
@@ -166,12 +180,17 @@ if ($haveExe) {
 
     Assert-Condition (@(Get-ChildItem -LiteralPath $clean -Force).Count -eq 1) 'T5_E09' 'After running everything the folder still holds only the exe (no files dropped beside it)' 'R13-EXE'
 
-    # The Run-key override is honoured only inside HKCU\Software\AgDnsTest\ (read-only status query, nothing is written).
-    $env:AGDNS_TEST_RUN_KEY = 'Software\Microsoft\Windows\CurrentVersion\Run'
-    try { $rk = Invoke-Exe @('--autostart-status'); $rkj = $rk.Out | ConvertFrom-Json } finally { Remove-Item Env:AGDNS_TEST_RUN_KEY -ErrorAction SilentlyContinue }
-    $env:AGDNS_TEST_RUN_KEY = 'Software\AgDnsTest\Run'
-    try { $rk2 = Invoke-Exe @('--autostart-status'); $rkj2 = $rk2.Out | ConvertFrom-Json } finally { Remove-Item Env:AGDNS_TEST_RUN_KEY -ErrorAction SilentlyContinue }
-    Assert-Condition ($rkj.RegistryKey -like '*CurrentVersion\Run' -and $rkj2.RegistryKey -like '*AgDnsTest*') 'T5_E10' 'AGDNS_TEST_RUN_KEY redirects only into HKCU\Software\AgDnsTest\ and is ignored elsewhere' 'R13-EXE'
+    # Product status ignores every test redirect; the stand-only fixture owns any test mutation.
+    $previousRunKey=[Environment]::GetEnvironmentVariable('AGDNS_TEST_RUN_KEY','Process')
+    try {
+        $env:AGDNS_TEST_RUN_KEY = 'Software\Microsoft\Windows\CurrentVersion\Run'
+        $rk = Invoke-Exe @('--autostart-status'); $rkj = $rk.Out | ConvertFrom-Json
+        $env:AGDNS_TEST_RUN_KEY = 'Software\AgDnsTest\RegistryRouting-'+[guid]::NewGuid().ToString('N')
+        $rk2 = Invoke-Exe @('--autostart-status'); $rkj2 = $rk2.Out | ConvertFrom-Json
+        $isolated = Invoke-AutostartStandFixture
+    } finally { [Environment]::SetEnvironmentVariable('AGDNS_TEST_RUN_KEY',$previousRunKey,'Process') }
+    Assert-Condition ($rk.Exit -eq 0 -and $rk2.Exit -eq 0 -and $rkj.RegistryKey -eq 'HKCU\Software\Microsoft\Windows\CurrentVersion\Run' -and $rkj2.RegistryKey -eq $rkj.RegistryKey -and $isolated.CleanupVerified) 'T5_E10' 'Product ignores test redirects; only the verified stand executes an isolated GUID registry fixture' 'R13-EXE'
+
 }
 
 $portableFiles = @(if ($haveExe) { Get-ChildItem -LiteralPath (Split-Path -Parent $sourceExe) -Force | ForEach-Object { $_.Name } })
@@ -243,23 +262,24 @@ Assert-Condition ($limited -and $limited.Truncated -and -not $limited.Cancelled 
 # ==============================================================================
 # R13-UI: compact layout, main page without card/title/top-right logo, benchmark tab, preserved features
 # ==============================================================================
-$mf = Get-Content -LiteralPath (Join-Path $sourceRoot 'MainForm.cs') -Raw -Encoding UTF8
-$uk = Get-Content -LiteralPath (Join-Path $sourceRoot 'UiKit.cs') -Raw -Encoding UTF8
+$mf = Get-MainFormCompositionSource $sourceRoot
+$uk = Get-UiKitCompositionSource $sourceRoot
 $serviceUi = Get-Content -LiteralPath (Join-Path $sourceRoot 'MainForm.Service.cs') -Raw -Encoding UTF8
 $assistedUi = Get-Content -LiteralPath (Join-Path $sourceRoot 'MainForm.Assisted.cs') -Raw -Encoding UTF8
 $connectionTrust = Get-Content -LiteralPath (Join-Path $sourceRoot 'ConnectionTrust.cs') -Raw -Encoding UTF8
 $providerConsent = Get-Content -LiteralPath (Join-Path $sourceRoot 'ProviderConsentForm.cs') -Raw -Encoding UTF8
 $mainBody = [regex]::Match($mf, 'void BuildMain\(Panel pg\)\{.*?\n  \}', 'Singleline').Value
-Assert-Condition ($mainBody.Length -gt 200 -and $mainBody -notmatch 'Card\(' -and $mainBody -notmatch 'RoundPanel') 'T5_U01' 'The main page builds no card: logo, status and buttons sit directly on the page background' 'R13-UI'
+Assert-Condition ($mainBody.Length -gt 200 -and $mainBody -match 'bigLogo') 'T5_U01' 'The main page uses the classic compact composition with 70px centered logo' 'R13-UI'
 $hh = [regex]::Match($mf, 'HeaderH=(\d+)')
 Assert-Condition ($mf -notmatch 'title\.(Text|Visible|Bounds)' -and $mf -notmatch 'smallLogo' -and $mf -notmatch '"Запуск"' -and $hh.Success -and [int]$hh.Groups[1].Value -le 12) 'T5_U02' 'No page has a title or a small top-right logo (the form has neither; the pages start under a 12-unit margin at most)' 'R13-UI'
 $wh = [regex]::Match($mf, 'const int W=(\d+),H=(\d+)')
 # The Material compact canvas keeps the primary flow unscrolled through 150% DPI.
 # Smaller work areas use one scrolling viewport; navigation stays pinned.
-Assert-Condition ($wh.Success -and [int]$wh.Groups[1].Value -eq 380 -and [int]$wh.Groups[2].Value -eq 584 -and $serviceUi -match 'page.AutoScroll=true' -and $serviceUi -match 'rect.Bottom-nav.Height') 'T5_U03' "The 380x584 DIP canvas keeps a scrolling viewport and bottom navigation" 'R13-UI'
-Assert-Condition ($serviceUi -match 'Readiness\.State==ReadinessState\.Ready' -and $serviceUi -match 'Completeness==EvidenceCompleteness\.Complete' -and $serviceUi -match 'Confirmed==serviceReport\.Readiness\.Required' -and $mf -match 'statusLabel\.ForeColor=ServiceReady\?Theme\.Green' -and $mf -match '"Мост подключён"' -and $mf -match 'bigLogo') 'T5_U04' 'Green requires current complete application readiness; connected policy text and central logo are preserved' 'R13-UI'
-Assert-Condition ($mf -match 'NotifyIcon' -and $mf -match 'CloseToTray' -and $mf -match 'RegisterShowEvent' -and $progText -match 'StorageName="AntigravityDnsUnlocker"' -and $progText -match '@"Local\\"\+AppIdentity\.StorageName\+"UI-"' -and $assistedUi -match 'AuthorizeConnectionSet' -and $assistedUi -match 'ConnectionTrust.Has' -and $assistedUi -match 'if\(!ProviderConsentForm.Confirm[^\r\n]+return false;' -and $providerConsent -match 'ShowDialog\(owner\)==DialogResult.Yes' -and $connectionTrust -match 'CoveredPins' -and $connectionTrust -match 'EndpointIdentity' -and $mf -match 'TryParseCustom' -and $mf -match 'tg://resolve\?domain=' -and $mf -match 'https://t\.me/' -and $mf -match 'your_sister_loves_me') 'T5_U05' 'Tray, close-to-tray, single instance, trust consent, custom profile and Telegram (tg:// + t.me) are preserved' 'R13-UI'
-Assert-Condition ($uk -match 'Labels=\{"Мост","Замер"' -and $uk -match 'class BenchTable' -and $mf -match 'Выбрать лучший' -and $mf -match 'Измерить' -and $mf -match 'benchCts\?\.Cancel') 'T5_U06' 'A "Замер" tab with a results table, Measure/Cancel and "Выбрать лучший" exists' 'R13-UI'
+Assert-Condition ($wh.Success -and [int]$wh.Groups[1].Value -eq 376 -and [int]$wh.Groups[2].Value -eq 564 -and $serviceUi -match 'page.AutoScroll=true' -and $serviceUi -match 'rect.Bottom-nav.Height') 'T5_U03' "The 376x564 DIP canvas keeps a scrolling viewport and bottom navigation" 'R13-UI'
+$chromeUi = Get-Content -LiteralPath (Join-Path $sourceRoot 'MainForm.Chrome.cs') -Raw -Encoding UTF8
+Assert-Condition ($serviceUi -match 'Readiness\.State==ReadinessState\.Ready' -and $serviceUi -match 'Completeness==EvidenceCompleteness\.Complete' -and $serviceUi -match 'Confirmed==serviceReport\.Readiness\.Required' -and $mf -match 'bool checkedReady=isActive&&ServiceReady&&!ServiceHasWarnings' -and $mf -match 'Color ink=checkedReady\?Theme\.Green' -and $mf -match 'statusLabel\.ForeColor=pres\.TitleInk' -and $mf -match '"Мост подключён"' -and $chromeUi -match 'windowMark') 'T5_U04' 'Green requires current complete application readiness; connected policy text and compact chrome mark are preserved' 'R13-UI'
+Assert-Condition ($mf -match 'NotifyIcon' -and $mf -match 'CloseToTray' -and $mf -match 'RegisterShowEvent' -and $progText -match 'StorageName="AntigravityDnsUnlocker"' -and $progText -match '@"Local\\"\+AppIdentity\.StorageName\+"UI-"' -and $assistedUi -match 'AuthorizeConnectionSet' -and $assistedUi -match 'ConnectionTrust.CoversPrepared' -and $assistedUi -match 'if\(!ConfirmConsent[^\r\n]+return false;' -and $assistedUi -notmatch 'ConnectionTrust\.(Has\(|CatalogConsent)' -and $providerConsent -match 'ShowDialog\(owner\)==DialogResult\.Yes' -and $connectionTrust -match 'CoveredPins' -and $connectionTrust -match 'EndpointIdentity' -and $mf -match 'TryParseCustom' -and $mf -match 'TelegramNewsUrl') 'T5_U05' 'Tray, close-to-tray, single instance, trust consent, custom profile and Telegram link are preserved' 'R13-UI'
+Assert-Condition ($uk -match 'Labels=\{"Мост","Замер"' -and $uk -match 'class BenchTable' -and $mf -match 'benchLogs' -and $mf -match '"Замер"' -and $mf -match 'benchCts\?\.Cancel') 'T5_U06' 'A "Замер" tab with a results table, Measure/Cancel and Logs exists' 'R13-UI'
 Assert-Condition ($mf -match 'Benchmark\.AppendHistory' -and $mf -match 'LoadBenchHistory' -and $mf -match 'Task\.Run\(\(\)=>Benchmark\.RunAsync' -and $mf -match 'benchCooldownUntil') 'T5_U07' 'Benchmark runs off the UI thread, persists history, and has a cooldown against repeated runs' 'R13-UI'
 
 # Autostart is by consent only.
@@ -271,7 +291,8 @@ Assert-Condition ($asEnableCalls.Count -le 3 -and $asConsent -and $mf -match 'if
 if ($haveExe) {
     $shots = Join-Path $ScratchPath 'ui'
     [IO.Directory]::CreateDirectory($shots) | Out-Null
-    $smoke = Invoke-Exe @('--ui-smoke', (Join-Path $shots 'smoke.png')) 90
+    $standTool = if ($env:AGDNS_TEST_EXE) { $env:AGDNS_TEST_EXE } else { $exe }
+    $smoke = Get-SharedUiSmokeRun -ExePath $standTool -Mode 'plain' -ShotDir $shots -TimeoutSec 90
     $sm = [regex]::Match([string]$smoke.Out, 'tabs (\d+); client \{Width=(\d+), Height=(\d+)\}')
     $pngs = @(Get-ChildItem -LiteralPath $shots -Filter '*.png')
     Assert-Condition ($smoke.Exit -eq 0 -and $smoke.Out -match 'UI_SMOKE_PASS' -and $sm.Success -and [int]$sm.Groups[1].Value -eq 5 -and $pngs.Count -eq 5) 'T5_U09' 'ui-smoke from the lone exe renders all 5 tabs' 'R13-UI'
@@ -283,13 +304,13 @@ if ($haveExe) {
         $px = $img.GetPixel([int]($img.Width * 0.025), [int]($img.Height * 0.25))
         $logoRowBg = $img.GetPixel([int]($img.Width * 0.975), [int]($img.Height * 0.25))
     } finally { $img.Dispose() }
-    $themeSource = Get-Content -LiteralPath (Join-Path $sourceRoot 'UiKit.cs') -Raw -Encoding UTF8
+    $themeSource = Get-UiKitCompositionSource $sourceRoot
     $bgMatch = [regex]::Match($themeSource, 'Bg=Color.FromArgb\((\d+),(\d+),(\d+)\)')
     $expectedBg = [Drawing.Color]::FromArgb([int]$bgMatch.Groups[1].Value,[int]$bgMatch.Groups[2].Value,[int]$bgMatch.Groups[3].Value)
     Assert-Condition ($bgMatch.Success -and $px.ToArgb() -eq $expectedBg.ToArgb() -and $logoRowBg.ToArgb() -eq $expectedBg.ToArgb()) 'T5_U10' "Main page pixels beside the content match the theme background, no raised card (sample $($px.R),$($px.G),$($px.B))" 'R13-UI'
     $renderDpi = [regex]::Match([string]$smoke.Out, '; dpi (\d+)')
     $renderScale = if ($renderDpi.Success) { [double]$renderDpi.Groups[1].Value / 96 } else { 0 }
-    Assert-Condition ($sm.Success -and $renderScale -gt 0 -and [math]::Abs([double]$sm.Groups[2].Value - 380*$renderScale) -le 2 -and [math]::Abs([double]$sm.Groups[3].Value - 584*$renderScale) -le 2) 'T5_U11' 'Rendered client preserves the design dimensions at the actual Windows DPI' 'R13-UI'
+    Assert-Condition ($sm.Success -and $renderScale -gt 0 -and [math]::Abs([double]$sm.Groups[2].Value - 376*$renderScale) -le 2 -and [math]::Abs([double]$sm.Groups[3].Value - 564*$renderScale) -le 2) 'T5_U11' 'Rendered client preserves the design dimensions at the actual Windows DPI' 'R13-UI'
 }
 
 Assert-HostSafetyBaselineUnchanged "Tier 5 Completion"

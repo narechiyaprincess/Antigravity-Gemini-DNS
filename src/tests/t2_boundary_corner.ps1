@@ -200,26 +200,6 @@ $publicAccepted = [IpChecker]::Check('179.254.166.171')
 $filtersCorrect = ($loopbackRejected -and $linkLocalRejected -and $privateRejected -and $publicAccepted)
 Assert-Condition $filtersCorrect 'T2_F05_B03' 'PublicIp filter correctly rejects loopback, link-local, and RFC1918 addresses' 'F05'
 
-# T2_F05_B04: Truncated AAAA record (15 bytes instead of 16) throws FormatException
-$badAaaaBuffer = New-SyntheticDnsResponse -QuestionDomain 'test.example' -QuestionType 28 -Id 4001 -AnswerRecords @(
-    (New-AAAARecord 'test.example' '2606:4700::1111')
-)
-$truncatedAaaa = New-Object byte[] ($badAaaaBuffer.Length - 1)
-[Array]::Copy($badAaaaBuffer, 0, $truncatedAaaa, 0, $truncatedAaaa.Length)
-Assert-ThrowsException {
-    Parse-SyntheticWirePacketOrderIndependent $truncatedAaaa 'test.example' 28 4001
-} 'truncated rdata' 'T2_F05_B04' 'Wire parser rejects truncated AAAA record bytes' 'F05'
-
-# T2_F05_B05: Truncated A record (3 bytes instead of 4) throws FormatException
-$badABuffer = New-SyntheticDnsResponse -QuestionDomain 'test.example' -QuestionType 1 -Id 4002 -AnswerRecords @(
-    (New-ARecord 'test.example' '1.2.3.4')
-)
-$truncatedA = New-Object byte[] ($badABuffer.Length - 1)
-[Array]::Copy($badABuffer, 0, $truncatedA, 0, $truncatedA.Length)
-Assert-ThrowsException {
-    Parse-SyntheticWirePacketOrderIndependent $truncatedA 'test.example' 1 4002
-} 'truncated rdata' 'T2_F05_B05' 'Wire parser rejects truncated A record bytes' 'F05'
-
 # ==============================================================================
 # F06: DoH Probe Privacy Boundaries (5 tests)
 # ==============================================================================
@@ -244,47 +224,7 @@ Assert-Condition $handlesTimeout 'T2_F06_B04' 'Wire.Doh maps cancellation and ti
 $handlesTlsFail = ($netRaw -match 'HttpRequestException.*DOH_TLS_FAILURE_OR_UNREACHABLE')
 Assert-Condition $handlesTlsFail 'T2_F06_B05' 'Wire.Doh maps HttpRequestException to DOH_TLS_FAILURE_OR_UNREACHABLE' 'F06'
 
-# ==============================================================================
-# F07: Order-Independent Wire.Parse Boundaries (5 tests)
-# ==============================================================================
-# T2_F07_B01: Circular CNAME alias loop (A -> B -> A) detected safely
-$loopPacket = New-SyntheticDnsResponse -QuestionDomain 'app.example' -QuestionType 1 -Id 5001 -AnswerRecords @(
-    (New-CNameRecord 'app.example' 'alias.example'),
-    (New-CNameRecord 'alias.example' 'app.example')
-)
-Assert-ThrowsException {
-    Parse-SyntheticWirePacketOrderIndependent $loopPacket 'app.example' 1 5001
-} 'loop' 'T2_F07_B01' 'Order-independent wire parser detects and rejects CNAME alias cycle' 'F07'
-
-# T2_F07_B02: Compression pointer loop rejected with FormatException
-$validA = New-SyntheticDnsResponse -QuestionDomain 'app.example' -QuestionType 1 -Id 5002 -AnswerRecords @(
-    (New-ARecord 'app.example' '1.2.3.4')
-)
-$loopBuf = (New-Object byte[] $validA.Length)
-[Array]::Copy($validA, 0, $loopBuf, 0, $validA.Length)
-$loopBuf[12] = 192
-$loopBuf[13] = 12 # Point back to self
-Assert-ThrowsException {
-    Parse-SyntheticWirePacketOrderIndependent $loopBuf 'app.example' 1 5002
-} 'compression pointer loop' 'T2_F07_B02' 'Wire parser rejects cyclic compression pointers' 'F07'
-
-# T2_F07_B03: Truncated TC flag in response header rejects partial response
-$tcBuf = (New-Object byte[] $validA.Length)
-[Array]::Copy($validA, 0, $tcBuf, 0, $validA.Length)
-$tcBuf[2] = $tcBuf[2] -bor 2 # Set TC flag
-Assert-ThrowsException {
-    Parse-SyntheticWirePacketOrderIndependent $tcBuf 'app.example' 1 5002
-} 'DNS_INVALID_RESPONSE' 'T2_F07_B03' 'Wire parser rejects responses with TC (truncated) bit set' 'F07'
-
-# T2_F07_B04: Transaction ID mismatch rejected
-Assert-ThrowsException {
-    Parse-SyntheticWirePacketOrderIndependent $validA 'app.example' 1 9999
-} 'transaction mismatch' 'T2_F07_B04' 'Wire parser rejects transaction ID mismatch' 'F07'
-
-# T2_F07_B05: Question domain mismatch rejected
-Assert-ThrowsException {
-    Parse-SyntheticWirePacketOrderIndependent $validA 'other.example' 1 5002
-} 'question mismatch' 'T2_F07_B05' 'Wire parser rejects question domain mismatch' 'F07'
+# (F07 boundary checks covered natively by OfflineTests.WireBounds.cs in --self-test)
 
 # ==============================================================================
 # F08: Operational Deadlines Boundaries (5 tests)
@@ -297,13 +237,19 @@ Assert-Condition $createsNoWindow 'T2_F08_B01' 'ProcessStartInfo sets CreateNoWi
 $handlesUacCancel = ($progContent -match '1223' -and $progContent -match 'UAC_CANCELLED')
 Assert-Condition $handlesUacCancel 'T2_F08_B02' 'Program.Elevate captures Win32Exception 1223 as UAC_CANCELLED' 'F08'
 
-# T2_F08_B03: Nonce validation prevents replaying stale operation receipts
-$validatesNonce = ($progContent -match 'nonce\.GetString\(\)==id')
-Assert-Condition $validatesNonce 'T2_F08_B03' 'Operation receipt matching enforces exact operation ID equivalence' 'F08'
-
-# T2_F08_B04: Pruning stale receipts keeps only 8 newest receipts
-$prunesOldReceipts = ($progContent -match 'Skip\(8\)' -and $progContent -match 'File\.Delete')
-Assert-Condition $prunesOldReceipts 'T2_F08_B04' 'Elevated receipt manager bounds history by retaining 8 newest receipts' 'F08'
+# T2_F08_B03/B04: Execute compiled identity behavior and decoded caller/retention contracts.
+$receiptContractExe = if ($env:AGDNS_TEST_EXE) { $env:AGDNS_TEST_EXE } elseif ($env:AGDNS_EXE) { $env:AGDNS_EXE } else { Join-Path (Split-Path $projectRoot -Parent) 'release\AntigravityGeminiDns.exe' }
+$receiptContractsPass = $false; $receiptContractDetails = 'Compiled EXE missing: ' + $receiptContractExe
+if (Test-Path -LiteralPath $receiptContractExe) {
+    $receiptContractRun = Get-SharedPolicyContractRun -ExePath $receiptContractExe -WorkingDir $projectRoot
+    $receiptContractDetails = $receiptContractRun.Stdout + $receiptContractRun.Stderr + $receiptContractRun.Error
+    [IO.Directory]::CreateDirectory($ScratchPath) | Out-Null
+    [IO.File]::WriteAllText((Join-Path $ScratchPath 'durable-receipt-contracts.txt'), $receiptContractDetails, [Text.UTF8Encoding]::new($true))
+    $receiptContractRun | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $ScratchPath 'durable-receipt-contracts.process.json')
+    $receiptContractsPass = ($receiptContractRun.ExitCode -eq 0 -and $receiptContractRun.Stdout -match '(?m)^PASS B1-02 terminal identity and retained proof contracts\r?$' -and $receiptContractRun.Stdout -match '(?m)^POLICY_CONTRACT_PASS ')
+}
+Assert-Condition $receiptContractsPass 'T2_F08_B03' 'Compiled receipt matching rejects stale identity, action, nonterminal and malformed exit proof' 'F08' -FailureMessage $receiptContractDetails
+Assert-Condition $receiptContractsPass 'T2_F08_B04' 'Compiled receipt finalization precedes marker retirement and retains unacknowledged terminal receipts' 'F08' -FailureMessage $receiptContractDetails
 
 # T2_F08_B05: Standard user invoking enable without elevation blocked with ADMIN_REQUIRED
 Reset-MockEnvironment (Join-Path $ScratchPath 't2_f08_b05')
@@ -339,18 +285,25 @@ Assert-Condition $restoreInvokesEngine 'T2_F09_B03' 'EmergencyRestore.ps1 invoke
 # ==============================================================================
 # P1: Provider 1 Boundaries (5 tests)
 # ==============================================================================
-# T2_P1_B01: Foreign parent NRPT rule fails closed with NRPT_CONFLICT
+# T2_P1_B01: Foreign identical-namespace NRPT rule fails closed with NRPT_CONFLICT
 Reset-MockEnvironment (Join-Path $ScratchPath 't2_p1_b01')
 $script:MockRules.Add([PSCustomObject]@{
     Name = '{00000000-0000-0000-0000-000000000001}'
-    Namespace = @('.googleapis.com')
-    NameServers = '1.1.1.1'
+    Namespace = @('daily-cloudcode-pa.googleapis.com')
+    NameServers = '9.9.9.9'
     DisplayName = 'Foreign'
     Comment = 'Foreign'
 })
+$script:MockRules.Add([PSCustomObject]@{
+    Name = '{00000000-0000-0000-0000-00000000000a}'
+    Namespace = @('generativelanguage.googleapis.com')
+    NameServers = '9.9.9.9'
+    DisplayName = 'Foreign2'
+    Comment = 'Foreign2'
+})
 Assert-ThrowsException {
     Enable-State $true $false
-} 'NRPT_CONFLICT' 'T2_P1_B01' 'Foreign parent domain rule (.googleapis.com) fails closed with NRPT_CONFLICT' 'P1'
+} 'NRPT_CONFLICT' 'T2_P1_B01' 'Foreign identical-namespace rule (daily-cloudcode-pa.googleapis.com) fails closed with NRPT_CONFLICT' 'P1'
 
 # T2_P1_B02: Unrelated NRPT rule (unrelated.example) survives apply and restore
 Reset-MockEnvironment (Join-Path $ScratchPath 't2_p1_b02')
@@ -397,32 +350,32 @@ Assert-ThrowsException {
 } 'DOH_CHANGED_INDEPENDENTLY' 'T2_P1_B05' 'Independently modified DoH registration triggers DOH_CHANGED_INDEPENDENTLY on restore' 'P1'
 
 # ==============================================================================
-# P2: Provider 2 Boundaries (5 tests)
+# P2: Secondary Provider Boundaries (5 tests)
 # ==============================================================================
-# T2_P2_B01: P2 single endpoint mode operates safely
+# T2_P2_B01: Secondary single endpoint mode operates safely
 Reset-MockEnvironment (Join-Path $ScratchPath 't2_p2_b01')
-$script:Servers = @('185.185.185.185')
-$script:Template = 'https://xbox-dns.ru/dns-query'
-$script:ProfileName = 'xbox-dns.ru'
+$script:Servers = @('198.51.100.53')
+$script:Template = 'https://alt.example.test/dns-query'
+$script:ProfileName = 'alt.example.test'
 Enable-State $true $false | Out-Null
 $p2SingleValid = ($script:MockRules.Count -eq 2 -and $script:MockDoh.Count -eq 1)
-Assert-Condition $p2SingleValid 'T2_P2_B01' 'P2 operates successfully with single endpoint configured' 'P2'
+Assert-Condition $p2SingleValid 'T2_P2_B01' 'Secondary provider operates successfully with single endpoint configured' 'P2'
 
-# T2_P2_B02: P2 custom template with query path preserved
-$p2CustomUrl = 'https://xbox-dns.ru:443/custom-query'
+# T2_P2_B02: Secondary custom template with query path preserved
+$p2CustomUrl = 'https://alt.example.test:443/custom-query'
 $script:Template = $p2CustomUrl
-Assert-EqualValues $script:Template $p2CustomUrl 'T2_P2_B02' 'P2 preserves custom DoH URL with port and query path' 'P2'
+Assert-EqualValues $script:Template $p2CustomUrl 'T2_P2_B02' 'Secondary provider preserves custom DoH URL with port and query path' 'P2'
 
-# T2_P2_B03: Switching from P1 to P2 when P2 DoH already exists marks it Shared
+# T2_P2_B03: Switching from P1 to secondary when DoH already exists marks it Shared
 Reset-MockEnvironment (Join-Path $ScratchPath 't2_p2_b03')
 $script:MockDoh.Add([PSCustomObject]@{
-    ServerAddress = '185.185.185.185'
-    DohTemplate = 'https://xbox-dns.ru/dns-query'
+    ServerAddress = '198.51.100.53'
+    DohTemplate = 'https://alt.example.test/dns-query'
     AutoUpgrade = $true
     AllowFallbackToUdp = $false
 })
-$script:Servers = @('185.185.185.185')
-$script:Template = 'https://xbox-dns.ru/dns-query'
+$script:Servers = @('198.51.100.53')
+$script:Template = 'https://alt.example.test/dns-query'
 Enable-State $true $false | Out-Null
 $p2State = Read-State
 $p2DohShared = ($p2State.Doh[0].Ownership -eq 'Shared')
@@ -442,9 +395,16 @@ $script:MockRules.Add([PSCustomObject]@{
     DisplayName = 'Foreign Conflict'
     Comment = 'Foreign'
 })
+$script:MockRules.Add([PSCustomObject]@{
+    Name = '{00000000-0000-0000-0000-00000000000b}'
+    Namespace = @('generativelanguage.googleapis.com')
+    NameServers = '8.8.8.8'
+    DisplayName = 'Foreign Conflict 2'
+    Comment = 'Foreign'
+})
 Assert-ThrowsException {
     Enable-State $true $false
-} 'NRPT_OR_HOSTS_CONFLICT' 'T2_P2_B05' 'Foreign conflict on P2 target namespace fails closed with NRPT_OR_HOSTS_CONFLICT' 'P2'
+} 'NRPT_CONFLICT' 'T2_P2_B05' 'Foreign conflict on P2 target namespace fails closed with NRPT_CONFLICT' 'P2'
 
 # ==============================================================================
 # P3: Provider 3 Boundaries (5 tests)

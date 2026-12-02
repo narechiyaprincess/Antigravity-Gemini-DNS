@@ -21,17 +21,33 @@ $r=Run-Code 'Start-Sleep -Seconds 60' 300
 Check ($r.ExitCode -eq 124 -and $r.ElapsedMilliseconds -lt 3000 -and -not (Get-Process -Id $r.Pid -ErrorAction SilentlyContinue)) 'deadline terminates owned root'
 # Parent exits while descendant holds the inherited output pipe. Job lifetime must cover it.
 $pidfile=Join-Path $scratch 'descendant.pid'
-$child='[IO.File]::WriteAllText("'+$pidfile+'",[string]$PID);Start-Sleep 60'
-$enc=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($child))
-$r=Run-Code ('& cmd.exe /c "start /b powershell.exe -NoProfile -EncodedCommand '+$enc+'";exit 0') 1500
+$descExe=Join-Path $scratch 'descendant fixture.exe'
+$descSrc=@'
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Threading;
+class DescendantFixture {
+ static void Main(string[] args) {
+  File.WriteAllText(args[0], Process.GetCurrentProcess().Id.ToString());
+  Thread.Sleep(60000);
+ }
+}
+'@
+Add-Type -TypeDefinition $descSrc -OutputAssembly $descExe -OutputType ConsoleApplication
+$r=Invoke-BoundedProcess -FilePath (Join-Path $env:WINDIR 'System32\cmd.exe') -Arguments ('/c start /b "" "'+$descExe+'" "'+$pidfile+'"') -TimeoutMilliseconds 1500
 Check ($r.TimedOut -and $r.ExitCode -eq 124 -and $r.ElapsedMilliseconds -lt 4500) 'inherited pipe deadline is finite'
 if(Test-Path -LiteralPath $pidfile){$descendant=[int](Get-Content -LiteralPath $pidfile);Check (-not (Get-Process -Id $descendant -ErrorAction SilentlyContinue)) 'no orphan descendant'}else{throw 'Descendant fixture did not start'}
 $cancel=Join-Path $scratch 'cancel';[IO.File]::WriteAllText($cancel,'cancel')
 $r=Run-Code 'Start-Sleep 60' 5000 $cancel
 Check ($r.ExitCode -eq 125 -and $r.Cancelled -and $r.ElapsedMilliseconds -lt 3000) 'cancellation is bounded'
-# Compile a portable fixture EXE with independent known version output.
+# Both packagers validate the version against the product project.
+$projectFile=Join-Path $PSScriptRoot '..\app\AntigravityGeminiDns.csproj'
+$productVersion=[regex]::Match((Get-Content -LiteralPath $projectFile -Raw),'<Version>([^<]+)</Version>').Groups[1].Value
+if($productVersion -notmatch '^\d+\.\d+\.\d+(?:\.\d+)?$'){throw 'Expected a numeric product version'}
 $fixture=Join-Path $scratch 'version fixture.exe'
-Add-Type -TypeDefinition 'using System; class Fixture { static void Main(){Console.WriteLine("1.1.0");} }' -OutputAssembly $fixture -OutputType ConsoleApplication
+$fixtureSource='using System; class Fixture { static void Main(){Console.WriteLine("PRODUCT_VERSION");} }'
+Add-Type -TypeDefinition ($fixtureSource.Replace('PRODUCT_VERSION',$productVersion)) -OutputAssembly $fixture -OutputType ConsoleApplication
 $project=Join-Path $scratch 'project root';[IO.Directory]::CreateDirectory((Join-Path $project 'release'))|Out-Null
 $old=Join-Path $project 'release\AntigravityGeminiDns.exe';[IO.File]::WriteAllText($old,'old candidate')
 $lnk=Join-Path $project 'Открыть Antigravity-Gemini DNS.lnk';[IO.File]::WriteAllText($lnk,'old shortcut')
@@ -60,7 +76,7 @@ $packTool=(Resolve-Path (Join-Path $PSScriptRoot '..\app\Package.ps1')).Path
 $packOut=Join-Path $scratch 'portable package'
 $packArgs='-NoProfile -File "'+$packTool+'" -ExePath "'+$fixture+'" -OutputDirectory "'+$packOut+'"'
 $r=Invoke-BoundedProcess -FilePath $shell -Arguments $packArgs -WindowsPowerShell
-$zipPath=Join-Path $packOut 'AntigravityGeminiDns-1.1.0-win-x64.zip'
+$zipPath=Join-Path $packOut "AntigravityGeminiDns-$productVersion-win-x64.zip"
 Check ($r.ExitCode -eq 0 -and (Test-Path -LiteralPath $zipPath)) 'portable archive success and embedded identity'
 $sumLines=@(Get-Content -LiteralPath (Join-Path $packOut 'SHA256SUMS.txt'))
 Check ($sumLines.Count -eq 1 -and $sumLines[0] -eq ((Get-FileHash -LiteralPath $zipPath).Hash+'  '+[IO.Path]::GetFileName($zipPath))) 'portable checksum covers the delivered archive without absent files'
@@ -83,20 +99,29 @@ $filterReceipt=Join-Path $scratch 'filter-receipt.json'
 $r=Invoke-BoundedProcess -FilePath $shell -Arguments ('-NoProfile -File "'+$e2e+'" -Feature F01 -ReceiptPath "'+$filterReceipt+'"') -WindowsPowerShell
 $e=Get-Content -LiteralPath $filterReceipt -Raw|ConvertFrom-Json
 Check ($r.ExitCode -ne 0 -and -not $e.Completed -and $e.TotalTests -eq 0 -and $e.FatalError -match 'UNSUPPORTED_FEATURE_FILTER' -and $null -eq $e.HostUnchanged) 'unsupported filter gives FAIL initialization receipt and no invented host PASS'
-# Missing required EXE really executes the tier-1 assertion and fails.
+# A missing product and an unverified stand must fail before the real registry fixture is allowed to start.
 $missingReceipt=Join-Path $scratch 'missing-exe.json';$savedExe=$env:AGDNS_EXE
+$standVars='AGDNS_TEST_EXE','AGDNS_TEST_EXE_SHA256','AGDNS_TEST_EXE_BYTES'
+$savedStand=@{}
 try{
  $env:AGDNS_EXE=Join-Path $scratch 'does not exist.exe'
+ foreach($name in $standVars){$savedStand[$name]=[Environment]::GetEnvironmentVariable($name,'Process');[Environment]::SetEnvironmentVariable($name,$null,'Process')}
  $r=Invoke-BoundedProcess -FilePath $shell -Arguments ('-NoProfile -File "'+$e2e+'" -Tier 1 -ReceiptPath "'+$missingReceipt+'"') -TimeoutMilliseconds 120000 -WindowsPowerShell
-}finally{$env:AGDNS_EXE=$savedExe}
+}finally{
+ $env:AGDNS_EXE=$savedExe
+ foreach($name in $savedStand.Keys){[Environment]::SetEnvironmentVariable($name,$savedStand[$name],'Process')}
+}
 $e=Get-Content -LiteralPath $missingReceipt -Raw|ConvertFrom-Json
-Check ($r.ExitCode -ne 0 -and @($e.Results|Where-Object{$_.TestId -eq 'T1_S6_05' -and -not $_.Passed}).Count -eq 1 -and $e.HostUnchanged) 'missing required EXE cannot pass tier 1'
+Check ($r.ExitCode -ne 0 -and -not $e.Completed -and $e.FatalError -eq 'VERIFIED_TEST_STAND_REQUIRED' -and $e.HostUnchanged -and
+ @($e.Results|Where-Object{$_.TestId -eq 'T1_F03_05' -and -not $_.Passed}).Count -eq 1 -and
+ @($e.Results|Where-Object{$_.TestId -eq 'T1_S6_05'}).Count -eq 0) 'missing EXE fails tier 1 and unverified stand cannot reach the registry fixture'
 # The quick developer loop must propagate the self-test exit, not the successful Select-Object pipeline.
-$devRoot=Join-Path $scratch 'dev fixture';$devTools=Join-Path $devRoot 'tools';$devApp=Join-Path $devRoot 'app';$devOut=Join-Path $devRoot '.work\build-dev'
-foreach($folder in @($devTools,$devApp,$devOut)){[IO.Directory]::CreateDirectory($folder)|Out-Null}
+$devRoot=Join-Path $scratch 'dev fixture';$devTools=Join-Path $devRoot 'tools';$devApp=Join-Path $devRoot 'app';$devTests=Join-Path $devRoot 'tests';$devTestOut=Join-Path $devRoot '.work\build-dev\tests'
+foreach($folder in @($devTools,$devApp,$devTests,$devTestOut)){[IO.Directory]::CreateDirectory($folder)|Out-Null}
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\tools\dev.ps1') -Destination $devTools
 [IO.File]::WriteAllText((Join-Path $devApp 'Build.ps1'),'exit 0')
-$failSelf=Join-Path $devOut 'AntigravityGeminiDns.exe'
+[IO.File]::WriteAllText((Join-Path $devTests 'Build-Tests.ps1'),'exit 0')
+$failSelf=Join-Path $devTestOut 'AntigravityGeminiDns.exe'
 Add-Type -TypeDefinition 'using System; class FailedSelfTestFixture { static int Main(){Console.WriteLine("SELFTEST FAILED");return 7;} }' -OutputAssembly $failSelf -OutputType ConsoleApplication
 $r=Invoke-BoundedProcess -FilePath $shell -Arguments ('-NoProfile -File "'+(Join-Path $devTools 'dev.ps1')+'"') -WindowsPowerShell
 Check ($r.ExitCode -eq 7 -and $r.Stdout.Contains('SELFTEST FAILED')) 'developer loop preserves nonzero self-test exit'

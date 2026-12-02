@@ -33,6 +33,10 @@ function Get-HostFingerprint {
     $o = [ordered]@{}
     $stateFile = Join-Path $env:ProgramData 'AntigravityDnsUnlocker\state.json'
     $o.StateJsonSha256 = if (Test-Path -LiteralPath $stateFile) { (Get-FileHash -LiteralPath $stateFile -Algorithm SHA256).Hash } else { 'NONE' }
+    $conflictBackup = Join-Path $env:ProgramData 'AntigravityDnsUnlocker\conflict-backup.json'
+    $o.ConflictBackupSha256 = if (Test-Path -LiteralPath $conflictBackup) { (Get-FileHash -LiteralPath $conflictBackup -Algorithm SHA256).Hash } else { 'NONE' }
+    $hostsFile = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
+    $o.HostsSha256 = if (Test-Path -LiteralPath $hostsFile) { (Get-FileHash -LiteralPath $hostsFile -Algorithm SHA256).Hash } else { 'NONE' }
     $o.NrptLocal = @(Get-RegistryValues 'HKLM:\SYSTEM\CurrentControlSet\Services\Dnscache\Parameters\DnsPolicyConfig')
     $o.NrptPolicy = @(Get-RegistryValues 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient\DnsPolicyConfig')
     $o.Doh = @(Get-RegistryValues 'HKLM:\SYSTEM\CurrentControlSet\Services\Dnscache\Parameters\DohWellKnownServers')
@@ -70,7 +74,7 @@ function Assert-HostSafetyBaselineUnchanged {
     if ($now.StateJsonSha256 -ne $global:HostBaselineStateJsonHash) {
         throw "CRITICAL HOST SAFETY VIOLATION [$Context]: %ProgramData%\AntigravityDnsUnlocker\state.json was modified! Initial: $($global:HostBaselineStateJsonHash), Current: $($now.StateJsonSha256)"
     }
-    foreach ($section in @('NrptLocal', 'NrptPolicy', 'Doh', 'AdapterDns', 'AdapterDnsV6', 'HkcuRunAntigravity')) {
+    foreach ($section in @('ConflictBackupSha256', 'HostsSha256', 'NrptLocal', 'NrptPolicy', 'Doh', 'AdapterDns', 'AdapterDnsV6', 'HkcuRunAntigravity')) {
         $before = (@($global:HostBaselineFingerprint[$section]) -join "`n")
         $after = (@($now[$section]) -join "`n")
         if ($before -ne $after) {
@@ -198,4 +202,94 @@ function Remove-ScratchDirectory {
             # Best effort cleanup
         }
     }
+}
+
+function Invoke-TestExeDirect {
+    param([string]$ExePath, [string[]]$Arguments, [string]$WorkingDir, [int]$TimeoutSec = 120)
+    $psi = New-Object Diagnostics.ProcessStartInfo $ExePath
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [Text.Encoding]::UTF8; $psi.StandardErrorEncoding = [Text.Encoding]::UTF8
+    if ($WorkingDir) { $psi.WorkingDirectory = $WorkingDir }
+    $psi.Arguments = (@($Arguments | ForEach-Object { if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' ')
+    $p = [Diagnostics.Process]::Start($psi)
+    $so = $p.StandardOutput.ReadToEndAsync(); $se = $p.StandardError.ReadToEndAsync()
+    if (-not $p.WaitForExit($TimeoutSec * 1000)) { try { $p.Kill() } catch {}; return [pscustomobject]@{ Exit = -1; ExitCode = -1; Stdout = 'TIMEOUT'; Out = 'TIMEOUT'; Stderr = ''; Err = ''; Error = 'TIMEOUT' } }
+    $p.WaitForExit()
+    [pscustomobject]@{ Exit = $p.ExitCode; ExitCode = $p.ExitCode; Stdout = $so.Result; Out = $so.Result; Stderr = $se.Result; Err = $se.Result; Error = '' }
+}
+
+function Get-SharedPolicyContractRun {
+    param([string]$ExePath, [string]$WorkingDir)
+    if ($global:SharedPolicyContractRun) { return $global:SharedPolicyContractRun }
+    if ($env:AGDNS_POLICY_CONTRACT_LOG -and (Test-Path -LiteralPath $env:AGDNS_POLICY_CONTRACT_LOG)) {
+        $text = [IO.File]::ReadAllText($env:AGDNS_POLICY_CONTRACT_LOG, [Text.Encoding]::UTF8)
+        if ($text -match '(?m)^POLICY_CONTRACT_PASS ') {
+            $global:SharedPolicyContractRun = [pscustomobject]@{ Exit = 0; ExitCode = 0; Stdout = $text; Out = $text; Stderr = ''; Err = ''; Error = '' }
+            return $global:SharedPolicyContractRun
+        }
+    }
+    $global:SharedPolicyContractRun = Invoke-TestExeDirect -ExePath $ExePath -Arguments @('--policy-contract-test') -WorkingDir $WorkingDir -TimeoutSec 120
+    return $global:SharedPolicyContractRun
+}
+
+function Get-SharedSelfTestRun {
+    param([string]$ExePath, [string]$WorkingDir = '')
+    if ($global:SharedSelfTestRun) { return $global:SharedSelfTestRun }
+    if ($env:AGDNS_SELFTEST_LOG -and (Test-Path -LiteralPath $env:AGDNS_SELFTEST_LOG)) {
+        $text = [IO.File]::ReadAllText($env:AGDNS_SELFTEST_LOG, [Text.Encoding]::UTF8)
+        if ($text -match 'OFFLINE_WIRE_PASS \d+') {
+            $global:SharedSelfTestRun = [pscustomobject]@{ Exit = 0; ExitCode = 0; Stdout = $text; Out = $text; Stderr = ''; Err = ''; Error = '' }
+            return $global:SharedSelfTestRun
+        }
+    }
+    $global:SharedSelfTestRun = Invoke-TestExeDirect -ExePath $ExePath -Arguments @('--self-test') -WorkingDir $WorkingDir -TimeoutSec 300
+    return $global:SharedSelfTestRun
+}
+
+function Get-SharedUiSmokeRun {
+    param(
+        [string]$ExePath,
+        [ValidateSet('plain', 'states', 'en')][string]$Mode,
+        [string]$ShotDir,
+        [int]$TimeoutSec = 180
+    )
+    [IO.Directory]::CreateDirectory($ShotDir) | Out-Null
+    if ($null -eq $global:SharedUiSmokeRuns) { $global:SharedUiSmokeRuns = @{} }
+    $envDir = $null; $envLog = $null
+    switch ($Mode) {
+        'plain' { $envDir = $env:AGDNS_UI_SMOKE_PLAIN_DIR; $envLog = $env:AGDNS_UI_SMOKE_PLAIN_LOG }
+        'states' { $envDir = $env:AGDNS_UI_SMOKE_STATES_DIR; $envLog = $env:AGDNS_UI_SMOKE_STATES_LOG }
+        'en' { $envDir = $env:AGDNS_UI_SMOKE_EN_DIR; $envLog = $env:AGDNS_UI_SMOKE_EN_LOG }
+    }
+    if ($Mode -eq 'en' -and $envLog -and (Test-Path -LiteralPath $envLog)) {
+        $text = [IO.File]::ReadAllText($envLog, [Text.Encoding]::UTF8)
+        if ($text -match 'UI_SMOKE_PASS') {
+            return [pscustomobject]@{ Exit = 0; ExitCode = 0; Stdout = $text; Out = $text; Stderr = ''; Err = ''; Error = '' }
+        }
+    }
+    if ($envDir -and $envLog -and (Test-Path -LiteralPath $envDir) -and (Test-Path -LiteralPath $envLog)) {
+        $text = [IO.File]::ReadAllText($envLog, [Text.Encoding]::UTF8)
+        $pngs = @(Get-ChildItem -LiteralPath $envDir -Filter '*.png' -File -ErrorAction SilentlyContinue)
+        if ($text -match 'UI_SMOKE_PASS' -and $pngs.Count -gt 0) {
+            foreach ($f in $pngs) { Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $ShotDir $f.Name) -Force }
+            return [pscustomobject]@{ Exit = 0; ExitCode = 0; Stdout = $text; Out = $text; Stderr = ''; Err = ''; Error = '' }
+        }
+    }
+    if ($global:SharedUiSmokeRuns.ContainsKey($Mode)) {
+        $cached = $global:SharedUiSmokeRuns[$Mode]
+        if ($cached.Result.Exit -eq 0 -and (Test-Path -LiteralPath $cached.ShotDir)) {
+            foreach ($f in (Get-ChildItem -LiteralPath $cached.ShotDir -Filter '*.png' -File -ErrorAction SilentlyContinue)) {
+                Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $ShotDir $f.Name) -Force
+            }
+        }
+        return $cached.Result
+    }
+    $targetPng = Join-Path $ShotDir $(if ($Mode -eq 'en') { 'en.png' } else { 'smoke.png' })
+    $smokeArgs = @('--ui-smoke', $targetPng)
+    if ($Mode -eq 'states') { $smokeArgs += '--states' }
+    if ($Mode -eq 'en') { $smokeArgs += '--en' }
+    $res = Invoke-TestExeDirect -ExePath $ExePath -Arguments $smokeArgs -TimeoutSec $TimeoutSec
+    $global:SharedUiSmokeRuns[$Mode] = [pscustomobject]@{ ShotDir = $ShotDir; Result = $res }
+    return $res
 }

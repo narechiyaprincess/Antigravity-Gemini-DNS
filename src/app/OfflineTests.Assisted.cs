@@ -14,7 +14,7 @@ namespace AntigravityGeminiDns {
    public int Captures,Prepares,Applies,Disables,Recovers,Directs;public AssistedChild Child=new(0,"{}",true,true);
    public string ProofLevel="NATIVE_POLICY_AND_RESOLVER";public DateTimeOffset Now=PolicyNow;
    public TimeSpan ApplyDelay;
-   public Action<AssistedFixture> CaptureHook,PrepareHook,ApplyHook;
+   public Action<AssistedFixture> CaptureHook,PrepareHook,ApplyHook,DisableHook;
    public Action<AssistedRequest> RequestPrepareHook;
    public TaskCompletionSource<bool> PrepareStarted,PrepareRelease,ApplyStarted,ApplyRelease;
    public AssistedProof Proof(bool pass,string level,AssistedSnapshot s,string reason="fixture")=>new(pass,level,"synthetic-native-fixture",s.Network,s.Revision,Now.AddSeconds(-1),Now.AddMinutes(5),reason);
@@ -30,7 +30,7 @@ namespace AntigravityGeminiDns {
     PolicyCompiler.ValidatePreview(p.Preview,p.Compile,Now);
     if(ChangeOnApply&&Child.MayHaveChanged)State=State with{Revision="after",Baseline="changed",Phase="Active",Active=true};return Child;
    }
-   public Task<AssistedChild> Disable(AssistedRequest r,AssistedSnapshot before,CancellationToken ct){Disables++;State=State with{Revision="disabled",Phase="Restored",Active=false};return Task.FromResult(Child);}
+   public Task<AssistedChild> Disable(AssistedRequest r,AssistedSnapshot before,CancellationToken ct){Disables++;State=State with{Revision="disabled",Phase="Restored",Active=false};DisableHook?.Invoke(this);return Task.FromResult(Child);}
    public Task<AssistedProof> Verify(AssistedRequest r,AssistedSnapshot current,CancellationToken ct)=>Task.FromResult(Proof(VerifyPass,r.Mode==AssistedMode.Disable?"NATIVE_OFF":ProofLevel,current));
    public Task<AssistedProof> Recover(AssistedPrepared p,CancellationToken ct){Recovers++;if(RecoveryPass)State=p.Before;return Task.FromResult(Proof(RecoveryPass,"BASELINE_RESTORED",State));}
   }
@@ -49,6 +49,15 @@ namespace AntigravityGeminiDns {
    foreach(var mode in new[]{AssistedMode.Auto,AssistedMode.Direct}) {
     var f=new AssistedFixture{DirectPass=true};int trust=0;var r=new AssistedCoordinator(f,()=>f.Now).Run(AssistedRequestFixture(mode),(p,t)=>{trust++;return Task.FromResult(true);}).GetAwaiter().GetResult();
     Check(r.Outcome==AssistedOutcome.DirectVerified&&!r.Changed&&r.ClaimedLevel=="TRANSPORT_ONLY"&&f.Prepares==0&&f.Applies==0&&trust==0,"assisted direct first no trust/elevation "+mode);
+   }
+   {
+    var f=new AssistedFixture{DirectPass=true};
+    var request=AssistedRequestFixture(MainForm.BridgeActionMode("enable"));
+    var r=new AssistedCoordinator(f,()=>f.Now).RunCandidates(new[]{request},AcceptAssisted,_=>false).GetAwaiter().GetResult();
+    Check(r.Outcome==AssistedOutcome.NativeVerified&&r.Attempts.Single().Profile==request.Profile&&
+     r.Attempts.Single().Code==r.Code&&f.Directs==0&&f.Applies==1,
+     "bridge button applies the selected profile even if direct transport would pass");
+    Check(MainForm.BridgeActionMode("restore")==AssistedMode.Disable,"bridge disconnect still uses the guarded restore path");
    }
    {
     var f=new AssistedFixture{DirectPass=true,State=new("network-a","state-a","baseline-a","Active",true,false,"{}")};
@@ -140,8 +149,15 @@ namespace AntigravityGeminiDns {
     Check(r.Outcome==AssistedOutcome.Refused&&f.Applies==0,"assisted unfinished journal refuses enable "+phase);
    }
    {
-    var f=new AssistedFixture();f.State=f.State with{ForeignConflict=true};var r=new AssistedCoordinator(f,()=>f.Now).Run(AssistedRequestFixture(AssistedMode.Auto),AcceptAssisted).GetAwaiter().GetResult();
-    Check(r.Outcome==AssistedOutcome.Refused&&f.Directs==0&&f.Applies==0,"assisted foreign policy no Direct claim or mutation");
+    const string snapshot="{\"ConflictCode\":\"NRPT_CONFLICT\",\"ConflictTargets\":[\"daily-cloudcode-pa.googleapis.com\",\".googleapis.com\"]}";
+    var f=new AssistedFixture{DirectPass=true};f.State=f.State with{ForeignConflict=true,Output=snapshot};
+    var request=AssistedRequestFixture(MainForm.BridgeActionMode("enable"));
+    var r=new AssistedCoordinator(f,()=>f.Now).RunCandidates(new[]{request,request},AcceptAssisted,_=>true).GetAwaiter().GetResult();
+    Check(r.Outcome==AssistedOutcome.Refused&&f.Directs==0&&f.Prepares==0&&f.Applies==0&&
+     r.Attempts.Single().Code=="FOREIGN_POLICY_CONFLICT"&&r.Attempts.Single().Detail==snapshot,
+     "bridge refuses foreign policy before prepare or fallback and logs a code plus one snapshot");
+    Check(MainForm.AssistedConflictTargets(r.Output)=="daily-cloudcode-pa.googleapis.com, .googleapis.com",
+     "bridge shows the request scopes affected by the foreign rules");
    }
    foreach(string command in new[]{"--assisted-connect","--assisted-native","--assisted-direct","--assisted-disable","--assisted-observe","--assisted-inspect","--assisted-contract-test","--assisted-do-nothing"}) {
     Program.ValidateCliArgs(new[]{command});Check(true,"assisted canonical CLI "+command);
@@ -153,13 +169,18 @@ namespace AntigravityGeminiDns {
    Reject(()=>Program.ValidateCliArgs(new[]{"--assisted-native","--profile","P1","--profile","P4"}),"assisted ambiguous duplicate profile refused");
    Reject(()=>Program.ValidateCliArgs(new[]{"--enable","--status","--prepared-revision",new string('A',64),"--prepared-until-ms","1"}),"assisted protected helper cannot mix commands");
    foreach(var result in new[]{new AssistedResult(AssistedOutcome.Refused,"NATIVE_REFUSED_NO_CHANGE",false,"NONE","{\"Code\":\"UAC_CANCELLED\"}"),
+    new(AssistedOutcome.Refused,"NATIVE_REFUSED_NO_CHANGE",false,"NONE","{\"Code\":\"TARGET_TLS_FAILURE\"}"),
     new(AssistedOutcome.StalePreview,"PREVIEW_CONTEXT_CHANGED",false,"NONE",null),new(AssistedOutcome.Suspended,"CONTEXT_UNKNOWN",false,"NONE",null),
     new(AssistedOutcome.Refused,"PREPARE_OR_PREVIEW_REFUSED",false,"NONE","BOOTSTRAP_NO_ADDRESS"),new(AssistedOutcome.Refused,"PREPARE_OR_PREVIEW_REFUSED",false,"NONE","compiler rejected preview")}) {
     string display=MainForm.AssistedDisplayCode(result);
     Check(CodeTable.Known(display)&&display!="","assisted expected failure has a known user-facing message");
     Check(L.HasCode(display),"assisted expected failure has English translation");
    }
+   Check(MainForm.AssistedDisplayCode(new(AssistedOutcome.Refused,"NATIVE_REFUSED_NO_CHANGE",false,"NONE","{\"Code\":\"TARGET_TLS_FAILURE\"}"))=="TARGET_TLS_FAILURE","assisted target HTTPS refusal preserves TARGET_TLS_FAILURE display code (TD-04)");
+   Check(CodeTable.Known("TARGET_TLS_FAILURE")&&L.HasCode("TARGET_TLS_FAILURE"),"assisted TARGET_TLS_FAILURE has RU and EN messages (TD-04)");
    Check(LiveAssistedBackend.NoChangeRefusal(1,"{\"Code\":\"DOH_NO_VALIDATED_ENDPOINT: preflight refused\"}"),"assisted native provider preflight refuses before writes");
+   Check(LiveAssistedBackend.NoChangeRefusal(1,"{\"Code\":\"TARGET_TLS_FAILURE: target TLS failed\"}"),"assisted target HTTPS refusal before writes is classified no change (TD-04)");
+   Check(!LiveAssistedBackend.NoChangeRefusal(1,"{\"Code\":\"ENGINE_ERROR\",\"Details\":\"TARGET_TLS_FAILURE\"}"),"assisted target TLS no-change classification reads only leading code (TD-04)");
    Check(!LiveAssistedBackend.NoChangeRefusal(1,"{\"Code\":\"APPLY_FAILED_ROLLED_BACK\"}"),"assisted apply failure is not labelled no change");
    Check(!LiveAssistedBackend.NoChangeRefusal(1,"{\"Code\":\"ENGINE_ERROR\",\"Details\":\"DOH_NO_VALIDATED_ENDPOINT\"}"),"assisted no change classification reads only leading code");
    var recoveredDisplay=MainForm.AssistedDisplayCode(new(AssistedOutcome.RecoveredVerified,"POSTCHECK_FAILED_OR_CONTEXT_CHANGED",true,"BASELINE_RESTORED","{\"Code\":\"DNS_CONFIGURED_APPLICATION_NOT_TESTED\"}"));
@@ -189,6 +210,28 @@ namespace AntigravityGeminiDns {
     Check(preimage.All(p=>p.Owners.IsEmpty)&&!prepared.Preview.Blocked,"assisted exclusive legacy selection is explicitly released for bounded migration");
     Check(prepared.Preview.Diff.Count(d=>d.Action=="Remove")==oldScope.Except(scopes).Count()&&prepared.Preview.Diff.Count(d=>d.Action=="Replace")==oldScope.Intersect(scopes).Count()&&prepared.Preview.Diff.Count(d=>d.Action=="Add")==scopes.Except(oldScope).Count(),"assisted compiler diff matches full native replacement/narrowing "+oldScope.Length+"->"+scopes.Length);
     Check(!prepared.Preview.Reasons.Any(x=>x.StartsWith("UNSELECTED_OWNERS_PRESERVED:",StringComparison.Ordinal)),"assisted preview cannot promise preservation of rules native switch removes");
+   }
+   {
+    // P2-B (v1.2.0): the applied receipt of a GRANTED prepared request matches the ungranted one the backend prepared; any change of what reaches Windows does not.
+    var migration=LegacyScenarioAdapter.Migrate(catalog,new AppSettings{NoSave=true});var provider=migration.Providers.Single(x=>x.Id==migration.SelectedProvider);
+    var scopes=migration.Pack.Dependencies.Where(d=>migration.Pack.Scenarios.Single(s=>s.Id==migration.SelectedScenario).Critical.Contains(d.Id)).Select(d=>d.Namespace).ToImmutableArray();
+    var before=new AssistedSnapshot("network-a","state-a","baseline","Absent",false,false,"{}");
+    var binding=new BindingRequest(migration.SelectedScenario,RouteKind.NativeDoh,provider.Id,"assisted.session",scopes,ImmutableArray<string>.Empty);
+    var compile=new CompileRequest(1,migration.Pack,ImmutableArray.Create(binding),ImmutableArray.Create(provider),ImmutableArray<TrustGrant>.Empty,SharedDomainPolicy.Reject,new(before.Network,before.Revision,ImmutableArray<PolicyResource>.Empty));
+    var request=new AssistedRequest(AssistedMode.Native,provider.Id,provider.EndpointIdentity,provider.Bootstrap,scopes);
+    var ungranted=new AssistedPrepared(request,before,compile,PolicyCompiler.Compile(compile,PolicyNow),PolicyNow.AddMinutes(5));var granted=AssistedCoordinator.Grant(ungranted,PolicyNow);
+    var current=new AssistedSnapshot("network-a","state-after","baseline-after","Active",true,false,"{}");
+    string receipt=System.Text.Json.JsonSerializer.Serialize(new{State="DNS active",Active=true,JournalPhase="Active",DnsCacheFlushed=true,Template=provider.EndpointIdentity,Targets=scopes,Servers=provider.Bootstrap,ContextRevision="state-after"});
+    Check(granted!=ungranted&&AssistedCoordinator.PreparedIdentity(granted)==AssistedCoordinator.PreparedIdentity(ungranted),"P2-B: Grant() keeps the prepared identity while record equality differs");
+    Check(LiveAssistedBackend.AppliedReceiptStands(granted,ungranted,receipt,current,request),"P2-B: the granted apply receipt in the same native context is accepted (no second diagnose)");
+    var otherPins=granted with{Compile=granted.Compile with{Providers=ImmutableArray.Create(provider with{Bootstrap=ImmutableArray.Create("198.51.100.9")})}};
+    var otherBefore=granted with{Before=before with{Revision="state-b"}};var otherExpiry=granted with{ExpiresUtc=granted.ExpiresUtc.AddSeconds(1)};
+    var otherScope=granted with{Request=request with{Targets=ImmutableArray.Create(scopes[0])}};
+    Check(new[]{otherPins,otherBefore,otherExpiry,otherScope}.All(x=>!LiveAssistedBackend.AppliedReceiptStands(x,ungranted,receipt,current,request)),"P2-B: other pins, preimage, expiry or scope never reuse the receipt");
+    Check(!LiveAssistedBackend.AppliedReceiptStands(granted,ungranted,receipt,current with{Revision="state-moved"},request)&&
+     !LiveAssistedBackend.AppliedReceiptStands(granted,ungranted,receipt.Replace(",\"ContextRevision\":\"state-after\"",""),current,request)&&
+     !LiveAssistedBackend.AppliedReceiptStands(granted,ungranted,receipt.Replace("\"DnsCacheFlushed\":true","\"DnsCacheFlushed\":false"),current,request)&&
+     !LiveAssistedBackend.AppliedReceiptStands(null,ungranted,receipt,current,request),"P2-B: a moved native context, a receipt without ContextRevision or without the resolver check falls back to the full diagnose");
    }
    foreach(int defect in new[]{0,1,2,3}) {
     var p=PolicyFixture().Providers.Single();var targets=catalog.Targets;
@@ -304,6 +347,52 @@ namespace AntigravityGeminiDns {
     try{var task=(Task)typeof(MainForm).GetMethod("Mutate",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).Invoke(form,new object[]{"enable",false});task.GetAwaiter().GetResult();}
     catch(InvalidOperationException e){refused=e.Message=="Synthetic UI requires a mutation hook.";}
     Check(refused,"assisted synthetic UI cannot reach live native pipeline");
+
+    // Coexistence conflict display mapping + Polish UI states (RU & EN)
+    Check(MainForm.AssistedDisplayCode(new AssistedResult(AssistedOutcome.Refused,"FOREIGN_POLICY_CONFLICT",false,"NONE","{\"ConflictCode\":\"HOSTS_CONFLICT\"}"))=="HOSTS_CONFLICT","conflict display distinguishes HOSTS_CONFLICT");
+    Check(MainForm.AssistedDisplayCode(new AssistedResult(AssistedOutcome.Refused,"FOREIGN_POLICY_CONFLICT",false,"NONE","{\"ConflictCode\":\"NRPT_GPO_CONFLICT\"}"))=="NRPT_GPO_CONFLICT","conflict display distinguishes NRPT_GPO_CONFLICT");
+    Check(MainForm.AssistedDisplayCode(new AssistedResult(AssistedOutcome.Refused,"APPLY_FAILED",true,"NONE","{\"Code\":\"APPLY_FAILED_ROLLED_BACK: VPN_DNS_BLOCKED: tun\"}"))=="VPN_DNS_BLOCKED","conflict display distinguishes VPN_DNS_BLOCKED inside rollback envelope");
+    form.Show();System.Windows.Forms.Application.DoEvents();
+    foreach(bool en in new[]{false,true}) {
+     form.ApplyLanguage(en);
+     form.SmokeState("idle");
+     Check(form.StatusText==(en?"Bridge disconnected":"Мост отключён")&&form.StatusInkForTest==Theme.Text&&form.BridgeText==(en?"Connect bridge":"Подключить мост")&&form.SubText==(en?"DNS bridge is not in use.":"Мост DNS не используется."),"UI polish idle state "+en);
+     form.SmokeState("conflict-hosts");
+     Check(form.StatusText==(en?"Bridge disconnected":"Мост отключён")&&form.StatusInkForTest==Theme.Red&&form.BridgeText==(en?"Check conflict":"Проверить конфликт")&&!form.DetailsLinkVisible,"UI polish conflict-hosts state "+en);
+     form.SmokeState("partial");
+     Check(form.StatusText==(en?"Bridge partially connected":"Мост подключён частично")&&form.StatusInkForTest==Theme.Amber&&form.BridgeText==(en?"Disconnect":"Отключить мост"),"UI polish partial state "+en);
+     form.SmokeState("busy");
+     Check(form.StatusText==(en?"Connecting bridge…":"Подключение…")&&!form.BridgeEnabled&&form.LogoSpinning,"UI polish connecting state "+en);
+     form.SmokeState("disconnecting");
+     Check(form.StatusText==(en?"Disconnecting bridge…":"Отключение…")&&!form.BridgeEnabled&&form.LogoSpinning,"UI polish disconnecting state "+en);
+    }
+    // Retry idempotency & rapid click guard on UI
+    int mutateCount=0;var prevHook=form.MutateHook;
+    var releaseMutate=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+    form.MutateHook=(action,rep)=>{mutateCount++;return releaseMutate.Task;};
+    form.SmokeState("conflict");
+    form.SetBusyForTest(true);
+    var bridgeBtn=(PillButton)typeof(MainForm).GetField("bridge",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).GetValue(form);
+    bridgeBtn.PerformClickForTest();
+    Check(!form.BridgeEnabled&&mutateCount==0,"busy guard disables bridge CTA during retry");
+    form.SetBusyForTest(false);
+    int reads=0;
+    form.ReadOnlyTestServices.Status=_=>{reads++;return Task.FromResult((0,"{\"State\":\"Not configured\",\"Code\":\"NOT_CONFIGURED\",\"JournalPhase\":\"Absent\",\"Active\":false}"));};
+    form.SmokeState("conflict");
+    bridgeBtn.PerformClickForTest();System.Windows.Forms.Application.DoEvents();
+    Check(reads==1&&mutateCount==0&&form.BridgeText=="Connect bridge","cleared DNS conflict re-enables Connect without starting a mutation");
+    form.ReadOnlyTestServices.Status=_=>{reads++;return Task.FromResult((0,"{\"State\":\"Conflict\",\"Code\":\"NRPT_CONFLICT\",\"JournalPhase\":\"Absent\",\"Active\":false,\"ConflictTargets\":[\".googleapis.com\"],\"Conflicts\":[{\"Source\":\"AgUnlockerMarker\"}]}"));};
+    form.SmokeState("conflict");
+    bridgeBtn.PerformClickForTest();System.Windows.Forms.Application.DoEvents();
+    Check(reads==2&&mutateCount==0&&form.BridgeText=="Check conflict"&&form.DetailsVisible&&form.DetailsText.Contains(".googleapis.com"),"persistent DNS conflict opens refreshed details and performs no mutation");
+    Check(form.DetailsText.Contains("AG_UNLOCKER_NRPT_V2"),"persistent DNS conflict shows the source marker");
+    var history=(OperationHistory)typeof(MainForm).GetField("history",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).GetValue(form);
+    var checks=history.Load().Where(entry=>entry.Action=="conflict-check").TakeLast(2).ToArray();
+    Check(checks.Length==2&&checks[0].Code=="NOT_CONFIGURED"&&checks[0].Ok&&checks[1].Code=="NRPT_CONFLICT"&&!checks[1].Ok,
+     "conflict CTA records cleared and persistent status with no enable operation");
+    form.ReadOnlyTestServices.Status=null;form.MutateHook=prevHook;
+    form.ApplyLanguage(false);
+    form.Close();
    }
   }
   static void RunProviderConsentSurfaces() {
@@ -319,7 +408,8 @@ namespace AntigravityGeminiDns {
      var client=form.ClientRectangle;
      bool Fits(System.Windows.Forms.Control button){var p=form.PointToClient(button.Parent.PointToScreen(button.Location));return client.Contains(new System.Drawing.Rectangle(p,button.Size))&&button.Width>70&&button.Height>=32;}
      using var bitmap=new System.Drawing.Bitmap(form.Width,form.Height);form.DrawToBitmap(bitmap,new System.Drawing.Rectangle(System.Drawing.Point.Empty,bitmap.Size));
-     Check(Fits(form.Allow)&&Fits(form.CancelChoice)&&form.Details.Height>40&&form.Details.WordWrap&&form.Details.ScrollBars==System.Windows.Forms.ScrollBars.Vertical,"consent long content keeps fixed actions visible and only vertical scroll "+(english?"EN":"RU")+" "+dpi);
+     var consentVScroll=form.Details.Parent.Controls.OfType<DarkVScrollBar>().FirstOrDefault();
+     Check(Fits(form.Allow)&&Fits(form.CancelChoice)&&form.Details.Height>40&&form.Details.WordWrap&&form.Details.ScrollBars==System.Windows.Forms.ScrollBars.None&&consentVScroll!=null&&consentVScroll.Visible,"consent long content keeps fixed actions visible and only vertical DarkVScrollBar "+(english?"EN":"RU")+" "+dpi);
      form.CancelForTest();Check(form.DialogResult==System.Windows.Forms.DialogResult.Cancel,"consent cancellation never approves "+dpi);
     }
    }finally{L.En=language;}

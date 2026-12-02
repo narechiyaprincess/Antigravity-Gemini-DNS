@@ -8,6 +8,8 @@ namespace AntigravityGeminiDns {
   sealed class CloseoutRecoveryFixture:IAssistedBackend,IAssistedRecoveryBackend {
    internal readonly AssistedFixture Inner=new(){Child=new(1460,"NO_MATCHING_OPERATION_RECEIPT",false,true)};
    internal readonly List<string> Events=new();internal bool Quiet,Authority=true;internal Action Capturing;
+   internal PendingElevation.State Persisted=PendingElevation.State.None;internal int ClearedPersisted;
+   public PendingElevation.State PersistedUncertainty()=>Persisted;public void ClearPersistedUncertainty()=>ClearedPersisted++;
    public Task<bool> RecoveryQuiescent(CancellationToken token){Events.Add("Child:"+Quiet);return Task.FromResult(Quiet);}
    public bool RecoveryAuthority(AssistedSnapshot s){Events.Add("Authority:"+Authority);return Authority;}
    public Task<AssistedSnapshot> Capture(AssistedRequest r,CancellationToken token){Capturing?.Invoke();Events.Add("Capture:"+Inner.State.Phase+":"+Inner.State.Network+":"+Inner.State.Revision);return Inner.Capture(r,token);}
@@ -19,6 +21,17 @@ namespace AntigravityGeminiDns {
    public Task<AssistedProof> Recover(AssistedPrepared p,CancellationToken token)=>Inner.Recover(p,token);
   }
   static void RunCloseoutRecoveryContracts() {
+   foreach(bool stable in new[]{true,false}){
+    var backend=new AssistedFixture{State=new("network-a","before","baseline","Active",true,false,"{}")};
+    backend.DisableHook=f=>{
+     f.State=f.State with{Network="network-b"};
+     if(!stable)f.CaptureHook=b=>{if(b.Captures==4)b.State=b.State with{Network="network-c"};};
+    };
+    var coordinator=new AssistedCoordinator(backend,()=>backend.Now);
+    var result=coordinator.Run(AssistedRequestFixture(AssistedMode.Disable),null).GetAwaiter().GetResult();
+    Check(result.Outcome==(stable?AssistedOutcome.DisabledVerified:AssistedOutcome.RecoveryRequired),
+     "terminal restore across a network switch requires stable fresh off readback stable="+stable);
+   }
    foreach(string scenario in new[]{"live","ended-missing-receipt","ambiguous-journal","network-changed","revision-changed","already-restored"}) {
     var f=new CloseoutRecoveryFixture();var c=new AssistedCoordinator(f,()=>f.Inner.Now);var request=AssistedRequestFixture();
     var first=c.Run(request,AcceptAssisted).GetAwaiter().GetResult();
@@ -55,6 +68,7 @@ namespace AntigravityGeminiDns {
    var child=System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("powershell.exe","-NoProfile -NonInteractive -Command Start-Sleep -Milliseconds 700"){UseShellExecute=false,CreateNoWindow=true});
    Recovery.TrackChild(child);Check(!Recovery.ReleaseCompletedChildren(),"closeout exact live own process handle blocks recovery");child.WaitForExit();
    Check(Recovery.ReleaseCompletedChildren(),"closeout exact completed own process handle permits reconciliation");
+   RunPersistedElevationContracts();
   }
  }
 }

@@ -27,8 +27,13 @@ try{
  $zip=[IO.Compression.ZipFile]::Open($temp,[IO.Compression.ZipArchiveMode]::Create)
  try{
   [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,$ExePath,'AntigravityGeminiDns.exe',[IO.Compression.CompressionLevel]::Optimal)
+  $root=(Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+  $notices=@('LICENSE','docs/licenses/DOTNET-LICENSE.txt','docs/licenses/DOTNET-THIRD-PARTY-NOTICES.txt','docs/licenses/WINDOWS-DESKTOP-LICENSE.txt')
+  foreach($name in $notices){
+   [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,(Join-Path $root $name),$name,[IO.Compression.CompressionLevel]::Optimal)
+  }
   if($ReadmePath){
-   if((Split-Path -Leaf $ReadmePath) -ieq 'AntigravityGeminiDns.exe'){throw 'Readme entry collides with the executable'}
+   if((Split-Path -Leaf $ReadmePath) -in (@('AntigravityGeminiDns.exe')+$notices)){throw 'Readme entry collides with a required file'}
    [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,(Resolve-Path -LiteralPath $ReadmePath).Path,(Split-Path -Leaf $ReadmePath),[IO.Compression.CompressionLevel]::Optimal)
   }
  }finally{$zip.Dispose()}

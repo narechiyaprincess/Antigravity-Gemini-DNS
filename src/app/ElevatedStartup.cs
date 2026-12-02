@@ -28,9 +28,22 @@ namespace AntigravityGeminiDns {
   public const int Ok=0,Failed=1,NotAdmin=2,AccountMismatch=3,BadSource=4,CopyFailed=5,UnsafeFolder=6,TaskFailed=7,VerifyFailed=8,Cancelled=1223;
   public static string InstallDir=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"Antigravity-Gemini DNS");
   public static string InstalledExe=>Path.Combine(InstallDir,"AntigravityGeminiDns.exe");
-  static string SchTasks=>Path.Combine(Environment.SystemDirectory,"schtasks.exe");
   public static string Sha256(string path){using var s=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);return Convert.ToHexString(SHA256.HashData(s));}
-  static bool ValidSid(string sid){try{var s=new SecurityIdentifier(sid);return s.Value==sid&&sid.StartsWith("S-1-5-21-",StringComparison.Ordinal);}catch{return false;}}
+  // Accept both local/AD domain SIDs (S-1-5-21-...) and Microsoft Entra ID / Azure AD SIDs (S-1-12-1-...).
+  internal static bool ValidSid(string sid){try{var s=new SecurityIdentifier(sid);return s.Value==sid&&(sid.StartsWith("S-1-5-21-",StringComparison.Ordinal)||sid.StartsWith("S-1-12-1-",StringComparison.Ordinal));}catch{return false;}}
+  static string ResolveUserSid(string value){
+   if(string.IsNullOrWhiteSpace(value))return null;
+   string trimmed=value.Trim();
+   if(ValidSid(trimmed))return trimmed;
+   try{
+    var translated=new NTAccount(trimmed).Translate(typeof(SecurityIdentifier)) as SecurityIdentifier;
+    return translated!=null&&ValidSid(translated.Value)?translated.Value:null;
+   }catch{return null;}
+  }
+  static bool SameAccount(string value,string sid){
+   string resolved=ResolveUserSid(value);
+   return resolved!=null&&ValidSid(sid)&&string.Equals(resolved,sid,StringComparison.OrdinalIgnoreCase);
+  }
   // The exe path goes into an XML element and a command line: absolute, an .exe, no quotes or control characters.
   internal static bool ValidExePath(string exe)=>!string.IsNullOrWhiteSpace(exe)&&Path.IsPathFullyQualified(exe)&&string.Equals(Path.GetExtension(exe),".exe",StringComparison.OrdinalIgnoreCase)&&!exe.Any(c=>c=='"'||c=='<'||c=='>'||char.IsControl(c));
   internal static string BuildTaskXml(string sid,string exe) {
@@ -57,8 +70,8 @@ namespace AntigravityGeminiDns {
     if(actions?.Elements().Count()!=1||principals?.Elements().Count()!=1||triggers?.Elements().Count()!=1||settings==null)return null;
     var exec=One(actions,"Exec");var principal=One(principals,"Principal");var trigger=One(triggers,"LogonTrigger");
     if(!Fields(exec,"Command","Arguments","WorkingDirectory")||!Fields(principal,"UserId","LogonType","RunLevel")||!Fields(trigger,"Enabled","UserId","Delay"))return null;
-    string sid=One(principal,"UserId")?.Value;
-    if(!ValidSid(sid)||One(principal,"LogonType")?.Value!="InteractiveToken"||One(trigger,"UserId")?.Value!=sid||One(trigger,"Delay")?.Value!="PT5S"||
+    string sid=ResolveUserSid(One(principal,"UserId")?.Value);
+    if(!ValidSid(sid)||One(principal,"LogonType")?.Value!="InteractiveToken"||!SameAccount(One(trigger,"UserId")?.Value,sid)||One(trigger,"Delay")?.Value!="PT5S"||
      string.Equals(One(trigger,"Enabled")?.Value,"false",StringComparison.OrdinalIgnoreCase)||actions.Attribute("Context")?.Value!=principal.Attribute("id")?.Value||principal.Attribute("id")==null)return null;
     string command=One(exec,"Command")?.Value?.Trim().Trim('"');string args=One(exec,"Arguments")?.Value?.Trim()??"";
     if(!ValidExePath(command)||!string.IsNullOrWhiteSpace(One(exec,"WorkingDirectory")?.Value))return null;
@@ -73,8 +86,7 @@ namespace AntigravityGeminiDns {
   // lookup distinguishes only FILE_NOT_FOUND; access/service/timeout errors stay unknown.
   static TaskLookup ReadTask() {
    string script="$ErrorActionPreference='Stop';[Console]::OutputEncoding=New-Object Text.UTF8Encoding $false;try{$s=New-Object -ComObject 'Schedule.Service';$s.Connect();$f=$s.GetFolder('\\');try{$t=$f.GetTask('"+TaskName+"');[Console]::Out.Write($t.Xml);exit 0}catch{$e=$_.Exception;while($e.InnerException){$e=$e.InnerException};if($e.HResult -eq -2147024894){exit 2};throw}}catch{exit 1}";
-   string encoded=Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
-   var r=Run(Program.PowerShell,"-NoProfile -NonInteractive -EncodedCommand "+encoded,20000);
+   var r=Run(script,20000);
    return r.Code==0&&!string.IsNullOrWhiteSpace(r.Out)?new(true,r.Out):r.Code==2?new(true,null):new(false,null);
   }
   static bool OwnedTask(string xml,string sid) {
@@ -99,11 +111,20 @@ namespace AntigravityGeminiDns {
    if(ownHash!=null&&!string.Equals(installedHash,ownHash,StringComparison.OrdinalIgnoreCase))return new(ElevatedStartupState.Stale,t.Exe,"COPY_DIFFERS");
    return new(ElevatedStartupState.On,t.Exe,"OK");
   }
-  static (int Code,string Out) Run(string file,string args,int timeoutMs) {
-   var info=Program.SystemModulesOnly(new ProcessStartInfo(file,args){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8});
-   using var p=Process.Start(info)??throw new IOException("START");var o=p.StandardOutput.ReadToEndAsync();var e=p.StandardError.ReadToEndAsync();
-   if(!p.WaitForExit(timeoutMs)){try{p.Kill(true);}catch{}return (-1,"");}
-   return (p.ExitCode,o.GetAwaiter().GetResult());
+  static (int Code,string Out) Run(string script,int timeoutMs) {
+   var result=StartupProcess.Run(script,timeoutMs).GetAwaiter().GetResult();return(result.Code,result.Out);
+  }
+  static string PsLiteral(string value)=>"'"+value.Replace("'","''")+"'";
+  internal static string TaskCommand(bool create,string sid,string xmlFile,bool replace) {
+   if(!ValidSid(sid))throw new ArgumentException("SID");
+   string command=create?
+    "$xml=[IO.File]::ReadAllText("+PsLiteral(xmlFile??throw new ArgumentNullException(nameof(xmlFile)))+");$null=$f.RegisterTask("+PsLiteral(TaskName)+",$xml,"+(replace?6:2)+","+PsLiteral(sid)+",$null,3,$null);":
+    "$f.DeleteTask("+PsLiteral(TaskName)+",0);";
+   return "try{$s=New-Object -ComObject 'Schedule.Service';$s.Connect();$f=$s.GetFolder('\\');"+command+"exit 0}catch{[Console]::Error.Write($_.Exception.Message);exit 1}";
+  }
+  static int RunMutation(StartupProtocol.Session session,string script,int timeoutMs) {
+   int remaining=session.Remaining(timeoutMs);session.ServicePending=true;
+   return Run(script,remaining).Code;
   }
   public static ElevatedStartupInfo Query(string ownExe) {
    string sid;try{sid=WindowsIdentity.GetCurrent().User.Value;}catch{return new(ElevatedStartupState.Unknown,null,"IDENTITY");}
@@ -117,12 +138,40 @@ namespace AntigravityGeminiDns {
    }catch{return Decide(sid,null,null,null,true);}
   }
   // the elevated step (runs in a copy started with "runas": the single UAC confirmation)
-  static bool UsersCanWrite(string dir) {
-   var rules=new DirectoryInfo(dir).GetAccessControl().GetAccessRules(true,true,typeof(SecurityIdentifier));
-   var risky=new[]{"S-1-1-0","S-1-5-11","S-1-5-32-545"};
-   const FileSystemRights write=FileSystemRights.WriteData|FileSystemRights.AppendData|FileSystemRights.CreateFiles|FileSystemRights.CreateDirectories|FileSystemRights.Delete|FileSystemRights.ChangePermissions|FileSystemRights.TakeOwnership|FileSystemRights.DeleteSubdirectoriesAndFiles;
-   foreach(FileSystemAccessRule r in rules)if(r.AccessControlType==AccessControlType.Allow&&(r.FileSystemRights&write)!=0&&risky.Contains(r.IdentityReference.Value))return true;
-   return false;
+  internal static bool UsersCanWrite(DirectorySecurity sec) {
+   try {
+    if(sec==null)return true;
+    var owner=sec.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+    if(owner==null||(owner.Value!="S-1-5-18"&&owner.Value!="S-1-5-32-544"&&owner.Value!="S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"))return true;
+    var rules=sec.GetAccessRules(true,true,typeof(SecurityIdentifier));
+    var trusted=new[]{"S-1-5-18","S-1-5-32-544","S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"};
+    const FileSystemRights write=FileSystemRights.WriteData|FileSystemRights.AppendData|FileSystemRights.CreateFiles|FileSystemRights.CreateDirectories|FileSystemRights.Delete|FileSystemRights.ChangePermissions|FileSystemRights.TakeOwnership|FileSystemRights.DeleteSubdirectoriesAndFiles|FileSystemRights.WriteExtendedAttributes|FileSystemRights.WriteAttributes;
+    const uint genericWrite=0x50000000u; // GENERIC_WRITE | GENERIC_ALL
+    foreach(FileSystemAccessRule r in rules) {
+     if(r.AccessControlType!=AccessControlType.Allow)continue;
+     // Windows Program Files inherits CREATOR OWNER (S-1-3-0) with InheritOnly + GENERIC_ALL.
+     // An InheritOnly CREATOR OWNER ACE grants no rights on the folder itself and cannot grant write to ordinary users who lack create rights.
+     if(string.Equals(r.IdentityReference.Value,"S-1-3-0",StringComparison.OrdinalIgnoreCase)&&(r.PropagationFlags&PropagationFlags.InheritOnly)!=0)continue;
+     bool hasWrite=(r.FileSystemRights&write)!=0||(((uint)r.FileSystemRights)&genericWrite)!=0;
+     if(hasWrite&&!trusted.Contains(r.IdentityReference.Value,StringComparer.OrdinalIgnoreCase))return true;
+    }
+    return false;
+   }catch{return true;}
+  }
+  internal static bool UsersCanWrite(string dir) {
+   try {
+    return UsersCanWrite(new DirectoryInfo(dir).GetAccessControl());
+   }catch{return true;}
+  }
+  static bool EnsureProtectedInstallDir(string dir) {
+   try {
+    if(!Directory.Exists(dir))ScriptStore.CreateProtected(dir);
+    var di=new DirectoryInfo(dir);di.Refresh();
+    if(!di.Exists||(di.Attributes&FileAttributes.ReparsePoint)!=0||UsersCanWrite(di.GetAccessControl()))return false;
+    di.SetAccessControl(ScriptStore.BuildProtectedAcl(true));
+    di.Refresh();
+    return (di.Attributes&FileAttributes.ReparsePoint)==0&&!UsersCanWrite(di.GetAccessControl());
+   }catch{return false;}
   }
   internal static int WithExclusiveFile(string path,Func<int> mutation) {
    FileStream held;
@@ -133,8 +182,7 @@ namespace AntigravityGeminiDns {
    using(held)return mutation();
   }
   static int WithMutationLock(Func<int> mutation) {
-   Directory.CreateDirectory(InstallDir);
-   if((File.GetAttributes(InstallDir)&FileAttributes.ReparsePoint)!=0||UsersCanWrite(InstallDir))return UnsafeFolder;
+   if(!EnsureProtectedInstallDir(InstallDir))return UnsafeFolder;
    // The protected lock file stays in place. Deleting a held lock would let a
    // second process open another file and overlap the task/copy transaction.
    return WithExclusiveFile(Path.Combine(InstallDir,"startup.lock"),mutation);
@@ -145,67 +193,77 @@ namespace AntigravityGeminiDns {
   public static int RunCli(string[] args) {
    try {
     if(args.Length==3&&args[0]=="--elevated-startup-xml"){Console.Out.Write(BuildTaskXml(args[1],args[2]));return Ok;}   // prints the task text only: no system change, used to check it against Windows
-    if(args.Length!=2)return Failed;
+    if(args.Length==0||(args[0]!="--elevated-startup-enable"&&args[0]!="--elevated-startup-disable"))return Failed;
+    if(args.Length==2){Console.Error.WriteLine("STARTUP_PROTOCOL_REQUIRED");return StartupProtocol.Required;}
+    if(args.Length!=6||args[2]!="--startup-operation-id"||args[4]!="--startup-not-after-ms"||
+     !long.TryParse(args[5],System.Globalization.NumberStyles.None,System.Globalization.CultureInfo.InvariantCulture,out long notAfter))return Failed;
     bool enable=args[0]=="--elevated-startup-enable";if(!enable&&args[0]!="--elevated-startup-disable")return Failed;
     if(!Program.IsAdmin())return NotAdmin;
     string sid=args[1];string me=WindowsIdentity.GetCurrent().User.Value;
     if(!ValidSid(sid)||sid!=me)return AccountMismatch;   // the confirmation must come from the same account that asked
-    return WithOwnedTask(sid,ReadTask,_=>WithMutationLock(()=>enable?Enable(sid):Disable(sid)));
+    var store=StartupProtocol.OpenStore();var request=store.LoadPending();
+    if(request.Id!=args[3]||request.Sid!=sid||request.NotAfterMs!=notAfter||request.Action!=(enable?"startup-enable":"startup-disable"))return StartupProtocol.Required;
+    return StartupProtocol.Child(store,request,session=>{
+     session.Check();return WithOwnedTask(sid,ReadTask,_=>{session.Check();return WithMutationLock(()=>enable?Enable(sid,session):Disable(sid,session));});
+    });
    }catch(Exception ex){Console.Error.WriteLine("ELEVATED_STARTUP_FAILED: "+ex.GetType().Name);return Failed;}
   }
-  static int Enable(string sid)=>WithOwnedTask(sid,ReadTask,_=>EnableOwned(sid));
-  static int EnableOwned(string sid) {
+  static int Enable(string sid,StartupProtocol.Session session)=>WithOwnedTask(sid,ReadTask,_=>EnableOwned(sid,session));
+  static int EnableOwned(string sid,StartupProtocol.Session session) {
+   session.Check();
    string src=Environment.ProcessPath;
    if(!ValidExePath(src)||!File.Exists(src)||!AppIdentity.ProductNames.Contains(AutostartHelper.ProductOf(src)??"",StringComparer.Ordinal))return BadSource;
+   // AG-P0-05: Prevent UAC image-swap LPE — verify the bytes read from ProcessPath match the kernel-mapped running image.
+   byte[] srcBytes;
+   try {
+    using(var fs=new FileStream(src,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))using(var ms=new MemoryStream()){fs.CopyTo(ms);srcBytes=ms.ToArray();}
+    ScriptStore.CheckRunningImage(srcBytes,ScriptStore.RunningImagePath());
+   }catch{return BadSource;}
    string dir=InstallDir;string dest=InstalledExe;
-   Directory.CreateDirectory(dir);
-   if((File.GetAttributes(dir)&FileAttributes.ReparsePoint)!=0||UsersCanWrite(dir))return UnsafeFolder;
+   if(!EnsureProtectedInstallDir(dir))return UnsafeFolder;
    bool selfIsCopy=string.Equals(Path.GetFullPath(src),Path.GetFullPath(dest),StringComparison.OrdinalIgnoreCase);
-   string expectedHash=Sha256(src);
+   string expectedHash=ScriptStore.Sha256(srcBytes);
    if(!selfIsCopy) {
     string hash=expectedHash;string temp=dest+".new";
     try {
+     session.Check();
      File.Delete(temp);
-     using(var from=new FileStream(src,FileMode.Open,FileAccess.Read,FileShare.Read))using(var to=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None,4096,FileOptions.WriteThrough)){from.CopyTo(to);to.Flush(true);}
+     using(var to=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None,4096,FileOptions.WriteThrough)){to.Write(srcBytes,0,srcBytes.Length);to.Flush(true);}
      if(Sha256(temp)!=hash)throw new IOException("HASH");
+     session.Check();
      File.Move(temp,dest,true);   // fails while the protected copy itself is running: reported, nothing else has changed yet
-    }catch{try{File.Delete(temp);}catch{}return CopyFailed;}
+    }catch(Exception ex){try{File.Delete(temp);}catch{}if(ex is StartupProtocol.Refused)throw;return CopyFailed;}
    }
    string xmlFile=Path.Combine(dir,"logon-task.xml");
    try {
-    File.WriteAllText(xmlFile,BuildTaskXml(sid,dest),Encoding.Unicode);   // written inside the protected folder: nobody else can alter it before schtasks reads it
-    int create=WithOwnedTask(sid,ReadTask,exists=>Run(SchTasks,"/Create /TN \""+TaskName+"\" /XML \""+xmlFile+"\""+(exists?" /F":""),30000).Code==0?Ok:TaskFailed);
+    session.Check();
+    File.WriteAllText(xmlFile,BuildTaskXml(sid,dest),Encoding.Unicode);   // written inside the protected folder before the owned command reads it
+    int create=WithOwnedTask(sid,ReadTask,exists=>RunMutation(session,TaskCommand(true,sid,xmlFile,exists),30000)==0?Ok:TaskFailed);
     if(create!=Ok)return create;
    }finally{try{File.Delete(xmlFile);}catch{}}
    var back=ReadTask();
    // An unexpected readback is unconfirmed. Do not delete a task that may have
    // changed independently after creation, especially when the read itself failed.
-   return back.Success&&back.Xml!=null&&OwnedTask(back.Xml,sid)&&ParseTaskXml(back.Xml).Value.Enabled&&CopyMatches(dest,expectedHash)?Ok:VerifyFailed;
+   int verified=back.Success&&back.Xml!=null&&OwnedTask(back.Xml,sid)&&ParseTaskXml(back.Xml).Value.Enabled&&CopyMatches(dest,expectedHash)?Ok:VerifyFailed;
+   if(verified==Ok)session.ServicePending=false;return verified;
   }
-  static int Disable(string sid)=>WithOwnedTask(sid,ReadTask,exists=>DisableOwned(sid,exists));
-  static int DisableOwned(string sid,bool exists) {
+  static int Disable(string sid,StartupProtocol.Session session)=>WithOwnedTask(sid,ReadTask,exists=>DisableOwned(sid,exists,session));
+  static int DisableOwned(string sid,bool exists,StartupProtocol.Session session) {
    if(!exists)return Ok;   // no task proves no ownership of a leftover protected copy
-   int deleted=WithOwnedTask(sid,ReadTask,present=>!present?Ok:Run(SchTasks,"/Delete /TN \""+TaskName+"\" /F",20000).Code==0?Ok:TaskFailed);
+   int deleted=WithOwnedTask(sid,ReadTask,present=>!present?Ok:RunMutation(session,TaskCommand(false,sid,null,false),20000)==0?Ok:TaskFailed);
    if(deleted!=Ok)return deleted;
    var after=ReadTask();if(!after.Success||after.Xml!=null)return VerifyFailed;
-   try{if(File.Exists(InstalledExe))File.Delete(InstalledExe);}catch{/* in use: left for the next enable or a manual cleanup */}
+   session.ServicePending=false;
+   try{session.Check();if(File.Exists(InstalledExe))File.Delete(InstalledExe);}catch{/* in use/expired: best-effort copy cleanup */}
    return Ok;
   }
  }
  // The window's side: asks Windows for the confirmation (runas), waits for the elevated step and reads the task back.
- public sealed class LiveElevatedStartupBackend:IElevatedStartupBackend {
-  public Task<ElevatedStartupInfo> QueryAsync(CancellationToken token)=>Task.Run(()=>ElevatedStartup.Query(Environment.ProcessPath),token);
-  static async Task<int> Elevated(string verb,CancellationToken token) {
-   string sid=WindowsIdentity.GetCurrent().User.Value;
-   var info=new ProcessStartInfo(Environment.ProcessPath){UseShellExecute=true,Verb="runas",WindowStyle=ProcessWindowStyle.Hidden,Arguments=verb+" "+sid};
-   try {
-    using var p=Process.Start(info);if(p==null)return ElevatedStartup.Failed;
-    using var cts=CancellationTokenSource.CreateLinkedTokenSource(token);cts.CancelAfter(TimeSpan.FromSeconds(90));
-    try{await p.WaitForExitAsync(cts.Token);}catch(OperationCanceledException){return 1460;}
-    return p.ExitCode;
-   }catch(System.ComponentModel.Win32Exception ex)when(ex.NativeErrorCode==1223){return ElevatedStartup.Cancelled;}
-  }
-  public Task<int> EnableAsync(CancellationToken token)=>Elevated("--elevated-startup-enable",token);
-  public Task<int> DisableAsync(CancellationToken token)=>Elevated("--elevated-startup-disable",token);
+ public sealed class LiveElevatedStartupBackend:IElevatedStartupBackend,IStartupChangeBackend {
+  public Task<ElevatedStartupInfo> QueryAsync(CancellationToken token)=>Task.Run(()=>StartupProtocol.OpenStore().Reconcile()?
+   ElevatedStartup.Query(Environment.ProcessPath):new ElevatedStartupInfo(ElevatedStartupState.Unknown,null,"STARTUP_OPERATION_UNCONFIRMED"),token);
+  public Task<int> ChangeAsync(bool enable,bool fromAutostartOff,CancellationToken token)=>StartupProtocol.Change(enable,fromAutostartOff,token);
+  public Task<int> EnableAsync(CancellationToken token)=>ChangeAsync(true,false,token);
+  public Task<int> DisableAsync(CancellationToken token)=>ChangeAsync(false,false,token);
  }
 }

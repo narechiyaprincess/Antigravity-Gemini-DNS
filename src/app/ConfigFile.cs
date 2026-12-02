@@ -19,8 +19,8 @@ namespace AntigravityGeminiDns {
   // the preferences as a file: {"Schema":"agdns-config","Version":1,"Settings":{...}}
   public static string Export(AppSettings s) {
    string selection=s.ProfileIdentityVersion<1&&!string.IsNullOrWhiteSpace(s.CustomTemplate)&&string.Equals((s.Profile??" ").Trim(),(s.CustomName??" ").Trim(),StringComparison.OrdinalIgnoreCase)?AppSettings.CustomProfileId:s.Profile;
-   var prefs=new {Language=s.Language,Notify=s.Notify,CloseToTray=s.CloseToTray,StartHidden=s.StartHidden,Core=s.Core,Gemini=s.Gemini,Google=s.Google,
-    Profile=selection,ProfileIdentityVersion=1,CustomName=s.CustomName,CustomServers=s.CustomServers,CustomTemplate=s.CustomTemplate,AutoFailover=s.AutoFailover};
+   var prefs=new {Language=s.Language,Notify=s.Notify,CloseToTray=s.CloseToTray,StartHidden=s.StartHidden,Core=s.Core,Gemini=s.Gemini,Ide=s.Ide,Cli=s.Cli,Google=s.Google,
+    Profile=selection,ProfileIdentityVersion=1,CustomName=s.CustomName,CustomServers=s.CustomServers,CustomTemplate=s.CustomTemplate,AutoFailover=s.AutoFailover,AutoCheckUpdates=s.AutoCheckUpdates};
    return JsonSerializer.Serialize(new{Schema,Version,Settings=prefs},Program.JsonOptions);
   }
 
@@ -42,13 +42,15 @@ namespace AntigravityGeminiDns {
    var next=Clone(current);
    string lang=Str(st,"Language");
    if(lang!=null){if(lang!="ru"&&lang!="en")return Fail("BAD_LANGUAGE",L.T("Неизвестный язык в файле."));next.Language=lang;}
-   foreach(var flag in new[]{"Notify","CloseToTray","StartHidden","Core","Gemini","Google","AutoFailover"}){
+   foreach(var flag in new[]{"Notify","CloseToTray","StartHidden","Core","Gemini","Ide","Cli","Google","AutoFailover","AutoCheckUpdates"}){
     var v=st.TryGetProperty(flag,out var fv)?fv:default;
     if(v.ValueKind==JsonValueKind.True||v.ValueKind==JsonValueKind.False)Set(next,flag,v.GetBoolean());
     else if(v.ValueKind!=JsonValueKind.Undefined)return Fail("BAD_SETTINGS",L.T("Неверный тип значения в файле: ")+flag);
    }
+   if(!st.TryGetProperty("Ide",out _))next.Ide=next.Core;
+   if(!st.TryGetProperty("Cli",out _))next.Cli=next.Core;
    if(!st.TryGetProperty("Core",out _)&&next.Google)next.Gemini=true;   // files written before the services were independent: the browser level always carried Gemini
-   if(!next.Core&&!next.Gemini&&!next.Google)next.Core=true;   // at least one service stays selected
+   if(!next.EffectiveCore&&!next.Gemini&&!next.Google)next.Core=true;   // at least one service stays selected
    string profile=Str(st,"Profile");
    if(profile!=null){
     // a catalog name or the own profile's name (which is not in the catalog): any short name is kept, the window falls back to the default when it is unknown
@@ -79,16 +81,19 @@ namespace AntigravityGeminiDns {
   static void Set(AppSettings s,string name,bool value) {
    switch(name){
     case "Notify":s.Notify=value;break;case "CloseToTray":s.CloseToTray=value;break;case "StartHidden":s.StartHidden=value;break;
-    case "Core":s.Core=value;break;case "Gemini":s.Gemini=value;break;case "Google":s.Google=value;break;case "AutoFailover":s.AutoFailover=value;break;
+    case "Core":s.Core=value;break;case "Gemini":s.Gemini=value;break;case "Ide":s.Ide=value;break;case "Cli":s.Cli=value;break;case "Google":s.Google=value;break;case "AutoFailover":s.AutoFailover=value;break;case "AutoCheckUpdates":s.AutoCheckUpdates=value;break;
    }
   }
 
   // a copy with the same preferences; the fields that never travel are left at their defaults here and kept by the caller
   static AppSettings Clone(AppSettings c)=>new AppSettings{
-   Language=c.Language,Notify=c.Notify,CloseToTray=c.CloseToTray,StartHidden=c.StartHidden,Core=c.Core,Gemini=c.Gemini,Google=c.Google,Profile=c.Profile,ProfileIdentityVersion=c.ProfileIdentityVersion,
-   CustomName=c.CustomName,CustomServers=c.CustomServers,CustomTemplate=c.CustomTemplate,AutoFailover=c.AutoFailover,
+   Language=c.Language,Notify=c.Notify,CloseToTray=c.CloseToTray,StartHidden=c.StartHidden,Core=c.Core,Gemini=c.Gemini,Ide=c.Ide,Cli=c.Cli,Google=c.Google,Profile=c.Profile,ProfileIdentityVersion=c.ProfileIdentityVersion,
+   CustomName=c.CustomName,CustomServers=c.CustomServers,CustomTemplate=c.CustomTemplate,AutoFailover=c.AutoFailover,AutoCheckUpdates=c.AutoCheckUpdates,
    Browser=c.Browser,TrayHintShown=c.TrayHintShown,PreviousCopy=c.PreviousCopy,WinX=c.WinX,WinY=c.WinY,LastAddrSource=c.LastAddrSource,
-   LastAddrTime=c.LastAddrTime,LastAddrServers=c.LastAddrServers,LastAddrTemplate=c.LastAddrTemplate,SavedAddrs=c.SavedAddrs,Pool=c.Pool};
+   LastAddrTime=c.LastAddrTime,LastAddrServers=c.LastAddrServers,LastAddrTemplate=c.LastAddrTemplate,SavedAddrs=c.SavedAddrs,Pool=c.Pool,
+   LastUpdateCheckUtc=c.LastUpdateCheckUtc,LastUpdateLatestVersion=c.LastUpdateLatestVersion,LastUpdateReleaseUrl=c.LastUpdateReleaseUrl,
+   AutostartPath=c.AutostartPath,
+   PatchAntigravityPath=c.PatchAntigravityPath,PatchIdePath=c.PatchIdePath,PatchCliPath=c.PatchCliPath};
  }
 }
 

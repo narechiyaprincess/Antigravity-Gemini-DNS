@@ -12,10 +12,19 @@ $files+=Get-ChildItem -LiteralPath $src -File | Where-Object {$_.Extension -in '
 # build outputs, local state, signing keys or historical executables.
 foreach($folder in 'app','tests','tools'){
  $files+=Get-ChildItem -LiteralPath (Join-Path $src $folder) -Recurse -File -Force | Where-Object{
-  $_.FullName -notmatch '[\\/](bin|obj|\.work|\.vs|__pycache__)[\\/]' -and $_.Extension -notin '.pyc','.pdb','.log'
+  $relative=$_.FullName.Substring($src.Length+1)
+  $relative -notmatch '[\\/](bin|obj|\.work(?:-[^\\/]+)?|\.vs|__pycache__)[\\/]' -and $_.Extension -notin '.pyc','.pdb','.log'
  }
 }
-$files+=Get-ChildItem -LiteralPath (Join-Path $repo 'docs') -Recurse -File -Force | Where-Object {$_.FullName -notmatch '[\\/](history|\.work|bin|obj)[\\/]'}
+# Include the root tools covered by Write-SourceManifest.ps1.
+$files+=Get-ChildItem -LiteralPath (Join-Path $repo 'tools') -Recurse -File -Force | Where-Object {
+ $relative=$_.FullName.Substring($repo.Length+1)
+ $relative -notmatch '(^|[\\/])(\.[^\\/]*|bin|obj|node_modules)([\\/]|$)'
+}
+# Release documentation is selected explicitly. Private work queues and previous receipts stay in the checkout.
+$publicDocs=@('ARCHITECTURE.md','ATTRIBUTION.md','BUILD.md','COMPATIBILITY-IDENTIFIERS.md','INTERFACES.md','NETWORK_COMPATIBILITY_FIELD_TEST.md','TESTING.md')
+foreach($name in $publicDocs){$files+=Get-Item -LiteralPath (Join-Path $repo ('docs/'+$name))}
+$files+=Get-ChildItem -LiteralPath (Join-Path $repo 'docs/licenses') -File
 if(Test-Path -LiteralPath (Join-Path $repo '.github')){$files+=Get-ChildItem -LiteralPath (Join-Path $repo '.github') -Recurse -File -Force}
 $files=@($files | Sort-Object FullName -Unique)
 if(@($files | Where-Object {$_.Extension -in '.pfx','.p12','.key','.pem','.exe','.dll','.zip' -or $_.Name -like '.env*'}).Count){throw 'Unexpected binary or secret-bearing file in source selection; inspect before packaging'}

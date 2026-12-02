@@ -13,19 +13,49 @@ namespace AntigravityGeminiDns {
   const int TrendPoints=12;
   string providerEvidenceIdentity;
   string ProviderHealthIdentity()=>Current.SelectionId+"|"+Current.Template+"|"+string.Join(",",Current.Servers??Array.Empty<string>())+"|"+string.Join(",",Program.Targets);
-  // The caption above the service selector: what selecting a service does.
-  static string ScopeNote=>L.En?"DNS for the selected services uses the bridge":"DNS выбранных сервисов использует мост";
+  // The caption above the service selector: reflects the real bridge state without false confirmation.
+  string ScopeNote=>HasPendingScopeChange
+   ?L.T("Изменения применятся после нажатия на мост")
+   :ServiceReady&&serviceReport?.HasWarnings==true
+   ?L.T("DNS-мост включён с предупреждениями")
+   :ServiceReady
+   ?L.T("DNS-мост проверен для выбранных сервисов")
+   :isActive&&!busy&&!Checking&&!recoveryNeeded&&statusDetail==null
+   ?L.T("DNS-мост включён (доступ не проверен)")
+   :busy?L.T("Обновление DNS-моста…")
+   :(recoveryNeeded||statusDetail!=null)&&needsRestore?L.T("DNS-мост настроен не полностью")
+   :L.T("Выберите сервисы для подключения");
   void BuildPrecisionProfile(){
    scopeSel.AccessibleDescription=ScopeNote;
-   profileSelect.HeaderHeight=CardHeaderH;profileSelect.AccentBorder=false;profileSelect.HeaderStatus=ProviderStatus;
+   profileSelect.HeaderHeight=CardHeaderH;profileSelect.AccentBorder=false;profileSelect.HeaderStatus=ProviderStatus;profileSelect.HeaderTag=ProviderRoleTag;
    profileTelemetry.SetBounds(14,CardHeaderH+8,W-28-28,ProfileCardFullH-CardHeaderH-8-8);profileTelemetry.Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right;
    profileTelemetry.AccessibleDescription=L.En?"Stored DoH benchmark, not current provider health.":"Сохранённый замер DoH, не текущая доступность провайдера.";
    profileSelect.Controls.Add(profileTelemetry);
    UpdatePrecisionProfile();
   }
+  string ProviderRoleTag(){
+   if(profiles.Count==0)return "";
+   if(isActive&&!string.IsNullOrEmpty(activeTemplate)){
+    bool same=string.Equals(activeTemplate,Current.Template,StringComparison.OrdinalIgnoreCase);
+    if(same)return Current.Custom?L.T("свой · на мосте"):L.T("на мосте");
+    return Current.Custom?L.T("свой · другой на мосте"):L.T("другой на мосте");
+   }
+   return Current.Custom?L.T("свой · сохранён"):"";
+  }
   // Provider health comes from the endpoint probe, never from a stored benchmark or TCP latency.
   (string text,Color dot) ProviderStatus(){
+   if(isActive&&!string.IsNullOrEmpty(activeTemplate)&&!string.Equals(activeTemplate,Current.Template,StringComparison.OrdinalIgnoreCase))
+    return (L.En?"Not on bridge":"Не на мосте",Theme.Amber);
    var report=health?.Code==HealthMonitor.ProviderDown?health:lastCheck;
+   if(!isActive){
+    if(report!=null&&providerEvidenceRevision==System.Threading.Volatile.Read(ref evidenceSerial)&&providerEvidenceIdentity==ProviderHealthIdentity()&&report.Utc!=default&&report.Utc<=DateTime.UtcNow&&DateTime.UtcNow-report.Utc<Doctor.Freshness){
+     if(report.Code==HealthMonitor.ProviderDown&&(report.Kind==HealthKind.Drift||report.Kind==HealthKind.Suspect))return (L.En?"No answer":"Не отвечает",Theme.Amber);
+     if(report.Kind==HealthKind.Healthy)return (L.En?"Reachable":"Доступен",Theme.AccentHover);
+    }
+    var idleFresh=FreshBenchmarkStatus();
+    if(idleFresh.HasValue)return idleFresh.Value;
+    return (L.En?"Selected":"Выбран",Theme.Muted);
+   }
    if(report==null){var fresh=FreshBenchmarkStatus();if(fresh.HasValue)return fresh.Value;}
    if(report==null||providerEvidenceRevision!=System.Threading.Volatile.Read(ref evidenceSerial)||providerEvidenceIdentity!=ProviderHealthIdentity())return (L.En?"Unknown":"Не проверен",Theme.Muted);
    if(report.Utc==default||report.Utc>DateTime.UtcNow||DateTime.UtcNow-report.Utc>=Doctor.Freshness)
@@ -40,9 +70,9 @@ namespace AntigravityGeminiDns {
   (string text,Color dot)? FreshBenchmarkStatus(){
    if(lastBenchStale||benchNetwork==null||benchNetwork!=BenchmarkContext()||!Benchmark.IsFresh(lastBench,DateTime.UtcNow,Program.Hosts))return null;
    var r=ResultOf(lastBench);
-   if(r==null||r.Truncated||!(r.Servers??Array.Empty<string>()).SequenceEqual(Current.Servers??Array.Empty<string>(),StringComparer.OrdinalIgnoreCase))return null;
-   if(Benchmark.CanSelect(r))return (L.En?"Active":"Активен",Theme.Green);
-   return (L.En?"No answer":"Не отвечает",Theme.Amber);
+   if(r==null||r.Truncated||!Benchmark.CompleteCoverage(r)||!(r.Servers??Array.Empty<string>()).SequenceEqual(Current.Servers??Array.Empty<string>(),StringComparer.OrdinalIgnoreCase))return null;
+   if(Benchmark.CanSelect(r))return isActive?(L.En?"Active":"Активен",Theme.Green):(L.En?"Fresh test":"Замер свежий",Theme.AccentHover);
+   return r.Verdict=="Dead"?(L.En?"No answer":"Не отвечает",Theme.Amber):(L.En?"Partial":"Частично",Theme.Amber);
   }
   static bool Measured(BenchRun run,out DateTime stamp)=>DateTime.TryParse(run?.StartedUtc,null,System.Globalization.DateTimeStyles.RoundtripKind,out stamp)&&stamp.ToUniversalTime()<=DateTime.UtcNow.AddMinutes(1);
   ProfileResult ResultOf(BenchRun run){var id=Current.SelectionId;var template=Current.Template;return run?.Results?.FirstOrDefault(r=>r.Id==id&&r.Template==template&&r.Final);}
@@ -67,6 +97,7 @@ namespace AntigravityGeminiDns {
    string code=r.Domains.Select(d=>d.Error).FirstOrDefault(e=>!string.IsNullOrEmpty(e)&&!e.StartsWith("SKIPPED"));
    if(r.BogusAnswer)return L.En?"answers point to a local network":"ответы ведут в локальную сеть";
    return code=="DNS_TIMEOUT_OR_UNREACHABLE"?(L.En?"no DoH answer":"нет ответа DoH")
+    :code=="NETWORK_ADMISSION_TIMEOUT"?(L.En?"check queue busy":"очередь проверок занята")
     :code=="DOH_TLS_FAILURE_OR_UNREACHABLE"?(L.En?"DoH TLS failed":"ошибка TLS у DoH")
     :code=="DNS_INVALID_RESPONSE"?(L.En?"invalid DNS answer":"неверный ответ DNS")
     :code;
@@ -75,7 +106,7 @@ namespace AntigravityGeminiDns {
    if(profiles.Count==0)return;
    string Ms(long value)=>value<0?"—":value+(L.En?" ms":" мс");
    var result=ResultOf(lastBench);
-   if(result==null||!Measured(lastBench,out var stamp)||lastBench.Synthetic&&!smoke){
+   if(result==null||!Measured(lastBench,out var stamp)||lastBench.Synthetic&&!windowSession.AcceptSyntheticMeasurements){
     string hint=L.En?"Open Benchmark to measure this profile":"Откройте «Замер», чтобы измерить профиль";
     profileTelemetry.Show(new TelemetryData{Verdict=L.En?"Not measured":"Нет замера",Hint=hint},(L.En?"Not measured":"Нет замера")+" · "+hint,Trend());
     return;
@@ -86,19 +117,23 @@ namespace AntigravityGeminiDns {
     profileTelemetry.Show(new TelemetryData{Verdict=BenchTable.VerdictText("NotMeasured"),Dot=Theme.Muted,Stale=lastBenchStale,Hint=hint},BenchTable.VerdictText("NotMeasured")+" · "+hint,Trend());
     return;
    }
+   int sampleCount=Benchmark.EffectiveSampleCount(result);
+   long medianMs=Benchmark.DisplayMedian(result),p95Ms=Benchmark.DisplayTail(result);
    string responses=result.Successes+"/"+result.Attempts;string responsesLabel=L.En?"responses":"ответов";
    var previous=PreviousMedian(stamp.ToUniversalTime());
    var data=new TelemetryData{
     Verdict=L.En?"DoH benchmark":"Замер DoH",Dot=Color.Empty,Stale=lastBenchStale,NowUtc=DateTime.UtcNow,
-    HasMetrics=result.Successes>0,Median=Ms(result.MedianMs),Peak=Ms(result.P95Ms),Tls=Ms(result.TlsMs),ResponsesValue=responses,ResponsesLabel=responsesLabel,
-    MedianMs=result.MedianMs,PeakMs=result.P95Ms,TlsMs=result.TlsMs,Availability=result.Attempts>0?(double)result.Successes/result.Attempts:-1,
+    HasMetrics=result.Successes>0||(result.Samples!=null&&result.Samples.Length>0),Median=Ms(medianMs),Peak=Ms(p95Ms),PeakLabel=Benchmark.TailCaption(sampleCount,L.En),SampleCount=sampleCount,Tls=Ms(result.TlsMs),ResponsesValue=responses,ResponsesLabel=responsesLabel,
+    MedianMs=medianMs,PeakMs=p95Ms,TlsMs=result.TlsMs,Availability=result.Attempts>0?(double)result.Successes/result.Attempts:-1,
     AgeLabel=parts2.label,AgeValue=parts2.value,Age=age,Samples=result.Samples??new long[0],Points=History(),
     Share=result.Attempts>0?(int)Math.Round(100.0*result.Successes/result.Attempts)+" %":""};
-   if(result.MedianMs>=0&&previous>0){data.HasTrend=true;data.PrevMedianMs=previous;data.TrendPct=TrendPercent(result.MedianMs,previous);}
+   if(medianMs>=0&&previous>0){data.HasTrend=true;data.PrevMedianMs=previous;data.TrendPct=TrendPercent(medianMs,previous);}
+   string roleTag=ProviderRoleTag();var st=ProviderStatus();
+   profileSelect.AccessibleDescription=(string.IsNullOrEmpty(roleTag)?st.text:roleTag+" · "+st.text)+". "+profileTelemetry.AccessibleDescription;
    // a text for readers that cannot see the boxes: the same values in one line (the screen reader and the tests read it)
    var parts=new List<string>();
-   if(result.MedianMs>=0)parts.Add(ProfileTelemetry.LatencyLabel.ToLowerInvariant()+" "+Ms(result.MedianMs));
-   if(result.Successes>0)parts.Add("P95 "+Ms(result.P95Ms));
+   parts.Add(Benchmark.LatencyDescription(result,L.En));
+   if(data.HasTrend)parts.Add((L.En?"vs comparable run ":"к прошлому замеру ")+Ms(previous));
    if(result.Successes>0)parts.Add("TLS "+Ms(result.TlsMs));
    parts.Add(responses+" "+responsesLabel);
    if(result.Successes==0||!result.DomainsOk){var why=Reason(result);if(!string.IsNullOrEmpty(why))parts.Add(why);}
@@ -106,67 +141,51 @@ namespace AntigravityGeminiDns {
    if(!data.HasMetrics){var why=Reason(result);data.Hint=string.IsNullOrEmpty(why)?responses+" "+responsesLabel+" · "+age:why+" · "+responses+" "+responsesLabel+" · "+age;}
    profileTelemetry.Show(data,BenchTable.VerdictText(result.Verdict)+" · "+string.Join(" · ",parts),Trend());
   }
-  // The median of this profile in its latest real measurement before the shown one (any age; real runs only, never one in which it did not answer); -1 when there is none.
+  // The median of this profile in its latest comparable real measurement before the shown one (matching network/targets/metric); -1 when there is none.
   long PreviousMedian(DateTime shownUtc){
-   long best=-1;DateTime bestAt=DateTime.MinValue;
-   foreach(var run in benchHistory.Where(x=>!x.Synthetic)){
-    if(!Measured(run,out var at))continue;at=at.ToUniversalTime();if(at>=shownUtc||at<=bestAt)continue;
-    var r=ResultOf(run);if(r!=null&&r.Attempts>0&&r.Successes>0&&r.MedianMs>=0){best=r.MedianMs;bestAt=at;}
-   }
-   return best;
+   var prev=Benchmark.FindComparablePrevious(lastBench,benchHistory,shownUtc,Current.SelectionId,Current.Template);
+   var r=prev!=null?ResultOf(prev):null;
+   return r!=null&&r.Attempts>0&&r.Successes>0?Benchmark.DisplayMedian(r):-1;
   }
   // the change of the median in whole percent: negative = faster than before
   internal static int TrendPercent(long now,long before)=>before<=0?0:(int)Math.Round((now-before)*100.0/before,MidpointRounding.AwayFromZero);
   // The medians of this profile in the stored real measurements of the last half hour, with their times.
   (DateTime Utc,long Ms)[] History(){
    var cutoff=DateTime.UtcNow.AddMinutes(-ProfileTelemetry.WindowMinutes);var list=new List<(DateTime,long)>();
-   foreach(var run in benchHistory.Where(x=>!x.Synthetic)){
+   foreach(var run in benchHistory.Where(x=>!x.Synthetic&&SameLatencyMetric(x))){
     if(!Measured(run,out var at))continue;at=at.ToUniversalTime();if(at<cutoff)continue;
-    var r=ResultOf(run);if(r!=null&&r.Attempts>0&&r.Successes>0&&r.MedianMs>=0)list.Add((at,r.MedianMs));
+    var r=ResultOf(run);if(r!=null&&r.Attempts>0&&r.Successes>0&&Benchmark.DisplayMedian(r)>=0)list.Add((at,Benchmark.DisplayMedian(r)));
    }
    return list.ToArray();
   }
   // Medians of this profile in the stored real measurements, oldest first; -1 marks a run in which it did not answer.
-  long[] Trend()=>benchHistory.Where(run=>!run.Synthetic&&Measured(run,out _)).Select(ResultOf).Where(r=>r!=null&&r.Attempts>0)
-   .Select(r=>r.Successes>0?r.MedianMs:-1).TakeLast(TrendPoints).ToArray();
-  internal string PrecisionMetricsForTest(BenchRun run){lastBench=run;UpdatePrecisionProfile();return profileTelemetry.Summary;}
-  internal long[] PrecisionTrendForTest(IEnumerable<BenchRun> history){benchHistory=history.ToList();UpdatePrecisionProfile();return profileTelemetry.Trend;}
-  internal ProfileSpec PrecisionProfileForTest=>Current.ToSpec();
-  internal bool ProfileCardForTest=>profileTelemetry.Parent==profileSelect&&profileSelect.ClientRectangle.Contains(profileTelemetry.Bounds)&&scopeSel.Bottom<profileSelect.Top;
-  internal bool AdaptiveViewportForTest=>nav.Left>=0&&nav.Right<=NativeClientSizeForTest.Width&&nav.Bottom<=NativeClientSizeForTest.Height&&profileSelect.Right<=pages[TabBridge].ClientSize.Width&&scopeSel.Right<=pages[TabBridge].ClientSize.Width&&!pages[TabBridge].HorizontalScroll.Visible;
-  internal bool AdaptiveActionsReachableForTest(){
-   var page=pages[TabBridge];bool fits=true;
-   foreach(Control control in new Control[]{bridge,scopeSel,profileSelect,profileTelemetry,detailsLink}){
-    if(!control.Visible)continue;
-    page.ScrollControlIntoView(control);Application.DoEvents();
-    var bounds=page.RectangleToClient(control.RectangleToScreen(control.ClientRectangle));
-    if(control.Height<=page.ClientSize.Height&&(bounds.Top<0||bounds.Bottom>page.ClientSize.Height+1))fits=false;
-   }
-   page.AutoScrollPosition=Point.Empty;UpdateButtons();return fits;
-  }
-  internal bool AmbientForTest=>bigLogo.AmbientRunning;
+  bool SameLatencyMetric(BenchRun run)=>string.Equals(run.MetricKind,lastBench?.MetricKind,StringComparison.Ordinal);
+  long[] Trend()=>benchHistory.Where(run=>!run.Synthetic&&SameLatencyMetric(run)&&Measured(run,out _)).Select(ResultOf).Where(r=>r!=null&&r.Attempts>0)
+   .Select(r=>r.Successes>0?Benchmark.DisplayMedian(r):-1).TakeLast(TrendPoints).ToArray();
+  
+  
+  
+  
+  
+  
+  
 
-  internal bool PrecisionHitRegionForTest=>!bridge.OrbitToggle&&bigLogo.Visible;
-  internal (string text,Color dot) Stage01ProviderStatusForTest=>ProviderStatus();
-  internal TelemetryData Stage01TelemetryForTest=>profileTelemetry.Data;
-  internal int TelemetryWidthForTest=>profileTelemetry.Width;
-  internal void Stage01ClickMetricsForTest()=>profileTelemetry.ClickForTest();
-  internal void Stage01ClickBenchmarkForTest()=>nav.Selected=TabBench;
-  internal int Stage01TabForTest=>nav.Selected;
-  internal bool Stage01NeutralCardForTest=>!profileSelect.AccentBorder;
-  internal bool Stage01BrowserReadOnlyForTest=>!browserRow.TabStop&&browserRow.AccessibleRole==AccessibleRole.StaticText;
-  internal void ClickBrowserChangeForTest()=>browserChange.PerformClickForTest();
-  internal bool Stage01QuietEnabledForTest=>tgQuiet.Enabled;
-  internal bool Stage01AutostartFileHiddenForTest=>autostartRow.Parent==null;
-  internal bool Stage01OnlyOneBridgeActionForTest=>MainButtons.Count(b=>b.Visible)==1;
-  internal bool Stage01SingleDiagnosticEntryForTest=>serviceDoctor.Parent==pages[TabBench]&&doctorBtn.Parent==null&&!OpenBenchmarkLinkForTest;
-  internal void Stage01SetBenchmarkForTest(BenchRun run){lastBench=run;lastBenchStale=false;benchNetwork=BenchmarkContext();UpdateBenchButtons();}
-  internal void Stage01SelectBestForTest()=>SelectBestProfile();
-  internal bool Stage01MenuFitsForTest(){
-   var viewport=pages[TabBridge].RectangleToScreen(pages[TabBridge].ClientRectangle);var anchor=profileSelect.RectangleToScreen(profileSelect.ClientRectangle);
-   int row=(int)Math.Round(34*LayoutScale),gap=(int)Math.Round(4*LayoutScale),desired=profileSelect.Items.Count*row+(int)Math.Round(8*LayoutScale)+4;
-   var popup=PillSelect.PopupBounds(viewport,anchor,profileSelect.Width,desired,gap);
-   return viewport.Contains(popup)&&popup.Height<=desired&&popup.Width<=profileSelect.Width;
-  }
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
+  
  }
 }

@@ -28,7 +28,23 @@ UAC refusal and cancellation before process creation are no-change results. A ti
 
 Compatibility boundaries: legacy `--enable`/`--restore` still exist; the coordinator passes additional revision/expiry guards through those same protected paths. Evidence reduction, compiler preview validation, probe limits and resource ownership checks are preserved. Restore retains ambiguous Pending DoH registrations even when their values match; matching values alone do not prove ownership.
 
-Two known implementation limitations remain. The native Engine revision includes all adapters, whereas the C# network epoch filters route-irrelevant changes; an unrelated adapter change can therefore still cause a safe stale-preview refusal. Also, the applied-receipt fast path compares the granted preview with the original ungranted preview, so the ordinary coordinator path continues to perform full diagnosis. The static receipt-matcher tests do not establish a connection speed improvement.
+v1.2.0 closes the two limitations of 1.1.0:
+
+- **Network context (P2-A).** The native Engine revision no longer includes the adapter list. 1.1.0 hashed every adapter, so an unrelated adapter change caused a safe but false stale-preview refusal, sometimes after the UAC prompt.
+  - The network side of a prepared request is now the route-relevant context `EvidenceContext.RouteContext` of the exact prepared DoH addresses. It is the filtered network revision plus, for each address, the interface Windows chooses and that interface's gateways.
+  - The window computes it after bootstrap and binds it into the prepared request. It checks it again before elevating and passes it as `--route-expected`.
+  - The elevated Engine asks the program that started it for the same route context under `operation.lock`, after the provider preflight (the program answers with the identical `EvidenceContext.RouteContext` projection; no second copy of the exe is started). A different or unreadable value is `ASSISTED_PREVIEW_STALE` with no write.
+  - Restore does not check routes: disconnecting must not depend on the network.
+- **Applied-receipt fast path (P2-B).** The fast path compares `AssistedCoordinator.PreparedIdentity`, the grant-invariant identity of what reaches Windows. 1.1.0 compared granted and ungranted records, which were never equal.
+  - It also requires the engine's fresh-apply receipt, including `ContextRevision`: the engine's own context right after the verified apply, equal to the verify capture.
+  - Otherwise it runs the full diagnosis.
+  - The proof level stays `NATIVE_POLICY_AND_RESOLVER`.
+  - Offline tests prove which path is taken. They do not establish a connection speed improvement; that is measured only in the isolated VM.
+
+Every elevation also carries `--not-after-ms`, the end of the window's wait. A UAC prompt approved later changes nothing (`ELEVATION_EXPIRED`, with a receipt). An elevation whose end the window did not see survives a restart (`PendingElevation`):
+- the window writes a per-user marker before the prompt;
+- the child writes its receipt as `Started` first and holds it open;
+- until a verified Restore, only Restore is offered.
 
 Verification must distinguish:
 

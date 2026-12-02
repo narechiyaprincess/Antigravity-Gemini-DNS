@@ -38,7 +38,11 @@ namespace AntigravityGeminiDns {
   public static bool TryRun(string[] args,out int exit) {
    exit=0;if(!IsCommand(args)||args.Length>0&&args[0]=="--catalog-local-ui")return false;
    try {
-    Validate(args);if(args[0]=="--catalog-contract-test"){exit=OfflineTests.RunSignedCatalog();return true;}
+    Validate(args);
+#if TESTS
+     if(args[0]=="--catalog-contract-test"){exit=OfflineTests.RunSignedCatalog();return true;}
+#endif
+     if(args[0]=="--catalog-contract-test")return false;   // the shipped program carries no test stand (S5)
     var config=ReadRoots(args[2]);var verifier=new CatalogVerifier(config.Roots,config.Channel);
     var seed=LegacyScenarioAdapter.Migrate(ProfileCatalog.BuiltIn,new AppSettings{NoSave=true}).Pack;
     var store=new CatalogStore(args[1],verifier,seed);var now=DateTimeOffset.UtcNow;CatalogSelection selection;

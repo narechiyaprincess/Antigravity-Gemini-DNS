@@ -1,10 +1,19 @@
 # Builds, delivery assets and evidence stay outside version control.
-.work/
+/.work/
+/src/.work/
+**/.work/
+/.package-receipts/
+/.package-backups/
 /release/
 /deliverables/
 /dist/
 /build/
+/output/
+/donors/
+/ui-screenshots/
 /_local/
+/.agents/
+/.opencode/
 **/bin/
 **/obj/
 *.exe
@@ -16,11 +25,14 @@
 *.zip
 *.rar
 *.7z
+*.qcow2
+*.iso
 *.lnk
 *.cmd
 /src/.closeout-path
+
 # IDE / OS state
-.vs/
+**/.vs/
 .vscode/
 .idea/
 *.user
@@ -30,6 +42,7 @@
 Thumbs.db
 Desktop.ini
 .DS_Store
+
 # Credentials and personal configuration
 .env
 .env.*
@@ -42,6 +55,7 @@ Desktop.ini
 *.key
 NuGet.Config
 nuget.config
+
 # Scratch, logs and local process history
 *.log
 *.tmp
@@ -56,3 +70,5 @@ venv/
 /temp/
 /vault/
 /docs/history/
+/docs/audit/
+/docs/evidence/

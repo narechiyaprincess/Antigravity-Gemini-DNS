@@ -43,6 +43,11 @@ namespace AntigravityGeminiDns {
     I("DOH_RESTORE_FAILED","Требуется восстановление","DoH-запись программы не удалилась.","Нажмите «Восстановить» ещё раз.",ActionKind.Restore),
     I("RESTORE_BEFORE_SCOPE_UPGRADE","Требуется восстановление","Старая настройка охватывает не все домены.","Нажмите «Восстановить», затем подключите мост снова.",ActionKind.Restore),
     I("RESTORE_UNCONFIRMED","Отключение не подтверждено","Windows не подтвердила удаление записей вовремя. Журнал не изменён.","Выполните шаги из «Подробнее».",ActionKind.Details),
+    I("READ_SESSION_REFUSED","Проверка недоступна","Сеанс проверки не удалось запустить.","Повторите проверку.",ActionKind.Retry),
+    I("READ_SESSION_TRUNCATED","Проверка прервана","Передача данных проверки была прервана.","Повторите проверку.",ActionKind.Retry),
+    I("READ_SESSION_INPUT_LIMIT","Проверка остановлена","Запрос проверки не удалось безопасно обработать.","Повторите проверку.",ActionKind.Retry),
+    I("READ_SESSION_IDENTITY_CHANGED","Проверка устарела","Контекст сеанса проверки изменился.","Повторите проверку.",ActionKind.Retry),
+    I("READ_SESSION_OUTPUT_LIMIT","Слишком много данных","Ответ проверки превышает допустимый объём.","Повторите проверку.",ActionKind.Retry),
     I("WMI_NOT_RESPONDING","Служба WMI не отвечает","Служба WMI не отвечает, изменения не начаты.","Перезапустите службу WMI или компьютер и повторите.",ActionKind.Retry),
     I("STATE_INVALID","Журнал нечитаем","Журнал программы не читается, настройки не менялись.","Сохраните state.json и откройте «Подробнее».",ActionKind.Details),
     I("STATE_VERSION_UNSUPPORTED","Журнал другой версии","Эта версия программы не может обработать журнал; журнал и настройки сохранены.","Откройте журнал совместимой версией программы.",ActionKind.Details),
@@ -58,16 +63,21 @@ namespace AntigravityGeminiDns {
     I("STATE_PATH_REPARSE_POINT","Папка журнала небезопасна","Папка журнала заменена ссылкой, программа её не использует.","Удалите ссылку вручную, см. «Подробнее».",ActionKind.Details),
     I("STATE_DIR_UNTRUSTED","Папка журнала небезопасна","Папка журнала принадлежит не администратору.","Удалите папку вручную, см. «Подробнее».",ActionKind.Details),
     // conflicts and foreign settings
-    I("NRPT_OR_HOSTS_CONFLICT","Конфликт правил","Эти домены уже заданы другим правилом DNS или записью в hosts.","Уберите чужое правило или запись и повторите.",ActionKind.Details),
-    I("NRPT_CONFLICT","Конфликт правил","Эти домены уже заданы другим правилом DNS или записью в hosts. Ничего не изменено.","Уберите чужое правило или запись и повторите.",ActionKind.Details),
+    I("NRPT_OR_HOSTS_CONFLICT","Конфликт правил DNS","Другие правила DNS мешают подключению моста.","Откройте «Подробнее о конфликте» и повторите.",ActionKind.Details),
+    I("NRPT_CONFLICT","Конфликт правил DNS","Другие правила DNS мешают подключению моста. Ничего не изменено.","Откройте «Подробнее».",ActionKind.Details),
+    I("HOSTS_CONFLICT","Конфликт файла hosts","Запись в файле hosts мешает подключению моста. Ничего не изменено.","Уберите конфликтующую запись из hosts и повторите.",ActionKind.Details),
+    I("NRPT_GPO_CONFLICT","Политика Windows","Политика Windows задаёт другие правила DNS. Ничего не изменено.","Измените политику Windows и повторите.",ActionKind.Details),
+    I("VPN_DNS_BLOCKED","Маршрут DNS не подтверждён","Ответы DNS не совпали с ожидаемыми при активном VPN.","Проверьте настройки DNS в VPN или «Диагностику».",ActionKind.Details),
+    I("PARTIAL_BRIDGE_ACTIVE","Мост подключён частично","Часть проверок завершилась с ограничениями.","Откройте «Подробнее» или «Диагностику».",ActionKind.Details),
     I("DOH_REGISTRATION_CONFLICT","Конфликт DoH-записи","Для адреса провайдера в Windows уже есть другая DoH-запись. Ничего не изменено.","Выберите другой профиль или удалите чужую запись.",ActionKind.Details),
     I("DOH_CHANGED_INDEPENDENTLY","Запись DoH изменена","DoH-запись программы изменили без неё, она оставлена.","Проверьте запись, см. «Подробнее».",ActionKind.Details),
     I("DOH_OWNERSHIP_UNCERTAIN","Запись DoH неясна","Неясно, создала ли DoH-запись программа, она оставлена.","Проверьте запись, см. «Подробнее».",ActionKind.Details),
     I("OWNED_RULE_CHANGED","Правило изменено","Правило программы изменили вручную, оно оставлено.","Проверьте правило, см. «Подробнее».",ActionKind.Details),
-    I("NRPT_NOT_EFFECTIVE","Правила не действуют","Правила созданы, но не действуют: мешает кэш DNS, VPN или приложение со своим DNS.","Нажмите «Диагностика» во вкладке «Замер».",ActionKind.Details),
+    I("NRPT_NOT_EFFECTIVE","Правила не применились","Не удалось применить правила DNS.","Нажмите «Диагностика» во вкладке «Замер».",ActionKind.Details),
     I("APPLY_READBACK_FAILED","Состояние изменилось","Windows не подтвердила применённые правила. Запущено восстановление.","Проверьте результат восстановления в «Подробнее».",ActionKind.Details),
     // provider and network
     I("DOH_NO_VALIDATED_ENDPOINT","Провайдер не прошёл проверку","Ни один адрес провайдера не ответил по DoH с верным сертификатом для всех доменов.","Выберите другой профиль или повторите позже.",ActionKind.Retry),
+    I("TARGET_TLS_FAILURE","Серверы не отвечают по HTTPS","DoH ответил, но проверка HTTPS для доменов не прошла.","Проверьте сеть или VPN и повторите.",ActionKind.Retry),
     I("DNS_TIMEOUT_OR_UNREACHABLE_OR_TLS_FAILURE","Провайдер не отвечает","Провайдер не отвечает или его сертификат не прошёл проверку.","Выберите другой профиль или повторите позже.",ActionKind.Retry),
     I("NETWORK_PROBE_FAILED","Сеть не проверена","Проверить сеть не удалось.","Проверьте интернет и повторите.",ActionKind.Retry),
     I("NO_ADDRESSES_FOR_PROFILE","Нет адресов","У профиля нет известных IP-адресов.","Нажмите «Подключить мост»: адреса будут найдены.",ActionKind.Retry),
@@ -80,16 +90,22 @@ namespace AntigravityGeminiDns {
     I("DOH_ADD_VERIFICATION_FAILED","Подключение не удалось","Windows не подтвердила добавленную DoH-запись.","Повторите, а если не помогло — «Диагностика».",ActionKind.Retry),
     // Windows support, permissions, concurrency
     I("NRPT_UNSUPPORTED_BY_OS","Windows не поддерживается","Эта версия Windows не поддерживает правила NRPT.","Нужна Windows 10 или 11 x64 с обновлениями.",ActionKind.None),
-    I("DOH_UNSUPPORTED_BY_OS","Windows не поддерживается","Эта версия Windows не поддерживает DNS поверх HTTPS.","Обновите Windows до 10 (2004+) или 11.",ActionKind.None),
+    I("DOH_UNSUPPORTED_BY_OS","Системный DoH недоступен","Встроенный DoH есть только в Windows 11.","На Windows 10 используется NRPT или hosts.",ActionKind.None),
+    I("DNS_SERVICE_STOPPED","Служба DNS-клиента остановлена","Служба Dnscache не запущена, изменения не начаты.","Запустите службу «DNS-клиент» и повторите.",ActionKind.Retry),
     I("ADMIN_REQUIRED","Нужны права администратора","Для изменения DNS нужны права администратора.","Подтвердите запрос Windows (UAC).",ActionKind.Retry),
     I("UAC_CANCELLED","Операция отменена","Запрос Windows отклонён, изменений нет.","Повторите и подтвердите запрос.",ActionKind.Retry),
     I("TRUST_DECISION_REQUIRED","Нужно ваше решение","Нужно подтвердить доверие провайдеру.","Нажмите «Подключить мост» и подтвердите.",ActionKind.Retry),
     I("OPERATION_IN_PROGRESS","Операция уже идёт","Другая операция программы ещё выполняется.","Подождите минуту и повторите.",ActionKind.Retry),
+    I("OPERATION_LOCK_ACL_FAILED","Блокировка не защищена","Защитить operation.lock не удалось, ничего не изменено.","Откройте «Подробнее» и проверьте права на operation.lock.",ActionKind.Details),
+    I("STATE_LOCKED_BY_OTHER_PROCESS","Журнал занят","Журнал моста открыт другой программой.","Закройте её или перезайдите и повторите.",ActionKind.Retry),
+    I("STATE_CHANGED_CONCURRENTLY","Журнал изменён","Журнал моста изменился во время операции, он не перезаписан.","Откройте «Подробнее» и повторите.",ActionKind.Details),
+    I("ELEVATION_EXPIRED","Запрос устарел","Разрешение Windows пришло слишком поздно, ничего не изменено.","Повторите действие.",ActionKind.Retry),
+    I("JOURNAL_FROM_NEWER_VERSION","Мост новой версии","Мост подключила более новая версия программы.","Отключите его той версией или нажмите «Восстановить».",ActionKind.Restore),
     I("AUTOSTART_TASK_QUERY_FAILED","Автозапуск не проверен","Не удалось проверить владельца задачи автозапуска. Задача сохранена.","Проверьте планировщик заданий и повторите.",ActionKind.Retry),
     I("AUTOSTART_TASK_NOT_OWNED","Чужая задача сохранена","Задача с таким именем принадлежит другой программе или пользователю.","Проверьте задачу в планировщике заданий.",ActionKind.Details),
     I("AUTOSTART_TASK_DELETE_FAILED","Автозапуск не отключён","Удалить проверенную задачу автозапуска не удалось.","Проверьте планировщик заданий и повторите.",ActionKind.Retry),
     // no usable address for this provider; another one is offered, never applied by itself
-    I("PROVIDER_SWITCH_OFFERED","Есть рабочий провайдер","Другой профиль каталога прошёл проверку всех доменов. Ничего не изменено.","Нажмите «Подключить через …» и подтвердите доверие.",ActionKind.Switch),
+    I("PROVIDER_SWITCH_OFFERED","Есть рабочий провайдер","Другой профиль каталога прошёл проверку всех доменов. Ничего не изменено.","Нажмите кнопку ниже и подтвердите доверие.",ActionKind.Switch),
     I("NO_WORKING_PROVIDER","Нет рабочего провайдера","Ни один профиль каталога не прошёл проверку всех доменов на этой сети. Мост не менялся.","Повторите позже или добавьте свой профиль.",ActionKind.Retry),
     I("BOGUS_ANSWER","Ответ не из публичной сети","Провайдер вернул адрес из локальной, служебной или частной сети. Такой профиль не считается рабочим.","Выберите другой профиль или повторите замер.",ActionKind.Retry),
     // tray health check (1.5-1): read-only; the one action is "Починить" (one UAC) or nothing
@@ -104,6 +120,8 @@ namespace AntigravityGeminiDns {
     I("REPORT_SAVE_FAILED","Отчёт не сохранён","Записать файл не удалось.","Выберите другую папку и повторите.",ActionKind.Retry),
     // engine and exe plumbing
     I("ENGINE_TIMEOUT","Windows не ответила","Windows не ответила вовремя: возможно, завис WMI или DNS-клиент.","Повторите или перезапустите службу WMI.",ActionKind.Retry),
+    I("ENGINE_TERMINATION_UNCONFIRMED","Итог неизвестен","Завершение служебного процесса не подтверждено. Операция требует проверки.","Откройте «Подробнее» и вкладку «Логи».",ActionKind.Details),
+    I("DURABLE_ADMISSION_FAILED","Операция не начата","Не удалось надёжно записать данные операции. Изменения не начаты.","Проверьте место и права записи, затем повторите.",ActionKind.Retry),
     I("ELEVATION_TIMEOUT","Слишком долго","Операция идёт слишком долго и может ещё выполняться.","Подождите минуту и проверьте состояние.",ActionKind.Retry),
     I("ELEVATION_START_FAILED","Права не получены","Запросить права администратора не удалось.","Запустите программу заново.",ActionKind.Retry),
     I("NO_MATCHING_OPERATION_RECEIPT","Итог неизвестен","Итог операции неизвестен.","Проверьте состояние или нажмите «Диагностика».",ActionKind.Retry),
@@ -113,12 +131,25 @@ namespace AntigravityGeminiDns {
     I("SCRIPT_TAMPERED","Файлы изменены","Служебный скрипт изменён, запуск отменён.","Перезапустите программу, а если не помогло — скачайте заново.",ActionKind.None),
     I("SCRIPT_STORE_FAILED","Файлы не подготовлены","Подготовить служебные файлы не удалось.","Освободите место на диске и повторите.",ActionKind.Retry),
     I("LIVE_INTEGRATION_FAILED","Проверка не пройдена","Проверка на этом компьютере не пройдена.","Откройте «Подробнее» и вкладку «Логи».",ActionKind.Details),
+    // conflict resolution & scoped alternative mode
+    I("CONFLICT_RESOLVED","Конфликты устранены","Конфликтующие правила очищены с резервной копией.","Нажмите «Подключить мост» и проверьте сеть.",ActionKind.None),
+    I("CONFLICT_ROLLBACK_DONE","Изменения отменены","Сторонние настройки восстановлены из копии.","Действий не требуется.",ActionKind.None),
+    I("ALT_HOSTS_ACTIVE","Запасной режим активен","Адреса записаны в hosts с проверкой DoH+TLS.","Нажмите «Отключить» для отката.",ActionKind.None),
+    I("ALT_HOSTS_REQUIRES_DISCONNECTED_NRPT","Сначала отключите мост","Режим hosts включается при отключённом NRPT.","Нажмите «Отключить» и повторите.",ActionKind.None),
+    I("ALT_HOSTS_NO_EXACT_TARGETS","Нужны точные домены","Нет точных доменов для режима hosts.","Выберите Antigravity или Gemini.",ActionKind.None),
+    I("ALT_HOSTS_NO_VALIDATED_ANSWERS","Нет проверенных адресов","DoH+TLS не вернул публичных IP для hosts.","Выберите другой профиль и повторите.",ActionKind.Retry),
+    I("FIREWALL_BLOCKED","Блокировка Firewall","Windows Firewall блокирует DoH или HTTPS.","Нажмите «Устранить…» для правила Allow или измените явный запрет в брандмауэре Windows.",ActionKind.Fix),
+    I("VPN_KILLSWITCH_BLOCKING","Ограничение kill switch","VPN kill switch блокирует DNS вне туннеля.","Проверьте split tunneling или режим hosts.",ActionKind.Details),
+    I("ZAPRET_INTERFERENCE","Вмешательство zapret","winws/zapret мешает DoH/HTTPS без исключений.","Нажмите «Устранить…» для исключений.",ActionKind.Fix),
+    I("DEAD_LOCAL_PROXY","Прокси не отвечает","Системный прокси ведёт на закрытый порт.","Нажмите «Устранить…» для очистки.",ActionKind.Fix),
+    I("CONFLICT_BACKUP_REPARSE_POINT","Небезопасный путь бэкапа","Файл резервной копии конфликтов является ссылкой (reparse point), изменение отклонено.","Проверьте папку настроек и повторите.",ActionKind.Details),
+    I("HOSTS_REPARSE_POINT","Небезопасный файл hosts","Системный файл hosts является ссылкой (reparse point), изменение отклонено.","Проверьте файл hosts и повторите.",ActionKind.Details),
    };
    var d=new Dictionary<string,CodeInfo>(StringComparer.Ordinal);foreach(var i in l)d[i.Code]=i;return d;
   }
 
   // Wording the window composes from a table entry; kept here so the text-fit test measures it as well.
-  public static string SwitchOfferText(string from,string to)=>L.F("Профиль «{0}» не дал рабочих адресов, «{1}» прошёл проверку. Ничего не изменено.",from,to);
+  public static string SwitchOfferText(string from,string to)=>L.F("«{0}» не ответил, «{1}» работает. Мост не менялся.",from,to);
   public const string ProfileNotAppliedTitle="Профиль не применён";
   public const string ProfileNotAppliedText="Новый профиль не применился, прежний вернуть не удалось. Мост отключён, записей программы нет.";
   public const string ProfileNotAppliedAction="Повторите или выберите другой профиль.";

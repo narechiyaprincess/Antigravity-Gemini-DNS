@@ -55,14 +55,16 @@ namespace AntigravityGeminiDns {
   public static void MarkClean()=>WriteMarker(true);
 
   static void WriteMarker(bool clean) {
+   string temp=null;
    try{
     string path=MarkerPath;
     Directory.CreateDirectory(Path.GetDirectoryName(path));
     string json=JsonSerializer.Serialize(new{CleanShutdown=clean,Version=AppInfo.Version,UpdatedUtc=DateTime.UtcNow.ToString("o")});
-    string temp=path+".tmp";
+    temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
     File.WriteAllText(temp,json,new UTF8Encoding(false));
     File.Move(temp,path,true);
    }catch{}   // a marker that cannot be written must never stop the window; the next start then simply sees no marker
+   finally{try{if(temp!=null&&File.Exists(temp))File.Delete(temp);}catch{}}
   }
 
   static string ReadText(string path) {

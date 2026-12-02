@@ -13,17 +13,17 @@ namespace AntigravityGeminiDns {
     Check(form.ProfileCardForTest,"profile card: metrics and timestamp are inside the selected provider, below services");
     Check(form.PrecisionHitRegionForTest,"compact main: visible brand mark and separate labelled action");
     var profile=form.PrecisionProfileForTest;
-    var run=new BenchRun{StartedUtc=DateTime.UtcNow.AddMinutes(-3).ToString("O"),Results=new[]{new ProfileResult{Id=profile.Id,Template=profile.Template,Final=true,Attempts=6,Successes=5,MedianMs=17,P95Ms=41,TlsMs=-1}}};
+    var run=new BenchRun{StartedUtc=DateTime.UtcNow.AddMinutes(-3).ToString("O"),Results=new[]{new ProfileResult{Id=profile.Id,Template=profile.Template,Final=true,Attempts=6,Successes=5,MedianMs=17,P95Ms=41,SampleCount=5,WorstMs=41,TlsMs=-1}}};
     Check(form.PrecisionMetricsForTest(null).StartsWith(L.En?"Not measured":"Нет замера"),"precision metrics: missing measurements remain unknown");
     var text=form.PrecisionMetricsForTest(run);
-    Check(text.Contains("17")&&text.Contains("41")&&text.Contains("TLS —")&&text.Contains("5/6")&&text.Contains("P95"),"precision metrics: median, measured P95, missing TLS and actual response counts");
+    Check(text.Contains("17")&&text.Contains("41")&&text.Contains("TLS —")&&text.Contains("5/6")&&text.Contains("p95 41"),"precision metrics: median, p95, missing TLS and actual response counts");
     Check(text.Contains(L.En?"min ago":"мин назад"),"precision metrics: freshness is shown as the age of the measurement");
-    var many=new BenchRun{StartedUtc=run.StartedUtc,Results=new[]{new ProfileResult{Id=profile.Id,Template=profile.Template,Final=true,Attempts=24,Successes=24,MedianMs=17,P95Ms=41,TlsMs=30,DomainsOk=true,Verdict="Good"}}};
-    {var manyText=form.PrecisionMetricsForTest(many);Check(manyText.Contains("P95 41"),"precision metrics: the stored 95th percentile is labelled P95");}
+    var many=new BenchRun{StartedUtc=run.StartedUtc,Results=new[]{new ProfileResult{Id=profile.Id,Template=profile.Template,Final=true,Attempts=24,Successes=24,MedianMs=17,P95Ms=41,SampleCount=24,WorstMs=59,TlsMs=30,DomainsOk=true,Verdict="Good"}}};
+    {var manyText=form.PrecisionMetricsForTest(many);Check(manyText.Contains("p95 41"),"precision metrics: the stored 95th percentile is labelled P95");}
     var dead=new BenchRun{StartedUtc=run.StartedUtc,Results=new[]{new ProfileResult{Id=profile.Id,Template=profile.Template,Final=true,Attempts=2,Successes=0,Verdict="Dead",Domains=new[]{new DomainResult{Host="a.example",Error="DNS_TIMEOUT_OR_UNREACHABLE"},new DomainResult{Host="b.example",Error="SKIPPED_ENDPOINT_DOWN"}}}}};
     text=form.PrecisionMetricsForTest(dead);
     Check(text.Contains("0/2")&&text.Contains(L.En?"no DoH answer":"нет ответа DoH")&&!text.Contains(L.En?"peak":"пик"),"precision metrics: a dead profile explains the failure and shows no latency");
-    BenchRun Hist(int minutesAgo,int ok,long median,string template=null)=>new BenchRun{StartedUtc=DateTime.UtcNow.AddMinutes(-minutesAgo).ToString("O"),Results=new[]{new ProfileResult{Id=profile.Id,Template=template??profile.Template,Final=true,Attempts=6,Successes=ok,MedianMs=ok>0?median:-1}}};
+    BenchRun Hist(int minutesAgo,int ok,long median,string template=null)=>new BenchRun{StartedUtc=DateTime.UtcNow.AddMinutes(-minutesAgo).ToString("O"),Results=new[]{new ProfileResult{Id=profile.Id,Template=template??profile.Template,Final=true,Attempts=6,Successes=ok,SampleCount=ok,WorstMs=ok>0?median:-1,MedianMs=ok>0?median:-1}}};
     var trend=form.PrecisionTrendForTest(new[]{Hist(50,6,40),Hist(40,0,0),Hist(30,6,55,"https://other.example/dns-query"),new BenchRun{StartedUtc=DateTime.UtcNow.AddMinutes(-20).ToString("O"),Synthetic=true,Results=new[]{new ProfileResult{Id=profile.Id,Template=profile.Template,Final=true,Attempts=6,Successes=6,MedianMs=1}}},Hist(10,6,60)});
     Check(trend.SequenceEqual(new long[]{40,-1,60}),"precision trend: only real runs of this exact profile, failures kept as gaps");
     form.PrecisionTrendForTest(new BenchRun[0]);
@@ -45,7 +45,8 @@ namespace AntigravityGeminiDns {
      L.En=english;
      using(var form=new MainForm(true)){
       form.Show();Application.DoEvents();
-      foreach(int dpi in new[]{96,120,144,192}){
+      int baselineGlyphHeight=0,baselineActionGlyphHeight=0;
+      foreach(int dpi in new[]{96,120,144,168,192}){
        UiSurfaceCheck.ChangeDpi(form,dpi);Application.DoEvents();
        string at=(english?"en ":"ru ")+dpi;
        if(!form.FixedWindowForTest)problems.Add(at+" native frame/size constraints: size="+form.Size+" min="+form.MinimumSize+" max="+form.MaximumSize+" dpi="+form.DeviceDpi);
@@ -54,6 +55,22 @@ namespace AntigravityGeminiDns {
        form.SystemCommandForTest(0xF030);form.SystemCommandForTest(0xF000);Application.DoEvents();
        if(form.Size!=size||form.WindowState!=FormWindowState.Normal)problems.Add(at+" resizing/maximize accepted");
        form.SmokeState("idle");
+       if(dpi==96||dpi==192){
+        form.SelectTab(0);Application.DoEvents();
+        var action=form.BridgeActionForTest;
+        using var raster=new Bitmap(action.Width,action.Height);
+        action.DrawToBitmap(raster,new Rectangle(Point.Empty,raster.Size));
+        int top=action.Height,bottom=-1;
+        for(int y=2;y<action.Height-2;y++)for(int x=action.Width/6;x<5*action.Width/6;x++){
+         var pixel=raster.GetPixel(x,y);
+         if(Math.Min(pixel.R,Math.Min(pixel.G,pixel.B))<=150)continue;
+         top=Math.Min(top,y);bottom=Math.Max(bottom,y);
+        }
+        int glyphHeight=bottom-top+1;
+        if(glyphHeight<=0)problems.Add(at+" missing primary action caption");
+        if(dpi==96)baselineActionGlyphHeight=glyphHeight;
+        if(dpi==192&&glyphHeight<baselineActionGlyphHeight*1.65f)problems.Add(at+" primary action glyphs did not scale with the window");
+       }
        if(dpi<=144&&!form.CompactBodyForTest())problems.Add(at+" main actions require scrolling");
        for(int tab=0;tab<form.TabCount;tab++){
         form.SelectTab(tab);Application.DoEvents();
@@ -61,7 +78,7 @@ namespace AntigravityGeminiDns {
        }
        var table=form.BenchForTest;table.Rows.Clear();
        long[] values={1,11,111,1111,21,31};
-       for(int i=0;i<values.Length;i++)table.Rows.Add(new BenchRow{Id="compact"+i,Name="Provider "+(i+1),Result=new ProfileResult{Final=true,Rank=i+1,Attempts=1,Availability=1,MedianMs=values[i],P95Ms=values[i],TlsMs=values[i],Verdict="Good"}});
+       for(int i=0;i<values.Length;i++)table.Rows.Add(new BenchRow{Id="compact"+i,Name="Provider "+(i+1),Result=new ProfileResult{Final=true,Rank=i+1,Attempts=1,Availability=1,SampleCount=5,WorstMs=values[i],MedianMs=values[i],P95Ms=values[i],TlsMs=values[i],Verdict="Good"}});
        form.SelectTab(1);Application.DoEvents();
        using(var bitmap=new Bitmap(table.Width,table.Height)){
         table.DrawToBitmap(bitmap,new Rectangle(Point.Empty,bitmap.Size));renders++;
@@ -69,14 +86,16 @@ namespace AntigravityGeminiDns {
         var rightEdges=new List<int>();var availabilityEdges=new List<int>();
         for(int row=0;row<table.Rows.Count;row++){
          int top=(int)Math.Ceiling(26*k+row*rh+4*k),bottom=(int)Math.Floor(26*k+(row+1)*rh-7*k);
-         int min=bitmap.Width,max=-1;
-         for(int y=top;y<bottom;y++)for(int x=(int)(8*k);x<(int)(30*k);x++){
-          var pixel=bitmap.GetPixel(x,y);if(pixel.R>90&&pixel.G>90&&pixel.B>90){min=Math.Min(min,x);max=Math.Max(max,x);}
-         }
-         if(max<0||Math.Abs((min+max+1)/2f-19*k)>2*k)problems.Add(at+" rank off centre row "+row);
-         int edge=-1;
+         int edge=-1,glyphTop=bottom,glyphBottom=top-1;
          for(int y=top;y<bottom;y++)for(int x=(int)(234*k);x<(int)(290*k);x++){
-          var pixel=bitmap.GetPixel(x,y);if(Math.Max(pixel.R,Math.Max(pixel.G,pixel.B))>100)edge=Math.Max(edge,x);
+          var pixel=bitmap.GetPixel(x,y);
+          if(Math.Max(pixel.R,Math.Max(pixel.G,pixel.B))<=100)continue;
+          edge=Math.Max(edge,x);glyphTop=Math.Min(glyphTop,y);glyphBottom=Math.Max(glyphBottom,y);
+         }
+         if(row==1){
+          int glyphHeight=glyphBottom-glyphTop+1;
+          if(dpi==96)baselineGlyphHeight=glyphHeight;
+          if(dpi==192&&glyphHeight<baselineGlyphHeight*1.65f)problems.Add(at+" median glyphs did not scale with the window");
          }
          if(edge<0)problems.Add(at+" missing median row "+row);else rightEdges.Add(edge);
          edge=-1;for(int y=top;y<bottom;y++)for(int x=(int)(182*k);x<(int)(234*k);x++){var pixel=bitmap.GetPixel(x,y);if(Math.Max(pixel.R,Math.Max(pixel.G,pixel.B))>100)edge=Math.Max(edge,x);}

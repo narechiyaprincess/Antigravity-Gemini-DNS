@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
@@ -8,7 +9,7 @@ using System.Windows.Forms;
 namespace AntigravityGeminiDns {
  // ui-surfaces: the Windows surfaces the window uses that the self-test does not open (tray menu, tray icon, message box, save dialog, tooltip,
  // clipboard). Each surface is opened once for real in the canonical untrimmed release.
- // Dialogs are closed by a timer; the clipboard text is put back. Nothing else is touched.
+ // Dialogs are closed by a timer; clipboard restoration also runs when the round-trip throws.
  public static partial class UiSurfaceCheck {
   delegate bool EnumProc(IntPtr hwnd,IntPtr lParam);
   [DllImport("user32.dll")]static extern bool EnumThreadWindows(uint threadId,EnumProc proc,IntPtr lParam);
@@ -64,22 +65,22 @@ namespace AntigravityGeminiDns {
     Pump(300);
     foreach(int dpi in new[]{144,192,96,120,168,96,120}){
      ChangeDpi(form,dpi);
-     foreach(int lvl in new[]{0,1,2,1}){
-      int x=(int)(seg.Width*(lvl*2+1)/6f),y=seg.Height/2;IntPtr lp=(IntPtr)((y<<16)|(x&0xFFFF));
+     foreach(int lvl in new[]{0,1,2,3,4,1}){
+      var cr=seg.CellRect(lvl);int x=(int)(cr.X+cr.Width/2f),y=(int)(cr.Y+cr.Height/2f);IntPtr lp=(IntPtr)((y<<16)|(x&0xFFFF));
       SendMessage(seg.Handle,0x0200,IntPtr.Zero,lp);Pump(90);seg.Invalidate();seg.Update();form.ProfileControl.Invalidate();form.ProfileControl.Update();form.NavControl.Invalidate();form.NavControl.Update();
-      if(lvl<2){form.SmokeState("idle");SendMessage(seg.Handle,0x0201,IntPtr.Zero,lp);SendMessage(seg.Handle,0x0202,IntPtr.Zero,lp);}
+      if(lvl<4){form.SmokeState("idle");SendMessage(seg.Handle,0x0201,IntPtr.Zero,lp);SendMessage(seg.Handle,0x0202,IntPtr.Zero,lp);}
       Pump(180);
      }
      Console.WriteLine("dpi "+dpi+" -> form "+form.DeviceDpi+" client "+form.ClientSize+" paint failures "+seg.PaintFailures+" exceptions "+exceptions);
     }
     // hover long enough for the tips to appear (the levels, the ping row)
     form.SmokeState("active");Pump(100);
-    foreach(int lvl in new[]{0,1,2}){int x=(int)(seg.Width*(lvl*2+1)/6f),y=seg.Height/2;SendMessage(seg.Handle,0x0200,IntPtr.Zero,(IntPtr)((y<<16)|(x&0xFFFF)));Pump(900);}
+    foreach(int lvl in new[]{0,1,2,3,4}){var cr=seg.CellRect(lvl);int x=(int)(cr.X+cr.Width/2f),y=(int)(cr.Y+cr.Height/2f);SendMessage(seg.Handle,0x0200,IntPtr.Zero,(IntPtr)((y<<16)|(x&0xFFFF)));Pump(900);}
     {var sm=form.ProfileControl;SendMessage(sm.Handle,0x0200,IntPtr.Zero,(IntPtr)(((int)(sm.Height*.5)<<16)|(sm.Width/2)));Pump(900);SendMessage(sm.Handle,0x0200,IntPtr.Zero,(IntPtr)((2<<16)|2));Pump(300);}
     // the question of «+ Браузер»: open by a real click on the third level, choose a browser, go on or back out, with animation on
     for(int round=0;round<8;round++){
      form.SmokeState("idle");form.SetScopeForTest(MainForm.BridgeScope.Core);Pump(120);
-     int x=(int)(seg.Width*5/6f),y=seg.Height/2;IntPtr lp=(IntPtr)((y<<16)|(x&0xFFFF));
+     var br=seg.CellRect(4);int x=(int)(br.X+br.Width/2f),y=(int)(br.Y+br.Height/2f);IntPtr lp=(IntPtr)((y<<16)|(x&0xFFFF));
      SendMessage(seg.Handle,0x0200,IntPtr.Zero,lp);Pump(60);SendMessage(seg.Handle,0x0201,IntPtr.Zero,lp);SendMessage(seg.Handle,0x0202,IntPtr.Zero,lp);Pump(350);
      form.SelectBrowserForTest(round%2==0?"chrome":"edge");Pump(250);
      if(round%3==0)form.KeyForTest(Keys.Escape);else if(round%2==0)form.BrowserCancelForTest();else form.BrowserContinueForTest();
@@ -90,7 +91,7 @@ namespace AntigravityGeminiDns {
     form.SmokeState("active");
     foreach(int dpi in new[]{120,192,96}){
      ChangeDpi(form,dpi);
-     for(int r=0;r<4;r++){form.ApplyLanguage(r%2==0);form.SelectTab(r%5);Pump(120);form.NavControl.Invalidate();form.NavControl.Update();seg.Busy=r%2==0;seg.Invalidate();seg.Update();Pump(90);}
+     for(int r=0;r<4;r++){form.ApplyLanguage(r%2==0);form.SelectTab(r%form.TabCount);Pump(120);form.NavControl.Invalidate();form.NavControl.Update();seg.Busy=r%2==0;seg.Invalidate();seg.Update();Pump(90);}
      seg.Busy=false;form.ApplyLanguage(false);form.SelectTab(0);Pump(100);
     }
     Console.WriteLine("language rounds done: paint failures "+seg.PaintFailures+" exceptions "+exceptions);
@@ -108,8 +109,7 @@ namespace AntigravityGeminiDns {
      string captures=Environment.GetEnvironmentVariable("AGDNS_UI_CAPTURE");
      void Capture(string name){if(string.IsNullOrEmpty(captures))return;System.IO.Directory.CreateDirectory(captures);using(var bitmap=new Bitmap(form.Width,form.Height)){form.DrawToBitmap(bitmap,new Rectangle(Point.Empty,bitmap.Size));form.OverlayDetails(bitmap);bitmap.Save(System.IO.Path.Combine(captures,name+"-"+units.Width+"x"+units.Height+".png"));}}
      Capture("resize");
-     form.ShowCustomPanelForTest();Pump(40);Capture("custom");
-     foreach(Control control in form.Controls)if(control is RoundPanel&&control.Visible&&control.Bottom>form.NavControl.Top){exceptions++;Console.WriteLine("RESIZE_FAIL custom overlay covers navigation "+units);}
+     form.SmokeVisualLogs();Pump(40);Capture("logs");
      form.KeyForTest(Keys.Escape);
      form.ShowBrowserPanelForTest(false);Pump(120);Capture("browser");
      var browser=form.BrowserPanelControls.OfType<RoundPanel>().First();
@@ -133,7 +133,74 @@ namespace AntigravityGeminiDns {
    }
   }
 
-  public static int Run(){
+  internal interface IClipboard {
+   IDataObject GetDataObject();
+   void SetText(string text);
+   string GetText();
+   void SetDataObject(object data,bool copy,int retryTimes,int retryDelay);
+   void Clear();
+  }
+  internal sealed class LiveClipboard:IClipboard {
+   public IDataObject GetDataObject()=>Clipboard.GetDataObject();
+   public void SetText(string text)=>Clipboard.SetText(text);
+   public string GetText()=>Clipboard.GetText();
+   public void SetDataObject(object data,bool copy,int retryTimes,int retryDelay)=>Clipboard.SetDataObject(data,copy,retryTimes,retryDelay);
+   public void Clear()=>Clipboard.Clear();
+  }
+  internal sealed class MemoryClipboard:IClipboard {
+   IDataObject current;
+   public MemoryClipboard(IDataObject initial=null){current=initial;}
+   public IDataObject GetDataObject()=>current;
+   public void SetText(string text){var d=new DataObject();d.SetText(text??"");current=d;}
+   public string GetText()=>current is DataObject dob?dob.GetText():current!=null&&current.GetDataPresent(DataFormats.UnicodeText)?current.GetData(DataFormats.UnicodeText) as string:current!=null&&current.GetDataPresent(DataFormats.Text)?current.GetData(DataFormats.Text) as string:"";
+   public void SetDataObject(object data,bool copy,int retryTimes,int retryDelay)=>current=data as IDataObject;
+   public void Clear()=>current=null;
+  }
+  static IDataObject SeedClipboard(){var d=new DataObject();d.SetText("agdns-seed");return d;}
+
+  // Capture completes before the first write. Delegates and IClipboard allow fault checks without touching the desktop clipboard.
+  static object CopyClipboardValue(object value){
+   if(value is string)return value;
+   if(value is byte[] bytes)return bytes.Clone();
+   if(value is string[] strings)return strings.Clone();
+   if(value is System.Collections.Specialized.StringCollection paths){var copy=new System.Collections.Specialized.StringCollection();copy.AddRange(paths.Cast<string>().ToArray());return copy;}
+   if(value is Image image)return image.Clone();
+   if(value is Stream stream&&stream.CanRead&&stream.CanSeek){
+    long position=stream.Position;
+    try{stream.Position=0;var copy=new MemoryStream();stream.CopyTo(copy);copy.Position=0;return copy;}
+    finally{stream.Position=position;}
+   }
+   // Opaque/delayed objects cannot be promised to survive clearing their clipboard owner.
+   throw new SurfaceSkip("clipboard format cannot be copied; nothing touched");
+  }
+  internal static void ClipboardRoundTrip(IClipboard clipboard,Action afterWrite=null){
+   if(clipboard==null)throw new ArgumentNullException(nameof(clipboard));
+   ClipboardRoundTrip(clipboard.GetDataObject,clipboard.SetText,clipboard.GetText,
+    saved=>{if(saved!=null&&saved.GetFormats(false).Length>0)clipboard.SetDataObject(saved,true,10,100);else clipboard.Clear();},afterWrite);
+  }
+  internal static void ClipboardRoundTrip(Func<IDataObject> capture,Action<string> write,Func<string> read,Action<DataObject> restore,Action afterWrite=null){
+   DataObject saved=null;
+   var current=capture();
+   if(current!=null){
+    saved=new DataObject();
+    foreach(string f in current.GetFormats(false)){
+     object v;
+     try{v=CopyClipboardValue(current.GetData(f,false));}catch(Exception){throw new SurfaceSkip("clipboard format cannot be copied; nothing touched");}
+     saved.SetData(f,false,v);
+    }
+   }
+   try{
+    write("agdns-ui-check");
+    afterWrite?.Invoke();
+    string got=read();
+    if(got!="agdns-ui-check")throw new InvalidOperationException("clipboard round-trip mismatch");
+   }finally{restore(saved);}
+  }
+
+  public static int Run()=>Run(null,null);
+  internal static int Run(Action clipboardAfterWrite)=>Run(clipboardAfterWrite,null);
+  internal static int Run(Action clipboardAfterWrite,IClipboard clipboard){
+   var clip=clipboard??new MemoryClipboard(SeedClipboard());
    failed=skipped=0;
    using(var form=new Form{StartPosition=FormStartPosition.Manual,Location=new Point(-3000,-3000),ShowInTaskbar=false,Size=new Size(300,200)}){
     form.Show();Application.DoEvents();
@@ -155,35 +222,23 @@ namespace AntigravityGeminiDns {
       ps.Detail=i=>i==0?("12 мс",Theme.Green):("",Color.Empty);form.Controls.Add(ps);Application.DoEvents();
       ps.OpenForTest();Application.DoEvents();var m=ps.OpenMenu;
       try{
-       if(m==null||!m.Visible||m.Items.Count!=3||opened!=1)throw new InvalidOperationException("the list did not open: menu="+(m!=null)+" visible="+(m?.Visible??false)+" items="+(m?.Items.Count??0)+" opening="+opened);
-       int Colour(Color c,ToolStripItem it){using(var bmp=new Bitmap(Math.Max(1,m.Width),Math.Max(1,m.Height))){m.DrawToBitmap(bmp,new Rectangle(0,0,bmp.Width,bmp.Height));int n=0;for(int y=it.Bounds.Top;y<it.Bounds.Bottom&&y<bmp.Height;y++)for(int x=it.Bounds.Left;x<it.Bounds.Right&&x<bmp.Width;x++){var p=bmp.GetPixel(x,y);if(Math.Abs(p.R-c.R)+Math.Abs(p.G-c.G)+Math.Abs(p.B-c.B)<40)n++;}return n;}}
-       if(Colour(Theme.Green,m.Items[0])<15)throw new InvalidOperationException("no dot in the row that has a ping");
-       if(Colour(Theme.Green,m.Items[1])!=0)throw new InvalidOperationException("a dot in a row without a ping");
+       if(m==null||!m.Visible||m.Items.Count!=1||!(m.Items[0] is ToolStripControlHost)||ps.DropdownRowCount!=3||opened!=1)throw new InvalidOperationException("the list did not open: menu="+(m!=null)+" visible="+(m?.Visible??false)+" items="+(m?.Items.Count??0)+" rows="+ps.DropdownRowCount+" opening="+opened);
+       int Colour(Color c,Rectangle rowRect){using(var bmp=new Bitmap(Math.Max(1,m.Width),Math.Max(1,m.Height))){m.DrawToBitmap(bmp,new Rectangle(0,0,bmp.Width,bmp.Height));int n=0;for(int y=Math.Max(0,rowRect.Top);y<rowRect.Bottom&&y<bmp.Height;y++)for(int x=Math.Max(0,rowRect.Left);x<rowRect.Right&&x<bmp.Width;x++){var p=bmp.GetPixel(x,y);if(Math.Abs(p.R-c.R)+Math.Abs(p.G-c.G)+Math.Abs(p.B-c.B)<40)n++;}return n;}}
+       if(Colour(Theme.Green,ps.DropdownRowBounds(0))<15)throw new InvalidOperationException("no dot in the row that has a ping");
+       if(Colour(Theme.Green,ps.DropdownRowBounds(1))!=0)throw new InvalidOperationException("a dot in a row without a ping");
        ps.Detail=i=>i==1?("320 мс",Theme.Amber):("",Color.Empty);ps.RefreshDetails();Application.DoEvents();
-       int amber=Colour(Theme.Amber,m.Items[1]),green=Colour(Theme.Green,m.Items[0]);
-       if(amber<15||green!=0)throw new InvalidOperationException("the list did not take the new ping while open: amber="+amber+" oldGreen="+green+" menu="+m.Size+" row="+m.Items[1].Bounds);
+       int amber=Colour(Theme.Amber,ps.DropdownRowBounds(1)),green=Colour(Theme.Green,ps.DropdownRowBounds(0));
+       if(amber<15||green!=0)throw new InvalidOperationException("the list did not take the new ping while open: amber="+amber+" oldGreen="+green+" menu="+m.Size+" row="+ps.DropdownRowBounds(1));
       }finally{m?.Close();Application.DoEvents();form.Controls.Remove(ps);}
      }
     });
     Step("tray icon with its menu is created and removed",()=>{
-     using(var icon=Branding.ToIcon(32,true))using(var menu=new ContextMenuStrip())using(var tray=new NotifyIcon{Icon=icon,Text="Antigravity-Gemini DNS",Visible=false,ContextMenuStrip=menu}){menu.Items.Add("x");Application.DoEvents();}
+     using(var icon=Branding.ToIcon(32,true))using(var menu=new ContextMenuStrip())using(var tray=new NotifyIcon{Icon=icon,Text="AGDNS",Visible=false,ContextMenuStrip=menu}){menu.Items.Add("x");Application.DoEvents();}
     });
     Step("tooltip shows and hides",()=>{using(var tip=new ToolTip()){tip.Show("Проверка",form,5,5,300);Application.DoEvents();tip.Hide(form);}});
-    Step("message box opens and closes",()=>{using(Closer()){var r=MessageBox.Show(form,"Проверка окна сообщения.","Antigravity-Gemini DNS",MessageBoxButtons.OK,MessageBoxIcon.Information);}});
+    Step("message box opens and closes",()=>{using(Closer()){var r=MessageBox.Show(form,"Проверка окна сообщения.","AGDNS",MessageBoxButtons.OK,MessageBoxIcon.Information);}});
     Step("save dialog opens and closes",()=>{using(Closer())using(var sfd=new SaveFileDialog{Title="Проверка",Filter="Текстовый файл (*.txt)|*.txt",FileName="check.txt",OverwritePrompt=true}){var r=sfd.ShowDialog(form);if(r!=DialogResult.Cancel)throw new InvalidOperationException("unexpected result "+r);}});
-    Step("clipboard text round-trip (previous content put back)",()=>{
-     // Copy whatever is on the clipboard into a private data object first; if any format cannot be read, nothing is touched.
-     DataObject saved=null;
-     var current=Clipboard.GetDataObject();
-     if(current!=null){
-      saved=new DataObject();
-      foreach(string f in current.GetFormats(false)){object v;try{v=current.GetData(f,false);}catch(Exception){throw new SurfaceSkip("clipboard format cannot be copied; nothing touched");}if(v!=null)saved.SetData(f,false,v);}
-     }
-     Clipboard.SetText("agdns-ui-check");
-     string got=Clipboard.GetText();
-     if(saved!=null&&saved.GetFormats().Length>0)Clipboard.SetDataObject(saved,true);else Clipboard.Clear();
-     if(got!="agdns-ui-check")throw new InvalidOperationException("clipboard returned '"+got+"'");
-    });
+    Step("clipboard text round-trip (previous content put back)",()=>ClipboardRoundTrip(clip,clipboardAfterWrite));
     Step("support report preview opens and closes",()=>{using(var dlg=new ReportPreviewForm("Проверка")){dlg.StartPosition=FormStartPosition.Manual;dlg.Location=new Point(-3000,-3000);dlg.Show();Application.DoEvents();dlg.Close();}});
     form.Close();
    }

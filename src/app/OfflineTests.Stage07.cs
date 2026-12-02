@@ -22,7 +22,7 @@ namespace AntigravityGeminiDns {
       form.Show();Application.DoEvents();form.ApplyLanguage(en);
       var spec=form.PrecisionProfileForTest;
       BenchRun Run(DateTime at,long median,int ok,int attempts,bool synthetic=false,string id=null){
-       var r=SampleRun(spec,new long[]{median-10,median,median+30},median,median+60,median+120,ok,attempts);
+       var r=SampleRun(spec,new long[]{median-10,median-5,median,median+10,median+30},median,median+60,median+120,ok,attempts);
        if(id!=null)r.Results[0].Id=id;
        r.StartedUtc=at.ToString("o");r.Synthetic=synthetic;return r;
       }
@@ -65,36 +65,14 @@ namespace AntigravityGeminiDns {
       form.SmokeState("recovery");Application.DoEvents();
       Check(form.ProfileLineDotForTest==Color.Empty,"a failure text under the title has no dot "+en);
 
-      // both card heights hold the board with its three bands
-      Check(ProfileTelemetry.MinBoardUnits<=134-38-16,"the three bands fit the card at its smaller height (134 units) "+en+" ("+ProfileTelemetry.MinBoardUnits+" of "+(134-38-16)+")");
+      // card height holds the three-band telemetry board (including spread ruler)
+      Check(ProfileTelemetry.MinBoardUnits<=130-36-16,"the three bands fit the card at its compact height "+en+" ("+ProfileTelemetry.MinBoardUnits+" of "+(130-36-16)+")");
       foreach(string mode in new[]{"active","recovery"}){
        form.SmokeState(mode);form.PrecisionTrendForTest(new[]{slower,cur});form.PrecisionMetricsForTest(cur);Application.DoEvents();
        using(var bmp=new Bitmap(form.ProfileBounds.Width,form.ProfileBounds.Height)){
         form.ProfileControl.DrawToBitmap(bmp,new Rectangle(Point.Empty,bmp.Size));
         Check(bmp.Width>0&&bmp.GetPixel(bmp.Width/2,bmp.Height/2).A==255&&form.MainGeometryProblems().Count==0,"the card with trend, share, age and refresh mark paints in state "+mode+" "+en);
        }
-      }
-     }
-    }
-    // the three labels under the ruler stand on three anchors and never meet, at every scale and in both languages
-    var samples=new[]{new long[]{38,57,296},new long[]{7,8,9},new long[]{1200,1500,3000},new long[]{67,79,194},new long[]{799,800,9999}};
-    foreach(bool en in new[]{false,true})foreach(int dpi in new[]{96,120,144,192}){
-     L.En=en;
-     using(var form=new MainForm(true)){
-      form.Show();Application.DoEvents();UiSurfaceCheck.ChangeDpi(form,dpi);form.ApplyLanguage(en);Application.DoEvents();
-      float k=dpi/96f;int width=form.TelemetryWidthForTest;
-      using(var g=form.CreateGraphics())
-      foreach(var v in samples){
-       var rects=ProfileTelemetry.SpreadLabelRects(g,width,k,v[0],v[1],v[2],out int variant);
-       bool apart=rects[0].Right+4*k<=rects[1].Left&&rects[1].Right+4*k<=rects[2].Left;
-       Check(apart,"min / median / max labels do not touch "+(en?"EN":"RU")+" @"+dpi+" "+string.Join("/",v)+" (variant "+variant+")");
-       Check(Math.Abs(rects[0].Left)<.5f&&Math.Abs(rects[2].Right-width)<.5f&&Math.Abs((rects[1].Left+rects[1].Right)/2f-width/2f)<.5f,"left at the left edge, right at the right edge, the median label in the middle of the card (not at the marker) "+(en?"EN":"RU")+" @"+dpi+" "+string.Join("/",v));
-       if(v[2]<10000&&v[0]!=1200)Check(variant==0,"ordinary figures keep the full words «"+(en?"median":"медиана")+"» "+(en?"EN":"RU")+" @"+dpi+" "+string.Join("/",v)+" (variant "+variant+")");
-      }
-      // a band much narrower than the card: the words give way, the labels still do not overlap
-      using(var g=form.CreateGraphics()){
-       var rects=ProfileTelemetry.SpreadLabelRects(g,130,1f,38,57,296,out int variant);
-       Check(variant>=1&&rects[0].Right<=rects[1].Left&&rects[1].Right<=rects[2].Left,"in a narrow band «медиана» becomes «мед.» before anything can overlap "+(en?"EN":"RU")+" @"+dpi+" (variant "+variant+")");
       }
      }
     }

@@ -47,9 +47,9 @@ namespace AntigravityGeminiDns {
   static async Task<BrokerReply> Engine(string operation,BrokerRequest request,BrokerIdentity who) {
    if(!new[]{"status","acquire","release","recover"}.Contains(operation))throw new InvalidOperationException("FINITE_ENGINE_OPERATION");
    var staged=ScriptStore.Prepare(true);ScriptStore.Verify(staged);
-   var info=Program.SystemModulesOnly(new ProcessStartInfo(Program.PowerShell){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8,WorkingDirectory=staged.Directory});
+   var info=Program.SystemModulesOnly(new ProcessStartInfo(Program.PowerShell){UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardInputEncoding=new UTF8Encoding(false),StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8,WorkingDirectory=staged.Directory});
    void Add(params string[] a){foreach(string v in a)info.ArgumentList.Add(v);}
-   Add("-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",staged.Script("Engine.ps1"),"-Action","lease-"+operation,"-ExePath",staged.ExePath);
+   Add("-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",staged.Script("Engine.ps1"),"-Action","lease-"+operation,"-ExePath",staged.ExePath,"-EngineService");
    if(operation=="acquire"){
     var p=ProfileCatalog.BuiltIn.Profiles.Single(p=>p.Id==request.Profile);
     var targets=request.Scope switch{"core"=>ProfileCatalog.BuiltIn.Targets,"gemini"=>ProfileCatalog.BuiltIn.TargetsFor(true),"google"=>ProfileCatalog.BuiltIn.TargetsForGoogle(),_=>throw new InvalidOperationException("FINITE_SCOPE")};
@@ -62,10 +62,13 @@ namespace AntigravityGeminiDns {
    }
    using var process=Process.Start(info)??throw new IOException("ENGINE_START_FAILED");
    // Drain concurrently to avoid pipe deadlock; native engine output is bounded by finite catalog/journal size.
-   var stdout=process.StandardOutput.ReadToEndAsync();var stderr=process.StandardError.ReadToEndAsync();
+   // The engine answers its read-only network questions through this one channel (S2), so a lease acquire that
+   // has to find the provider runs no second copy of this exe.
+   var stdout=process.StandardOutput.ReadToEndAsync();
+   using var channel=new EngineChannel.Attached(process);
    using var timeout=new CancellationTokenSource(Program.Deadline(operation=="acquire"?"enable":"restore"));
    try{await process.WaitForExitAsync(timeout.Token);}catch(OperationCanceledException){try{process.Kill(true);await process.WaitForExitAsync();}catch{}throw new IOException("ENGINE_UNCERTAIN_RECOVERY_REQUIRED");}
-   return EngineReply(request?.RequestId??"",process.ExitCode,await stdout,await stderr);
+   return EngineReply(request?.RequestId??"",process.ExitCode,await stdout,channel.Errors);
   }
   internal static BrokerReply EngineReply(string requestId,int exitCode,string output,string error) {
    if(exitCode==0){

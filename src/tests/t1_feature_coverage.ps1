@@ -19,6 +19,7 @@ $repoRoot = (Resolve-Path (Join-Path $projectRoot '..')).Path   # the folder tha
 . (Join-Path $sourceRoot 'Engine.ps1') -LibraryOnly
 $script:RunPath='HKCU:\Software\AgDnsTest\Run'  # isolated: tests never touch the user's real Run key
 . (Join-Path $PSScriptRoot 'helpers\TestHarness.ps1')
+. (Join-Path $PSScriptRoot 'helpers\RegistryStand.ps1')
 . (Join-Path $PSScriptRoot 'helpers\SyntheticWire.ps1')
 . (Join-Path $PSScriptRoot 'helpers\MockCmdlets.ps1')
 
@@ -88,7 +89,7 @@ $actionAst = [System.Management.Automation.Language.Parser]::ParseInput($engineR
 $actionParameter = @($actionAst.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq 'Action' })[0]
 $actionValidation = @($actionParameter.Attributes | Where-Object { $_.TypeName.FullName -eq 'ValidateSet' })
 $allowedActions = @($actionValidation | ForEach-Object { $_.PositionalArguments | ForEach-Object { $_.Value } })
-$expectedActions = @('status','diagnose','prepare','enable','restore','lease-acquire','lease-release','lease-recover','lease-status')
+$expectedActions = @('status','diagnose','prepare','enable','restore','resolve-conflicts','rollback-conflicts','lease-acquire','lease-release','lease-recover','lease-status')
 $hasValidateSet = ($actionErrors.Count -eq 0 -and $actionValidation.Count -eq 1 -and $allowedActions.Count -eq $expectedActions.Count -and (($allowedActions | Sort-Object) -join ',') -ceq (($expectedActions | Sort-Object) -join ','))
 Assert-Condition $hasValidateSet 'T1_F02_05' 'Engine.ps1 declares strict ValidateSet for Action parameter' 'F02'
 
@@ -105,16 +106,26 @@ $parsesCliTemplate = ($progContent -match 'args\.Contains\("--template"\)' -or $
 Assert-Condition $parsesCliTemplate 'T1_F03_02' 'Program.cs parses --template argument from CLI' 'F03' -DefectId 'F03' -FailureMessage 'Program.cs checks only --network and ignores --template'
 
 # T1_F03_03: CheckCandidate passes template to Wire.Doh
-$passesTemplateToDoh = ($progContent -match 'Template=template\?\?DefaultTemplate' -and $progContent -match 'live\.QueryAsync\(spec,ip,h,type,6000,ct\)' -and (Get-Content -LiteralPath (Join-Path $sourceRoot 'Benchmark.cs') -Raw) -match 'Wire\.DohAsync\(Client\(p,server\),p\.Template,host,type,timeoutMs,ct\)')
+$passesTemplateToDoh = ($progContent -match 'Template=template\?\?DefaultTemplate' -and $progContent -match 'transport\?\?=live' -and $progContent -match 'transport\.QueryAsync\(spec,ip,h,type,6000,ct\)' -and (Get-Content -LiteralPath (Join-Path $sourceRoot 'Benchmark.cs') -Raw) -match 'Wire\.DohAsync\(Client\(p,server\),p\.Template,host,type,timeoutMs,ct\)')
 Assert-Condition $passesTemplateToDoh 'T1_F03_03' 'CheckCandidate passes configured template to Wire.Doh' 'F03' -DefectId 'F03' -FailureMessage 'Program.cs calls Wire.Doh(h,type,ip,6) without passing template'
 
 # T1_F03_04: CLI Interface Contract defines Candidate response schema
 $hasCandidateSchema = ($progContent -match 'class Candidate' -and $progContent -match 'public string Server;')
 Assert-Condition $hasCandidateSchema 'T1_F03_04' 'Program.cs declares Candidate DTO contract matching specification' 'F03'
 
-# T1_F03_05: Elevated helper passes action, trust-proxy, and plain parameters
-$elevatesWithParams = ($progContent -match 'Arguments="--"\+action')
-Assert-Condition $elevatesWithParams 'T1_F03_05' 'Elevated helper formats command arguments with action and flags' 'F03'
+# T1_F03_05: execute the actual compiled behavioral contracts, including scope admission and caller wiring.
+# Missing/stale EXE must fail; source regexes cannot establish the arguments used at runtime.
+$contractExe = if ($env:AGDNS_TEST_EXE) { $env:AGDNS_TEST_EXE } elseif ($env:AGDNS_EXE) { $env:AGDNS_EXE } else { Join-Path $repoRoot 'release\AntigravityGeminiDns.exe' }
+$contractRun = $null
+$elevatesWithParams = $false; $contractDetails = 'Compiled EXE missing: ' + $contractExe
+if (Test-Path -LiteralPath $contractExe) {
+    $contractRun = Get-SharedPolicyContractRun -ExePath $contractExe -WorkingDir $projectRoot
+    $contractDetails = $contractRun.Stdout + $contractRun.Stderr + $contractRun.Error
+    [IO.Directory]::CreateDirectory($ScratchPath) | Out-Null
+    [IO.File]::WriteAllText((Join-Path $ScratchPath 'elevated-contracts.txt'), $contractDetails, [Text.UTF8Encoding]::new($true))
+    $elevatesWithParams = ($contractRun.ExitCode -eq 0 -and $contractRun.Stdout -match '(?m)^PASS B0-03 elevation behavioral and wiring contracts\r?$' -and $contractRun.Stdout -match '(?m)^POLICY_CONTRACT_PASS ')
+}
+Assert-Condition $elevatesWithParams 'T1_F03_05' 'Compiled ElevatedArguments behavior and caller wiring preserve flags, prepared revision/expiry/route and scope' 'F03' -FailureMessage $contractDetails
 
 # ==============================================================================
 # F04: Safe Lifecycle, Preflight Replacement & Partial Availability (5 tests)
@@ -169,32 +180,17 @@ $finalState = Read-State
 Assert-EqualValues $finalState.Phase 'Active' 'T1_F04_05' 'Completed transaction commits journal phase to Active' 'F04'
 
 # ==============================================================================
-# F05: Address Family Transparency (5 tests)
+# F05: Address Family Transparency (covered by C# Wire/OfflineTests + compiled contracts)
 # ==============================================================================
-# T1_F05_01: Synthetic A record (IPv4, 4-byte RDATA) parsed correctly
-$aPacket = New-SyntheticDnsResponse -QuestionDomain 'test.example' -QuestionType 1 -Id 2001 -AnswerRecords @(
-    (New-ARecord 'test.example' '93.184.216.34')
-)
-$aParsed = Parse-SyntheticWirePacketOrderIndependent $aPacket 'test.example' 1 2001
-$aValid = ($aParsed.Code -eq 'DNS_OK' -and $aParsed.Addresses.Length -eq 1 -and $aParsed.Addresses[0] -eq '93.184.216.34')
-Assert-Condition $aValid 'T1_F05_01' 'Synthetic IPv4 A record parsed into valid dotted-quad address' 'F05'
-
-# T1_F05_02: Synthetic AAAA record (IPv6, 16-byte RDATA) parsed correctly
-$aaaaPacket = New-SyntheticDnsResponse -QuestionDomain 'test.example' -QuestionType 28 -Id 2002 -AnswerRecords @(
-    (New-AAAARecord 'test.example' '2606:4700::1111')
-)
-$aaaaParsed = Parse-SyntheticWirePacketOrderIndependent $aaaaPacket 'test.example' 28 2002
-$aaaaValid = ($aaaaParsed.Code -eq 'DNS_OK' -and $aaaaParsed.Addresses.Length -eq 1 -and $aaaaParsed.Addresses[0] -eq '2606:4700::1111')
-Assert-Condition $aaaaValid 'T1_F05_02' 'Synthetic IPv6 AAAA record parsed into valid colon-hex address' 'F05'
-
 # T1_F05_03: Elimination of false assertion 'release uses validated IPv4 only'
 $hasIpv4OnlyClaim = ($progContent -match 'release uses validated IPv4 only')
 Assert-Condition (-not $hasIpv4OnlyClaim) 'T1_F05_03' 'Program.cs does not claim release uses validated IPv4 only' 'F05' -DefectId 'F05' -FailureMessage 'Program.cs line 65 asserts: Ipv6="Not selected: release uses validated IPv4 only"'
 
 # T1_F05_04: Distinct address length enforcement for A (4 bytes) and AAAA (16 bytes)
 $netRaw = Get-Content (Join-Path $sourceRoot 'Network.cs') -Raw
-$checksFamilyLengths = ($netRaw -match 't==1&&len==4' -and $netRaw -match 't==28&&len==16')
-Assert-Condition $checksFamilyLengths 'T1_F05_04' 'Wire parser enforces 4-byte length for A and 16-byte length for AAAA' 'F05'
+# Reuse the actual compiled contract process from F03; source spelling is not behavior.
+$checksFamilyLengths = ($null -ne $contractRun -and $contractRun.ExitCode -eq 0 -and $contractRun.Stdout -match '(?m)^PASS B2-01 compiled address RR lengths\r?$' -and $contractRun.Stdout -match '(?m)^POLICY_CONTRACT_PASS ')
+Assert-Condition $checksFamilyLengths 'T1_F05_04' 'Wire parser enforces 4-byte length for A and 16-byte length for AAAA' 'F05' -FailureMessage $contractDetails
 
 # T1_F05_05: SystemQuery in Network.cs accepts both A (1) and AAAA (28)
 $systemQueryAcceptsBoth = ($netRaw -match 'if\(type!=1&&type!=28\)throw new ArgumentException\("type"\);')
@@ -229,51 +225,7 @@ $plainState = Read-State
 $plainCorrect = ($plainState.Protocol -eq 'Plain DNS' -and $script:MockDoh.Count -eq 0)
 Assert-Condition $plainCorrect 'T1_F06_05' 'Plain DNS mode registers 0 DoH settings and commits Plain DNS protocol' 'F06'
 
-# ==============================================================================
-# F07: Order-Independent Wire.Parse (5 tests)
-# ==============================================================================
-# T1_F07_01: CNAME preceding A resolves target IP
-$cnameFirst = New-SyntheticDnsResponse -QuestionDomain 'app.example' -QuestionType 1 -Id 3001 -AnswerRecords @(
-    (New-CNameRecord 'app.example' 'backend.example'),
-    (New-ARecord 'backend.example' '192.0.2.1')
-)
-$cnameFirstRes = Parse-SyntheticWirePacketOrderIndependent $cnameFirst 'app.example' 1 3001
-$cfSuccess = ($cnameFirstRes.Code -eq 'DNS_OK' -and $cnameFirstRes.Addresses -contains '192.0.2.1')
-Assert-Condition $cfSuccess 'T1_F07_01' 'Synthetic wire parser resolves CNAME-first response' 'F07'
-
-# T1_F07_02: A preceding CNAME resolves target IP (Order Independence)
-$aFirst = New-SyntheticDnsResponse -QuestionDomain 'app.example' -QuestionType 1 -Id 3002 -AnswerRecords @(
-    (New-ARecord 'backend.example' '192.0.2.1'),
-    (New-CNameRecord 'app.example' 'backend.example')
-)
-$aFirstRes = Parse-SyntheticWirePacketOrderIndependent $aFirst 'app.example' 1 3002
-$aFirstFails = ($aFirstRes.Code -eq 'DNS_NODATA' -or $aFirstRes.Addresses.Length -eq 0)
-Assert-Condition (-not $aFirstFails) 'T1_F07_02' 'Wire.Parse resolves A-first response without dropping addresses' 'F07'
-
-# T1_F07_03: Equivalence: both orderings produce identical resolved IP address list
-$orderIndependentRes = Parse-SyntheticWirePacketOrderIndependent $aFirst 'app.example' 1 3002
-$identicalAnswers = ($cnameFirstRes.Addresses.Length -eq $orderIndependentRes.Addresses.Length -and 
-                     $cnameFirstRes.Addresses[0] -eq $orderIndependentRes.Addresses[0])
-Assert-Condition $identicalAnswers 'T1_F07_03' 'CNAME-first and A-first responses yield identical resolved IP addresses' 'F07'
-
-# T1_F07_04: Multi-hop CNAME aliases (Host -> C1 -> C2 -> IP) resolve correctly
-$multiHop = New-SyntheticDnsResponse -QuestionDomain 'app.example' -QuestionType 1 -Id 3003 -AnswerRecords @(
-    (New-CNameRecord 'app.example' 'tier1.example'),
-    (New-CNameRecord 'tier1.example' 'tier2.example'),
-    (New-ARecord 'tier2.example' '192.0.2.2')
-)
-$multiHopRes = Parse-SyntheticWirePacketOrderIndependent $multiHop 'app.example' 1 3003
-$mhSuccess = ($multiHopRes.Code -eq 'DNS_OK' -and $multiHopRes.Addresses -contains '192.0.2.2')
-Assert-Condition $mhSuccess 'T1_F07_04' 'Multi-hop CNAME chain successfully resolves target endpoint' 'F07'
-
-# T1_F07_05: Unrelated Answer owner record ignored without polluting target resolution
-$foreignRecord = New-SyntheticDnsResponse -QuestionDomain 'app.example' -QuestionType 1 -Id 3004 -AnswerRecords @(
-    (New-ARecord 'evil.example' '6.6.6.6'),
-    (New-ARecord 'app.example' '192.0.2.3')
-)
-$foreignRes = Parse-SyntheticWirePacketOrderIndependent $foreignRecord 'app.example' 1 3004
-$foreignFiltered = ($foreignRes.Addresses.Length -eq 1 -and $foreignRes.Addresses[0] -eq '192.0.2.3')
-Assert-Condition $foreignFiltered 'T1_F07_05' 'Unrelated answer record owner ignored during resolution' 'F07'
+# (F07 Wire.Parse order-independence & CNAME resolution covered natively by OfflineTests.WireBounds.cs in --self-test)
 
 # ==============================================================================
 # F08: Operational Deadlines & UI Responsiveness (5 tests)
@@ -290,9 +242,9 @@ Assert-Condition $hasElevateTimeout 'T1_F08_02' 'Program.Elevate enforces bounde
 $formClosingUnconditionallyCancels = ($progContent -match 'FormClosing\s*\+=\s*\(_,e\)\s*=>\s*\{\s*if\(busy\)\s*e\.Cancel\s*=\s*true;\s*\};')
 Assert-Condition (-not $formClosingUnconditionallyCancels) 'T1_F08_03' 'MainForm FormClosing is not permanently cancelled when busy' 'F08' -DefectId 'F08' -FailureMessage 'Program.cs line 142 permanently locks window close when busy: if(busy) e.Cancel = true;'
 
-# T1_F08_04: Mutation operation receipt matching checks operation ID nonce
-$receiptChecksId = ($progContent -match 'nonce\.GetString\(\)==id')
-Assert-Condition $receiptChecksId 'T1_F08_04' 'Program.Elevate validates unique operation receipt nonce' 'F08'
+# T1_F08_04: Actual compiled receipt behavior and Elevate wiring enforce terminal identity.
+$receiptChecksId = ($null -ne $contractRun -and $contractRun.ExitCode -eq 0 -and $contractRun.Stdout -match '(?m)^PASS B1-02 terminal identity and retained proof contracts\r?$' -and $contractRun.Stdout -match '(?m)^POLICY_CONTRACT_PASS ')
+Assert-Condition $receiptChecksId 'T1_F08_04' 'Compiled Elevate validates exact operation identity, action and terminal quiescence' 'F08' -FailureMessage $contractDetails
 
 # T1_F08_05: lock contention (a file lock in the protected state directory, not a squattable global mutex) handled with OPERATION_IN_PROGRESS error
 $engineMutexGuarded = ($engineRaw -match "'operation\.lock'" -and $engineRaw -match 'FileShare\]::None' -and $engineRaw -match 'OPERATION_IN_PROGRESS' -and $engineRaw -notmatch 'Threading\.Mutex')
@@ -358,36 +310,35 @@ $p1Restored = ($script:MockRules.Count -eq 0 -and $script:MockDoh.Count -eq 0 -a
 Assert-Condition $p1Restored 'T1_P1_05' 'P1 restore cleanly removes owned NRPT and DoH settings' 'P1'
 
 # ==============================================================================
-# P2: Provider 2 Contract - xbox-dns.ru (5 tests)
+# P2: Secondary / Custom Provider Lifecycle Contract (5 tests)
 # ==============================================================================
-# T1_P2_01: Profile supports custom server IPs
-$p2Profile = (Get-Content (Join-Path $PSScriptRoot 'fixtures\provider_profiles.json') -Raw | ConvertFrom-Json).profiles.P2
-$p2ServersValid = ($p2Profile.servers.Count -eq 2 -and $p2Profile.servers[0] -eq '185.185.185.185')
-Assert-Condition $p2ServersValid 'T1_P2_01' 'P2 profile defines custom servers 185.185.185.185 and 185.185.185.186' 'P2'
+# T1_P2_01: Secondary custom profile supports custom server IPs
+$p2Servers = @('198.51.100.53', '198.51.100.54')
+$p2Template = 'https://alt.example.test/dns-query'
+Assert-Condition ($p2Servers.Count -eq 2 -and $p2Servers[0] -eq '198.51.100.53') 'T1_P2_01' 'Secondary provider fixture defines custom servers 198.51.100.53 and 198.51.100.54' 'P2'
 
-# T1_P2_02: P2 template matches https://xbox-dns.ru/dns-query
-$p2TemplateValid = ($p2Profile.template -eq 'https://xbox-dns.ru/dns-query')
-Assert-Condition $p2TemplateValid 'T1_P2_02' 'P2 template matches https://xbox-dns.ru/dns-query' 'P2'
+# T1_P2_02: Secondary template matches HTTPS DoH URI
+Assert-Condition ($p2Template -eq 'https://alt.example.test/dns-query') 'T1_P2_02' 'Secondary template matches https://alt.example.test/dns-query' 'P2'
 
-# T1_P2_03: Activation with P2 settings records custom template in state journal
+# T1_P2_03: Activation with secondary settings records custom template in state journal
 Reset-MockEnvironment (Join-Path $ScratchPath 't1_p2_03')
-$script:Template = $p2Profile.template
-$script:Servers = @($p2Profile.servers)
-$script:ProfileName = $p2Profile.name
+$script:Template = $p2Template
+$script:Servers = @($p2Servers)
+$script:ProfileName = 'alt.example.test'
 Enable-State $true $false | Out-Null
 $p2State = Read-State
-$p2StateSaved = ($p2State.Template -eq $p2Profile.template)
-Assert-Condition $p2StateSaved 'T1_P2_03' 'P2 state journal stores custom DoH template' 'P2'
+$p2StateSaved = ($p2State.Template -eq $p2Template)
+Assert-Condition $p2StateSaved 'T1_P2_03' 'Secondary provider state journal stores custom DoH template' 'P2'
 
-# T1_P2_04: P2 DoH registration configures AutoUpgrade and blocks plaintext fallback
+# T1_P2_04: Secondary DoH registration configures AutoUpgrade and blocks plaintext fallback
 $p2Doh = $script:MockDoh[0]
-$p2DohValid = ($p2Doh.AutoUpgrade -eq $true -and $p2Doh.AllowFallbackToUdp -eq $false -and $p2Doh.DohTemplate -eq $p2Profile.template)
-Assert-Condition $p2DohValid 'T1_P2_04' 'P2 DoH registration enforces AutoUpgrade=true and AllowFallbackToUdp=false' 'P2'
+$p2DohValid = ($p2Doh.AutoUpgrade -eq $true -and $p2Doh.AllowFallbackToUdp -eq $false -and $p2Doh.DohTemplate -eq $p2Template)
+Assert-Condition $p2DohValid 'T1_P2_04' 'Secondary DoH registration enforces AutoUpgrade=true and AllowFallbackToUdp=false' 'P2'
 
-# T1_P2_05: P2 restore removes P2 settings cleanly
+# T1_P2_05: Secondary restore removes custom settings cleanly
 Restore-State (Read-State) | Out-Null
 $p2Restored = ($script:MockRules.Count -eq 0 -and $script:MockDoh.Count -eq 0)
-Assert-Condition $p2Restored 'T1_P2_05' 'P2 restore removes custom DoH registrations and rules' 'P2'
+Assert-Condition $p2Restored 'T1_P2_05' 'Secondary restore removes custom DoH registrations and rules' 'P2'
 
 # ==============================================================================
 # P3: Provider 3 Contract - dns.comss.one (5 tests)
@@ -452,26 +403,10 @@ $asDisabled = Set-Autostart -Enable $false
 $asDisableValid = (-not $asDisabled.Enabled -and $asDisabled.Method -eq 'None' -and $null -eq $asDisabled.RegistryValue)
 Assert-Condition $asDisableValid 'T1_S6_04' 'Set-Autostart disables autostart and leaves zero residual registry values' 'S6'
 
-# T1_S6_05: CLI flags (--autostart-enable / --autostart-disable) manage lifecycle
-# The exe honours AGDNS_TEST_RUN_KEY (only inside HKCU\Software\AgDnsTest\) so this test never writes the user's real Run entry.
-if ($env:AGDNS_EXE) { $workPortableExe = $env:AGDNS_EXE }
-$cliLifecycleValid = $false
-if (Test-Path $workPortableExe) {
-    $env:AGDNS_TEST_RUN_KEY = 'Software\AgDnsTest\Run'
-    try {
-        $cliEnable = (& $workPortableExe --autostart-enable | ConvertFrom-Json)
-        $cliStatusAfterEnable = (& $workPortableExe --autostart-status | ConvertFrom-Json)
-        $cliDisable = (& $workPortableExe --autostart-disable | ConvertFrom-Json)
-        $cliStatusAfterDisable = (& $workPortableExe --autostart-status | ConvertFrom-Json)
-        $cliLifecycleValid = ($cliEnable.Success -and $cliStatusAfterEnable.Enabled -and $cliDisable.Success -and -not $cliStatusAfterDisable.Enabled -and $cliStatusAfterEnable.RegistryKey -like '*AgDnsTest*')
-    } finally {
-        Remove-Item Env:AGDNS_TEST_RUN_KEY -ErrorAction SilentlyContinue
-        Remove-Item -LiteralPath 'HKCU:\Software\AgDnsTest' -Recurse -Force -ErrorAction SilentlyContinue
-    }
-} else {
-    $cliLifecycleValid = $false # Required CLI executable is missing: this assertion must fail.
-}
-Assert-Condition $cliLifecycleValid 'T1_S6_05' 'CLI --autostart-enable and --autostart-disable manage autostart lifecycle cleanly' 'S6'
+# T1_S6_05: the required, identity-bound TEST STAND owns one GUID fixture; never fall back to AGDNS_EXE.
+$cliLifecycle = Invoke-AutostartStandFixture
+$cliLifecycleValid = ($cliLifecycle.Enable.Success -and $cliLifecycle.AfterEnable.Enabled -and $cliLifecycle.Disable.Success -and -not $cliLifecycle.AfterDisable.Enabled -and $cliLifecycle.CleanupVerified)
+Assert-Condition $cliLifecycleValid 'T1_S6_05' 'Verified stand CLI manages the isolated autostart lifecycle and removes only its GUID child' 'S6'
 
 # Invariant safety check
 Assert-HostSafetyBaselineUnchanged "Tier 1 Completion"

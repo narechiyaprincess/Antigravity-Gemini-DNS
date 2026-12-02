@@ -6,12 +6,15 @@ using System.Net;
 namespace AntigravityGeminiDns {
  // v1.3 Autonomy: the Top-3 pool, the bogus-answer classes and the failover guard. Clock passed in; the health probe is the test fake of RunHealthTests.
  public static partial class OfflineTests {
-  static ProfileResult Res(string id,int rank,bool selectable=true,bool experimental=false,bool bogus=false)=>new ProfileResult{Id=id,Rank=rank,Selectable=selectable,Experimental=experimental,BogusAnswer=bogus};
+
   static BenchRun RunOf(params ProfileResult[] results)=>new BenchRun{Id="t",Results=results,StartedUtc=DateTime.UtcNow.ToString("o")};
 
   static void RunAutonomyTests() {
    var now=new DateTime(2026,10,15,12,0,0,DateTimeKind.Utc);
 
+   var transport=new PinQueueTransport();transport.Good.Add("1.1.1.1");
+   var measured=Sync(()=>Benchmark.RunAsync(new[]{new ProfileSpec{Id="pool-fixture",Template="https://pool.example.test/dns-query",Servers=new[]{"1.1.1.1"}}},new BenchOptions{Attempts=1,AttemptGapMs=0},transport,null,default,true)).Results.Single();
+   ProfileResult Res(string id,int rank,bool selectable=true,bool experimental=false,bool bogus=false){var r=CloneMeasuredProfile(measured);r.Id=id;r.Rank=rank;r.Selectable=selectable;r.Experimental=experimental;r.BogusAnswer=bogus;return r;}
    // C1 Top-3 pool: the best three selectable profiles of a real run, in rank order
    var pool=ProviderPool.From(RunOf(Res("d",4),Res("b",2),Res("x",1,experimental:true),Res("e",5),Res("a",1),Res("c",3,selectable:false),Res("f",0),Res("g",6,bogus:true)),now);
    Check(pool.Select(e=>e.Id).SequenceEqual(new[]{"a","b","d"}),"autonomy: the pool keeps the three best selectable profiles by rank (experimental, unselectable, bogus and unranked left out)");

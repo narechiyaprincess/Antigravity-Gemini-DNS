@@ -17,11 +17,12 @@ $sourceRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\app')).Path
 $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 
 . (Join-Path $sourceRoot 'Engine.ps1') -LibraryOnly
-# the engine's own network helpers, before the shared mocks replace them (G04d runs them against a stub exe)
+# the engine's own network helpers, before the shared mocks replace them (G04d runs them against a stub engine service)
 $script:RealGetNetwork = ${function:Get-Network}
 $script:RealGetSystemAnswers = ${function:Get-SystemAnswers}
 $script:RunPath = 'HKCU:\Software\AgDnsTest\Run'
 . (Join-Path $PSScriptRoot 'helpers\TestHarness.ps1')
+. (Join-Path $PSScriptRoot 'helpers\UiSource.ps1')
 . (Join-Path $PSScriptRoot 'helpers\SyntheticWire.ps1')
 . (Join-Path $PSScriptRoot 'helpers\MockCmdlets.ps1')
 
@@ -35,7 +36,9 @@ if ($haveExe) { Copy-Item -LiteralPath $sourceExe -Destination $clean }
 $exe = Join-Path $clean (Split-Path -Leaf $sourceExe)
 
 function Invoke-Exe([string[]]$Arguments, [int]$TimeoutSec = 60) {
-    $psi = New-Object Diagnostics.ProcessStartInfo $exe
+    # S5: the test stand lives in the test build; product behaviour stays on the shipped exe.
+    $tool = if ($env:AGDNS_TEST_EXE -and $Arguments.Count -gt 0 -and @('--self-test','--ui-smoke','--ui-stress','--ui-surfaces','--benchmark-synthetic','--bootstrap-synthetic','--alternative-synthetic','--health-synthetic','--connect-synthetic') -contains $Arguments[0]) { $env:AGDNS_TEST_EXE } else { $exe }
+    $psi = New-Object Diagnostics.ProcessStartInfo $tool
     $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
     $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
     $psi.StandardOutputEncoding = [Text.Encoding]::UTF8; $psi.StandardErrorEncoding = [Text.Encoding]::UTF8
@@ -46,7 +49,7 @@ function Invoke-Exe([string[]]$Arguments, [int]$TimeoutSec = 60) {
     $p.WaitForExit()
     [pscustomobject]@{ Exit = $p.ExitCode; Out = $so.Result; Err = $se.Result }
 }
-function Get-Src([string]$Name) { Get-Content -LiteralPath (Join-Path $sourceRoot $Name) -Raw -Encoding UTF8 }
+function Get-Src([string]$Name) { if($Name -eq 'MainForm.cs'){return Get-MainFormCompositionSource $sourceRoot}; if($Name -eq 'UiKit.cs'){return Get-UiKitCompositionSource $sourceRoot}; Get-Content -LiteralPath (Join-Path $sourceRoot $Name) -Raw -Encoding UTF8 }
 
 # Scope-aware replacements of the shared mocks: an answer per target in the current scope, and a provider that can be made to fail only for the Gemini hosts.
 $script:GeminiDown = $false
@@ -118,7 +121,7 @@ Assert-Condition ($b.State -eq 'DNS active' -and $script:MockRules.Count -eq 4 -
 # G04: nothing but the catalog can name a host
 # ==============================================================================
 $prog = Get-Src 'Program.cs'
-Assert-Condition ($prog -notmatch '"--targets"' -and $prog -notmatch '"--domains"' -and $prog -match 'TargetsOf\(Core,Gemini,Google\)' -and $prog -match '\(Gemini\?" --gemini":""\)') 'T9_G04a' 'Program.cs has no flag that takes hosts; the hosts come from TargetsFor(Gemini) and the elevated copy gets only the --gemini flag' 'R-GEM'
+Assert-Condition ($prog -notmatch '"--targets"' -and $prog -notmatch '"--domains"' -and $prog -match 'TargetsOf\((?:Effective)?Core,Gemini,Google\)' -and $prog -match '\(Gemini\?" --gemini":""\)') 'T9_G04a' 'Program.cs has no flag that takes hosts; the hosts come from TargetsFor(Gemini) and the elevated copy gets only the --gemini flag' 'R-GEM'
 if ($haveExe) {
     $r1 = Invoke-Exe @('--enable', '--targets', 'evil.example')
     $r2 = Invoke-Exe @('--network', '--gemini', '--targets', 'evil.example')
@@ -225,7 +228,16 @@ try {
     $pRules = @($pAcl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
     Assert-Condition ($pAcl.AreAccessRulesProtected -and $pRules.Count -eq 3 -and @($pRules | Where-Object { $_.IsInherited }).Count -eq 0 -and (($pRules | ForEach-Object { $_.IdentityReference.Value } | Sort-Object) -join ',') -eq 'S-1-5-18,S-1-5-32-544,S-1-5-32-545') 'T9_P01' 'The engine creates its state directory with exactly the protected rules (SYSTEM, Administrators, Users read) and nothing inherited' 'R-AUDIT'
 } finally {
-    try { $cur = [Security.Principal.WindowsIdentity]::GetCurrent().User; $a2 = Get-Acl -LiteralPath $pd; $a2.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($cur, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))); Set-Acl -LiteralPath $pd -AclObject $a2; Remove-Item -LiteralPath $pd -Recurse -Force } catch {}
+    try {
+        if (Test-Path -LiteralPath $pd) {
+            $cur = [Security.Principal.WindowsIdentity]::GetCurrent().User
+            $own = New-Object Security.AccessControl.DirectorySecurity
+            $own.SetAccessRuleProtection($false, $false)
+            $own.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($cur, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+            [IO.Directory]::SetAccessControl($pd, $own)
+            Remove-Item -LiteralPath $pd -Recurse -Force
+        }
+    } catch {}
 }
 
 # AUDIT: one mutation at a time is a file lock in the (protected) state directory: held by another run -> OPERATION_IN_PROGRESS; free -> the operation goes on; released afterwards
@@ -245,18 +257,28 @@ $msg2 = ''; try { Enable-State $true $false | Out-Null } catch { $msg2 = $_.Exce
 Assert-Condition ($st9.Code -eq 'RESTORE_BEFORE_SCOPE_UPGRADE' -and $msg2 -eq 'RESTORE_BEFORE_SCOPE_UPGRADE') 'T9_G09b' 'The old single-domain journal keeps its refusal (RESTORE_BEFORE_SCOPE_UPGRADE): restore first, then connect' 'R-GEM'
 
 # ==============================================================================
-# G04d: the exe is asked about the same scope as the engine works on
+# G04d: the starting program is asked about the same scope the engine works on
 # ==============================================================================
-$stub = Join-Path $ScratchPath 'stub_exe.cmd'
-[IO.Directory]::CreateDirectory($ScratchPath) | Out-Null
-Set-Content -LiteralPath $stub -Encoding ASCII -Value @('@echo off', 'echo {"Candidates":[],"Addresses":["%*"],"Args":"%*"}')
-$realExe = $script:Exe
-$script:Exe = $stub; $script:Servers = $P1s; $script:Template = $P1t
-$script:Targets = $core; $n0 = & $script:RealGetNetwork; $a0 = @(& $script:RealGetSystemAnswers $gem[0])
-$script:Targets = $all4; $n1 = & $script:RealGetNetwork; $a1 = @(& $script:RealGetSystemAnswers $core[0])
-$a2 = @(& $script:RealGetSystemAnswers $gem[0])
-$script:Exe = $realExe
-Assert-Condition ($n0.Args -match '--network' -and $n0.Args -notmatch '--gemini' -and $n1.Args -match '--network' -and $n1.Args -match '--gemini' -and $a0[0] -match '--gemini' -and $a1[0] -notmatch '--gemini' -and $a2[0] -match '--gemini') 'T9_G04d' 'Get-Network passes --gemini to the exe only for a scope with Gemini hosts; the system-resolver query passes it only for a Gemini host' 'R-GEM'
+$script:EngineService = $true
+$script:SvcRequests = New-Object 'System.Collections.Generic.List[string]'
+$script:EngineServiceTransport = {
+    param($Line)
+    $script:SvcRequests.Add($Line)
+    $req = $Line | ConvertFrom-Json
+    if ($req.Op -eq 'network') { return ('{"Svc":1,"Id":' + $req.Id + ',"Ok":true,"Result":{"Candidates":[]}}') }
+    if ($req.Op -eq 'system-batch') { return ('{"Svc":1,"Id":' + $req.Id + ',"Ok":true,"Result":[]}') }
+    return ('{"Svc":1,"Id":' + $req.Id + ',"Ok":false,"Error":"unknown operation"}')
+}
+$script:Servers = $P1s; $script:Template = $P1t
+$script:Targets = $core; $n0 = & $script:RealGetNetwork
+$script:Targets = $all4; $n1 = & $script:RealGetNetwork
+$netReqs = @($script:SvcRequests)
+$q0 = $netReqs[0] | ConvertFrom-Json; $q1 = $netReqs[1] | ConvertFrom-Json
+$script:SvcRequests.Clear()
+$script:Targets = $all4; Reset-SystemAnswers; $null = @(& $script:RealGetSystemAnswers $gem[0])
+$sysReq = @($script:SvcRequests)[0] | ConvertFrom-Json
+$script:EngineServiceTransport = $null; $script:EngineService = $false
+Assert-Condition ($netReqs.Count -eq 2 -and $q0.Op -eq 'network' -and $q1.Op -eq 'network' -and @(@($q0.Flags) | Where-Object { $_ }).Count -eq 0 -and '--gemini' -in @($q1.Flags) -and $sysReq.Op -eq 'system-batch' -and '--gemini' -in @($sysReq.Flags)) 'T9_G04d' 'The preflight and the resolver query are asked of the starting program with the group flags of the scope the engine works on; the engine starts no second exe and never names the hosts of a scope itself' 'R-GEM'
 
 # ==============================================================================
 # G11: conflicts are looked for over the hosts of the bridge that exists
@@ -269,14 +291,14 @@ Assert-Condition ($st11.State -eq 'DNS active' -and (Same-Set @($st11.Targets) $
 $before = $script:MockWriteCount
 $res = Invoke-Enable $all4
 $j11 = $null; try { $j11 = Read-State } catch { $j11 = $null }
-Assert-Condition ($res -like 'NRPT_CONFLICT*' -and $script:MockWriteCount -eq $before -and $j11 -and $j11.Phase -eq 'Active' -and (Same-Set @($j11.Targets) $core)) 'T9_G11b' 'The same entry refuses the change to four hosts before anything is touched (the working bridge stays)' 'R-GEM'
+Assert-Condition ($res -like 'HOSTS_CONFLICT*' -and $script:MockWriteCount -eq $before -and $j11 -and $j11.Phase -eq 'Active' -and (Same-Set @($j11.Targets) $core)) 'T9_G11b' 'The same entry refuses the change to four hosts before anything is touched (the working bridge stays)' 'R-GEM'
 $script:HostsConflictHosts = @()
 $null = New-Bridge 't9_g11c' $all4
 $script:HostsConflictHosts = @($gem[0])
 $script:Targets = $core
 $st11c = Get-Status
 $script:HostsConflictHosts = @()
-Assert-Condition ($st11c.State -eq 'Conflict' -and $st11c.Code -eq 'NRPT_OR_HOSTS_CONFLICT') 'T9_G11c' 'A hosts entry for a Gemini host is still found when a four-host bridge is asked about with the core scope' 'R-GEM'
+Assert-Condition ($st11c.State -eq 'Conflict' -and $st11c.Code -eq 'HOSTS_CONFLICT') 'T9_G11c' 'A hosts entry for a Gemini host is still found when a four-host bridge is asked about with the core scope' 'R-GEM'
 
 $null = New-Bridge 't9_g11d' $all4
 $script:HostsConflictHosts = @($gem[0])
@@ -284,14 +306,14 @@ $before = $script:MockWriteCount
 $res = Invoke-Enable $core
 $script:HostsConflictHosts = @()
 $j11d = $null; try { $j11d = Read-State } catch { $j11d = $null }
-Assert-Condition ($res -like 'NRPT_CONFLICT*' -and $script:MockWriteCount -eq $before -and $j11d -and $j11d.Phase -eq 'Active' -and (Same-Set @($j11d.Targets) $all4)) 'T9_G11d' 'A conflict on a host of the bridge that is about to be replaced also refuses the change before anything is touched' 'R-GEM'
+Assert-Condition ($res -like 'HOSTS_CONFLICT*' -and $script:MockWriteCount -eq $before -and $j11d -and $j11d.Phase -eq 'Active' -and (Same-Set @($j11d.Targets) $all4)) 'T9_G11d' 'A conflict on a host of the bridge that is about to be replaced also refuses the change before anything is touched' 'R-GEM'
 
 # ==============================================================================
-# G12: window contract (source): after a reconnect the toggle follows the journal; a failure is worded for the scope that was asked for
+# G12: window contract (source): scope toggle during active bridge stages pending apply cleanly (no immediate disconnect); failures stay worded for requested scope
 # ==============================================================================
-$mf = Get-Src 'MainForm.cs'
+$mf = Get-Src 'MainForm.Main.cs'
 $assistedMain = Get-Content -LiteralPath (Join-Path $sourceRoot "MainForm.Assisted.cs") -Raw -Encoding UTF8
-Assert-Condition ($mf -match 'await Mutate\("enable"\);\}\s*finally\{scopeApplying=false;\}\s*if\(!SyncGeminiFromJournal\(\)' -and $assistedMain.Contains('var p=Current;bool geminiAtStart=Program.Gemini;') -and $assistedMain.Contains('ShowOperationFailure(unconfirmed,geminiAtStart)') -and $assistedMain.Contains('ShowFailure(failure,null,geminiAtStart)') -and $mf -match 'if\(busy\|\|benchRunning\)\{SetScope\(ScopeNow\);return;\}') 'T9_G12' 'MainForm: the scope selector (since 2026-10-13; was the Gemini toggle) is refused during a measurement, follows the journal after a refused reconnect, and failures are worded for the scope that was asked for' 'R-GEM'
+Assert-Condition ($mf -match 'scopePendingApply=!SameEffectiveTargets\(want,activeBridgeScope\);' -and $mf -match 'if\(HasPendingScopeChange\|\|!needsRestore\)await Mutate\("enable"\);else await Mutate\("restore"\);' -and $mf -match '!scopePendingApply&&sc!=ScopeNow' -and $assistedMain.Contains('var p=Current;bool geminiAtStart=Program.Gemini;') -and $assistedMain.Contains('ShowOperationFailure(unconfirmed,geminiAtStart)') -and $assistedMain -match 'ShowFailure\(failure,null,geminiAtStart(?:,|\))' -and $mf -match 'if\(busy\|\|benchRunning\)\{SetScope\(ScopeNow\);return;\}') 'T9_G12' 'MainForm: the scope selector refuses edits while busy, stages pending changes non-disruptively on active bridge until Bridge CTA click, and keeps failures worded for requested scope' 'R-GEM'
 
 # ==============================================================================
 # G10: the exe's --gemini switch really widens the host set (and only it)

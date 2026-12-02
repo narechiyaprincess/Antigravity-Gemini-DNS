@@ -24,10 +24,17 @@ namespace AntigravityGeminiDns {
       Check(Math.Abs(px.R-want.R)<=24&&Math.Abs(px.G-want.G)<=24&&Math.Abs(px.B-want.B)<=24,"tray: the "+st+" dot is drawn in its colour at the lower right corner");
      }
     }
+    foreach(int sz in new[]{16,20,24})foreach(Color bg in new[]{Color.FromArgb(243,243,243),Color.FromArgb(28,28,28)}){
+     int darkKeyPixels=0;
+     using(var icon=TrayColor.Compose(baseIcon,TrayState.Green,sz))using(var bmp=icon.ToBitmap()){
+      for(int py=0;py<sz;py++)for(int px=0;px<sz;px++){var c=bmp.GetPixel(px,py);if(c.A>150&&c.R<45&&c.G<45&&c.B<45)darkKeyPixels++;}
+      Check(darkKeyPixels>=4,"tray: "+sz+"px on bg("+bg.R+") preserves dark outer keyline around micro-A");
+     }
+    }
    }
 
    // D2 configuration file: what travels, what never does, and an import that either applies completely or changes nothing
-   var cur=new AppSettings{Language="ru",Notify=false,CloseToTray=false,StartHidden=false,Gemini=true,Google=false,Profile="dns.comss.one",
+   var cur=new AppSettings{Language="ru",Notify=false,CloseToTray=false,StartHidden=false,Gemini=true,Google=false,Profile="dns.bezmezhau.com",
     CustomName="Мой DoH",CustomServers="8.8.4.4",CustomTemplate="https://dns.example.test/dns-query",AutoFailover=true,
     Browser="chrome",TrayHintShown=true,PreviousCopy="C:\\old\\AntigravityGeminiDns.exe",WinX=120,WinY=80,LastAddrServers="8.8.4.4",LastAddrTemplate="https://dns.example.test/dns-query",
     SavedAddrs=new List<SavedAddr>{new SavedAddr()},Pool=new List<PoolEntry>{new PoolEntry{Id="x",Utc=DateTime.UtcNow.ToString("o")}}};
@@ -37,7 +44,7 @@ namespace AntigravityGeminiDns {
    Check(file.Contains("\"Schema\": \"agdns-config\"")&&file.Contains("\"Version\": 1")&&file.Contains("\"CustomTemplate\": \"https://dns.example.test/dns-query\""),"config: the file names its schema and version and carries the own DoH");
    var fresh=new AppSettings{Language="en",Notify=true,WinX=500,WinY=300,SavedAddrs=new List<SavedAddr>{new SavedAddr()},Pool=new List<PoolEntry>(),Browser="edge",PreviousCopy="D:\\mine.exe"};
    var round=ConfigFile.Import(file,fresh);
-   Check(round.Ok&&round.Applied.Language=="ru"&&!round.Applied.Notify&&round.Applied.Gemini&&round.Applied.AutoFailover&&round.Applied.Profile=="dns.comss.one"&&round.Applied.CustomTemplate=="https://dns.example.test/dns-query","config: round-trip brings the preferences back");
+   Check(round.Ok&&round.Applied.Language=="ru"&&!round.Applied.Notify&&round.Applied.Gemini&&round.Applied.AutoFailover&&round.Applied.Profile=="dns.bezmezhau.com"&&round.Applied.CustomTemplate=="https://dns.example.test/dns-query","config: round-trip brings the preferences back");
    Check(round.Applied.WinX==500&&round.Applied.Browser=="edge"&&round.Applied.PreviousCopy=="D:\\mine.exe"&&round.Applied.SavedAddrs.Count==1,"config: this computer's own data is kept on import, never overwritten by the file");
    Check(fresh.Language=="en"&&fresh.Notify,"config: a successful import works on a copy; the settings passed in are not changed");
 
@@ -58,6 +65,14 @@ namespace AntigravityGeminiDns {
    Check(partialNull.Ok&&partialNull.Applied.CustomTemplate==""&&nullCustom.CustomTemplate==null,"config: partial import normalizes inherited null custom fields without changing current settings");
    var templateOnly=ConfigFile.Import("{\"Schema\":\"agdns-config\",\"Version\":1,\"Settings\":{\"CustomTemplate\":\"https://dns.example.test/dns-query\"}}",nullCustom);
    Check(templateOnly.Ok&&templateOnly.Applied.CustomServers=="","config: template import accepts null inherited server list as empty");
+   var fiveScope=new AppSettings{Core=false,Gemini=true,Ide=true,Cli=false,Google=true};
+   var fiveFile=ConfigFile.Export(fiveScope);
+   var fiveRound=ConfigFile.Import(fiveFile,new AppSettings());
+   Check(fiveRound.Ok&&!fiveRound.Applied.Core&&fiveRound.Applied.Gemini&&fiveRound.Applied.Ide&&!fiveRound.Applied.Cli&&fiveRound.Applied.Google,"config: 5-scope export/import preserves Core, Gemini, Ide, Cli, Google independently");
+   var legacyTrue=ConfigFile.Import("{\"Schema\":\"agdns-config\",\"Version\":1,\"Settings\":{\"Core\":true,\"Gemini\":false}}",new AppSettings{Ide=false,Cli=false});
+   var legacyFalse=ConfigFile.Import("{\"Schema\":\"agdns-config\",\"Version\":1,\"Settings\":{\"Core\":false,\"Gemini\":true}}",new AppSettings{Ide=true,Cli=true});
+   Check(legacyTrue.Ok&&legacyTrue.Applied.Core&&legacyTrue.Applied.Ide&&legacyTrue.Applied.Cli&&!legacyTrue.Applied.Gemini,"config: legacy import without Ide/Cli defaults them to Core=true");
+   Check(legacyFalse.Ok&&!legacyFalse.Applied.Core&&!legacyFalse.Applied.Ide&&!legacyFalse.Applied.Cli&&legacyFalse.Applied.Gemini,"config: legacy import without Ide/Cli defaults them to Core=false");
    Refused("{\"Schema\":\"agdns-config\",\"Version\":1,\"Settings\":{\"Language\":\"fr\"}}","BAD_LANGUAGE","an unknown language is refused");
    Refused("{\"Schema\":\"agdns-config\",\"Version\":1,\"Settings\":{\"CustomTemplate\":\"http://dns.example.test/dns-query\"}}","BAD_TEMPLATE","an own DoH without https is refused by the same check as the window");
    Refused("{\"Schema\":\"agdns-config\",\"Version\":1,\"Settings\":{\"CustomTemplate\":\"https://192.0.2.5/dns-query\"}}","BAD_TEMPLATE","an own DoH given as an IP address is refused");

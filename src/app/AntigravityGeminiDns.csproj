@@ -1,12 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <OutputType>Exe</OutputType>
+    <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>disable</Nullable>
     <AssemblyName>AntigravityGeminiDns</AssemblyName>
-    <Version>1.1.0</Version>
+    <Version>1.2.0</Version>
     <Product>Antigravity-Gemini DNS</Product>
     <AssemblyTitle>Antigravity-Gemini DNS</AssemblyTitle>
     <Description>DNS bridge for Antigravity, Gemini and Google services on Windows</Description>
@@ -37,6 +37,17 @@
     <EmbeddedResource Include="EmergencyRestore.ps1" LogicalName="EmergencyRestore.ps1" />
     <EmbeddedResource Include="profiles.json" LogicalName="profiles.json" />
     <EmbeddedResource Include="Assets/Antigravity.png" LogicalName="Service.Antigravity.png" />
+    <EmbeddedResource Include="Assets/AntigravityIDE.png" LogicalName="Service.AntigravityIDE.png" />
     <EmbeddedResource Include="Assets/Gemini.png" LogicalName="Service.Gemini.png" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- S5: the shipped program carries no test stand. The test build (src\tests\AntigravityGeminiDns.Tests.csproj)
+         compiles these files itself and defines TESTS; all product configurations answer the test command lines with
+         TEST_STAND_NOT_IN_RELEASE instead of the generic "unknown command". -->
+    <Compile Remove="OfflineTests*.cs" />
+    <Compile Remove="SyntheticScenarios.cs" />
+    <Compile Remove="UiSurfaceCheck*.cs" />
+    <!-- S6: the experimental broker (D-3) stays out of the delivery as well; the test build keeps it for its contracts. -->
+    <Compile Remove="Broker*.cs" />
   </ItemGroup>
 </Project>

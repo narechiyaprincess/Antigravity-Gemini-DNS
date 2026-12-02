@@ -16,6 +16,7 @@ $sourceRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\app')).Path
 $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 
 . (Join-Path $PSScriptRoot 'helpers\TestHarness.ps1')
+. (Join-Path $PSScriptRoot 'helpers\UiSource.ps1')
 . (Join-Path $PSScriptRoot 'helpers\SyntheticWire.ps1')
 
 Write-Host "--- Executing Tier 8: Release 1.6 Tests ---" -ForegroundColor Cyan
@@ -28,7 +29,9 @@ if ($haveExe) { Copy-Item -LiteralPath $sourceExe -Destination $clean }
 $exe = Join-Path $clean (Split-Path -Leaf $sourceExe)
 
 function Invoke-Exe([string[]]$Arguments, [int]$TimeoutSec = 120) {
-    $psi = New-Object Diagnostics.ProcessStartInfo $exe
+    # S5: the test stand lives in the test build; product behaviour stays on the shipped exe.
+    $tool = if ($env:AGDNS_TEST_EXE -and $Arguments.Count -gt 0 -and @('--self-test','--ui-smoke','--ui-stress','--ui-surfaces','--benchmark-synthetic','--bootstrap-synthetic','--alternative-synthetic','--health-synthetic','--connect-synthetic','--semantic-trust-test') -contains $Arguments[0]) { $env:AGDNS_TEST_EXE } else { $exe }
+    $psi = New-Object Diagnostics.ProcessStartInfo $tool
     $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
     $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
     $psi.StandardOutputEncoding = [Text.Encoding]::UTF8; $psi.StandardErrorEncoding = [Text.Encoding]::UTF8
@@ -39,7 +42,7 @@ function Invoke-Exe([string[]]$Arguments, [int]$TimeoutSec = 120) {
     $p.WaitForExit()
     [pscustomobject]@{ Exit = $p.ExitCode; Out = $so.Result; Err = $se.Result }
 }
-function Get-Src([string]$Name) { Get-Content -LiteralPath (Join-Path $sourceRoot $Name) -Raw -Encoding UTF8 }
+function Get-Src([string]$Name) { if($Name -eq 'MainForm.cs'){return Get-MainFormCompositionSource $sourceRoot}; if($Name -eq 'UiKit.cs'){return Get-UiKitCompositionSource $sourceRoot}; Get-Content -LiteralPath (Join-Path $sourceRoot $Name) -Raw -Encoding UTF8 }
 # Strips // comments so that a contract about code is not satisfied (or broken) by a comment.
 function Get-Code([string]$Name) { ((Get-Src $Name) -split "`n" | ForEach-Object { $_ -replace '^\s*//.*$', '' -replace '\s//\s.*$', '' }) -join "`n" }
 $script:scn = 0
@@ -139,20 +142,20 @@ if ($haveExe) {
     $r = Invoke-Synthetic '--bootstrap-synthetic' ([ordered]@{ template = $bt; system = @('212.109.195.91'); cross = 'hang'; tlsOk = @('212.109.195.91'); dohOk = @('212.109.195.91'); budgetMs = 1500; discoveryMs = 300 }) 40
     Assert-Condition ($r.Json.Source -eq 'found' -and (Join-Set $r.Json.Servers) -eq '212.109.195.91') 'T8_B04' 'A hanging cross-check is dropped after the discovery time; the address found meanwhile is still validated and used' 'R16-2' -FailureMessage $r.Raw
 
-    # B04b: the resolvers are asked in parallel: 1 s + 1 s of silence costs about 1 s, not 2 s
-    $r = Invoke-Synthetic '--bootstrap-synthetic' ([ordered]@{ template = $bt; system = @(); systemDelayMs = 1000; crossDelayMs = 1000
+    # B04b: the resolvers are asked in parallel: 1.5 s + 1.5 s overlaps concurrently and stays strictly below serial (>= 3.0 s)
+    $r = Invoke-Synthetic '--bootstrap-synthetic' ([ordered]@{ template = $bt; system = @(); systemDelayMs = 1500; crossDelayMs = 1500
         cross = @([ordered]@{ via = 'https://dns.comss.one/dns-query'; server = '83.220.169.155'; code = 'DNS_OK'; addresses = @('212.109.195.91') })
         tlsOk = @('212.109.195.91'); dohOk = @('212.109.195.91'); budgetMs = 8000; discoveryMs = 4000 }) 40
-    Assert-Condition ($r.Json.Source -eq 'found' -and $r.Json.ElapsedMs -ge 900 -and $r.Json.ElapsedMs -lt 1800) 'T8_B04b' 'The system resolver and the other resolvers are asked in parallel (two 1-second answers take about one second)' 'R16-2' -FailureMessage $r.Raw
+    Assert-Condition ($r.Json.Source -eq 'found' -and $r.Json.ConcurrentResolvers -eq $true -and $r.Json.ElapsedMs -ge 1400 -and $r.Json.ElapsedMs -lt 2800) 'T8_B04b' 'The system resolver and the other resolvers overlap concurrently (two 1.5-second waits stay below serial >= 3 s)' 'R16-2' -FailureMessage $r.Raw
 
     # B05: the resolver list: documented public DoH + other catalog providers by their pins; never the provider itself; https and public IPs only
-    $rr = Invoke-Exe @('--bootstrap-resolvers', 'dns.comss.one'); $list = $null; try { $list = $rr.Out | ConvertFrom-Json } catch {}
+    $rr = Invoke-Exe @('--bootstrap-resolvers', 'dns.bezmezhau.com'); $list = $null; try { $list = $rr.Out | ConvertFrom-Json } catch {}
     $cat = Get-Content -LiteralPath (Join-Path $sourceRoot 'profiles.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-    $comss = $cat.profiles | Where-Object { $_.id -eq 'dns.comss.one' }; $malw = $cat.profiles | Where-Object { $_.id -eq 'dns.malw.link' }
+    $bez = $cat.profiles | Where-Object { $_.id -eq 'dns.bezmezhau.com' }; $malw = $cat.profiles | Where-Object { $_.id -eq 'dns.malw.link' }
     $templates = @($list | ForEach-Object { $_.Template }); $servers = @($list | ForEach-Object { $_.Server })
     Assert-Condition ($list -and $templates -contains 'https://dns.adguard-dns.com/dns-query' -and $templates -contains 'https://unfiltered.adguard-dns.com/dns-query' -and $templates -contains 'https://dns.sb/dns-query' -and $servers -contains '1.1.1.1' -and $servers -contains '8.8.8.8' -and $servers -contains '9.9.9.9') 'T8_B05' 'The resolver list holds the earlier three and the AdGuard DNS and DNS.SB entries from their official pages' 'R16-2' -FailureMessage $rr.Out
     $badSrv = @($servers | Where-Object { $_ -notmatch '^\d+\.\d+\.\d+\.\d+$' -or $_ -match '^(10|127)\.' -or $_ -match '^192\.168\.' })
-    $selfAsk = @(@($comss.servers) | Where-Object { $servers -contains $_ })
+    $selfAsk = @(@($bez.servers) | Where-Object { $servers -contains $_ })
     Assert-Condition (($servers -contains $malw.servers[0]) -and $selfAsk.Count -eq 0 -and $badSrv.Count -eq 0 -and (@($templates | Where-Object { $_ -notmatch '^https://' }).Count -eq 0) -and (@($list | ForEach-Object { $_.Server + '|' + $_.Template } | Select-Object -Unique).Count -eq @($list).Count)) 'T8_B06' 'Other catalog providers ask by their pins; the provider being searched does not ask itself; https templates, public addresses, no duplicates' 'R16-2' -FailureMessage ($servers -join ',')
 
     # B07: the new message is in the table, in Russian, with an action
@@ -184,6 +187,9 @@ function New-Prof([string]$id, [int]$ms, [bool]$exp = $false, $answers1 = $null,
 function New-DeadProf([string]$id) { @{ id = $id; template = "https://$id.test/dns-query"; servers = $sv2; tls = @(@{ ok = $true; ms = 40 }); queries = @{ $D1 = @($timeoutStep); $D2 = @($timeoutStep) }; answerTls = @{}; experimental = $false } }
 function Invoke-Alt([string]$Current, $Profiles) { Invoke-Synthetic '--alternative-synthetic' ([ordered]@{ attempts = 6; current = $Current; profiles = @($Profiles) }) }
 
+# T8: a single --self-test run is shared by T8_C08, T8_C14 (via $st) and T8_D06.
+$st = $null
+$stDone = $false
 if ($haveExe) {
     # C01: the current provider is dead, another one is alive -> the offer names the right profile
     $r = Invoke-Alt 'current' @((New-DeadProf 'current'), (New-Prof 'alive' 80))
@@ -219,40 +225,43 @@ if ($haveExe) {
     $off = $tbl | Where-Object { $_.Code -eq 'PROVIDER_SWITCH_OFFERED' }; $none = $tbl | Where-Object { $_.Code -eq 'NO_WORKING_PROVIDER' }
     Assert-Condition ($off -and $none -and $off.Kind -eq 'Switch' -and $off.Text -match '[Ѐ-ӿ]' -and $off.Action -match '[Ѐ-ӿ]' -and $none.Text -match '[Ѐ-ӿ]' -and $none.Action -match '[Ѐ-ӿ]' -and $none.Text -match 'Мост не менялся') 'T8_C07' 'PROVIDER_SWITCH_OFFERED and NO_WORKING_PROVIDER are in the message table (Russian, with an action; the second says the bridge is untouched)' 'R16-3'
 
-    # C08: the self-test carries the switch checks, and the new window states render
-    $st = Invoke-Exe @('--self-test') 300
+    # C08: the self-test carries the switch checks, and the new window states render (shared --self-test and --ui-smoke --states)
+    $standTool = if ($env:AGDNS_TEST_EXE) { $env:AGDNS_TEST_EXE } else { $exe }
+    if (-not $stDone) { $st = Get-SharedSelfTestRun -ExePath $standTool; $stDone = $true }
     $swLines = @($st.Out -split "`n" | Where-Object { $_ -match '^PASS switch' }).Count
     Assert-Condition ($st.Exit -eq 0 -and $swLines -ge 20) 'T8_C08' "The exe's self-test carries the switch checks (count=$swLines)" 'R16-3' -FailureMessage ($st.Out.Substring([Math]::Max(0, $st.Out.Length - 300)))
     $shotDir = Join-Path $ScratchPath 'shots'; [IO.Directory]::CreateDirectory($shotDir) | Out-Null
-    $ui = Invoke-Exe @('--ui-smoke', (Join-Path $shotDir 'smoke.png'), '--states') 300
+    $ui = Get-SharedUiSmokeRun -ExePath $standTool -Mode 'states' -ShotDir $shotDir -TimeoutSec 300
     $needed = @('smoke_state_switch.png', 'smoke_state_noprovider.png')
     $absent = @($needed | Where-Object { -not (Test-Path (Join-Path $shotDir $_)) -or (Get-Item (Join-Path $shotDir $_)).Length -lt 2000 })
     Assert-Condition ($ui.Exit -eq 0 -and $absent.Count -eq 0) 'T8_C09' '--ui-smoke --states renders the "offer" and "no working provider" states' 'R16-3' -FailureMessage ($absent -join ', ')
 }
 
+# Current compiled semantic fixtures replace the retired whole-pack/blanket
+# consent assumptions. They exercise the real form, store and native adapter.
+$semanticTrust = if ($haveExe) { Invoke-Exe @('--semantic-trust-test') 120 } else { $null }
+$semanticPass = $semanticTrust -and $semanticTrust.Exit -eq 0 -and $semanticTrust.Out.Contains('SEMANTIC_TRUST_PASS 81')
+
 # C10: contracts of the window code
 $mainRaw = Get-Src 'MainForm.cs'
-$ri = $mainRaw.IndexOf('// ---- another provider when the current one has none'); $rj = $mainRaw.IndexOf('// Smoke only: renders the preview dialog')
-$region = if ($ri -ge 0 -and $rj -gt $ri) { $mainRaw.Substring($ri, $rj - $ri) } else { '' }
-$oi = $region.IndexOf('async Task OfferAlternativeAsync'); $si = $region.IndexOf('async Task SwitchToOfferedAsync')
-$offerBlock = if ($oi -ge 0 -and $si -gt $oi) { $region.Substring($oi, $si - $oi) } else { '' }
-$switchBlock = if ($si -ge 0) { $region.Substring($si) } else { '' }
+$offerBlock = Get-CSharpUiMethodSource $mainRaw 'OfferAlternativeAsync'
+$switchBlock = Get-CSharpUiMethodSource $mainRaw 'SwitchToOfferedAsync'
 Assert-Condition ($offerBlock.Length -gt 400 -and $offerBlock -notmatch 'Elevate\(' -and $offerBlock -notmatch 'Mutate\(' -and $offerBlock -notmatch '"restore"|"enable"' -and $offerBlock -notmatch 'SetSelectedSilently|settings\.Profile' -and $offerBlock -notmatch 'Engine\(') 'T8_C10' 'The search for another provider only reads (no elevation, no engine call, no restore) and does not change the selected profile' 'R16-3' -FailureMessage ("len " + $offerBlock.Length)
 $ap = $switchBlock.IndexOf('ProviderSwitch.ApplyAsync'); $sel = $switchBlock.IndexOf('SetSelectedSilently'); $mut = $switchBlock.IndexOf('Mutate("enable")')
 $trustCode = Get-Code 'ConnectionTrust.cs'
 $coordinatorCode = Get-Code 'AssistedCoordinator.cs'
-Assert-Condition ($ap -ge 0 -and $sel -gt $ap -and $mut -gt $sel -and $switchBlock -notmatch 'EnsureTrust|Elevate\(|"restore"' -and $assistedMain -match 'assisted\.RunCandidates\(requests' -and $assistedMain -match 'Permit\(preview\)&&AssistedTrust\(preview\)' -and $assistedMain -match 'ProviderConsentForm\.Confirm' -and $trustCode -match 'ProviderIdentity\(provider\)' -and $trustCode -match 'Pack=PolicyJson\.Write\(p\.Compile\.Pack\)' -and $trustCode -match 'Scopes=Sorted\(b\.AuthorizedScopes\)') 'T8_C11' 'Offered switches enter ordinary enable once; production coordinator owns consent tied to provider, pack and scope without a duplicate name-only trust prompt' 'R16-3' -FailureMessage "ap=$ap sel=$sel mut=$mut"
+Assert-Condition ($ap -ge 0 -and $sel -gt $ap -and $mut -gt $sel -and $switchBlock -notmatch 'EnsureTrust|Elevate\(|"restore"' -and $assistedMain -match 'assisted\.RunCandidates\(requests' -and $assistedMain -match 'Permit\(preview\)&&AssistedTrust\(preview,ct\)' -and $assistedMain -match 'ProviderConsentForm\.Confirm' -and $semanticPass -and $semanticTrust.Out.Contains('changed actual operator requires review') -and $semanticTrust.Out.Contains('cosmetic pack revision/provenance/outcome/order do not churn consent') -and $semanticTrust.Out.Contains('changed service scope requires review') -and $semanticTrust.Out.Contains('cancel during final modal persists no grant') -and $semanticTrust.Out.Contains('actual custom adapter subset identity retains exact reviewed authority without another prompt')) 'T8_C11' 'Offered switches enter ordinary enable once; production coordinator owns semantic consent tied to operator, endpoint, material scenario and scope; cosmetic metadata and validated subsets do not prompt again' 'R16-3' -FailureMessage "ap=$ap sel=$sel mut=$mut"
 $mainCode = Get-Code 'MainForm.cs'
-Assert-Condition ($assistedMain -notmatch 'OfferAlternativeAsync\(p,' -and $assistedMain -match 'ConnectionCandidates\(request\)' -and $assistedMain -match '!x\.Custom&&!x\.Experimental' -and $assistedMain -notmatch 'ProviderPool\.Usable' -and $coordinatorCode -match 'Take\(4\)' -and $coordinatorCode -match 'CancelAfter\(deadline\?\?TimeSpan\.FromMinutes\(4\)\)' -and $coordinatorCode -match 'CancelAfter\(candidateTimeout\?\?TimeSpan\.FromSeconds\(70\)\)' -and $coordinatorCode.Contains('i>0&&(authorized==null||!authorized(request))') -and $assistedMain.Contains('candidate=>Permit()&&ConnectionTrust.Covers(candidate)') -and $trustCode.Contains('Covers(AssistedRequest r)=>Has(RequestKey(r))||IsCatalogProvider(r)&&CatalogConsent') -and $coordinatorCode.Contains('last.Outcome!=AssistedOutcome.Refused||last.Changed||!ProviderSwitch.IsTrigger(FailureCode(last))') -and $coordinatorCode.Contains('Superseded(generation)||ManualOff') -and $coordinatorCode.Contains('token=mutationToken??token;token.ThrowIfCancellationRequested();') -and $mainCode.Contains('assisted.ManualOff||assisted.RecoveryPending')) 'T8_C12' 'Production connect automatically tries at most four authorized catalog candidates, ignores unscoped history, stops on cancellation or any unsafe result, and preserves native mutation deadlines' 'R16-3'
-$mh = $mainRaw.IndexOf('// ---- 1.5-1: health check in the tray'); $mh2 = $mainRaw.IndexOf('// ---- 1.5-2: support report')
-$healthRegion = if ($mh -ge 0 -and $mh2 -gt $mh) { $mainRaw.Substring($mh, $mh2 - $mh) } else { '' }
+Assert-Condition ($assistedMain -notmatch 'OfferAlternativeAsync\(p,' -and $assistedMain -match 'ConnectionCandidates\(request\)' -and $assistedMain -match '!x\.Custom&&!x\.Experimental' -and $assistedMain -notmatch 'ProviderPool\.Usable' -and $coordinatorCode -match 'Take\(4\)' -and $coordinatorCode -match 'CancelAfter\(deadline\?\?TimeSpan\.FromMinutes\(4\)\)' -and $coordinatorCode -match 'CancelAfter\(candidateTimeout\?\?TimeSpan\.FromSeconds\(70\)\)' -and $coordinatorCode.Contains('i>0&&(authorized==null||!authorized(request))') -and $assistedMain.Contains('candidate=>Permit()&&ConnectionTrust.Covers(candidate)') -and $semanticPass -and $semanticTrust.Out.Contains('grouped review grants only displayed candidates, never entire catalog') -and $semanticTrust.Out.Contains('newly discovered prepared pin has no inherited grant') -and $semanticTrust.Out.Contains('explicit name-only discovery never authorizes native discovered pins') -and $assistedMain -notmatch 'ConnectionTrust\.(Has\(|CatalogConsent)' -and $coordinatorCode.Contains('last.Outcome!=AssistedOutcome.Refused||last.Changed||!ProviderSwitch.IsTrigger(FailureCode(last))') -and $coordinatorCode.Contains('Superseded(generation)||ManualOff') -and $coordinatorCode.Contains('token=mutationToken??token;token.ThrowIfCancellationRequested();') -and $mainCode.Contains('assisted.ManualOff||assisted.RecoveryPending')) 'T8_C12' 'Production connect automatically tries at most four authorized catalog candidates, ignores unscoped history, stops on cancellation or any unsafe result, and preserves native mutation deadlines' 'R16-3'
+$healthRegion = Get-MainFormHealthSource $mainRaw
 # v1.3 C3: the one exception is the opt-in failover. It is gated by FailoverGuard.Triggered(settings.AutoFailover, ...) and only offers: it never applies or enables anything.
-$optIn = [regex]::Match($healthRegion, 'async Task FailoverOfferAsync\(\)\{.*?\n  \}', [System.Text.RegularExpressions.RegexOptions]::Singleline).Value
+$optIn = Get-CSharpUiMethodSource $mainRaw 'FailoverOfferAsync'
 $healthOutside = $healthRegion.Replace($optIn, '')
 Assert-Condition ($healthRegion.Length -gt 500 -and $healthOutside -notmatch 'OfferAlternative|ProviderSwitch|SwitchToOffered' -and $healthRegion -match 'FailoverGuard\.Triggered\(settings\.AutoFailover' -and $optIn.Length -gt 200 -and $optIn -notmatch 'ApplyAsync|Mutate\("enable"\)|SwitchToOffered|Elevate\(') 'T8_C13' 'The background health check starts a search for another provider only through the opt-in failover (off by default), and that path only offers; nothing is applied or enabled' 'R16-3'
 $sw = Get-Code 'Switch.cs'
 $trig = [regex]::Match($sw, 'Triggers=\{([^}]*)\}').Groups[1].Value
-Assert-Condition (@([regex]::Matches($trig, '"([A-Z_]+)"') | ForEach-Object { $_.Groups[1].Value } | Sort-Object) -join ',' -eq 'BOOTSTRAP_NO_ADDRESS,BOOTSTRAP_TIMEOUT,DOH_NO_VALIDATED_ENDPOINT' -and $sw -match 'r\.Selectable&&!r\.Experimental' -and $sw -match '!p\.Experimental' -and $sw -notmatch 'Elevate|Engine\(|Registry|Process') 'T8_C14' 'Switch.cs: exactly the three "no usable address" codes trigger it, it uses the benchmark Selectable rule without experimental profiles, and it has no elevation or system access' 'R16-3'
+$canSelect = [regex]::Match((Get-Code 'Benchmark.cs'), 'public static bool CanSelect\(ProfileResult r\)=>[^;]+;').Value
+Assert-Condition (@([regex]::Matches($trig, '"([A-Z_]+)"') | ForEach-Object { $_.Groups[1].Value } | Sort-Object) -join ',' -eq 'BOOTSTRAP_NO_ADDRESS,BOOTSTRAP_TIMEOUT,DOH_NO_VALIDATED_ENDPOINT' -and $sw -match 'Benchmark\.CanSelect\(r\)&&!r\.Experimental' -and $canSelect.Contains('r.Selectable') -and $canSelect.Contains('r.Final') -and $canSelect.Contains('!r.Truncated') -and $canSelect.Contains('CompleteCoverage(r)') -and $st.Exit -eq 0 -and $st.Out.Contains('benchmark coverage: legacy/malformed selectable flag without coverage cannot authorize a switch') -and $sw -match '!p\.Experimental' -and $sw -notmatch 'Elevate|Engine\(|Registry|Process') 'T8_C14' 'Switch.cs: exactly the three "no usable address" codes trigger it, it requires complete-coverage CanSelect including the original Selectable rule and runtime malformed-switch refusal, without experimental profiles, and it has no elevation or system access' 'R16-3'
 $sc = Get-Src 'Switch.cs'
 $scan = @(); foreach ($f in 'Switch.cs', 'Connect.cs') { foreach ($mm in [regex]::Matches((Get-Src $f), '(?:Code|Error)="([A-Z][A-Z0-9_]+)"|"(BOOTSTRAP_[A-Z_]+|NO_WORKING_PROVIDER|PROVIDER_SWITCH_OFFERED|DOH_NO_VALIDATED_ENDPOINT)"')) { $scan += $(if ($mm.Groups[1].Success) { $mm.Groups[1].Value } else { $mm.Groups[2].Value }) } }
 foreach ($mm in [regex]::Matches((Get-Src 'Probing.cs'), '"(BOOTSTRAP_[A-Z_]+)"')) { $scan += $mm.Groups[1].Value }
@@ -305,8 +314,8 @@ if ($haveExe) {
     $a = @($r.Json.Reports)
     Assert-Condition ($a[0].Kind -eq 'Suspect' -and $a[0].Code -eq 'HEALTH_RESOLVER_MISMATCH' -and $a[1].Kind -eq 'Healthy' -and $a[1].Light -eq $true -and $a[2].Kind -eq 'Drift' -and $a[2].Code -eq 'HEALTH_RESOLVER_MISMATCH') 'T8_D05d' 'A healthy light check does not erase the full check''s pending resolver suspicion (the second full check still confirms it)' 'R16-4' -FailureMessage $r.Raw
 
-    # D06: the self-test carries the light-check and scheduler checks
-    $st = Invoke-Exe @('--self-test') 300
+    # D06: the self-test carries the light-check and scheduler checks (reuses shared --self-test run)
+    if (-not $stDone) { $st = Get-SharedSelfTestRun -ExePath $(if ($env:AGDNS_TEST_EXE) { $env:AGDNS_TEST_EXE } else { $exe }); $stDone = $true }
     $lightLines = @($st.Out -split "`n" | Where-Object { $_ -match '^PASS light health' }).Count
     $schedLines = @($st.Out -split "`n" | Where-Object { $_ -match '^PASS health scheduler' }).Count
     Assert-Condition ($st.Exit -eq 0 -and $lightLines -ge 15 -and $schedLines -ge 18) 'T8_D06' "The exe's self-test carries the light-check and scheduler checks (light=$lightLines scheduler=$schedLines)" 'R16-4' -FailureMessage ($st.Out.Substring([Math]::Max(0, $st.Out.Length - 300)))
@@ -319,11 +328,9 @@ $lightBlock = if ($li -ge 0 -and $ci -gt $li) { $healthCode.Substring($li, $ci -
 Assert-Condition ($lightBlock.Length -gt 800 -and $lightBlock -notmatch 'probe\.Status\(' -and $lightBlock -notmatch 'Program\.Engine' -and $lightBlock -notmatch 'SystemAnswers' -and $lightBlock -notmatch 'Get-Cim|Get-Wmi|Add-Dns|Remove-Dns|Elevate' -and $lightBlock -match 'probe\.Provider\(') 'T8_D07' 'The light check reaches Windows only through the provider probe: no engine status, no CIM, no resolver comparison, no write' 'R16-4' -FailureMessage ("len " + $lightBlock.Length)
 Assert-Condition ($healthCode -match 'Period=TimeSpan\.FromMinutes\(45\)' -and $healthCode -match 'LightPeriod=TimeSpan\.FromMinutes\(10\)' -and $healthCode -match 'if\(!wasLight\)nextPeriodic=n\+o\.Period' -and $healthCode -match 'if\(trigger==HealthTrigger\.Light\)return await LightAsync') 'T8_D08' 'Full period 45 minutes and light period 10 minutes in the options; a light check does not postpone the full one; the monitor dispatches the light trigger to the light check' 'R16-4'
 $mainRaw2 = Get-Src 'MainForm.cs'
-$ai = $mainRaw2.IndexOf('internal void ApplyHealth'); $aj = $mainRaw2.IndexOf('internal HealthReport CurrentHealth')
-$applyBlock = if ($ai -ge 0 -and $aj -gt $ai) { $mainRaw2.Substring($ai, $aj - $ai) } else { '' }
+$applyBlock = Get-CSharpUiMethodSource $mainRaw2 'ApplyHealth'
 Assert-Condition ($applyBlock -match 'r\.Light&&r\.Kind==HealthKind\.Healthy' -and $applyBlock -match 'health\.Code==HealthMonitor\.ProviderDown' -and $applyBlock -match 'r\.Light&&r\.Kind==HealthKind\.Drift&&health!=null&&health\.Code!=r\.Code') 'T8_D09' 'The window treats a light report as provider-only: a healthy one clears only a provider-down drift, a failing one never replaces a different drift' 'R16-4'
-$tickIdx = $mainRaw2.IndexOf('async Task HealthTick'); $tickEnd = $mainRaw2.IndexOf('internal void ApplyHealth')
-$tickText = if ($tickIdx -ge 0 -and $tickEnd -gt $tickIdx) { $mainRaw2.Substring($tickIdx, $tickEnd - $tickIdx) } else { '' }
+$tickText = (@('HealthTick','FailoverOfferAsync') | ForEach-Object {Get-CSharpUiMethodSource $mainRaw2 $_}) -join "`n"
 Assert-Condition ($tickText -match 'TryStart' -and $tickText -match 'busy' -and $tickText -match 'benchRunning' -and $tickText -notmatch 'Mutate\(|Elevate\(') 'T8_D10' 'The light check runs through the same guarded tick as the full one (not during an operation or the benchmark, never a repair by itself)' 'R16-4'
 
 # ==============================================================================

@@ -83,7 +83,10 @@ namespace AntigravityGeminiDns {
    Check(Benchmark.IsFresh(fresh,now)&&!Benchmark.IsFresh(fresh,now+Benchmark.Fresh),"benchmark: cache freshness uses the injected clock and expires at its boundary");
    Check(!Benchmark.IsFresh(fresh,now-TimeSpan.FromSeconds(1))&&!Benchmark.IsFresh(fresh,now,new[]{"another.test"}),"benchmark: future and different-scope results cannot be reused");
    fresh.CatalogVersion="obsolete";Check(!Benchmark.IsFresh(fresh,now),"benchmark: catalog changes invalidate measured evidence");
-   var partial=new ProfileResult{Final=true,Truncated=true,Selectable=true,Attempts=6,Successes=6,MedianMs=20,DomainsOk=true};
+   var completeTransport=new PinQueueTransport();completeTransport.Good.Add("1.1.1.1");
+   var complete=Sync(()=>Benchmark.RunAsync(new[]{new ProfileSpec{Id="truncation-fixture",Template="https://coverage.example.test/dns-query",Servers=new[]{"1.1.1.1"}}},new BenchOptions{Attempts=1,AttemptGapMs=0},completeTransport,null,default,true)).Results.Single();
+   Check(Benchmark.CanSelect(complete),"benchmark: truncation fixture starts from actual eligible measured coverage");
+   var partial=CloneMeasuredProfile(complete);partial.Truncated=true;
    Check(!Benchmark.CanSelect(partial),"benchmark: a truncated result cannot become selectable even with copied success flags");
    Check(Wire.HttpFailure(new HttpRequestException(HttpRequestError.SecureConnectionError))=="DOH_TLS_FAILURE"&&
     Wire.HttpFailure(new HttpRequestException(HttpRequestError.ConnectionError))=="DOH_UNREACHABLE"&&
@@ -94,6 +97,14 @@ namespace AntigravityGeminiDns {
    Check(!bootstrap,"connect: cancelled preflight never launches bootstrap or fallback");
    var filtered=AddressResolver.ResolveAsync("https://waiting.test/dns-query",new[]{"1.1.1.1","8.8.8.8"},(_,__)=>Task.FromResult(new[]{"1.1.1.1","9.9.9.9"}),_=>Task.FromResult(Array.Empty<string>())).GetAwaiter().GetResult();
    Check(filtered.Servers.SequenceEqual(new[]{"1.1.1.1"}),"connect: only exact pins that passed preflight enter the apply plan");
+   int customBoot=0;var nowUtc=DateTime.UtcNow;
+   var customSaved=new SavedAddr{Template="https://custom-pinless.example.test/dns-query",Servers=new[]{"83.220.169.155"},Utc=nowUtc.AddMinutes(-5).ToString("o")};
+   var pinlessSaved=AddressResolver.ResolveAsync("https://custom-pinless.example.test/dns-query",Array.Empty<string>(),(ips,__)=>Task.FromResult(ips),_=>{customBoot++;return Task.FromResult(new[]{"212.109.195.91"});},()=>nowUtc,customSaved).GetAwaiter().GetResult();
+   Check(pinlessSaved.Source=="saved"&&pinlessSaved.Servers.SequenceEqual(new[]{"83.220.169.155"})&&customBoot==0,"benchmark/connect: pinless custom profile resolves saved addresses without calling bootstrap (TD-10)");
+   var pinlessBoot=AddressResolver.ResolveAsync("https://custom-pinless.example.test/dns-query",Array.Empty<string>(),(_,__)=>Task.FromResult(Array.Empty<string>()),_=>{customBoot++;return Task.FromResult(new[]{"212.109.195.91"});},()=>nowUtc,null).GetAwaiter().GetResult();
+   Check(pinlessBoot.Source=="found"&&pinlessBoot.Servers.SequenceEqual(new[]{"212.109.195.91"})&&customBoot==1,"benchmark/connect: pinless custom profile without saved addresses resolves via bootstrap (TD-10)");
+   var pinlessSynth=Benchmark.RunAsync(new[]{new ProfileSpec{Id="custom",Custom=true,Template="https://custom-pinless.example.test/dns-query",Servers=Array.Empty<string>()}},new BenchOptions(),new WaitingBenchTransport(),null,default,true).GetAwaiter().GetResult();
+   Check(pinlessSynth.Winner==null&&pinlessSynth.Results.Single().Detail=="INVALID_CONFIG"&&!pinlessSynth.Results.Single().Selectable,"benchmark: non-live synthetic transport cleanly declines unresolved pinless profile as INVALID_CONFIG (TD-10)");
   }
  }
 }

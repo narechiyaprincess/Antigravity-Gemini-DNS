@@ -30,9 +30,14 @@ namespace AntigravityGeminiDns {
 
  public sealed class ReportInput {
   public DateTime GeneratedUtc;public string ExeVersion,CatalogVersion,CatalogUpdated,Os;
-  public string JournalPhase,Profile;public string HealthKind,HealthCode,HealthUtc;
+  public string JournalPhase,Profile;public string JournalJson;public string HealthKind,HealthCode,HealthUtc;
   public OperationEntry[] Operations=new OperationEntry[0];
   public bool CustomProfile;       // a profile the user entered: its name, host and addresses stay out of the report
+  public bool MaskSensitive=true;  // mask IPs, local paths, VPN adapter names and Port 53 processes by default
+  public string SelectedServices;
+  public string[] EffectiveRules=Array.Empty<string>();
+  public PatchTargetStatus[] PatchStatuses=Array.Empty<PatchTargetStatus>();
+  public string[] RecentLogs=Array.Empty<string>();
   public string DiagnosisJson;     // the engine's `diagnose` output, or null when it was not run / failed
   public string DiagnosisCode;
   public string DoctorText;        // Doctor.ToText() of this run, or null when Doctor was not run
@@ -60,18 +65,31 @@ namespace AntigravityGeminiDns {
      if(list.Count>MaxEntries)list=list.Skip(list.Count-MaxEntries).ToList();
      Directory.CreateDirectory(Path.GetDirectoryName(path));
      string tmp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
-     File.WriteAllText(tmp,JsonSerializer.Serialize(list,Json),new UTF8Encoding(false));
-     if(File.Exists(path))File.Replace(tmp,path,null);else File.Move(tmp,path);
+     try{
+      File.WriteAllText(tmp,JsonSerializer.Serialize(list,Json),new UTF8Encoding(false));
+      if(File.Exists(path))File.Replace(tmp,path,null,ignoreMetadataErrors:true);else File.Move(tmp,path);
+     }finally{try{if(File.Exists(tmp))File.Delete(tmp);}catch{}}
     }catch{}   // history is a convenience; it must never break an operation
    }
   }
  }
 
- public static class SupportReport {
+  public static class SupportReport {
   public const int ReportOperations=20;
-  public const string UserTag="<user>",ComputerTag="<computer>",SsidTag="<ssid>",ProfileTag="<profile>",PathTag="<personal-path>";
-  static readonly string[] Tags={UserTag,ComputerTag,SsidTag,ProfileTag,PathTag};
+  public const string UserTag="<user>",ComputerTag="<computer>",SsidTag="<ssid>",ProfileTag="<profile>",PathTag="<personal-path>",IpTag="<ip>",LocalPathTag="<local-path>",UncPathTag="<unc-path>",VpnTag="<vpn-adapter>",ProcessTag="<local-process>",RedactedTag="[REDACTED]",JwtTag="<jwt>";
+  static readonly string[] Tags={UserTag,ComputerTag,SsidTag,ProfileTag,PathTag,IpTag,LocalPathTag,UncPathTag,VpnTag,ProcessTag,RedactedTag,JwtTag};
   const string TokenL=@"(?<![\p{L}\p{N}_])",TokenR=@"(?![\p{L}\p{N}_])";
+  static readonly Regex BearerRx=new Regex(@"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9\-._~+/]+=*",RegexOptions.Compiled);
+  static readonly Regex UrlBasicAuthRx=new Regex(@"(?i)(https?://)([^/\s@:""'<>]+:[^/\s@""'<>]+)@",RegexOptions.Compiled);
+  static readonly Regex AuthHeaderRx=new Regex(@"(?im)^(Authorization|Proxy-Authorization|X-Api-Key|Cookie|Set-Cookie)\s*:\s*[^\r\n]+",RegexOptions.Compiled);
+  static readonly Regex SecretParamRx=new Regex(@"(?i)\b(access_token|refresh_token|id_token|api[_-]?key|apikey|client_secret|session[_-]?token|cookie|password|passwd|secret|oauth_token)\s*([:=])\s*([^\s&""'\r\n,;]+)",RegexOptions.Compiled);
+  static readonly Regex JwtRx=new Regex(@"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b",RegexOptions.Compiled);
+  static readonly Regex Ipv4Rx=new Regex(@"(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?![\d.])",RegexOptions.Compiled);
+  static readonly Regex Ipv6Rx=new Regex(@"(?i)(?<![0-9a-z:])(?=[0-9a-f:.]{0,45}:[0-9a-f:.]{0,45}:)[0-9a-f:][0-9a-f:.]{1,45}(?:%[0-9a-z_-]{1,64})?(?![0-9a-z:])",RegexOptions.Compiled);
+  static readonly Regex LocalWinPathRx=new Regex(@"(?<![A-Za-z0-9_])[A-Za-z]:(?:\\{1,2}|/)(?!Users(?:\\{1,2}|/))[^\r\n""'<>|\t\uE000\uE001]+",RegexOptions.Compiled);
+  static readonly Regex UncPathRx=new Regex(@"(?<![:\\/])\\\\[A-Za-z0-9._-]+\\[^\r\n""'<>|\t\s\uE000\uE001]+",RegexOptions.Compiled);
+  static readonly Regex Port53HolderRx=new Regex(@"(?im)(Порт 53 занят:\s*|Port 53(?: is)? in use:\s*)([^\r\n]+)",RegexOptions.Compiled);
+  static readonly Regex VpnDetailRx=new Regex(@"(?im)^(\s*\[[^\]]+\]\s*vpn:\s*[^\r\n]+\r?\n\s{6})([^\r\n]+)",RegexOptions.Compiled);
 
   // A literal path whose separators match "\", "\\" (JSON-escaped) or "/" in the text.
   static string PathPattern(string path) {
@@ -80,21 +98,29 @@ namespace AntigravityGeminiDns {
    return sb.ToString();
   }
 
+  public static string Sanitize(string text,RedactionContext ctx)=>Sanitize(text,ctx,true);
+
   // Pure and idempotent: Sanitize(Sanitize(x))==Sanitize(x). Placeholders already in the text are set aside first so that a name such as "user" cannot eat "<user>".
-  public static string Sanitize(string text,RedactionContext ctx) {
-   if(string.IsNullOrEmpty(text)||ctx==null)return text??"";
-   string Mask(string t){foreach(string tag in Tags){t=t.Replace(tag,"\uE000"+Array.IndexOf(Tags,tag)+"\uE001");}return t;}
-   string Unmask(string t){return Regex.Replace(t,"\uE000(\\d)\uE001",m=>Tags[int.Parse(m.Groups[1].Value)]);}
-   // Everything this pass inserts is a sentinel, too, so no later step can match inside a placeholder; the tags are written back at the end.
+  public static string Sanitize(string text,RedactionContext ctx,bool maskNetworkAndPaths) {
+   if(string.IsNullOrEmpty(text))return "";
+   ctx??=new RedactionContext();
+   string Mask(string t){for(int i=0;i<Tags.Length;i++)t=t.Replace(Tags[i],"\uE000"+i+"\uE001");return t;}
+   string Unmask(string t)=>Regex.Replace(t,"\uE000(\\d+)\uE001",m=>int.TryParse(m.Groups[1].Value,out int idx)&&idx>=0&&idx<Tags.Length?Tags[idx]:m.Value);
    string Sent(string tag)=>"\uE000"+Array.IndexOf(Tags,tag)+"\uE001";
    string result=Mask(text);
+
+   // 0. Always scrub credentials, auth headers, URL basic-auth, cookies, JWTs and secret parameters regardless of maskNetworkAndPaths.
+   result=AuthHeaderRx.Replace(result,"$1: "+Sent(RedactedTag));
+   result=BearerRx.Replace(result,"$1 "+Sent(RedactedTag));
+   result=UrlBasicAuthRx.Replace(result,"$1"+Sent(RedactedTag)+"@");
+   result=JwtRx.Replace(result,Sent(JwtTag));
+   result=SecretParamRx.Replace(result,"$1$2"+Sent(RedactedTag));
 
    // 1. Whole folders first, longest first: the profile folder, redirected personal folders. Whatever follows the folder stays (the file name is useful, the user is not).
    var folders=new List<(string Value,string Tag)>();
    if(!string.IsNullOrWhiteSpace(ctx.ProfileDir))folders.Add((ctx.ProfileDir,ProfileTag));
    foreach(string p in ctx.ExtraPaths??new string[0])if(!string.IsNullOrWhiteSpace(p))folders.Add((p,PathTag));
    foreach(var f in folders.OrderByDescending(x=>x.Value.Length)) {
-    // a folder is followed by a separator or the end of the token, so "C:\Users\ivan" does not eat "C:\Users\ivanov"
     result=Regex.Replace(result,"(?<![\\p{L}\\p{N}_])"+PathPattern(f.Value)+"(?![\\p{L}\\p{N}_])",Sent(f.Tag),RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
    }
    // 2. Any other account folder under \Users\ (another profile name inside a log line); the placeholder and the shared folders stay.
@@ -107,16 +133,33 @@ namespace AntigravityGeminiDns {
    names=names.GroupBy(n=>n.Value,StringComparer.OrdinalIgnoreCase).Select(g=>g.First()).OrderByDescending(n=>n.Value.Length).ToList();
    if(names.Count>0) {
     var map=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);foreach(var n in names)map[n.Value]=n.Tag;
-    // JSON-escaped variants of a name (backslash, quote) are matched as well
     string alt=string.Join("|",names.Select(n=>Regex.Escape(n.Value)));
     result=Regex.Replace(result,TokenL+"(?:"+alt+")"+TokenR,m=>map.TryGetValue(m.Value,out var tag)?Sent(tag):m.Value,RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
+   }
+   if(maskNetworkAndPaths) {
+    result=VpnDetailRx.Replace(result,m=>m.Groups[1].Value+(m.Groups[2].Value.Trim()=="—"?"—":Sent(VpnTag)));
+    result=Port53HolderRx.Replace(result,m=>m.Groups[1].Value+Sent(ProcessTag));
+    result=UncPathRx.Replace(result,Sent(UncPathTag));
+    result=LocalWinPathRx.Replace(result,m=>{
+     string val=m.Value;
+     int sep=Math.Max(val.LastIndexOf('\\'),val.LastIndexOf('/'));
+     string leaf=sep>=0&&sep+1<val.Length?val.Substring(sep):"";
+     return Sent(LocalPathTag)+leaf;
+    });
+    result=Ipv6Rx.Replace(result,m=>{
+     string token=m.Value.TrimEnd('.');
+     string address=token.Split('%',2)[0];
+     return System.Net.IPAddress.TryParse(address,out var ip)&&ip.GetAddressBytes().Length==16
+      ?Sent(IpTag)+m.Value.Substring(token.Length):m.Value;
+    });
+    result=Ipv4Rx.Replace(result,Sent(IpTag));
    }
    return Unmask(result);
   }
 
   public static string[] ReadSsids() {
    try {
-    var psi=new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),"netsh.exe"),"wlan show interfaces"){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8};
+    var psi=new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),"netsh.exe"),"wlan show interfaces"){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
     using(var p=Process.Start(psi)) {
      var outText=p.StandardOutput.ReadToEndAsync();p.StandardError.ReadToEndAsync();
      if(!p.WaitForExit(5000)){try{p.Kill();}catch{}return new string[0];}
@@ -141,6 +184,7 @@ namespace AntigravityGeminiDns {
    var sb=new StringBuilder();
    sb.AppendLine(L.T("Отчёт для поддержки — Antigravity-Gemini DNS"));
    sb.AppendLine(L.T("Создан локально; никуда не отправляется. Имя пользователя, имя компьютера, личные папки и имена сетей вырезаны."));
+   sb.AppendLine(L.T("При поиске адресов bootstrap может запрашивать имя провайдера у системного DNS, Cloudflare, Google, Quad9, AdGuard (default/unfiltered), DNS.SB и резолверов текущего каталога. Эти стороны могут видеть запрос; он не подтверждает оператора, доступ аккаунта или модели."));
    sb.AppendLine();
    sb.AppendLine(L.T("== Программа =="));
    sb.AppendLine(Row(L.T("Версия EXE:"),r.ExeVersion));
@@ -150,13 +194,16 @@ namespace AntigravityGeminiDns {
    sb.AppendLine();
    sb.AppendLine(L.T("== Состояние =="));
    sb.AppendLine(Row(L.T("Журнал:"),r.JournalPhase));
+   string retention=Recovery.RetentionSummary(r.JournalJson);if(retention!=null)sb.AppendLine(retention);
    sb.AppendLine(Row(L.T("Профиль:"),r.Profile));
+   if(!string.IsNullOrWhiteSpace(r.SelectedServices))sb.AppendLine(Row(L.T("Сервисы:"),r.SelectedServices));
    sb.AppendLine(Row(L.T("Проверка моста:"),string.IsNullOrWhiteSpace(r.HealthKind)?null:r.HealthKind+(string.IsNullOrWhiteSpace(r.HealthCode)?"":" / "+r.HealthCode)+(string.IsNullOrWhiteSpace(r.HealthUtc)?"":" ("+r.HealthUtc+")")));
+   if(r.EffectiveRules!=null&&r.EffectiveRules.Length>0)sb.AppendLine(Row(L.T("Правила NRPT:"),string.Join(", ",r.EffectiveRules)));
    sb.AppendLine();
    sb.AppendLine(L.T("== Последние операции (не больше ")+ReportOperations+L.T(", новые внизу) =="));
    var ops=(r.Operations??new OperationEntry[0]).Skip(Math.Max(0,(r.Operations??new OperationEntry[0]).Length-ReportOperations)).ToArray();
    if(ops.Length==0)sb.AppendLine(L.T("  (нет записей)"));
-   foreach(var o in ops)sb.AppendLine("  "+(o.Utc??"?")+"  "+(o.Action??"?").PadRight(10)+(o.Ok?"ok  ":"FAIL")+"  "+(o.Code??"")+(string.IsNullOrWhiteSpace(o.Profile)?"":"  ["+o.Profile+"]"));
+   foreach(var o in ops)sb.AppendLine("  "+(o.Utc??"?")+"  "+(o.Action??"?").PadRight(16)+"  "+(o.Ok?"ok  ":"FAIL")+"  "+(o.Code??"")+(string.IsNullOrWhiteSpace(o.Profile)?"":"  ["+o.Profile+"]"));
    sb.AppendLine();
    sb.AppendLine(L.T("== Диагностика =="));
    AppendDiagnosis(sb,r);
@@ -164,7 +211,44 @@ namespace AntigravityGeminiDns {
    sb.AppendLine();
    sb.AppendLine(L.T("== Самодиагностика по слоям =="));
    sb.AppendLine(string.IsNullOrWhiteSpace(r.DoctorText)?L.T("  не выполнена"):r.DoctorText.TrimEnd());
+   if(r.PatchStatuses!=null&&r.PatchStatuses.Length>0) {
+    sb.AppendLine();
+    sb.AppendLine(L.T("== Состояние патчера =="));
+    foreach(var ps in r.PatchStatuses)if(ps!=null)sb.AppendLine("  "+ps.DisplayName+": "+ps.State+" ["+ps.ReasonCode+"] | v="+(ps.Version??"?")+" | backup="+(ps.HasVaultBackup?"yes":"no")+" | sig="+ps.SignatureState+(string.IsNullOrWhiteSpace(ps.TargetPath)?"":" | "+ps.TargetPath));
+   }
+   if(r.RecentLogs!=null&&r.RecentLogs.Length>0) {
+    sb.AppendLine();
+    sb.AppendLine(L.T("== Последние предупреждения и ошибки =="));
+    foreach(string line in r.RecentLogs)if(!string.IsNullOrWhiteSpace(line))sb.AppendLine("  "+line);
+   }
    return sb.ToString();
+  }
+
+  static bool IncompleteCandidate(JsonElement c) {
+   if(c.TryGetProperty("Probes",out var probes)&&probes.ValueKind==JsonValueKind.Array&&probes.EnumerateArray().Any(p=>p.ValueKind==JsonValueKind.Object&&p.TryGetProperty("Code",out var code)&&code.ValueKind==JsonValueKind.String&&code.GetString()=="NETWORK_ADMISSION_TIMEOUT"))return true;
+   return c.TryGetProperty("TargetTls",out var tls)&&tls.ValueKind==JsonValueKind.Object&&tls.EnumerateObject().Any(p=>p.Value.ValueKind==JsonValueKind.String&&p.Value.GetString().Contains("NETWORK_ADMISSION_TIMEOUT",StringComparison.Ordinal));
+  }
+
+  static string ClassifyAddressTag(string addr) {
+   if(!System.Net.IPAddress.TryParse(addr,out var ip))return "invalid";
+   var kind=AddressPolicy.Classify(ip);
+   return kind switch{
+    AddressKind.GlobalUnicast=>"public",
+    AddressKind.As112=>"public",
+    AddressKind.Loopback=>"loopback",
+    AddressKind.Benchmark=>"fake-ip-198.18",
+    AddressKind.Private=>"rfc1918",
+    AddressKind.Shared=>"cgnat",
+    AddressKind.LinkLocal=>"link-local",
+    AddressKind.Unspecified=>"unspecified",
+    _=>"special-"+kind.ToString().ToLowerInvariant()
+   };
+  }
+  static string FormatAddressListWithClasses(IEnumerable<string> addrs) {
+   var list=(addrs??Array.Empty<string>()).Where(s=>!string.IsNullOrWhiteSpace(s)).ToArray();
+   if(list.Length==0)return "";
+   var classes=list.Select(ClassifyAddressTag).Distinct(StringComparer.Ordinal).ToArray();
+   return string.Join(", ",list)+" ["+string.Join(",",classes)+"]";
   }
 
   static void AppendDiagnosis(StringBuilder sb,ReportInput r) {
@@ -181,21 +265,38 @@ namespace AntigravityGeminiDns {
       sb.AppendLine("  "+Row(L.T("Протокол:"),S(st,"Protocol")));
       sb.AppendLine("  "+Row(L.T("Журнал:"),S(st,"JournalPhase")));
       if(st.TryGetProperty("Servers",out var sv)&&sv.ValueKind==JsonValueKind.Array)sb.AppendLine("  "+Row(L.T("Адреса провайдера:"),custom?sv.GetArrayLength()+L.T(" шт. (скрыты: свой профиль)"):string.Join(", ",sv.EnumerateArray().Select(x=>x.GetString()))));
+      if(st.TryGetProperty("Conflicts",out var cf)&&cf.ValueKind==JsonValueKind.Array&&cf.GetArrayLength()>0) {
+       var srcs=cf.EnumerateArray().Select(x=>S(x,"Source")??S(x,"Kind")??"unknown").Distinct(StringComparer.Ordinal).ToArray();
+       sb.AppendLine("  "+Row(L.T("Конфликты NRPT:"),cf.GetArrayLength()+" ("+string.Join(", ",srcs)+")"));
+      }
+      if(st.TryGetProperty("HostsConflicts",out var hc)&&hc.ValueKind==JsonValueKind.Array&&hc.GetArrayLength()>0) {
+       sb.AppendLine("  "+Row(L.T("Конфликты hosts:"),hc.GetArrayLength().ToString()));
+      }
      }
      sb.AppendLine("  "+Row(L.T("NRPT и ответы Windows:"),S(root,"NrptEffective")));
      if(root.TryGetProperty("SystemResolver",out var sr)&&sr.ValueKind==JsonValueKind.Array)
       foreach(var h in sr.EnumerateArray()) {
-       string a=h.TryGetProperty("A",out var av)&&av.ValueKind==JsonValueKind.Array?string.Join(", ",av.EnumerateArray().Select(x=>x.GetString())):"";
-       sb.AppendLine("  "+Row("Windows → "+S(h,"Host"),custom?(a.Length==0?"":L.T("адреса скрыты: свой профиль")):a));
+       var aArr=h.TryGetProperty("A",out var av)&&av.ValueKind==JsonValueKind.Array?av.EnumerateArray().Select(x=>x.GetString()).Where(s=>!string.IsNullOrEmpty(s)).ToArray():Array.Empty<string>();
+       var aaaaArr=h.TryGetProperty("AAAA",out var a4v)&&a4v.ValueKind==JsonValueKind.Array?a4v.EnumerateArray().Select(x=>x.GetString()).Where(s=>!string.IsNullOrEmpty(s)).ToArray():Array.Empty<string>();
+       string aText=custom?(aArr.Length==0?"":L.T("адреса скрыты: свой профиль")+" ["+string.Join(",",aArr.Select(ClassifyAddressTag).Distinct())+"]"):FormatAddressListWithClasses(aArr);
+       string aaaaText=aaaaArr.Length==0?"":("; AAAA="+(custom?L.T("скрыты")+" ["+string.Join(",",aaaaArr.Select(ClassifyAddressTag).Distinct())+"]":FormatAddressListWithClasses(aaaaArr)));
+       sb.AppendLine("  "+Row("Windows → "+S(h,"Host"),aText+aaaaText));
       }
      if(root.TryGetProperty("Network",out var net)&&net.ValueKind==JsonValueKind.Object&&net.TryGetProperty("Candidates",out var cs)&&cs.ValueKind==JsonValueKind.Array)
-      foreach(var c in cs.EnumerateArray())sb.AppendLine("  "+Row(L.T("Провайдер ")+(custom?L.T("(свой профиль)"):S(c,"Server"))+":","DoH "+(c.TryGetProperty("DohValidated",out var dv)&&dv.ValueKind==JsonValueKind.True?"ok":L.T("нет"))+"; TLS "+S(c,"DohTls")));
+      foreach(var c in cs.EnumerateArray()) {
+       string targetTls="";
+       if(c.TryGetProperty("TargetTls",out var tt)&&tt.ValueKind==JsonValueKind.Object) {
+        var pairs=tt.EnumerateObject().Select(p=>p.Name+"="+(p.Value.GetString()??"?")).ToArray();
+        if(pairs.Length>0)targetTls="; TargetTLS: "+string.Join(", ",pairs);
+       }
+       sb.AppendLine("  "+Row(L.T("Провайдер ")+(custom?L.T("(свой профиль)"):S(c,"Server"))+":","DoH "+(!IncompleteCandidate(c)&&c.TryGetProperty("DohValidated",out var dv)&&(dv.ValueKind==JsonValueKind.True||dv.ValueKind==JsonValueKind.False)?(dv.ValueKind==JsonValueKind.True?"ok":L.T("нет")):"UNKNOWN")+"; TLS "+S(c,"DohTls")+targetTls));
+      }
      if(root.TryGetProperty("VpnPresent",out var vp)&&vp.ValueKind==JsonValueKind.Array)sb.AppendLine("  "+Row(L.T("VPN-адаптеры:"),vp.GetArrayLength().ToString()));
     }
    }catch{sb.AppendLine(L.T("  Ответ диагностики не удалось разобрать."));}
   }
 
   // The text the user sees and saves: built, then redacted. Applying the redaction a second time changes nothing.
-  public static string Prepare(ReportInput input,RedactionContext ctx)=>Sanitize(Build(input),ctx);
+  public static string Prepare(ReportInput input,RedactionContext ctx)=>Sanitize(Build(input),ctx,input?.MaskSensitive??true);
  }
 }

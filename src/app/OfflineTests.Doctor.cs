@@ -8,7 +8,7 @@ namespace AntigravityGeminiDns {
   static readonly string[] DoctorOrder={"network","journal","rules","conflicts","port53","provider","answers","tls","vpn","browser"};
 
   static DoctorInput HealthyDoctorInput() {var input=new DoctorInput{
-   NetworkUp=true,JournalPhase="Active",BridgeOn=true,ConfigurationKnown=true,RulesOk=true,EngineCode="DNS_CONFIGURED_APPLICATION_NOT_TESTED",
+   NetworkUp=true,JournalPhase="Active",BridgeOn=true,ConfigurationKnown=true,RulesOk=true,EngineCode="DNS_CONFIGURED_APPLICATION_NOT_TESTED",SystemAnswersMatch=true,
    Servers=new[]{"192.0.2.10","192.0.2.11"},Template="https://dns.example/dns-query",Targets=new[]{"protected.example.test"},
    Provider=new ProviderProbe{Validated=new[]{"192.0.2.10","192.0.2.11"},Answers=new Dictionary<string,string[]>{{"protected.example.test",new[]{"192.0.2.20"}}}}
   };
@@ -23,6 +23,8 @@ namespace AntigravityGeminiDns {
    var healthy=DoctorWith(i=>{});
    Check(healthy.Layers.Select(l=>l.Id).SequenceEqual(DoctorOrder),"doctor: ten layers in the fixed order");
    Check(healthy.FirstFailedId==null&&healthy.Readiness.State==ReadinessState.LikelyReady&&healthy.Readiness.Completeness==EvidenceCompleteness.Complete&&healthy.Verdict==L.T("Сетевые проверки пройдены; работа приложения не проверена"),"doctor: complete network evidence is likely ready, with the application explicitly unverified");
+   Check(LevelOf(DoctorWith(i=>i.SystemAnswersMatch=null),Doctor.IdAnswers)==DoctorLevel.Skipped&&
+    LevelOf(DoctorWith(i=>i.SystemAnswersMatch=false),Doctor.IdAnswers)==DoctorLevel.Fail,"doctor: direct provider success cannot substitute for matching Windows DNS answers");
    Check(LevelOf(healthy,"browser")==DoctorLevel.Skipped,"doctor: absent browser settings evidence cannot prove no Secure DNS bypass");
    Check(!healthy.Layers.Single(l=>l.Id=="vpn").Summary.Contains("Активен VPN"),"doctor: adapter inventory does not assert an active VPN route");
    Check(LevelOf(healthy,"tls")==DoctorLevel.Skipped&&healthy.Layers.All(l=>l.Level!=DoctorLevel.Fail),"doctor: TLS is skipped (not measured separately) and nothing fails when healthy");
@@ -48,6 +50,15 @@ namespace AntigravityGeminiDns {
    // a foreign port 53 listener is never a failure
    var port=DoctorWith(i=>i.Port53=new[]{new LocalPort53.Holder{Protocol="UDP",Address="127.0.0.1",Port=53,Pid=4242,Process="sample-dns"}});
    Check(LevelOf(port,"port53")==DoctorLevel.Warning&&port.FirstFailedId==null,"doctor: a listener on port 53 is a warning and never a failure");
+   var noHolders=LocalPort53.Find(53,(_,_)=>new byte[4],out bool complete);
+   Check(complete&&noHolders.Length==0,"doctor: four successful empty socket tables prove no port 53 listeners");
+   var partialHolders=LocalPort53.Find(53,(tcp,af)=>!tcp&&af==23?null:new byte[4],out bool partialComplete);
+   var noSocketEvidence=DoctorWith(i=>{
+    i.Port53=partialHolders;
+    i.Observations[Doctor.IdPort53].Outcome=partialComplete?ObservationOutcome.Passed:ObservationOutcome.Unknown;
+   });
+   Check(partialHolders.Length==0&&!partialComplete&&LevelOf(noSocketEvidence,"port53")==DoctorLevel.Skipped,
+    "doctor: an unread socket table cannot prove port 53 is free");
    var portAndDown=DoctorWith(i=>{i.Port53=new[]{new LocalPort53.Holder{Protocol="TCP",Address="127.0.0.1",Port=53,Pid=7,Process="x"}};i.Provider.Validated=new string[0];});
    Check(portAndDown.FirstFailedId=="provider","doctor: with a port 53 listener and a dead provider the failure is the provider, not the port");
 
@@ -59,6 +70,28 @@ namespace AntigravityGeminiDns {
    var off=DoctorWith(i=>{i.BridgeOn=false;i.JournalPhase=null;i.RulesOk=false;i.Provider=null;i.Targets=new string[0];});
    Check(new[]{"rules","provider","answers","tls"}.All(id=>LevelOf(off,id)==DoctorLevel.Skipped),"doctor: with the bridge off rules, provider, answers and tls are skipped");
    Check(off.FirstFailedId==null&&off.Verdict==L.T("Мост отключён"),"doctor: with the bridge off the verdict is «bridge is off», not a failure");
+   const string fieldConflict="{\"State\":\"Conflict\",\"Code\":\"NRPT_CONFLICT\",\"Active\":false,\"JournalPhase\":\"Absent\",\"Conflicts\":[{\"Namespace\":[\"daily-cloudcode-pa.googleapis.com\"],\"Source\":\"AgUnlockerMarker\"}]}";
+   var blocked=DoctorWith(i=>{i.BridgeOn=false;Doctor.ApplyStatus(i,fieldConflict,0);});
+   Check(blocked.FirstFailedId=="conflicts"&&blocked.ExitCode==1&&blocked.Readiness.State==ReadinessState.Failed
+    &&blocked.Layers.Single(l=>l.Id=="conflicts").Detail.Contains("AG_UNLOCKER_NRPT_V2"),"doctor: a fresh NRPT refusal is reported while the bridge is off");
+   Check(Doctor.HasAgUnlockerMarker("{\"Status\":"+fieldConflict+"}")&&!Doctor.HasAgUnlockerMarker("{\"Comment\":\"AG_UNLOCKER_NRPT_V2\"}"),
+    "doctor: only the projected conflict marker is shown in prepared status");
+   Check(Doctor.HasAgUnlockerMarker("{\"ConflictSources\":[\"AgUnlockerMarker\"],\"Status\":{}}")
+    &&!Doctor.HasAgUnlockerMarker("{\"ConflictSources\":[],\"Status\":"+fieldConflict+"}"),
+    "doctor: requested scope wins over currently applied status when they differ");
+
+   var routeSignals=Interference.Routes(new[]{"192.0.2.8","2001:db8::8","192.0.2.8"},ip=>ip.ToString()=="192.0.2.8"?17:-1);
+   var envSignals=Interference.ProxySignals(key=>key=="HTTPS_PROXY"?"https://user:password@example.test":null);
+   var ideSignals=Interference.IdeSignals("{/* jsonc */\"http.proxy\":\"https://user:password@example.test\",\"jetski.cloudCodeUrl\":\"  \",}");
+   var vpnDiagnosis=DoctorWith(i=>{i.VpnAdapters=new[]{"local-vpn-name"};i.NetworkSignals=envSignals.Concat(ideSignals).ToArray();i.ProviderRoutes=routeSignals;});
+   string vpnReport=SupportReport.Sanitize(vpnDiagnosis.ToText(),new RedactionContext());
+   Check(routeSignals.SequenceEqual(new[]{"192.0.2.8 → 17","2001:db8::8 → UNKNOWN"})&&LevelOf(vpnDiagnosis,"vpn")==DoctorLevel.Warning
+    &&vpnDiagnosis.Readiness.State==ReadinessState.LikelyReady,"doctor: route lookup preserves IPv4/IPv6, deduplicates, and does not raise interference to failure");
+   Check(!vpnReport.Contains("local-vpn-name")&&!vpnReport.Contains("192.0.2.8")&&!vpnReport.Contains("2001:db8::8")&&!vpnDiagnosis.ToText().Contains("password")
+    &&vpnReport.Contains("HTTPS_PROXY")&&vpnReport.Contains("http.proxy")&&vpnReport.Contains("→ 17"),
+    "doctor: support copy masks adapter names and endpoints while retaining route indices and settings names");
+   Check(SupportReport.Sanitize("DNS [::ffff:192.0.2.8]:53, fe80::8%12. At 12:00:01",new RedactionContext())=="DNS [<ip>]:53, <ip>. At 12:00:01",
+    "support report: IPv6 masking covers mapped and scoped addresses without masking timestamps");
 
    // an engine that did not answer: the layers that need it are skipped, not failed
    var silent=DoctorWith(i=>{i.EngineReason="WMI_NOT_RESPONDING";i.RulesOk=false;i.ForeignConflicts=new string[0];i.Provider=null;});
@@ -100,8 +133,24 @@ namespace AntigravityGeminiDns {
    Check(Doctor.Evaluate(futureInput,now).Readiness.State==ReadinessState.Degraded,"doctor evidence: future observations cannot pass after a clock rollback");
    foreach(int status in new[]{401,403,429,503}){
     var refused=DoctorWith(i=>i.Provider.TransportDetails["protected.example.test"]="TLS_OK_HTTP_"+status);
-    Check(refused.Readiness.State==ReadinessState.LikelyReady&&refused.Verdict.Contains(L.T("Причина не установлена"))&&refused.Observations.Any(o=>o.Layer=="http"&&o.Outcome==ObservationOutcome.Unknown),"doctor evidence: HTTP "+status+" preserves TLS proof without inventing application or region success");
+    Check(refused.Readiness.State==ReadinessState.LikelyReady&&refused.HasWarnings&&refused.Verdict.Contains(L.T("Причина не установлена"))&&refused.Observations.Any(o=>o.Layer=="http"&&o.Outcome==ObservationOutcome.Unknown),"doctor evidence: HTTP "+status+" preserves TLS proof and marks HasWarnings without inventing application or region success");
    }
+   Check(DoctorWith(i=>i.Provider.TransportDetails["protected.example.test"]="TLS_OK_HTTP_403").Verdict.Contains("403"),"doctor evidence: HTTP 403 stays distinct");
+   Check(DoctorWith(i=>i.Provider.TransportDetails["protected.example.test"]="TLS_OK_HTTP_429").Verdict.Contains("429"),"doctor evidence: HTTP 429 stays distinct");
+   Check(DoctorWith(i=>i.Provider.TransportDetails["protected.example.test"]="TLS_OK_HTTP_503").Verdict.Contains("5xx"),"doctor evidence: HTTP 5xx stays distinct");
+   var http404=DoctorWith(i=>i.Provider.TransportDetails["protected.example.test"]="TLS_OK_HTTP_404");
+   Check(!http404.HasWarnings&&http404.Verdict==L.T("Сетевые проверки пройдены; работа приложения не проверена"),"doctor evidence: expected HTTP 404 on Google API root is not treated as refusal warning");
+   var withSuffix=DoctorWith(i=>i.Targets=new[]{"protected.example.test",".google.com",".googleapis.com"});
+   Check(LevelOf(withSuffix,"answers")==DoctorLevel.Ok&&withSuffix.Readiness.Completeness==EvidenceCompleteness.Complete,"doctor: suffix namespaces do not keep answers Skipped when exact hosts passed");
+   var suffixOnly=DoctorWith(i=>i.Targets=new[]{".google.com",".googleapis.com"});
+   Check(LevelOf(suffixOnly,"answers")==DoctorLevel.Ok&&suffixOnly.Readiness.Completeness==EvidenceCompleteness.Complete,"doctor: suffix-only scope with answered probe hosts marks answers Ok");
+   var proxyOnly=DoctorWith(i=>i.SystemProxy="127.0.0.1:3067");
+   Check(LevelOf(proxyOnly,"vpn")==DoctorLevel.Warning&&proxyOnly.HasWarnings,"doctor: active Windows system proxy surfaces warning");
+   var sanitized=SupportReport.Sanitize("Authorization: Bearer secret123\napi_key=mykey99\neyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTYifQ.sig12345\n192.168.1.50\nD:\\Tools\\bin\\app.exe\n",new RedactionContext{UserName="ivan",ProfileDir=@"C:\Users\ivan"});
+   Check(!sanitized.Contains("secret123")&&!sanitized.Contains("mykey99")&&!sanitized.Contains("eyJ")&&!sanitized.Contains("192.168.1.50")&&!sanitized.Contains("D:\\Tools"),"support report: scrubs secrets, JWTs, IPs and non-profile paths");
+   Check(SupportReport.Sanitize(sanitized,new RedactionContext{UserName="ivan",ProfileDir=@"C:\Users\ivan"})==sanitized,"support report: redaction is idempotent");
+   var unmaskedNet=SupportReport.Sanitize("Bearer secret123 192.168.1.50",new RedactionContext(),false);
+   Check(!unmaskedNet.Contains("secret123")&&unmaskedNet.Contains("192.168.1.50"),"support report: unmasked network option still scrubs auth secrets");
    var failedAndMissing=DoctorWith(i=>{i.NetworkUp=false;i.Provider=null;});
    Check(failedAndMissing.Readiness.State==ReadinessState.Failed&&failedAndMissing.FirstFailedId=="network"&&failedAndMissing.ExitCode==1,"doctor evidence: measured current failure takes precedence over unknown");
    var localUnknown=DoctorWith(i=>i.Observations["browser"].Outcome=ObservationOutcome.Unknown);
@@ -128,9 +177,15 @@ namespace AntigravityGeminiDns {
    Doctor.ApplyStatus(schemaRejected,"{\"Code\":\"STATE_INVALID\"}",1);
    Check(LevelOf(Doctor.Evaluate(schemaRejected,DateTime.UtcNow),"journal")==DoctorLevel.Skipped,"doctor evidence: engine schema rejection invalidates phase-only journal observation");
 
+   var partialSt=HealthyDoctorInput();
+   Doctor.ApplyStatus(partialSt,"{\"State\":\"Partial active\",\"Active\":true,\"JournalPhase\":\"Active\",\"Partial\":true,\"AppliedTargets\":[\"generativelanguage.googleapis.com\"],\"SkippedTargets\":[\"daily-cloudcode-pa.googleapis.com\"],\"Servers\":[\"203.0.113.2\"],\"Targets\":[\"daily-cloudcode-pa.googleapis.com\",\"generativelanguage.googleapis.com\"],\"Template\":\"https://dns.example.test/dns-query\",\"StaleAgdnsRules\":[{\"Name\":\"stale1\"}]}",0);
+   partialSt.Targets=new[]{"daily-cloudcode-pa.googleapis.com","generativelanguage.googleapis.com"};
+   var partialDoc=Doctor.Evaluate(partialSt,DateTime.UtcNow);
+   Check(partialSt.RulesOk&&partialSt.PartialBridge&&partialSt.StaleAgdnsCount==1&&LevelOf(partialDoc,"rules")==DoctorLevel.Warning&&partialDoc.Readiness.State==ReadinessState.Partial,"doctor: Partial active status evaluates as ReadinessState.Partial with rules warning");
+
    // virtual adapters: a tunnel type or a VPN/TUN name that is up; a down adapter never counts
-   var vpn=Doctor.VpnNames(new[]{("Ethernet","Intel Ethernet",false,true),("Wintun Userspace Tunnel","WireGuard",true,true),("OpenVPN TAP","TAP-Windows",false,true),("Wi-Fi","VPN-like name",false,false),("vEthernet","Hyper-V virtual",false,true)});
-   Check(vpn.SequenceEqual(new[]{"Wintun Userspace Tunnel","OpenVPN TAP"}),"doctor: VPN/TUN adapters are found by tunnel type or name, only when up");
+   var vpn=Doctor.VpnNames(new[]{("Ethernet","Intel Ethernet",false,true),("Wintun Userspace Tunnel","WireGuard",true,true),("OpenVPN TAP","TAP-Windows",false,true),("Wi-Fi","VPN-like name",false,false),("vEthernet","Hyper-V virtual",false,true),("Teredo Tunneling Pseudo-Interface","Microsoft Teredo Tunneling Adapter",true,true)});
+   Check(vpn.SequenceEqual(new[]{"Wintun Userspace Tunnel","OpenVPN TAP"}),"doctor: VPN/TUN adapters are found by tunnel type or name, only when up, excluding Teredo");
 
    // the text for the clipboard and the support report: the verdict first, every layer with its word
    var text=DoctorWith(i=>i.Crash=CrashGuard.Kind.InterruptedChange).ToText();

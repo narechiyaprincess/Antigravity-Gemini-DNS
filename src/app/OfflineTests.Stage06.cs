@@ -21,7 +21,7 @@ namespace AntigravityGeminiDns {
   static Reply Answer(string ip)=>new Reply{Code="DNS_OK",Addresses=new[]{ip}};
   static async Task<Reply> After(int ms,Reply r,CancellationToken ct){await Task.Delay(ms,ct);return r;}
   static BenchRun SampleRun(ProfileSpec profile,long[] samples,long median,long p95,long tls,int ok,int attempts,bool good=true){
-   var result=new ProfileResult{Id=profile.Id,Template=profile.Template,Servers=profile.Servers,Final=true,Attempts=attempts,Successes=ok,Availability=(double)ok/attempts,MedianMs=median,P95Ms=p95,TlsMs=tls,Samples=samples,Verdict=good?"Good":"Flaky",DomainsOk=true,Alive=true,Selectable=true,Recommendable=true,Rank=1};
+   var result=new ProfileResult{Id=profile.Id,Template=profile.Template,Servers=profile.Servers,Final=true,Attempts=attempts,Successes=ok,Availability=(double)ok/attempts,MedianMs=median,P95Ms=p95,TlsMs=tls,SampleCount=ok>0?samples.Length:0,WorstMs=ok>0?samples.Max():-1,Samples=samples,Verdict=good?"Good":"Flaky",DomainsOk=true,Alive=true,Selectable=true,Recommendable=true,Rank=1};
    return new BenchRun{StartedUtc=DateTime.UtcNow.ToString("o"),Attempts=attempts,CatalogVersion=ProfileCatalog.BuiltIn.Version,Targets=Program.Hosts.ToArray(),Results=new[]{result}};
   }
   sealed class TimeoutProbeTransport:IBenchTransport {
@@ -83,13 +83,14 @@ namespace AntigravityGeminiDns {
       foreach(string mode in new[]{"idle","checking","busy","active","active-unchecked","recovery","conflict","wmi","drift","switch","noprovider"}){
        form.SmokeState(mode);Application.DoEvents();
        Check(!form.OpenBenchmarkLinkForTest,"no «Открыть замер» link in state "+mode+" "+en);
-       bool link=form.DetailsLinkVisible;float s=form.LayoutScale;
-       Check(form.ProfileCardUnitsForTest==(link?134:166)&&Math.Abs(form.ProfileBounds.Height-(int)Math.Round(form.ProfileCardUnitsForTest*s))<=2,"the profile card is "+(link?"134":"166")+" units while «Подробнее» is "+(link?"shown":"hidden")+" ("+mode+" "+en+")");
+       bool link=form.DetailsLinkVisible;float s=form.LayoutScale;int wantUnits=form.BridgeCardUnits;
+       Check(form.ProfileCardUnitsForTest==wantUnits&&Math.Abs(form.ProfileBounds.Height-(int)Math.Round(wantUnits*s))<=2,"the profile card matches dynamic BridgeCardUnits ("+wantUnits+") while «Подробнее» is "+(link?"shown":"hidden")+" ("+mode+" "+en+")");
        var problems=form.MainGeometryProblems();
        Check(problems.Count==0,"main page geometry holds in state "+mode+" "+en+(problems.Count==0?"":" — "+string.Join("; ",problems)));
       }
       form.SmokeState("idle");Check(!form.DetailsLinkVisible,"a quiet bridge shows no «Подробнее» "+en);
-      form.SmokeState("recovery");Check(form.DetailsLinkVisible&&form.DetailsFooterReachableForTest(),"recovery keeps «Подробнее» and its panel (manual steps, support report) reachable "+en);
+      form.SmokeState("active");Check(!form.DetailsLinkVisible,"an active bridge hides «Подробнее» link while keeping details panel reachable "+en);
+      form.SmokeState("recovery");Check(!form.DetailsLinkVisible&&form.DetailsFooterReachableForTest(),"recovery keeps «Подробнее» hidden on main tab and details panel (manual steps, copy) reachable "+en);
       // what «Подробнее» used to carry besides its notes has a home of its own
       Check(form.FailoverInSettingsForTest&&form.ReportInLogsForTest&&form.DetailsPanelHoldsOnlyNotesForTest,"«Предлагать резерв» is in Settings → Program, «Отчёт для поддержки» in Logs; the details panel keeps notes, steps and Copy "+en);
       form.SetFailoverForTest(true);Check(form.FailoverSettingForTest,"the failover switch in Settings still changes the setting "+en);form.SetFailoverForTest(false);Check(!form.FailoverSettingForTest,"and switches it off again "+en);
@@ -106,7 +107,7 @@ namespace AntigravityGeminiDns {
       var spec=form.PrecisionProfileForTest;
       var run=SampleRun(spec,new long[]{38,44,52,57,57,61,88,296},57,174,225,6,6);
       form.PrecisionMetricsForTest(run);var data=form.Stage01TelemetryForTest;
-      Check(data.HasMetrics&&data.MedianMs==57&&data.PeakMs==174&&data.TlsMs==225&&Math.Abs(data.Availability-1)<1e-9,"the card carries the figures as numbers for its tints "+en);
+      Check(data.HasMetrics&&data.MedianMs==57&&data.PeakMs==174&&data.PeakLabel=="P95"&&data.TlsMs==225&&Math.Abs(data.Availability-1)<1e-9,"the card carries P95 and all figures as numbers for its tints "+en);
       foreach(string mode in new[]{"idle","recovery"}){
        form.SmokeState(mode);Application.DoEvents();
        using(var bmp=new Bitmap(form.ProfileBounds.Width,form.ProfileBounds.Height)){

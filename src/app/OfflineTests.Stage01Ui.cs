@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Drawing;
 using System.Linq;
 using System.Threading.Tasks;
@@ -32,7 +32,7 @@ namespace AntigravityGeminiDns {
     using(var form=new MainForm(true)){
      form.Show();Application.DoEvents();form.JournalReader=()=>"{\"Phase\":\"Active\"}";form.PresentForTest(HealthyStatus);
      var profile=form.PrecisionProfileForTest;
-     form.PrecisionMetricsForTest(new BenchRun{StartedUtc=DateTime.UtcNow.AddDays(-1).ToString("O"),Results=new[]{new ProfileResult{Id=profile.Id,Template=profile.Template,Final=true,Attempts=6,Successes=6,MedianMs=75,P95Ms=320,TlsMs=256,Verdict="Good",DomainsOk=true,Samples=new long[]{68,70,75,80,110,320}}}});
+     form.PrecisionMetricsForTest(new BenchRun{StartedUtc=DateTime.UtcNow.AddDays(-1).ToString("O"),Results=new[]{new ProfileResult{Id=profile.Id,Template=profile.Template,Final=true,Attempts=6,Successes=6,MedianMs=75,P95Ms=320,SampleCount=6,WorstMs=320,TlsMs=256,Verdict="Good",DomainsOk=true,Samples=new long[]{68,70,75,80,110,320}}}});
      Check(form.Stage01ProviderStatusForTest.dot!=Theme.Green&&form.Stage01TelemetryForTest.Verdict==(en?"DoH benchmark":"Замер DoH"),"stored 6/6 never supplies live Working provider status "+en);
      form.ApplyHealth(new HealthReport{Kind=HealthKind.Healthy,Code=HealthMonitor.Ok,Utc=DateTime.UtcNow});
      Check(form.Stage01ProviderStatusForTest.dot==Theme.Green,"current provider health can show Working "+en);
@@ -47,9 +47,9 @@ namespace AntigravityGeminiDns {
      form.SmokeState("idle");form.SelectTab(0);form.Stage01ClickMetricsForTest();
      Check(form.Stage01TabForTest==0&&form.Stage01NeutralCardForTest,"metric click is read-only and card has neutral default outline "+en);
      form.Stage01ClickBenchmarkForTest();Check(form.Stage01TabForTest==1&&!form.OpenBenchmarkLinkForTest&&form.Stage01SingleDiagnosticEntryForTest,"one diagnostic entry in Benchmark; no Bridge/Logs duplicates "+en);
-     form.SelectTab(2);form.ClickBrowserRowForTest();
-     Check(!form.BrowserPanelVisible&&form.Stage01BrowserReadOnlyForTest&&form.Stage01AutostartFileHiddenForTest,"settings browser summary is inert and startup file row is removed "+en);
-     form.ClickBrowserChangeForTest();Check(form.BrowserPanelVisible,"explicit Change opens browser picker "+en);form.BrowserCancelForTest();
+     form.SelectTab(3);form.ClickBrowserRowForTest();
+     Check(form.BrowserPanelVisible&&form.Stage01BrowserReadOnlyForTest&&form.Stage01AutostartFileHiddenForTest,"clicking browser row opens browser picker and startup file row is removed "+en);
+     form.BrowserCancelForTest();
      form.ShowBrowserPanelForTest(false);Pump(form.BrowserWork);form.SelectBrowserForTest("edge");Pump(form.BrowserWork);form.BrowserContinueForTest();
      form.SelectTab(0);form.SetScopeForTest(MainForm.BridgeScope.Core);form.ClickScopeForTest(MainForm.BridgeScope.Core|MainForm.BridgeScope.Google);
      bool settled=PumpUntil(()=>Program.Google&&!form.ScopeBusy||form.BrowserPanelVisible,4000);
@@ -57,7 +57,9 @@ namespace AntigravityGeminiDns {
      form.SelectTab(0);
      foreach(int dpi in new[]{96,120,144}){UiSurfaceCheck.ChangeDpi(form,dpi);Application.DoEvents();Check(form.Stage01MenuFitsForTest(),"popup remains inside content viewport at "+dpi+" DPI "+en);}
      form.SmokeState("active");var winner=ProfileCatalog.BuiltIn.Profiles.First(p=>p.Id!=form.PrecisionProfileForTest.Id);
-     var fresh=new BenchRun{StartedUtc=DateTime.UtcNow.ToString("O"),CatalogVersion=ProfileCatalog.BuiltIn.Version,Targets=Program.Hosts,Winner=winner.Id,Results=new[]{new ProfileResult{Id=winner.Id,Template=winner.Template,Servers=winner.Servers,Final=true,Selectable=true,Attempts=6,Successes=6,MedianMs=75,DomainsOk=true}}};
+     var winnerTransport=new PinQueueTransport();winnerTransport.Good.UnionWith(winner.Servers);
+     var fresh=Sync(()=>Benchmark.RunAsync(new[]{winner},new BenchOptions{Attempts=6,AttemptGapMs=0},winnerTransport));
+     Check(fresh.Winner==winner.Id&&Benchmark.CanSelect(fresh.Results.Single()),"fresh Best UI fixture starts from actual complete measured coverage "+en);
      int applies=0;form.ApplyProfileHook=()=>{applies++;return Task.CompletedTask;};form.Stage01SetBenchmarkForTest(fresh);form.Stage01SelectBestForTest();Application.DoEvents();
      Check(form.PrecisionProfileForTest.Id==winner.Id&&applies==1,"fresh Best uses stored winner and applies selection once "+en);
      form.Stage01SelectBestForTest();Check(applies==1,"selecting the same winner is a no-op "+en);

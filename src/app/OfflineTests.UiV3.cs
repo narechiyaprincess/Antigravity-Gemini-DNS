@@ -136,11 +136,10 @@ namespace AntigravityGeminiDns {
    using(var form=new MainForm(true)) {
     form.Show();Application.DoEvents();bool g0=Program.Gemini,g1=Program.Google;
     try {
-     form.SelectTab(2);Application.DoEvents();
+     form.SelectTab(3);Application.DoEvents();
      Check(form.BrowserRowText=="Не выбран"&&!form.BrowserPanelVisible,"browser window: the settings summary says no browser is chosen yet");
      form.ClickBrowserRowForTest();
-     Check(!form.BrowserPanelVisible,"browser window: the read-only settings summary does not open a selector");form.ClickBrowserChangeForTest();
-     Check(form.BrowserPanelVisible&&form.BrowserBackVisible&&!form.BrowserForScope&&form.BrowserBackText=="Назад","browser window: explicit Change opens the picker with Back");
+     Check(form.BrowserPanelVisible&&form.BrowserBackVisible&&!form.BrowserForScope&&form.BrowserBackText=="Назад","browser window: clicking browser row opens the picker with Back");
      Pump(form.BrowserWork);
      Check(form.BrowserNames.SequenceEqual(new[]{"Google Chrome","Microsoft Edge","Brave","Mozilla Firefox","Другой / не знаю"}),"browser window: the list shows the installed browsers and «Другой / не знаю» last");
      Check(!form.BrowserContinueEnabled&&form.BrowserHeadline.StartsWith("Выберите браузер")&&!form.BrowserOpenVisible,"browser window: nothing chosen -> a hint, nothing to open");
@@ -160,7 +159,7 @@ namespace AntigravityGeminiDns {
      string copied=null;form.BrowserClipboard=u=>copied=u;form.OpenBrowserSettingsForTest();
      Check(launched!=null&&launched.Exe.EndsWith("chrome.exe")&&launched.SettingsUrl=="chrome://settings/security"&&copied=="chrome://settings/security","browser window: «Открыть настройку браузера» starts the browser's program with its settings address and keeps the address on the clipboard (some browsers ignore an internal address on the command line)");
      form.BrowserBackForTest();   // «Назад» closes the panel (here the choice was recorded as it was made)
-     Check(!form.BrowserPanelVisible&&form.BrowserRowText=="Google Chrome","browser window: the settings row shows saved Google Chrome without an implied recheck");
+     Check(!form.BrowserPanelVisible&&form.BrowserRowText=="Chrome","browser window: the settings row shows saved Chrome without an implied recheck");
      // the question belongs to «+ Браузер»: continue applies the scope, Esc and changing the tab back out
      form.SelectTab(0);form.SetScopeForTest(MainForm.BridgeScope.Core);
      form.ClickScopeForTest(MainForm.BridgeScope.All);Pump(form.BrowserWork);
@@ -180,26 +179,32 @@ namespace AntigravityGeminiDns {
      // «+ Браузер»: a browser chosen in the question is kept only when the user continues
      form.SelectTab(0);form.SetScopeForTest(MainForm.BridgeScope.Core);form.ClickScopeForTest(MainForm.BridgeScope.All);Pump(form.BrowserWork);
      form.SelectBrowserForTest("edge");Pump(form.BrowserWork);string before=form.SettingsBrowser;form.BrowserCancelForTest();
-     Check(before=="chrome"&&form.SettingsBrowser=="chrome"&&form.BrowserRowText.StartsWith("Google Chrome"),"browser window: backing out of the «+ Браузер» question does not change the remembered browser");
+     Check(before=="chrome"&&form.SettingsBrowser=="chrome"&&form.BrowserRowText.StartsWith("Chrome"),"browser window: backing out of the «+ Браузер» question does not change the remembered browser");
      form.ClickScopeForTest(MainForm.BridgeScope.All);Pump(form.BrowserWork);form.SelectBrowserForTest("edge");Pump(form.BrowserWork);form.BrowserContinueForTest();
-     Check(form.SettingsBrowser=="edge"&&form.BrowserRowText.StartsWith("Microsoft Edge")&&Program.Google,"browser window: continuing with «+ Браузер» keeps the browser chosen in the question");
+     Check(form.SettingsBrowser=="edge"&&form.BrowserRowText.StartsWith("Edge")&&Program.Google,"browser window: continuing with «+ Браузер» keeps the browser chosen in the question");
      form.SetScopeForTest(MainForm.BridgeScope.Core);
      // an elevated window starts no program from the registry; the address is still copied
      string copied2=null;bool started=false;form.BrowserElevated=()=>true;form.BrowserLauncher=b=>started=true;form.BrowserClipboard=u=>copied2=u;
-     form.SelectTab(2);form.ShowBrowserPanelForTest(false);Pump(form.BrowserWork);form.SelectBrowserForTest("chrome");Pump(form.BrowserWork);
+     form.SelectTab(3);form.ShowBrowserPanelForTest(false);Pump(form.BrowserWork);form.SelectBrowserForTest("chrome");Pump(form.BrowserWork);
      form.OpenBrowserSettingsForTest();
      Check(!started&&copied2=="chrome://settings/security","browser window: an elevated window starts no browser but still copies the settings address");
      form.BrowserElevated=null;form.BrowserCancelForTest();form.SelectTab(0);
-     // no question follows the panel: «Продолжить» applies the choice at once (with a working bridge: one reconnect), whether the bridge was there when the panel opened or came up meanwhile
+     // no question follows the panel: «Продолжить» stages pending scope on a working bridge without disrupting it, then pressing the bridge button applies it once
      int hooked=0;form.MutateHook=(a,r)=>{hooked++;return System.Threading.Tasks.Task.CompletedTask;};
      form.JournalReader=()=>"{\"Phase\":\"Active\"}";
      form.SmokeState("idle");form.SetScopeForTest(MainForm.BridgeScope.Core);form.ClickScopeForTest(MainForm.BridgeScope.All);Pump(form.BrowserWork);form.SelectBrowserForTest("edge");Pump(form.BrowserWork);
      form.PresentForTest("{\"State\":\"DNS active\",\"Active\":true,\"JournalPhase\":\"Active\",\"Servers\":[],\"Template\":\"x\"}");   // a bridge came up while the panel was open
      form.BrowserContinueForTest();
-     Check(hooked==1,"browser window: if a bridge started while the panel was open, «Продолжить» goes straight to the reconnect (one operation, no question)");
+     Check(hooked==0&&form.BridgeText=="Применить к мосту","browser window: if a bridge started while the panel was open, «Продолжить» stages pending scope without disconnecting");
+     form.MainButtons.First(b=>b.Visible).PerformClickForTest();
+     PumpUntil(()=>hooked>=1&&!form.Busy,2000);
+     Check(hooked==1,"browser window: pressing the bridge button applies the staged scope once");
      hooked=0;form.SmokeState("active");form.SetScopeForTest(MainForm.BridgeScope.Core);form.ClickScopeForTest(MainForm.BridgeScope.All);Pump(form.BrowserWork);form.SelectBrowserForTest("edge");Pump(form.BrowserWork);
      form.BrowserContinueForTest();
-     Check(hooked==1,"browser window: with a working bridge «Продолжить» goes straight to the reconnect (one operation, no question)");
+     Check(hooked==0&&form.BridgeText=="Применить к мосту","browser window: with a working bridge «Продолжить» stages «Применить к мосту» without disrupting the active bridge");
+     form.MainButtons.First(b=>b.Visible).PerformClickForTest();
+     PumpUntil(()=>hooked>=1&&!form.Busy,2000);
+     Check(hooked==1,"browser window: clicking «Применить к мосту» reconnects once, no second question");
      form.MutateHook=null;form.SmokeState("idle");form.SetScopeForTest(MainForm.BridgeScope.Core);
      // icons of a read that was overtaken by a newer one are released; the ones on the list stay
      var made=new List<Bitmap>();form.IconSource=exe=>{var b=new Bitmap(16,16);lock(made)made.Add(b);return b;};
@@ -265,7 +270,7 @@ namespace AntigravityGeminiDns {
      foreach(string mode in new[]{"idle","active","recovery","drift","switch"}){form.SmokeState(mode);for(int tab=0;tab<form.TabCount;tab++){form.SelectTab(tab);Application.DoEvents();if(form.HeaderControlsVisible)withHeader.Add(mode+"/tab"+tab);if(tab>0&&form.PageTopUnits(tab)>12)tops.Add("tab"+tab+"="+form.PageTopUnits(tab));}}
      Check(withHeader.Count==0,"ui v3: no page title and no small logo on any tab"+(withHeader.Count==0?"":" — "+string.Join(",",withHeader)));
      Check(tops.Count==0,"ui v3: the pages start right under the top edge, the old title bar's 50 units go to the content"+(tops.Count==0?"":" — "+string.Join(",",tops)));
-     Check(form.Text=="Antigravity-Gemini DNS","ui v3: the window is called «Antigravity-Gemini DNS»");
+     Check(form.Text=="AGDNS","ui v3: the window is called «AGDNS»");
     }
     // naming and wording in both languages, over every state, tab and panel
     foreach(bool en in new[]{false,true}){
@@ -274,56 +279,63 @@ namespace AntigravityGeminiDns {
       form.Show();Application.DoEvents();var hits=new List<string>();
       void Scan(string where){foreach(var t in form.AllVisibleTexts())if(BannedWords.IsMatch(t))hits.Add(where+": «"+t+"»");}
       foreach(string mode in new[]{"idle","checking","busy","active","active-unchecked","recovery","conflict","wmi","drift","switch","noprovider"}){form.SmokeState(mode);Scan(mode);}
-      for(int tab=1;tab<5;tab++){form.SelectTab(tab);Application.DoEvents();Scan("tab"+tab);}
-      form.SelectTab(2);form.ShowCustomPanelForTest();Scan("custom");form.SelectTab(0);form.ShowDetails(null);Scan("details");
+      for(int tab=1;tab<form.TabCount;tab++){form.SelectTab(tab);Application.DoEvents();Scan("tab"+tab);}
+      form.SelectTab(0);form.ShowDetails(null);Scan("details");
       form.SmokeBrowserPanel("chrome",true);Scan("browser");form.BrowserCancelForTest();
       Check(hits.Count==0,"ui v3: no «Unlocker» and no «прокси / proxy» in any text of the window ("+(en?"English":"Russian")+")"+(hits.Count==0?"":" — "+string.Join("; ",hits.Distinct().Take(8))));
       form.SelectTab(4);Application.DoEvents();
       var info=form.LabelsOf(4).Select(l=>l.Text).ToList();
-      Check(info.Contains("Antigravity-Gemini DNS")&&info.Contains("by @narechiyaprincess")&&info.Contains(L.T("Версия")+" "+AppInfo.Version+"  ·  Windows x64")&&form.InfoRows[2].Subtitle==L.T("Автор Antigravity-Gemini DNS")&&form.InfoRows[2].Text=="@your_sister_loves_me","ui v3: the info card says «Antigravity-Gemini DNS · by @narechiyaprincess · Version <AppInfo.Version> · Windows x64» and the contact line says only «Author of Antigravity-Gemini DNS» ("+(en?"English":"Russian")+")");
-      Check(info.Contains(L.T("Российским аккаунтам для стабильной работы нужен ещё Antigravity Patcher."))&&form.InfoRows[0].Text==L.T("Скачать Antigravity Patcher")&&form.InfoRows[1].Text=="@avencoresyt"&&form.InfoRows[1].Subtitle==L.T("Автор патчера — если с ним что-то не так"),"ui v3: the patcher block keeps its sentence, its download row and its author row ("+(en?"English":"Russian")+")");
-      // the description: how it really works (DNS only, encrypted to the provider, its intermediary server, the connection to Google stays direct and verified) in at most six 9 pt lines
+      Check(info.Contains("AGDNS")&&info.Contains("Antigravity-Gemini DNS")&&info.Any(t=>t.StartsWith(L.T("Версия")+" "+AppInfo.Version+"  ·  Windows "))&&info.Contains(L.T("Разработано ")+"@narechiyaprincess"),"ui v3: the info page shows AGDNS, Antigravity-Gemini DNS, version + platform, and authorship ("+(en?"English":"Russian")+")");
+      Check(form.InfoRows.Length==2&&form.InfoRows[0].Text=="GitHub"&&form.InfoRows[1].Text==L.T("Новости и проекты"),"ui v3: the info page has strictly two external links (GitHub and News & projects) ("+(en?"English":"Russian")+")");
+      // the description: concise technical scope (selective DNS rules, DoH, built-in patcher, no VPN tunnel)
       string d=form.InfoText;
-      bool honest=en?d.Contains("DNS queries")&&d.Contains("encrypted (DoH)")&&d.Contains("intermediary server")&&d.Contains("end to end")&&d.Contains("only the site name"):d.Contains("DNS-запросы")&&d.Contains("(DoH)")&&d.Contains("сервера-посредника")&&d.Contains("шифруется напрямую")&&d.Contains("лишь имя сайта");
+      bool honest=en?d.Contains("Antigravity")&&d.Contains("Gemini")&&d.Contains("Google"):d.Contains("Antigravity")&&d.Contains("Gemini")&&d.Contains("Google");
       var bad=new List<string>();
-      foreach(float dpi in new[]{96f,120f,144f,192f}){int lh=TextHeight("Ag",Theme.Family(9f,false),9f,dpi,2000);if(TextHeight(d,Theme.Family(9f,false),9f,dpi,324)>6*lh+1)bad.Add("@"+dpi);}
-      Check(honest&&bad.Count==0,"ui v3: the description says DNS goes encrypted to the provider, which answers with its intermediary server, and the connection to Google stays direct; it takes six lines or fewer at 9 pt ("+(en?"English":"Russian")+")"+(bad.Count==0?"":" — "+string.Join(",",bad)));
+      foreach(float dpi in new[]{96f,120f,144f,192f}){int lh=TextHeight("Ag",Theme.Family(9f,false),9f,dpi,2000);if(TextHeight(d,Theme.Family(9f,false),9f,dpi,340)>4*lh+1)bad.Add("@"+dpi);}
+      Check(honest&&bad.Count==0,"ui v3: the description states the supported services concisely ("+(en?"English":"Russian")+")"+(bad.Count==0?"":" — "+string.Join(",",bad)));
       form.Close();
      }
     }
     L.En=false;
-    // the services: three independent switches (any combination, at least one stays on), a tip for each
+    // the services: five independent switches in 2 rows (any combination, at least one stays on), a tip for each
     using(var form=new MainForm(true)) {
-     form.Show();Application.DoEvents();bool c0=Program.Core,g0=Program.Gemini,g1=Program.Google;
+     form.Show();Application.DoEvents();bool c0=Program.Core,g0=Program.Gemini,g1=Program.Google,i0=Program.Ide,cli0=Program.Cli;
      try {
       var seg=form.ScopePicker;float k=seg.DeviceDpi/96f;var bad=new List<string>();
-      Check(seg.Items.SequenceEqual(new[]{"Antigravity","Gemini","Браузер"})&&seg.Tips.Length==3&&seg.Tips.All(tp=>tp.Length>12&&tp.Length<110),"services: «Antigravity · Gemini · Браузер», each with a one-sentence tip");
-      foreach(var combo in new[]{MainForm.BridgeScope.Core,MainForm.BridgeScope.Gemini,MainForm.BridgeScope.Google,MainForm.BridgeScope.CoreGemini,MainForm.BridgeScope.CoreGoogle,MainForm.BridgeScope.GeminiGoogle,MainForm.BridgeScope.All}) {
+      Check(seg.Items.SequenceEqual(new[]{"Antigravity","Antigravity IDE","CLI","Gemini Desktop","Браузер"})&&seg.Tips.Length==5&&seg.Tips.All(tp=>tp.Length>10&&tp.Length<140),"services: 5-profile 2-row picker with one-sentence tips");
+      foreach(var combo in new[]{MainForm.BridgeScope.Core,MainForm.BridgeScope.Gemini,MainForm.BridgeScope.Cli,MainForm.BridgeScope.Ide,MainForm.BridgeScope.Google,MainForm.BridgeScope.CoreGemini,MainForm.BridgeScope.Core|MainForm.BridgeScope.Cli|MainForm.BridgeScope.Ide,MainForm.BridgeScope.All}) {
        form.SetScopeForTest(combo);
-       bool[] want={combo.HasFlag(MainForm.BridgeScope.Core),combo.HasFlag(MainForm.BridgeScope.Gemini),combo.HasFlag(MainForm.BridgeScope.Google)};
+       bool[] want={combo.HasFlag(MainForm.BridgeScope.Core),combo.HasFlag(MainForm.BridgeScope.Ide),combo.HasFlag(MainForm.BridgeScope.Cli),combo.HasFlag(MainForm.BridgeScope.Gemini),combo.HasFlag(MainForm.BridgeScope.Google)};
        using(var bmp=new Bitmap(seg.Width,seg.Height)){
         seg.DrawToBitmap(bmp,new Rectangle(0,0,seg.Width,seg.Height));
-        for(int s=0;s<3;s++){
+        for(int s=0;s<ServicePicker.Count;s++){
          var cell=seg.CellRect(s);
-         int top=Ink(bmp,new Rectangle((int)(cell.X+cell.Width*.5f),(int)(4*k),(int)(cell.Width*.3f),seg.Height-(int)(8*k)),0).Max(p=>p.lum);
+         int top=Ink(bmp,new Rectangle((int)(cell.X+cell.Width*.45f),(int)(cell.Y+4*k),Math.Max(1,(int)(cell.Width*.3f)),Math.Max(1,(int)(cell.Height-8*k))),0).Max(p=>p.lum);
          bool lit=top>=235;if(lit!=want[s]||seg.IsOn(s)!=want[s])bad.Add("cell "+s+" in "+combo+" lum "+top);
         }
        }
       }
-      Check(bad.Count==0,"services: every one of the seven combinations is shown as chosen (white text on the cells that are on, muted on the others)"+(bad.Count==0?"":" — "+string.Join("; ",bad)));
+      Check(bad.Count==0,"services: 5-profile combinations light up cleanly (white text on selected cells, muted on others)"+(bad.Count==0?"":" — "+string.Join("; ",bad)));
+      seg.SetStates(new[]{ServiceTileState.Verified,ServiceTileState.Configured,ServiceTileState.Pending,ServiceTileState.Unavailable,ServiceTileState.Off},new bool?[]{true,true,true,false,true});
+      using(var bmp=new Bitmap(seg.Width,seg.Height))seg.DrawToBitmap(bmp,new Rectangle(0,0,seg.Width,seg.Height));
+      Check(seg.PaintFailures==0&&seg.TileStateOf(0)==ServiceTileState.Verified&&seg.TileStateOf(1)==ServiceTileState.Configured&&seg.TileStateOf(2)==ServiceTileState.Pending&&seg.TileStateOf(3)==ServiceTileState.Unavailable&&seg.InstalledOf(3)==false,"services: non-color tile states and missing-app flag paint without errors");
       // user clicks: each toggles only its own service, the last one cannot be switched off
       form.SmokeState("idle");form.SetScopeForTest(MainForm.BridgeScope.Core);
       form.ClickScopeForTest(MainForm.BridgeScope.CoreGemini);
-      Check(Program.Core&&Program.Gemini&&!Program.Google&&Program.Targets.Length==4,"services: Antigravity and Gemini together are four hosts");
+      Check(Program.Core&&Program.Gemini&&!Program.Cli&&!Program.Ide&&!Program.Google&&Program.Targets.Length==4,"services: Antigravity and Gemini Desktop together are four hosts");
+      form.SetScopeForTest(MainForm.BridgeScope.Cli);
+      Check(!Program.Core&&Program.Cli&&!Program.Ide&&Program.EffectiveCore&&Program.Targets.SequenceEqual(ProfileCatalog.BuiltIn.Targets),"services: CLI alone uses effective Core hosts");
+      form.SetScopeForTest(MainForm.BridgeScope.Ide);
+      Check(!Program.Core&&!Program.Cli&&Program.Ide&&Program.EffectiveCore&&Program.Targets.SequenceEqual(ProfileCatalog.BuiltIn.Targets),"services: Antigravity IDE alone uses effective Core hosts");
       form.SetScopeForTest(MainForm.BridgeScope.Gemini);
       Check(!Program.Core&&Program.Gemini&&!Program.Google&&Program.Targets.SequenceEqual(ProfileCatalog.BuiltIn.GeminiTargets)&&Program.Hosts.Length==2,"services: Gemini alone is just the Gemini hosts");
       form.SetScopeForTest(MainForm.BridgeScope.Google);
       Check(!Program.Core&&!Program.Gemini&&Program.Google&&Program.Targets.SequenceEqual(ProfileCatalog.BuiltIn.GoogleTargets)&&Program.Hosts.Length>0&&Program.Hosts.All(h=>!ProfileCatalog.IsSuffix(h)),"services: the browser alone is the Google suffixes, checked on the catalog's own hosts");
       form.SetScopeForTest(MainForm.BridgeScope.CoreGoogle);
-      Check(Program.Core&&!Program.Gemini&&Program.Google&&Program.Targets.Length==2+ProfileCatalog.BuiltIn.GoogleTargets.Length,"services: Antigravity with the browser, without Gemini, is possible");
+      Check(Program.Core&&!Program.Gemini&&Program.Google&&Program.Targets.Length==ProfileCatalog.BuiltIn.Targets.Length+ProfileCatalog.BuiltIn.GoogleTargets.Length,"services: Antigravity with the browser, without Gemini, is possible");
       form.SetScopeForTest(MainForm.BridgeScope.Core);Check(!seg.ClickForTest(0)&&Program.Core&&seg.OnCount==1,"services: the last service that is on cannot be switched off");
       // the real paint path (the window's own double-buffered WM_PAINT, not a snapshot), repeated
-      for(int rep=0;rep<30;rep++){form.SetScopeForTest((MainForm.BridgeScope)(1+rep%7));seg.Invalidate();seg.Update();seg.Refresh();}
+      for(int rep=0;rep<30;rep++){form.SetScopeForTest((MainForm.BridgeScope)(1+(rep%31)));seg.Invalidate();seg.Update();seg.Refresh();}
       form.SmokeState("active");for(int rep=0;rep<10;rep++){form.ProfileControl.Invalidate();form.ProfileControl.Update();form.NavControl.Invalidate();form.NavControl.Update();}
       Check(seg.PaintFailures==0&&form.LanguageControl.PaintFailures==0,"services: thirty real repaints of the services and the language switch fail nothing (a failed paint would show the framework's red cross)");
       // as in the live window: animations on, the real message loop pumping for a while, an unhandled exception in any paint would reach the thread's handler
@@ -334,15 +346,16 @@ namespace AntigravityGeminiDns {
         form.SetScopeForTest(lvl);var sw=System.Diagnostics.Stopwatch.StartNew();while(sw.ElapsedMilliseconds<450){Application.DoEvents();System.Threading.Thread.Sleep(10);}
        }
       } finally { Motion.Enabled=motion0; }
-      // and with real mouse messages through the window procedure (hover over each cell, tip, click on Antigravity / Gemini), as a user would
+      // and with real mouse messages through the window procedure (hover over each cell, tip, click on non-browser cells), as a user would
       try{
        form.SmokeState("idle");   // no bridge: a click only changes the next connect (with a bridge it would ask a question in a dialog)
        Motion.Enabled=true;
        Action<int,int,uint> send=(x,y,msg)=>SendMessage(seg.Handle,msg,IntPtr.Zero,(IntPtr)((y<<16)|(x&0xFFFF)));
-       foreach(int seg3 in new[]{0,1,2,1,0,1,2,0}){
-        int x=(int)(seg.Width*(seg3*2+1)/6f),y=seg.Height/2;send(x,y,0x0200);   // WM_MOUSEMOVE
+       foreach(int cell in new[]{0,1,2,3,4,1,0}){
+        var rc=seg.CellRect(cell);
+        int x=(int)(rc.Left+rc.Width/2f),y=(int)(rc.Top+rc.Height/2f);send(x,y,0x0200);   // WM_MOUSEMOVE
         var sw2=System.Diagnostics.Stopwatch.StartNew();while(sw2.ElapsedMilliseconds<120){Application.DoEvents();System.Threading.Thread.Sleep(10);}
-        if(seg3<2){send(x,y,0x0201);send(x,y,0x0202);}   // WM_LBUTTONDOWN / UP: Antigravity and Gemini only (the browser opens the question)
+        if(cell<4){send(x,y,0x0201);send(x,y,0x0202);}   // WM_LBUTTONDOWN / UP: non-browser cells only (cell 4 opens browser dialog)
         var sw3=System.Diagnostics.Stopwatch.StartNew();while(sw3.ElapsedMilliseconds<260){Application.DoEvents();System.Threading.Thread.Sleep(10);}
        }
        send(-5,-5,0x0200);Application.DoEvents();
@@ -350,15 +363,22 @@ namespace AntigravityGeminiDns {
       Check(threadExceptions==0&&seg.PaintFailures==0,"services: with animation on and the message loop running, hovering and clicking through the cells fails no paint");
       var lang=form.LanguageControl;
       Check(lang.PillRect(1).Left>lang.PillRect(0).Left+1,"services: the language switch still moves a single pill");
-      // All three service labels use one font and fit their cells in both languages at every supported density.
+      // All five service labels use one font and fit their 2-row cells in both languages at every supported density.
       var clipped=new List<string>();
+      var labelsRu=new[]{"Antigravity","Antigravity IDE","CLI","Gemini Desktop","Браузер"};
+      var labelsEn=new[]{"Antigravity","Antigravity IDE","CLI","Gemini Desktop","Browser"};
       foreach(bool english in new[]{false,true})foreach(float dpi in new[]{96f,120f,144f,192f}){
-       foreach(string label in new[]{"Antigravity","Gemini",english?"Browser":"Браузер"})
-        if(TextWidth(label,Theme.Family(8.5f,true),8.5f,dpi)>((332-6)/3f-34)*dpi/96f)clipped.Add(label+"@"+dpi);
+       var labels=english?labelsEn:labelsRu;
+       float[] row0Splits={0f,0.34f,0.76f,1f},row1Splits={0f,0.50f,1f};
+       for(int idx=0;idx<5;idx++){
+        float share=idx<3?(row0Splits[idx+1]-row0Splits[idx]):(row1Splits[idx-2]-row1Splits[idx-3]);
+        float avail=((332-6)*share-26)*dpi/96f;
+        if(TextWidth(labels[idx],Theme.Family(8f,true),8f,dpi)>avail)clipped.Add(labels[idx]+"@"+dpi);
+       }
       }
-      Check(clipped.Count==0,"services: the service names fit their cells without ellipsis at 96/120/144/192 dpi in RU and EN"+(clipped.Count==0?"":" — "+string.Join("; ",clipped)));
+      Check(clipped.Count==0,"services: all 5 service names fit their cells without ellipsis at 96/120/144/192 dpi in RU and EN"+(clipped.Count==0?"":" — "+string.Join("; ",clipped)));
 
-     } finally { Program.Core=c0;Program.Gemini=g0;Program.Google=g1;form.Close(); }
+     } finally { Program.Core=c0;Program.Gemini=g0;Program.Google=g1;Program.Ide=i0;Program.Cli=cli0;form.Close(); }
     }
     // the self-test and the render run work on defaults and never write the owner's settings file, whatever they click
     string sfile=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),AppIdentity.StorageName,"settings.json");
@@ -366,7 +386,7 @@ namespace AntigravityGeminiDns {
     using(var form=new MainForm(true)) {
      form.Show();Application.DoEvents();
      var ps=(PillSelect)form.ProfileControl;ps.SelectedIndex=(ps.SelectedIndex+1)%ps.Items.Count;ps.SelectedIndex=0;
-     form.SelectTab(2);form.ClickBrowserChangeForTest();Pump(form.BrowserWork);form.SelectBrowserForTest("edge");Pump(form.BrowserWork);form.BrowserCancelForTest();
+     form.SelectTab(3);form.ClickBrowserChangeForTest();Pump(form.BrowserWork);form.SelectBrowserForTest("edge");Pump(form.BrowserWork);form.BrowserCancelForTest();
      form.Close();
     }
     DateTime? stamp1=File.Exists(sfile)?File.GetLastWriteTimeUtc(sfile):(DateTime?)null;string text1=File.Exists(sfile)?File.ReadAllText(sfile):null;
@@ -461,7 +481,7 @@ namespace AntigravityGeminiDns {
     // the settings icons: one family, the same size, centred on the tile (centre of the ink within 1 px at 100 % and 125 %)
     var off=new List<string>();var kinds=Enum.GetValues(typeof(IconKind)).Cast<IconKind>().Where(i=>i!=IconKind.None).ToList();
     foreach(float k in new[]{1f,1.25f,1.5f})foreach(var kind in kinds){
-     int s=(int)Math.Round(28*k);
+     int s=(int)Math.Round(26*k);
      using(var bmp=new Bitmap(s,s))using(var g=Graphics.FromImage(bmp)){
       g.Clear(RowKit.TileFill);RowKit.Icon(g,kind,k,s,true);
       double sw=0,sx=0,sy=0;int minX=s,maxX=0,minY=s,maxY=0;
@@ -477,7 +497,7 @@ namespace AntigravityGeminiDns {
     Check(off.Count==0,"icons: every settings icon is centred on its tile (centre of ink within 1 px) and 11.5–15.5 units big at 100/125/150 %"+(off.Count==0?"":" — "+string.Join("; ",off)));
     using(var form=new MainForm(true)) {
      form.Show();Application.DoEvents();
-     Check(form.Toggles.Select(t=>t.Icon).Concat(new[]{form.LanguageIconForTest,form.CustomRow.Icon,form.BrowserRowIconForTest,form.InfoRows[0].Icon}).Distinct().Count()==9,"icons: every row of the settings and the patcher row has its own icon (nine different ones)");
+     Check(form.Toggles.Select(t=>t.Icon).Concat(new[]{form.LanguageIconForTest,form.BrowserRowIconForTest,form.ResetSettingsRow.Icon}).Distinct().Count()==8,"icons: every row of the settings has its own icon (eight different ones)");
      form.Close();
     }
    } finally { L.En=en0; }

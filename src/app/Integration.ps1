@@ -1,15 +1,18 @@
+param([long]$NotAfterMs=0,[switch]$EngineService)
 $ErrorActionPreference='Stop'
 # no cmdlet before the engine has restricted the module path (see Engine.ps1)
-. ([IO.Path]::Combine($PSScriptRoot,'Engine.ps1')) -LibraryOnly
+. ([IO.Path]::Combine($PSScriptRoot,'Engine.ps1')) -LibraryOnly -NotAfterMs $NotAfterMs -EngineService:$EngineService
 $steps=@();$opLock=$null;$before=$null;$after=$null;$enabled=$false;$failure=$null;$ownedRules=@()
 function Snapshot {
+ $hostsPath=Join-Path ([Environment]::SystemDirectory) 'drivers\etc\hosts'
+ $dohList=@(if(Get-Command Get-DnsClientDohServerAddress -ErrorAction SilentlyContinue){Get-DnsClientDohServerAddress | Select-Object ServerAddress,DohTemplate,AutoUpgrade,AllowFallbackToUdp | Sort-Object ServerAddress})
  [ordered]@{
   Nrpt=@(Get-Rules | Sort-Object Name)
-  Doh=@(Get-DnsClientDohServerAddress | Select-Object ServerAddress,DohTemplate,AutoUpgrade,AllowFallbackToUdp | Sort-Object ServerAddress)
+  Doh=$dohList
   Adapters=@(Get-DnsClientServerAddress | Select-Object InterfaceIndex,AddressFamily,ServerAddresses | Sort-Object InterfaceIndex,AddressFamily)
   Dhcp=@(Get-CimInstance Win32_NetworkAdapterConfiguration -Filter 'IPEnabled=True' | Select-Object Index,DHCPEnabled,DNSServerSearchOrder,DNSDomainSuffixSearchOrder | Sort-Object Index)
   Suffix=(Get-DnsClientGlobalSetting | Select-Object SuffixSearchList,UseDevolution,DevolutionLevel)
-  HostsSha256=(Get-FileHash -LiteralPath (Join-Path ([Environment]::SystemDirectory) 'drivers\etc\hosts')).Hash
+  HostsSha256=$(if(Test-Path -LiteralPath $hostsPath){(Get-FileHash -LiteralPath $hostsPath).Hash}else{'ABSENT'})
   WinHttpProxy=((& (Join-Path ([Environment]::SystemDirectory) 'netsh.exe') winhttp show proxy) -join "`n")
  } | ConvertTo-Json -Depth 7 -Compress
 }
@@ -17,6 +20,7 @@ try {
  if(!(Test-Admin)){throw 'ADMIN_REQUIRED'}
  Initialize-StateDirectory
  $opLock=Open-OperationLock
+ if($script:NotAfterMs -gt 0 -and [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -gt $script:NotAfterMs){throw 'ELEVATION_EXPIRED: integration admission expired; nothing was changed'}
  $old=Read-State;if($old -and $old.Phase -ne 'Restored'){throw 'EXISTING_CONFIGURATION: restore first; live test will not disrupt it'}
  $before=Snapshot
  $steps+= [pscustomobject]@{Check='Baseline';Result='Captured adapters/DHCP/NRPT/DoH/suffix/hosts/proxy before writes'}

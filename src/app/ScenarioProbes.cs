@@ -28,18 +28,7 @@ namespace AntigravityGeminiDns {
  }
  // A deliberately conservative diagnostic destination policy, independent of legacy routing policy.
  public static class ScenarioDestination {
-  public static bool Public(IPAddress ip) {
-   if(ip==null||ip.IsIPv4MappedToIPv6)return false;
-   var b=ip.GetAddressBytes();
-   if(b.Length==4) {
-    int a=b[0],c=b[1];return !(a==0||a==10||a==127||a>=224||a==100&&c>=64&&c<=127||a==169&&c==254||
-     a==172&&c>=16&&c<=31||a==192&&(c==168||c==0&&(b[2]==0||b[2]==2)||c==88&&b[2]==99)||
-     a==198&&(c==18||c==19||c==51&&b[2]==100)||a==203&&c==0&&b[2]==113);
-   }
-   if(b.Length!=16||b[0]<0x20||b[0]>0x3f)return false;
-   return !(b[0]==0x20&&b[1]==1&&(b[2]<2||b[2]==0x0d&&b[3]==0xb8)||
-    b[0]==0x20&&b[1]==2||b[0]==0x3f&&b[1]==0xff&&(b[2]&0xf0)==0);
-  }
+  public static bool Public(IPAddress ip)=>AddressPolicy.DiagnosticDestination(ip);
  }
  public static class ScenarioProbes {
   public const int OperationMs=4000,OverallMs=90000,HeaderBytes=16384,BodyBytes=65535;
@@ -64,11 +53,12 @@ namespace AntigravityGeminiDns {
    var results=new[]{evidence.Ui,evidence.Request,evidence.Stream};
    return results.Contains(ObservationOutcome.Failed)?"FAILED:"+evidence.Failure:results.All(x=>x==ObservationOutcome.Passed)?"PASSED_USER_ATTESTED_SELECTED_SCENARIO":"UNKNOWN";
   }
-  static async Task<T> Bounded<T>(Func<CancellationToken,Task<T>> action,CancellationToken overall) {
+  static async Task<T> Bounded<T>(Func<CancellationToken,Task<T>> action,CancellationToken overall,bool drain=false) {
    using var op=CancellationTokenSource.CreateLinkedTokenSource(overall);op.CancelAfter(OperationMs);
    Task<T> task=action(op.Token);
    // A noncooperative injectable transport cannot hold up the scenario or fault unobserved later.
    _=task.ContinueWith(t=>{_ = t.Exception;},CancellationToken.None,TaskContinuationOptions.OnlyOnFaulted|TaskContinuationOptions.ExecuteSynchronously,TaskScheduler.Default);
+   if(drain){try{var result=await task.ConfigureAwait(false);op.Token.ThrowIfCancellationRequested();return result;}catch{try{await task;}catch{}throw;}}
    return await task.WaitAsync(op.Token).ConfigureAwait(false);
   }
   public static async Task<ScenarioReceipt> Run(IScenarioTransport transport,ScenarioContext context,Func<ScenarioContext> current,bool modern,CancellationToken token=default) {
@@ -79,24 +69,24 @@ namespace AntigravityGeminiDns {
     foreach(int type in new[]{1,28}) {
      string family=type==1?"IPv4":"IPv6";string[] addresses;
      if(budget.IsCancellationRequested){signals.Add(new(host,family,"dns","UNKNOWN","OVERALL_BUDGET_OR_CANCELLED"));continue;}
-     try {addresses=await Bounded(t=>transport.Resolve(host,type,t),budget.Token);
+     try {addresses=await Bounded(t=>transport.Resolve(host,type,t),budget.Token,transport is LiveScenarioTransport);
       if(addresses==null||addresses.Length>64)throw new FormatException("DNS_ADDRESS_LIMIT");
       if(addresses.Any(a=>!IPAddress.TryParse(a,out var ip)||!ScenarioDestination.Public(ip)||ip.AddressFamily!=(type==1?AddressFamily.InterNetwork:AddressFamily.InterNetworkV6))) {
        signals.Add(new(host,family,"dns","FAILED","NONPUBLIC_OR_INVALID_ANSWER_POSSIBLE_POISON"));continue;
       }
       signals.Add(new(host,family,"dns",addresses.Length>0?"PASSED":"UNKNOWN",addresses.Length>0?string.Join(",",addresses):"NO_ADDRESS"));
-     }catch(Exception e){signals.Add(new(host,family,"dns","FAILED",Failure(e)));continue;}
+     }catch(Exception e){signals.Add(new(host,family,"dns",e is OperationCanceledException?"UNKNOWN":"FAILED",Failure(e)));continue;}
      if(addresses.Length==0)continue;
      try {
-      var exchange=await Bounded(t=>transport.Head(host,IPAddress.Parse(addresses[0]),t),budget.Token);
+      var exchange=await Bounded(t=>transport.Head(host,IPAddress.Parse(addresses[0]),t),budget.Token,transport is LiveScenarioTransport);
       signals.Add(new(host,family,"tcp",exchange.Tcp?"PASSED":"FAILED",exchange.Tcp?"CONNECTED":exchange.Failure));
       signals.Add(new(host,family,"tls",exchange.Tls?"PASSED":exchange.Tcp?"FAILED":"UNKNOWN",exchange.Tls?"NAME_AND_CHAIN_VALID_REVOCATION_NOT_CHECKED":exchange.Failure));
       signals.Add(new(host,family,"http",exchange.Status>=100?"OBSERVED":"UNKNOWN",exchange.Status>=100?exchange.Status+":"+HttpMeaning(exchange.Status):exchange.Failure));
-     }catch(Exception e){signals.Add(new(host,family,"exchange","FAILED",Failure(e)));}
+     }catch(Exception e){signals.Add(new(host,family,"exchange",e is OperationCanceledException?"UNKNOWN":"FAILED",Failure(e)));}
     }
     foreach(int type in new[]{64,65}) {
      if(!modern){signals.Add(new(host,type.ToString(),"modern-rr","UNKNOWN","SYSTEM_API_NOT_MEASURED"));continue;}
-     try {var data=await Bounded(t=>transport.Modern(host,type,t),budget.Token);var parsed=ScenarioDns.Parse(data,host,type);
+     try {var data=await Bounded(t=>transport.Modern(host,type,t),budget.Token,transport is LiveScenarioTransport);var parsed=ScenarioDns.Parse(data,host,type);
       signals.Add(new(host,type.ToString(),"modern-rr","OBSERVED",PolicyJson.Write(parsed)));
      }catch(Exception e){signals.Add(new(host,type.ToString(),"modern-rr","UNKNOWN",Failure(e)));}
     }
@@ -106,7 +96,7 @@ namespace AntigravityGeminiDns {
    return new ScenarioReceipt(1,context,start,start.AddMinutes(5),unchanged,modern?"Pinned-provider DoH + pinned destination TCP/TLS/HEAD; current OS/VPN/TUN egress":"System resolver (cache/hosts/policy) + pinned destination TCP/TLS/HEAD; current OS/VPN/TUN egress",
     "UNKNOWN","Transport controls only; browser and app resolver paths not inferred; dependency graph incomplete",signals.ToArray());
   }
-  public static string Failure(Exception e)=>e is OperationCanceledException?"TIMEOUT_OR_CANCELLED":e is AuthenticationException?"TLS_VALIDATION_OR_HANDSHAKE_FAILURE":
+  public static string Failure(Exception e)=>e is NetworkAdmissionTimeoutException?"NETWORK_ADMISSION_TIMEOUT":e is OperationCanceledException?"TIMEOUT_OR_CANCELLED":e is AuthenticationException?"TLS_VALIDATION_OR_HANDSHAKE_FAILURE":
    e is SocketException?"TCP_OR_DNS_SOCKET_FAILURE":e is FormatException?e.Message:"TRANSPORT_FAILURE_"+e.GetType().Name;
   public static async Task<byte[]> ReadBody(Stream stream,int max,CancellationToken token) {
    using var output=new MemoryStream();var buffer=new byte[4096];int n;
@@ -144,16 +134,17 @@ namespace AntigravityGeminiDns {
   public void Dispose(){NetworkChange.NetworkAddressChanged-=Changed;NetworkChange.NetworkAvailabilityChanged-=Availability;}
  }
  public sealed class LiveScenarioTransport:IScenarioTransport {
-  readonly string endpoint;readonly IPAddress pin;
+  readonly string endpoint;readonly IPAddress pin;readonly string profile;
   public string ProviderRevision{get;}
   public LiveScenarioTransport(string profile=null) {
+   this.profile=profile;
    if(profile==null){ProviderRevision="system-resolver:route-unobserved";return;}
    var p=ProfileCatalog.BuiltIn.Find(profile)??throw new ArgumentException("Unknown catalog provider");
    var uri=new Uri(p.Template);if(uri.Scheme!="https"||uri.Port!=443||uri.UserInfo.Length!=0||uri.Fragment.Length!=0||p.Servers.Length==0)throw new ArgumentException("Unsafe provider endpoint");
    if(p.Servers.Any(s=>!IPAddress.TryParse(s,out var ip)||!ScenarioDestination.Public(ip)))throw new ArgumentException("Nonpublic provider pin");
    endpoint=uri.AbsoluteUri;pin=IPAddress.Parse(p.Servers[0]);ProviderRevision=PolicyCompiler.RouteRevision(RouteKind.NativeDoh,endpoint,p.Servers);
   }
-  static SslClientAuthenticationOptions Tls(string host,bool doh=false)=>new SslClientAuthenticationOptions{TargetHost=host,
+  internal static SslClientAuthenticationOptions TlsPolicy(string host,bool doh=false)=>new SslClientAuthenticationOptions{TargetHost=host,
    ApplicationProtocols=new List<SslApplicationProtocol>{doh?SslApplicationProtocol.Http2:SslApplicationProtocol.Http11},
    CertificateChainPolicy=new X509ChainPolicy{DisableCertificateDownloads=true,RevocationMode=X509RevocationMode.NoCheck}};
   static async Task<Socket> Connect(IPAddress ip,int port,CancellationToken token) {
@@ -164,33 +155,36 @@ namespace AntigravityGeminiDns {
   async Task<byte[]> Query(string host,int type,CancellationToken token) {
    ScenarioProbes.RequireHost(host);if(endpoint==null)throw new FormatException("MODERN_SYSTEM_NOT_MEASURED");
    byte[] query=ScenarioDns.Query(host,type);var uri=new Uri(endpoint);
-   using var handler=new SocketsHttpHandler{AllowAutoRedirect=false,UseProxy=false,UseCookies=false,Credentials=null,MaxResponseHeadersLength=16,MaxResponseDrainSize=0,SslOptions=Tls(uri.IdnHost,true),
+   using var handler=new SocketsHttpHandler{AllowAutoRedirect=false,UseProxy=false,UseCookies=false,Credentials=null,MaxResponseHeadersLength=16,MaxResponseDrainSize=0,SslOptions=TlsPolicy(uri.IdnHost,true),
     ConnectCallback=async (ctx,ct)=>{if(ctx.DnsEndPoint.Host!=uri.IdnHost||ctx.DnsEndPoint.Port!=443)throw new FormatException("DOH_ENDPOINT_CHANGED");return new NetworkStream(await Connect(pin,443,ct),true);}};
    using var client=new HttpClient(handler){Timeout=Timeout.InfiniteTimeSpan};
    using var request=DohRequest(uri,query);
    using var response=await client.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,token);
    if((int)response.StatusCode!=200)throw new FormatException("DOH_HTTP_"+(int)response.StatusCode);
-   if(response.Content.Headers.ContentType?.MediaType!="application/dns-message")throw new FormatException("DOH_MEDIA_TYPE");
+   if(!string.Equals(response.Content.Headers.ContentType?.MediaType,"application/dns-message",StringComparison.OrdinalIgnoreCase))throw new FormatException("DOH_MEDIA_TYPE");
    if(response.Content.Headers.ContentLength>ScenarioProbes.BodyBytes)throw new FormatException("BODY_LIMIT");
    using var stream=await response.Content.ReadAsStreamAsync(token);var body=await ScenarioProbes.ReadBody(stream,ScenarioProbes.BodyBytes,token);
    if(body.Length<2||body[0]!=query[0]||body[1]!=query[1])throw new FormatException("DNS_ID_MISMATCH");return body;
   }
   internal static HttpRequestMessage DohRequest(Uri uri,byte[] query) {
-   var request=new HttpRequestMessage(HttpMethod.Post,uri){Content=new ByteArrayContent(query),Version=HttpVersion.Version20,VersionPolicy=HttpVersionPolicy.RequestVersionExact};
+   var request=new HttpRequestMessage(HttpMethod.Post,uri){Content=new ByteArrayContent(query),Version=HttpVersion.Version20,VersionPolicy=WindowsCapabilities.DohHttpVersionPolicy};
    request.Content.Headers.ContentType=new System.Net.Http.Headers.MediaTypeHeaderValue("application/dns-message");
    request.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("application/dns-message"));return request;
   }
   public async Task<string[]> Resolve(string host,int type,CancellationToken token) {
    ScenarioProbes.RequireHost(host);if(type!=1&&type!=28)throw new ArgumentException("DNS type");
+   if(!NetworkLifetime.IsWorker)return await NetworkLifetime.Run<string[]>("scenario-resolve",new{Profile=profile,Host=host,Type=type},ScenarioProbes.OperationMs,token);
    if(endpoint==null)return (await Dns.GetHostAddressesAsync(host,type==1?AddressFamily.InterNetwork:AddressFamily.InterNetworkV6,token)).Select(a=>a.ToString()).ToArray();
    var b=await Query(host,type,token);var parsed=Wire.Parse(b,host,type,(b[0]<<8)|b[1]);
    if(parsed.Rcode!=0)throw new FormatException("DNS_RCODE_"+parsed.Rcode);return parsed.Addresses??Array.Empty<string>();
   }
-  public Task<byte[]> Modern(string host,int type,CancellationToken token) {if(type!=64&&type!=65)throw new ArgumentException("DNS type");return Query(host,type,token);}
+  public Task<byte[]> Modern(string host,int type,CancellationToken token) {ScenarioProbes.RequireHost(host);if(type!=64&&type!=65)throw new ArgumentException("DNS type");if(!NetworkLifetime.IsWorker)return NetworkLifetime.Run<byte[]>("scenario-modern",new{Profile=profile,Host=host,Type=type},ScenarioProbes.OperationMs,token);return Query(host,type,token);}
   public async Task<ScenarioExchange> Head(string host,IPAddress address,CancellationToken token) {
-   ScenarioProbes.RequireHost(host);bool tcp=false,tls=false;
+   ScenarioProbes.RequireHost(host);ArgumentNullException.ThrowIfNull(address);
+   if(!NetworkLifetime.IsWorker)return await NetworkLifetime.Run<ScenarioExchange>("scenario-head",new{Profile=profile,Host=host,Address=address.ToString()},ScenarioProbes.OperationMs,token);
+   bool tcp=false,tls=false;
    try {using var socket=await Connect(address,443,token);tcp=true;using var stream=new SslStream(new NetworkStream(socket,false),false);
-    await stream.AuthenticateAsClientAsync(Tls(host),token);tls=true;
+    await stream.AuthenticateAsClientAsync(TlsPolicy(host),token);tls=true;
     byte[] request=Encoding.ASCII.GetBytes("HEAD / HTTP/1.1\r\nHost: "+host+"\r\nConnection: close\r\n\r\n");
     await stream.WriteAsync(request,token);return new(tcp,tls,await ScenarioProbes.ReadHead(stream,token),null);
    }catch(Exception e){return new(tcp,tls,0,ScenarioProbes.Failure(e));}

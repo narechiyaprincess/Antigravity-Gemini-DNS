@@ -26,12 +26,18 @@ namespace AntigravityGeminiDns {
   [DllImport("iphlpapi.dll",SetLastError=true)]
   static extern uint GetExtendedUdpTable(IntPtr table,ref int size,bool order,int af,int tableClass,uint reserved);
 
-  // Everything listening on the port (IPv4 and IPv6, TCP and UDP). Empty = the port is free as far as this user can see.
-  public static Holder[] Find(int port=53) {
+  // Best-effort list for callers that only display known listeners.
+  public static Holder[] Find(int port=53)=>Find(port,out _);
+  internal static Holder[] Find(int port,out bool complete)=>Find(port,ReadTable,out complete);
+  internal static Holder[] Find(int port,Func<bool,int,byte[]> readTable,out bool complete) {
    var found=new List<Holder>();
+   complete=true;
    foreach(int af in new[]{AF_INET,AF_INET6}){
-    found.AddRange(Parse(ReadTable(true,af),true,af,port));
-    found.AddRange(Parse(ReadTable(false,af),false,af,port));
+    foreach(bool tcp in new[]{true,false}){
+     var table=readTable(tcp,af);
+     if(table==null||table.Length<4){complete=false;continue;}
+     found.AddRange(Parse(table,tcp,af,port));
+    }
    }
    var names=new Dictionary<int,string>();
    foreach(var h in found){
@@ -53,6 +59,7 @@ namespace AntigravityGeminiDns {
      buf=Marshal.AllocHGlobal(Math.Max(size,4));
      uint rc=tcp?GetExtendedTcpTable(buf,ref size,false,af,TCP_TABLE_OWNER_PID_LISTENER,0):GetExtendedUdpTable(buf,ref size,false,af,UDP_TABLE_OWNER_PID,0);
      if(rc==0){var bytes=new byte[size];Marshal.Copy(buf,bytes,0,size);return bytes;}
+     if(rc==50&&af==AF_INET6)return new byte[4]; // ERROR_NOT_SUPPORTED when IPv6 stack is disabled on host
      if(rc!=ERROR_INSUFFICIENT_BUFFER)return null;
     }
     return null;

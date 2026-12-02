@@ -17,6 +17,7 @@ $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $sourceRoot 'Engine.ps1') -LibraryOnly
 $script:RunPath = 'HKCU:\Software\AgDnsTest\Run'
 . (Join-Path $PSScriptRoot 'helpers\TestHarness.ps1')
+. (Join-Path $PSScriptRoot 'helpers\UiSource.ps1')
 . (Join-Path $PSScriptRoot 'helpers\SyntheticWire.ps1')
 . (Join-Path $PSScriptRoot 'helpers\MockCmdlets.ps1')
 
@@ -30,7 +31,9 @@ if ($haveExe) { Copy-Item -LiteralPath $sourceExe -Destination $clean }
 $exe = Join-Path $clean (Split-Path -Leaf $sourceExe)
 
 function Invoke-Exe([string[]]$Arguments, [int]$TimeoutSec = 120) {
-    $psi = New-Object Diagnostics.ProcessStartInfo $exe
+    # S5: the test stand lives in the test build; product behaviour stays on the shipped exe.
+    $tool = if ($env:AGDNS_TEST_EXE -and $Arguments.Count -gt 0 -and @('--self-test','--ui-smoke','--ui-stress','--ui-surfaces','--benchmark-synthetic','--bootstrap-synthetic','--alternative-synthetic','--health-synthetic','--connect-synthetic') -contains $Arguments[0]) { $env:AGDNS_TEST_EXE } else { $exe }
+    $psi = New-Object Diagnostics.ProcessStartInfo $tool
     $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
     $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
     $psi.StandardOutputEncoding = [Text.Encoding]::UTF8; $psi.StandardErrorEncoding = [Text.Encoding]::UTF8
@@ -41,13 +44,13 @@ function Invoke-Exe([string[]]$Arguments, [int]$TimeoutSec = 120) {
     $p.WaitForExit()
     [pscustomobject]@{ Exit = $p.ExitCode; Out = $so.Result; Err = $se.Result }
 }
-function Get-Src([string]$Name) { Get-Content -LiteralPath (Join-Path $sourceRoot $Name) -Raw -Encoding UTF8 }
+function Get-Src([string]$Name) { if($Name -eq 'MainForm.cs'){return Get-MainFormCompositionSource $sourceRoot}; if($Name -eq 'UiKit.cs'){return Get-UiKitCompositionSource $sourceRoot}; Get-Content -LiteralPath (Join-Path $sourceRoot $Name) -Raw -Encoding UTF8 }
 
 # ==============================================================================
 # V: review of the 1.4 engine code (Enable-State / Apply-State / Restore-PreviousProfile)
 # ==============================================================================
 $P1s = @('179.254.166.171', '164.5.224.81'); $P1t = 'https://dns.malw.link/dns-query'
-$P2s = @('185.185.185.185', '185.185.185.186'); $P2t = 'https://xbox-dns.ru/dns-query'
+$P2s = @('198.51.100.53', '198.51.100.54'); $P2t = 'https://alt.example.test/dns-query'
 function New-ActiveBridge([string]$name) {
     Reset-MockEnvironment (Join-Path $ScratchPath $name)
     $script:Repair = $false
@@ -55,7 +58,7 @@ function New-ActiveBridge([string]$name) {
     return (Enable-State $true $false)
 }
 function Invoke-Enable([bool]$UseP2 = $false) {
-    if ($UseP2) { $script:Servers = $P2s; $script:Template = $P2t; $script:ProfileName = 'xbox-dns.ru' }
+    if ($UseP2) { $script:Servers = $P2s; $script:Template = $P2t; $script:ProfileName = 'alt.example.test' }
     else { $script:Servers = $P1s; $script:Template = $P1t; $script:ProfileName = 'dns.malw.link' }
     try { Enable-State $true $false | Out-Null; return 'NO_ERROR' } catch { return $_.Exception.Message }
 }
@@ -85,11 +88,11 @@ $writes = $script:MockWriteCount
 $same = Invoke-Enable $false
 Assert-Condition ($same -eq 'NO_ERROR' -and $script:MockWriteCount -eq $writes -and (Test-P1Active)) 'T7_V03' 'Re-enabling a healthy bridge changes nothing' 'R15-V'
 $sw = Invoke-Enable $true
-Assert-Condition ($sw -eq 'NO_ERROR' -and (Read-State).ProfileName -eq 'xbox-dns.ru' -and $script:MockRules.Count -eq 2) 'T7_V03b' 'A healthy profile switch still completes after the new pre-check' 'R15-V' -FailureMessage $sw
+Assert-Condition ($sw -eq 'NO_ERROR' -and (Read-State).ProfileName -eq 'alt.example.test' -and $script:MockRules.Count -eq 2) 'T7_V03b' 'A healthy profile switch still completes after the new pre-check' 'R15-V' -FailureMessage $sw
 
 # V04: the elevated window waits longer than the engine deadline, and enable has room for two preflights (source contract)
 $prog = Get-Src 'Program.cs'
-$m = [regex]::Match($prog, 'Deadline\(string action\)=>action=="enable"\?TimeSpan\.FromSeconds\((\d+)\)')
+$m = [regex]::Match($prog, 'Deadline\(string action\)=>action=="enable"(?:\|\|action=="resolve-conflicts")?\?TimeSpan\.FromSeconds\((\d+)\)')
 Assert-Condition ($m.Success -and [int]$m.Groups[1].Value -ge 150 -and $prog -match 'ElevationWait\(action\)' -and $prog -match 'cts\.CancelAfter\(ElevationWait\(action\)\)') 'T7_V04' 'Enable deadline is at least 150 s and the elevation wait is longer than the engine deadline' 'R15-V'
 
 # V05: the guard message names the button that exists in the recovery state
@@ -142,7 +145,8 @@ Assert-Condition ($msg -eq 'NO_ERROR' -and $script:MockWriteCount -eq $writes -a
 
 # R06: a foreign conflicting rule appeared: repair refuses without touching anything
 New-ActiveBridge 't7_r06' | Out-Null
-$script:MockRules.Add([pscustomobject]@{ Name = '{00000000-0000-0000-0000-0000000000f7}'; Namespace = @('.googleapis.com'); NameServers = '1.1.1.1'; DisplayName = 'Foreign'; Comment = 'Foreign' })
+$script:MockRules.Add([pscustomobject]@{ Name = '{00000000-0000-0000-0000-0000000000f7}'; Namespace = @('daily-cloudcode-pa.googleapis.com'); NameServers = '9.9.9.9'; DisplayName = 'Foreign'; Comment = 'Foreign' })
+$script:MockRules.Add([pscustomobject]@{ Name = '{00000000-0000-0000-0000-0000000000f8}'; Namespace = @('generativelanguage.googleapis.com'); NameServers = '9.9.9.9'; DisplayName = 'Foreign2'; Comment = 'Foreign2' })
 $writes = $script:MockWriteCount
 $script:Repair = $true
 $msg = Invoke-Enable $false
@@ -163,7 +167,7 @@ Assert-Condition ($msg -like 'RECOVERY_REQUIRED*' -and $stR.Phase -ne 'Active' -
 $main = Get-Src 'MainForm.cs'
 $assistedSrc = Get-Src 'MainForm.Assisted.cs'
 $selfRepair = [regex]::Match($assistedSrc, 'internal async Task<bool> AutoRepairAsync[\s\S]*?\n  \}').Value
-Assert-Condition ($main -match 'Mutate\("enable",true\)' -and ([regex]::Matches($main, 'Mutate\("enable",true\)')).Count -eq 2 -and ([regex]::Matches($assistedSrc, 'Mutate\("enable",true\)')).Count -eq 1 -and $selfRepair.Contains('Mutate("enable",true)') -and $selfRepair.Contains('if(!CanRepairSilently()||autoRepairs.Count>=3||') -and $selfRepair.Contains('TimeSpan.FromMinutes(5)') -and $selfRepair.Contains('assisted.ManualOff||assisted.RecoveryPending') -and $main.Contains('internal Func<bool> CanRepairSilently=()=>Program.IsAdmin();') -eq $false -and $assistedSrc.Contains('internal Func<bool> CanRepairSilently=()=>Program.IsAdmin();')) 'T7_R08' 'Mutate("enable", repair) is called from the window button, the tray item and only the gated self-repair (administrator rights, 5 min / 3 per hour, never after a manual off)' 'R15-1'
+Assert-Condition ($main -match 'Mutate\("enable",true\)' -and ([regex]::Matches($main, 'Mutate\("enable",true\)')).Count -eq 2 -and ([regex]::Matches($assistedSrc, 'MutateCore\("enable",true,false\)')).Count -eq 1 -and $selfRepair.Contains('MutateCore("enable",true,false)') -and $selfRepair.Contains('if(!CanRepairWithoutPrompt()||autoRepairs.Count>=3||') -and $selfRepair.Contains('TimeSpan.FromMinutes(5)') -and $selfRepair.Contains('assisted.ManualOff||assisted.RecoveryPending') -and $main.Contains('internal Func<bool> CanRepairSilently=()=>Program.IsAdmin();') -eq $false -and $assistedSrc.Contains('bool CanRepairWithoutPrompt(){bool? allowed=null;OverrideRepairPrivilegeForTests(ref allowed);return allowed??Program.IsAdmin();}')) 'T7_R08' 'Mutate("enable", repair) is called from the window button and tray item; gated self-repair uses MutateCore("enable", true, false) without silent fallback (administrator rights, 5 min / 3 per hour, never after a manual off)' 'R15-1'
 
 # ==============================================================================
 # H: health check (1.5-1): read-only, no UAC, no benchmark, no automatic repair
@@ -175,15 +179,14 @@ $hits = @($forbidden | Where-Object { $healthCode.Contains($_) })
 Assert-Condition ($hits.Count -eq 0) 'T7_H01' 'Health.cs has no benchmark, elevation, mutation, registry or direct CIM/process code' 'R15-1' -FailureMessage ($hits -join ', ')
 Assert-Condition (([regex]::Matches($healthCode, 'Program\.Engine\(')).Count -eq 1 -and $healthCode -match 'Program\.Engine\("status"') 'T7_H02' 'The only way Health.cs reaches Windows is Program.Engine("status") (CIM through the engine, with the short deadline)' 'R15-1'
 
-$mi = $main.IndexOf('// ---- 1.5-1: health check in the tray'); $mj = $main.IndexOf('// ---- 1.5-2: support report')
-$healthBlock = if ($mi -ge 0 -and $mj -gt $mi) { $main.Substring($mi, $mj - $mi) } else { '' }
-$ti = $healthBlock.IndexOf('async Task HealthTick'); $ai = $healthBlock.IndexOf('internal HealthReport CurrentHealth')
-$tickBlock = if ($ti -ge 0 -and $ai -gt $ti) { $healthBlock.Substring($ti, $ai - $ti) } else { '' }
+$healthBlock = Get-MainFormHealthSource $main
+$tickBlock = (@('HealthTick','FailoverOfferAsync','ApplyHealth') | ForEach-Object {Get-CSharpUiMethodSource $main $_}) -join "`n"
 Assert-Condition ($healthBlock.Length -gt 500 -and $tickBlock.Length -gt 300 -and $tickBlock -notmatch 'Mutate\(' -and $tickBlock -notmatch 'Elevate\(' -and $tickBlock -notmatch 'Benchmark|ToggleBenchmark' -and $healthBlock -notmatch 'ToggleBenchmark|Benchmark\.' -and ([regex]::Matches($healthBlock, 'AutoRepairAsync\(')).Count -eq 1 -and $healthBlock.Contains('if(r.CanFix)_=AutoRepairAsync(r);')) 'T7_H03' 'The window code of the health check never starts an elevation or a benchmark; a confirmed fixable drift only hands over to the gated self-repair' 'R15-1' -FailureMessage ("len " + $healthBlock.Length + "/" + $tickBlock.Length)
 Assert-Condition ($tickBlock -match 'busy' -and $tickBlock -match 'benchRunning' -and $tickBlock -match 'TryStart' -and $healthBlock -match 'NetworkAddressChanged' -and $healthBlock -match 'PowerModes\.Resume' -and $healthBlock -match 'HealthTrigger\.Startup') 'T7_H04' 'Triggers: startup, network change, wake-up and the periodic timer; nothing runs while an operation or the benchmark is in progress' 'R15-1'
 Assert-Condition ($main -match 'if\(hasPhase&&!needsRestore\)health=null') 'T7_H05' 'A switched-off bridge clears any drift: the automation never argues with "Disconnect"' 'R15-1'
 # a check that overlapped an operation is queued again, not dropped: the state is checked once the operation has settled
-Assert-Condition ($tickBlock -match 'if\(busy\)\s*\{\s*healthSched\.Trigger\(HealthTrigger\.Manual\);\s*return;\s*\}' -and $tickBlock -notmatch 'IsDisposed\s*\|\|\s*busy') 'T7_H14' 'A check that overlapped an operation is queued again (not dropped), so the state is checked after the operation settles' 'R15-1'
+$healthTickOnly = Get-CSharpUiMethodSource $main 'HealthTick'
+Assert-Condition ($healthTickOnly -match 'if\(busy\)\s*\{\s*healthSched\.Trigger\(HealthTrigger\.Manual\);\s*return;\s*\}' -and $healthTickOnly -notmatch 'IsDisposed\s*\|\|\s*busy') 'T7_H14' 'A check that overlapped an operation is queued again (not dropped), so the state is checked after the operation settles' 'R15-1'
 
 $consts = @([regex]::Matches($health, 'const string[^;]*') | ForEach-Object { [regex]::Matches($_.Value, '"(HEALTH_[A-Z_]+)"') | ForEach-Object { $_.Groups[1].Value } } | Sort-Object -Unique)
 Assert-Condition ($consts.Count -eq 6) 'T7_H06' 'Health.cs defines the six health codes' 'R15-1' -FailureMessage ($consts -join ',')
@@ -202,7 +205,7 @@ if ($haveExe) {
     $scanMissing = @()
     foreach ($f in 'Health.cs', 'SupportReport.cs', 'MainForm.cs') {
         $text = Get-Src $f
-        foreach ($mm in [regex]::Matches($text, '(?:Code|Error)="([A-Z][A-Z0-9_]+)"|const string \w+="([A-Z][A-Z0-9_]+)"')) {
+        foreach ($mm in [regex]::Matches($text, '\b(?:Code|Error)="([A-Z][A-Z0-9_]+)"|const string \w+="([A-Z][A-Z0-9_]+)"')) {
             $c = if ($mm.Groups[1].Success) { $mm.Groups[1].Value } else { $mm.Groups[2].Value }
             if (-not $have.ContainsKey($c)) { $scanMissing += "$f`:$c" }
         }
@@ -212,23 +215,24 @@ if ($haveExe) {
     $help = Invoke-Exe @('--help')
     Assert-Condition ($help.Exit -eq 0 -and $help.Out -match '--repair') 'T7_H10' '--help documents --enable --repair' 'R15-1'
 
-    # the self-tests that carry the scheduler/monitor/report checks are really in the exe (a full run is T5_E03; here only the labels)
-    $st = Invoke-Exe @('--self-test') 300
+    # the self-tests that carry the scheduler/monitor/report checks are really in the exe (reuses shared --self-test run)
+    $standTool = if ($env:AGDNS_TEST_EXE) { $env:AGDNS_TEST_EXE } else { $exe }
+    $st = Get-SharedSelfTestRun -ExePath $standTool
     $healthLines = @($st.Out -split "`n" | Where-Object { $_ -match '^PASS health' }).Count
     $schedLines = @($st.Out -split "`n" | Where-Object { $_ -match '^PASS health scheduler' }).Count
     $reportLines = @($st.Out -split "`n" | Where-Object { $_ -match '^PASS report' }).Count
     Assert-Condition ($st.Exit -eq 0 -and $healthLines -ge 35 -and $schedLines -ge 10 -and $reportLines -ge 18) 'T7_H11' "The exe's self-test carries the health, scheduler and report checks (health=$healthLines of which scheduler=$schedLines, report=$reportLines)" 'R15-1' -FailureMessage ($st.Out.Substring([Math]::Max(0, $st.Out.Length - 400)))
 
-    # states renders the new states; the five default shots are produced by the plain call and are not part of --states
+    # states renders the new states; the default tab shots are produced by the plain call and are not part of --states
     $shotDir = Join-Path $ScratchPath 'shots'; [IO.Directory]::CreateDirectory($shotDir) | Out-Null
-    $ui = Invoke-Exe @('--ui-smoke', (Join-Path $shotDir 'smoke.png'), '--states') 300
+    $ui = Get-SharedUiSmokeRun -ExePath $standTool -Mode 'states' -ShotDir $shotDir -TimeoutSec 300
     $needed = @('smoke_state_drift.png', 'smoke_report_preview.png', 'smoke_state_idle.png', 'smoke_details_recovery.png')
     $absent = @($needed | Where-Object { -not (Test-Path (Join-Path $shotDir $_)) -or (Get-Item (Join-Path $shotDir $_)).Length -lt 2000 })
     Assert-Condition ($ui.Exit -eq 0 -and $absent.Count -eq 0) 'T7_H12' '--ui-smoke --states renders the drift state and the report preview' 'R15-1' -FailureMessage ($absent -join ', ')
     $plainShots = Join-Path $ScratchPath 'plain_shots'; [IO.Directory]::CreateDirectory($plainShots) | Out-Null
-    $ui2 = Invoke-Exe @('--ui-smoke', (Join-Path $plainShots 'smoke.png')) 300
+    $ui2 = Get-SharedUiSmokeRun -ExePath $standTool -Mode 'plain' -ShotDir $plainShots -TimeoutSec 300
     $extra = @(Get-ChildItem -LiteralPath $plainShots -File | Where-Object { $_.Name -match 'state|details|preview' })
-    Assert-Condition ($ui2.Exit -eq 0 -and (Get-ChildItem -LiteralPath $plainShots -File).Count -eq 5 -and $extra.Count -eq 0) 'T7_H13' 'The plain --ui-smoke still writes exactly the five default shots (new states only under --states)' 'R15-1'
+    Assert-Condition ($ui2.Exit -eq 0 -and (Get-ChildItem -LiteralPath $plainShots -File).Count -eq 5 -and $extra.Count -eq 0) 'T7_H13' 'The plain --ui-smoke still writes only default tab shots (new states only under --states)' 'R15-1'
 }
 
 # ==============================================================================
@@ -239,9 +243,11 @@ $net = @('HttpClient', 'WebClient', 'WebRequest', 'HttpWebRequest', 'Socket', 'S
 $netHits = @($net | Where-Object { $rep.Contains($_) -or $prev.Contains($_) })
 Assert-Condition ($netHits.Count -eq 0) 'T7_P01' 'The report code has no network or sending code (HTTP, sockets, mail, upload)' 'R15-2' -FailureMessage ($netHits -join ', ')
 Assert-Condition ($rep -match 'netsh\.exe' -and ($rep -replace 'netsh\.exe', '') -notmatch 'ProcessStartInfo\(\s*[^)]*(cmd|powershell|curl|wget)') 'T7_P02' 'The only process the report starts is netsh (to read the Wi-Fi network name so it can be removed)' 'R15-2'
-$ri = $main.IndexOf('// ---- 1.5-2: support report'); $report = if ($ri -ge 0) { $main.Substring($ri) } else { '' }
-Assert-Condition ($report -match 'ReportPreviewForm' -and $report -match 'ShowDialog' -and $report -match 'DialogResult\.OK' -and $report.IndexOf('ShowReportPreview(text)') -lt $report.IndexOf('File.WriteAllText(sfd.FileName')) 'T7_P03' 'The report is shown in a preview first and written only after "Save" and a file name chosen by the person' 'R15-2'
-Assert-Condition (([regex]::Matches($main, 'File\.WriteAllText\(sfd\.FileName,text')).Count -eq 1 -and $main -notmatch 'Process\.Start\([^)]*mailto') 'T7_P04' 'The saved file is exactly the previewed text, in one place' 'R15-2'
+$report = (@('SupportReportAsync','SaveSettings','CollectReportInput','ShowReportPreview','OfferAlternativeAsync','SwitchToOfferedAsync') | ForEach-Object {Get-CSharpUiMethodSource $main $_}) -join "`n"
+$diagnosticAdapter = Get-Src 'DiagnosticUiServices.cs'
+$previewCall = $report.IndexOf('diagnosticUi.PreviewReport(text)'); $previewBody = $report.IndexOf('void ShowReportPreview(string text)'); $save = $report.IndexOf('File.WriteAllText(sfd.FileName')
+Assert-Condition ($previewCall -ge 0 -and $previewBody -gt $previewCall -and $save -gt $previewBody -and $main.Contains('diagnosticUi=windowSession.CreateDiagnosticServices(ShowReportPreview)??throw') -and $main.Contains('public IDiagnosticUiServices CreateDiagnosticServices(Action<string> preview)=>new LiveDiagnosticUiServices(preview);') -and $diagnosticAdapter.Contains('readonly Action<string> preview') -and $diagnosticAdapter.Contains('PreviewReport(string text)=>preview(text)') -and $report -match 'ReportPreviewForm' -and $report -match 'ShowDialog' -and $report -match 'DialogResult\.OK') 'T7_P03' 'The report is shown in a preview first and written only after "Save" and a file name chosen by the person' 'R15-2'
+Assert-Condition (([regex]::Matches($main, 'File\.WriteAllText\(sfd\.FileName,finalReport')).Count -eq 1 -and $main -notmatch 'Process\.Start\([^)]*mailto') 'T7_P04' 'The saved file is exactly the previewed text, in one place' 'R15-2'
 
 # Extended duplicate check (T6_D02 covers the default profile only): no IP or DoH URL of ANY catalog profile is repeated in the sources.
 $catalogFile = Join-Path $sourceRoot 'profiles.json'
@@ -249,7 +255,7 @@ $cat = Get-Content -LiteralPath $catalogFile -Raw -Encoding UTF8 | ConvertFrom-J
 $needles = @(); foreach ($p in $cat.profiles) { $needles += @($p.servers); $needles += $p.template }
 $exempt = @('OfflineTests.cs', 'Engine.Tests.ps1')
 $dupes = @()
-foreach ($f in Get-ChildItem -LiteralPath $sourceRoot -File | Where-Object { $_.Extension -in '.cs', '.ps1', '.csproj' -and $_.Name -notin $exempt }) {
+foreach ($f in Get-ChildItem -LiteralPath $sourceRoot -File | Where-Object { $_.Extension -in '.cs', '.ps1', '.csproj' -and $_.Name -notin $exempt -and $_.Name -notlike 'OfflineTests*.cs' }) {
     $text = Get-Content -LiteralPath $f.FullName -Raw -Encoding UTF8
     foreach ($n in $needles) { if ($n -and $text.Contains([string]$n)) { $dupes += "$($f.Name): $n" } }
 }

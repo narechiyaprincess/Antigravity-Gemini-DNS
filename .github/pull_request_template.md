@@ -2,11 +2,11 @@
 
 Какую проблему решает PR и что изменится для пользователя?
 
-Рекомендации и команды: [CONTRIBUTING.md](https://github.com/narechiyaprincess/Antigravity-DNS/blob/main/CONTRIBUTING.md).
+Рекомендации и команды: [CONTRIBUTING.md](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/blob/main/CONTRIBUTING.md).
 
 ## Проверка / Verification
 
-Команды и результат. Для изменений GUI приложите снимок; для DNS-движка укажите offline tier и проверку восстановления. Отдельно отметьте непроверенные сценарии.
+Команды и результат (`src/tools/test.ps1 -Mode FAST` / `-Mode STANDARD`). Для изменений GUI приложите снимок; для DNS-движка или патчера укажите offline-наборы и проверку восстановления. Отдельно отметьте непроверенные сценарии.
 
 - [ ] Нет бинарных сборок, локальных настроек, секретов и сырых пользовательских журналов.
 - [ ] Документация RU/EN обновлена, если изменилось поведение.

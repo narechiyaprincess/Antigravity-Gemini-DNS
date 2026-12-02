@@ -19,12 +19,20 @@ namespace AntigravityGeminiDns {
  // Read-only network probes: TCP connect + TLS handshake with full certificate/name validation. Nothing here changes system state.
  public static class Probing {
   public static async Task<TlsInfo> TlsAsync(string ip,int port,string sni,int timeoutMs,CancellationToken ct=default) {
+   var addr=IPAddress.Parse(ip);if(port<=0||port>65535)throw new ArgumentOutOfRangeException(nameof(port));if(string.IsNullOrWhiteSpace(sni))throw new ArgumentException("sni");if(timeoutMs<=0)throw new ArgumentOutOfRangeException(nameof(timeoutMs));
+   if(!NetworkLifetime.IsWorker&&!IPAddress.IsLoopback(addr)) {
+    int rpcTimeout=NetworkLifetime.HasSession?timeoutMs+750:timeoutMs;
+    try{return await NetworkLifetime.Run<TlsInfo>("tls",new{Ip=ip,Port=port,Sni=sni,TimeoutMs=timeoutMs},rpcTimeout,ct);}
+    catch(NetworkAdmissionTimeoutException) when(!ct.IsCancellationRequested){return new TlsInfo{Error="NETWORK_ADMISSION_TIMEOUT"};}
+    catch(TimeoutException) when(!ct.IsCancellationRequested){return new TlsInfo{Error="TIMEOUT_"+timeoutMs+"ms"};}
+    catch(OperationCanceledException){return new TlsInfo{Error=ct.IsCancellationRequested?"CANCELLED":"TIMEOUT_"+timeoutMs+"ms"};}
+   }
    var info=new TlsInfo();
+   X509Certificate2Collection capturedIntermediates=null;
    using(var cts=CancellationTokenSource.CreateLinkedTokenSource(ct)) {
     cts.CancelAfter(timeoutMs);
     var sw=Stopwatch.StartNew();
     try {
-     var addr=IPAddress.Parse(ip);
      using(var sock=new Socket(addr.AddressFamily,SocketType.Stream,ProtocolType.Tcp){NoDelay=true}) {
       await sock.ConnectAsync(addr,port,cts.Token);
       info.ConnectMs=sw.ElapsedMilliseconds;sw.Restart();
@@ -32,17 +40,33 @@ namespace AntigravityGeminiDns {
       using(var ssl=new SslStream(ns,false,(s,cert,chain,errors)=>{
        info.PolicyErrors=errors.ToString();
        if(cert!=null){try{using var c2=new X509Certificate2(cert);info.Subject=c2.Subject;info.Issuer=c2.Issuer;info.NotAfter=c2.NotAfter.ToUniversalTime().ToString("yyyy-MM-dd");}catch{}}
+       if(errors==SslPolicyErrors.None&&chain!=null&&chain.ChainElements.Count>1){
+        try{
+         var extras=new X509Certificate2Collection();
+         for(int ci=1;ci<chain.ChainElements.Count;ci++){
+          var elemCert=chain.ChainElements[ci]?.Certificate;
+          if(elemCert!=null)extras.Add(new X509Certificate2(elemCert));
+         }
+         capturedIntermediates=extras;
+        }catch{}
+       }
        return errors==SslPolicyErrors.None;
       })) {
        var options=new SslClientAuthenticationOptions{TargetHost=sni,ApplicationProtocols=new List<SslApplicationProtocol>{SslApplicationProtocol.Http2,SslApplicationProtocol.Http11}};
        await ssl.AuthenticateAsClientAsync(options,cts.Token);
        info.HandshakeMs=sw.ElapsedMilliseconds;info.Ok=true;
-       // The OS revocation lookup is synchronous with a per-retrieval CertRevocation.Limit.
-       // Keep the probe's deadline while waiting and own the certificate copy if that lookup finishes after cancellation.
+       // Soft revocation check: bounded separately so blocked OCSP/CRL cannot turn a valid TLS handshake into a hard TIMEOUT.
        var rc=ssl.RemoteCertificate;
        if(rc!=null) {
         var copy=new X509Certificate2(rc);
-        bool revoked=await Task.Run(()=>{using(copy)return CertRevocation.IsRevoked(copy);}).WaitAsync(cts.Token);
+        var extras=capturedIntermediates;capturedIntermediates=null;
+        bool revoked=false;
+        try{
+         revoked=await Task.Run(()=>{
+          try{using(CertRevocation.WithExtraCertificates(extras))using(copy)return CertRevocation.IsRevoked(copy);}
+          finally{if(extras!=null)foreach(var x in extras)try{x.Dispose();}catch{}}
+         }).WaitAsync(cts.Token);
+        }catch(OperationCanceledException) when(!ct.IsCancellationRequested){revoked=false;}
         if(revoked){info.Ok=false;info.Error="CERT_REVOKED";}
        }
        info.Protocol=ssl.SslProtocol.ToString();info.Alpn=ssl.NegotiatedApplicationProtocol.ToString();
@@ -52,6 +76,7 @@ namespace AntigravityGeminiDns {
     catch(OperationCanceledException) when(!ct.IsCancellationRequested){info.Ok=false;info.Error="TIMEOUT_"+timeoutMs+"ms";}
     catch(OperationCanceledException){info.Ok=false;info.Error="CANCELLED";}
     catch(Exception e){info.Ok=false;var inner=e;while(inner.InnerException!=null)inner=inner.InnerException;info.Error=inner.GetType().Name+": "+inner.Message;}
+    finally{if(capturedIntermediates!=null)foreach(var x in capturedIntermediates)try{x.Dispose();}catch{}}
    }
    return info;
   }
@@ -93,28 +118,49 @@ namespace AntigravityGeminiDns {
   public static DohResolver[] Resolvers(string host,ProfileCatalog catalog=null) {
    var list=new List<DohResolver>(Fixed);
    foreach(var p in (catalog??ProfileCatalog.BuiltIn).Profiles) {
+    if(p.Experimental||string.Equals(p.Evidence?.PinPublication,"OPERATOR_REPORTED_RETIRED_PIN",StringComparison.OrdinalIgnoreCase))continue;
     string h;try{h=p.Host;}catch{continue;}
     if(string.Equals(h,host,StringComparison.OrdinalIgnoreCase))continue;
     foreach(string ip in p.Servers.Take(PinsPerCatalogProvider))list.Add(new DohResolver{Name=p.Id,Server=ip,Template=p.Template});
    }
    return list.GroupBy(r=>r.Server+"|"+r.Template).Select(g=>g.First()).ToArray();
   }
-  public async Task<string[]> SystemResolve(string host,CancellationToken ct)=>(await Dns.GetHostAddressesAsync(host,ct)).Where(a=>a.AddressFamily==AddressFamily.InterNetwork).Select(a=>a.ToString()).Distinct().ToArray();
-  // All resolvers ask at the same time, each with its own short timeout; one that does not answer costs nothing but its own slot.
+  public async Task<string[]> SystemResolve(string host,CancellationToken ct) {
+   if(string.IsNullOrWhiteSpace(host))throw new ArgumentException("host");
+   if(!NetworkLifetime.IsWorker)return await NetworkLifetime.Run<string[]>("resolve",new{Host=host},9000,ct);
+   return (await Dns.GetHostAddressesAsync(host,ct)).Where(a=>a.AddressFamily==AddressFamily.InterNetwork).Select(a=>a.ToString()).Distinct().ToArray();
+  }
+  // Catalog resolvers are dispatched ahead of fixed public resolvers so blocked foreign resolvers cannot starve local discovery.
+  // Once at least two independent resolvers return public IPv4 answers and a short grace window elapses, remaining slow stragglers are cancelled.
   public async Task<CrossResult[]> CrossCheck(string host,CancellationToken ct) {
-   using(var live=new LiveTransport()) {
-    var asks=Resolvers(host).Select(async r=>{
+   // Share one read-only session worker across all cross-check resolvers so blocked foreign resolvers cannot starve catalog resolvers.
+   using var session=!NetworkLifetime.IsWorker&&!NetworkLifetime.HasSession?NetworkLifetime.OpenSession():null;
+   using(var live=new LiveTransport())
+   using(var settleCts=CancellationTokenSource.CreateLinkedTokenSource(ct)) {
+    var fixedSet=new HashSet<string>(Fixed.Select(f=>f.Server+"|"+f.Template),StringComparer.Ordinal);
+    var ordered=Resolvers(host).OrderBy(r=>fixedSet.Contains(r.Server+"|"+r.Template)?1:0).ToArray();
+    int answeredResolvers=0;int graceStarted=0;
+    var asks=ordered.Select(async r=>{
      try{
       var spec=new ProfileSpec{Id=r.Name,Template=r.Template,Servers=new[]{r.Server}};
-      var reply=await live.QueryAsync(spec,r.Server,host,1,4500,ct);
-      return new CrossResult{Via=r.Template,Server=r.Server,Code=reply.Code,Addresses=reply.Addresses??new string[0]};
-     }catch(Exception e){return new CrossResult{Via=r.Template,Server=r.Server,Code=e is OperationCanceledException?"CANCELLED":"ERROR",Addresses=new string[0]};}
+      var reply=await live.QueryAsync(spec,r.Server,host,1,4500,settleCts.Token);
+      var addrs=reply.Addresses??Array.Empty<string>();
+      if(reply.Code=="DNS_OK"&&addrs.Any(Program.PublicIp)){
+       if(Interlocked.Increment(ref answeredResolvers)>=2&&Interlocked.CompareExchange(ref graceStarted,1,0)==0){
+        try{settleCts.CancelAfter(800);}catch(ObjectDisposedException){}
+       }
+      }
+      return new CrossResult{Via=r.Template,Server=r.Server,Code=reply.Code,Addresses=addrs};
+     }catch(Exception e){return new CrossResult{Via=r.Template,Server=r.Server,Code=e is OperationCanceledException?"CANCELLED":"ERROR",Addresses=Array.Empty<string>()};}
     }).ToArray();
     return await Task.WhenAll(asks);
    }
   }
   public Task<TlsInfo> TlsOnName(string ip,int port,string host,CancellationToken ct)=>Probing.TlsAsync(ip,port,host,6000,ct);
-  public Task<Candidate[]> DohCandidates(string[] ips,string template,CancellationToken ct)=>Program.NetworkCandidates(ips,template,false,ct);
+  internal Action<Candidate[]> CandidatesObserved;
+  public async Task<Candidate[]> DohCandidates(string[] ips,string template,CancellationToken ct) {
+   var candidates=await Program.NetworkCandidates(ips,template,false,ct);CandidatesObserved?.Invoke(candidates);return candidates;
+  }
  }
 
  // Time limits of one bootstrap. The whole search never takes longer than Budget; the resolvers get Discovery of it, the rest is for the certificate and DoH checks.
@@ -142,7 +188,7 @@ namespace AntigravityGeminiDns {
   // Awaits f within `limit`. Whatever happens (timeout, an exception, a task that ignores its token) the caller gets `fallback` and the reason in `notes`:
   // one slow or broken step never takes the rest of the search down with it.
   static void Note(List<string> notes,string text){lock(notes)notes.Add(text);}
-  static async Task<T> Within<T>(Func<CancellationToken,Task<T>> f,CancellationToken ct,TimeSpan limit,T fallback,List<string> notes,string what,Action timedOut=null) {
+  static async Task<T> Within<T>(Func<CancellationToken,Task<T>> f,CancellationToken ct,TimeSpan limit,T fallback,List<string> notes,string what,Action timedOut=null,bool drain=false) {
    if(limit<=TimeSpan.Zero){Note(notes,what+": no time left");timedOut?.Invoke();return fallback;}
    using(var cts=CancellationTokenSource.CreateLinkedTokenSource(ct)) {
     cts.CancelAfter(limit);
@@ -157,7 +203,8 @@ namespace AntigravityGeminiDns {
       catch(Exception e){Note(notes,what+" failed: "+e.Message);return fallback;}
      }
     }
-    var _=work.ContinueWith(t=>{var ignored=t.Exception;},TaskContinuationOptions.OnlyOnFaulted);   // a late failure of the abandoned task is not an unobserved exception
+    if(drain){try{await work;}catch{}} // Live ownership must be terminal before publishing timeout.
+    else _=work.ContinueWith(t=>{var ignored=t.Exception;},TaskContinuationOptions.OnlyOnFaulted);   // a late failure of the abandoned task is not an unobserved exception
     Note(notes,what+": no answer in time");timedOut?.Invoke();return fallback;
    }
   }
@@ -173,22 +220,24 @@ namespace AntigravityGeminiDns {
    using(var overall=CancellationTokenSource.CreateLinkedTokenSource(ct)) {
     overall.CancelAfter(options.Budget);var tok=overall.Token;
     TimeSpan disc=options.Discovery<Left(sw,options)?options.Discovery:Left(sw,options);
-    var systemTask=Within(t=>net.SystemResolve(host,t),tok,disc,new string[0],notes,"System resolver",slow);
-    var crossTask=Within(t=>net.CrossCheck(host,t),tok,disc,new CrossResult[0],notes,"Cross-check",slow);
+    var systemTask=Within(t=>net.SystemResolve(host,t),tok,disc,new string[0],notes,"System resolver",slow,net is LiveBootstrapNet);
+    var crossTask=Within(t=>net.CrossCheck(host,t),tok,disc,new CrossResult[0],notes,"Cross-check",slow,net is LiveBootstrapNet);
     await Task.WhenAll(systemTask,crossTask);
     string[] system=systemTask.Result;CrossResult[] cross=crossTask.Result??new CrossResult[0];
     var all=system.Concat(cross.SelectMany(c=>c.Addresses??new string[0])).Where(Program.PublicIp).Distinct().Take(12).ToArray();
     if(all.Length==0)notes.Add("No public IPv4 address was resolved for the host; nothing to pin.");
-    var tlsTasks=all.Select(ip=>Within(t=>net.TlsOnName(ip,port,host,t),tok,Left(sw,options),new TlsInfo{Ok=false,Error="NOT_CHECKED_IN_TIME"},notes,"TLS on the name "+ip,late)).ToArray();
+    var tlsTasks=all.Select(ip=>Within(t=>net.TlsOnName(ip,port,host,t),tok,Left(sw,options),new TlsInfo{Ok=false,Error="NOT_CHECKED_IN_TIME"},notes,"TLS on the name "+ip,late,net is LiveBootstrapNet)).ToArray();
     var tls=await Task.WhenAll(tlsTasks);
     var nameOk=all.Where((ip,i)=>tls[i].Ok).ToArray();
-    Candidate[] candidates=nameOk.Length>0?await Within(t=>net.DohCandidates(nameOk,template,t),tok,Left(sw,options),new Candidate[0],notes,"DoH check",late):new Candidate[0];
+    Candidate[] candidates=nameOk.Length>0?await Within(t=>net.DohCandidates(nameOk,template,t),tok,Left(sw,options),new Candidate[0],notes,"DoH check",late,net is LiveBootstrapNet):new Candidate[0];
     var pinned=candidates.Where(c=>c.DohValidated).Select(c=>c.Server).ToArray();
-    if(nameOk.Length>0&&pinned.Length==0&&!tok.IsCancellationRequested)notes.Add("TLS on the provider name succeeded, but DoH for both Google domains did not validate; nothing to pin.");
+    bool admissionIncomplete=cross.Any(c=>c.Code=="NETWORK_ADMISSION_TIMEOUT")||tls.Any(t=>t.Error=="NETWORK_ADMISSION_TIMEOUT")||candidates.Any(c=>(c.Probes??Array.Empty<Reply>()).Any(p=>p.Code=="NETWORK_ADMISSION_TIMEOUT")||(c.TargetTls!=null&&c.TargetTls.Values.Any(t=>t=="NETWORK_ADMISSION_TIMEOUT")));
+    if(admissionIncomplete)notes.Add("Some checks could not start because the local network worker queue was busy.");
+    if(nameOk.Length>0&&pinned.Length==0&&!tok.IsCancellationRequested&&!admissionIncomplete)notes.Add("TLS on the provider name succeeded, but DoH for both Google domains did not validate; nothing to pin.");
     ct.ThrowIfCancellationRequested();   // cancelled by the user: neither a result nor a timeout
     bool exceeded=overall.IsCancellationRequested&&!ct.IsCancellationRequested||sw.Elapsed>=options.Budget;
     // Gave up = nothing validated and the time ran out (or the resolvers were silent): that is "did not finish in time", not "no address passed".
-    bool gaveUp=pinned.Length==0&&(exceeded||lateTimeout||(anyTimeout&&all.Length==0));
+    bool gaveUp=pinned.Length==0&&(exceeded||lateTimeout||admissionIncomplete||(anyTimeout&&all.Length==0));
     if(exceeded)notes.Add("Search budget of "+(int)options.Budget.TotalSeconds+" s used up"+(pinned.Length==0?"; no address was validated in time.":"; the addresses validated so far are kept."));
     return new{
      TimestampUtc=DateTime.UtcNow,Host=host,Port=port,Template=template,
@@ -209,7 +258,7 @@ namespace AntigravityGeminiDns {
   public static async Task<string[]> PinnedAsync(string template,CancellationToken ct=default,IBootstrapNet net=null,BootstrapOptions options=null) {
    var element=JsonSerializer.SerializeToElement(await RunAsync(template,ct,net,options),Program.JsonOptions);
    var pinned=element.GetProperty("Pinned").EnumerateArray().Select(x=>x.GetString()).ToArray();
-   if(pinned.Length==0&&element.GetProperty("TimedOut").GetBoolean())throw new BootstrapTimeoutException("The address search used up its "+element.GetProperty("BudgetSeconds").GetInt32()+" s budget.");
+   if(pinned.Length==0&&element.GetProperty("TimedOut").GetBoolean())throw new BootstrapTimeoutException(element.GetProperty("BudgetExceeded").GetBoolean()?"The address search used up its "+element.GetProperty("BudgetSeconds").GetInt32()+" s budget.":"The address search could not complete the required checks in time.");
    return pinned;
   }
  }

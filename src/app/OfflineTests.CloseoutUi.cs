@@ -29,12 +29,10 @@ namespace AntigravityGeminiDns {
     using(var customForm=new MainForm(true)){
      var preferences=(AppSettings)typeof(MainForm).GetField("settings",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(customForm);
      preferences.CustomName="dns.malw.link";preferences.CustomServers="8.8.8.8";preferences.CustomTemplate="https://dns.google/dns-query";preferences.Profile=AppSettings.CustomProfileId;preferences.ProfileIdentityVersion=1;
-     customForm.ApplyLanguage(false);Check(customForm.CollectReportInput().CustomProfile,"closeout identity: actual form selects colliding custom profile");
-     var measurement=new BenchRun{StartedUtc=DateTime.UtcNow.ToString("o"),Synthetic=true,Results=new[]{new ProfileResult{Id=AppSettings.CustomProfileId,Template=preferences.CustomTemplate,Final=true,MedianMs=11,P95Ms=12,TlsMs=13,Successes=3,Attempts=3},new ProfileResult{Id="dns.malw.link",Template=preferences.CustomTemplate,Final=true,MedianMs=999,P95Ms=999,TlsMs=999}}};
-     string metrics=customForm.PrecisionMetricsForTest(measurement);Check(metrics.Contains("11")&&!metrics.Contains("999"),"closeout identity: custom benchmark metrics use explicit selection ID");
-     customForm.ApplyLanguage(true);Check(customForm.CollectReportInput().CustomProfile,"closeout identity: language refresh preserves custom selection without duplicate benchmark IDs");
-     preferences.Profile=ProfileCatalog.BuiltIn.Default;customForm.ApplyLanguage(false);Check(!customForm.CollectReportInput().CustomProfile,"closeout identity: actual form can select ordinary builtin with colliding custom retained");
-     preferences.CustomName="edited";preferences.Profile=AppSettings.CustomProfileId;customForm.ApplyLanguage(true);Check(customForm.CollectReportInput().CustomProfile,"closeout identity: editing display name retains custom selection");
+     customForm.ApplyLanguage(false);
+     Check(customForm.CurrentProfileId==ProfileCatalog.BuiltIn.Default&&!customForm.CollectReportInput().CustomProfile,"closeout identity: UI falls back cleanly from custom profile to built-in default");
+     var measurement=new BenchRun{StartedUtc=DateTime.UtcNow.ToString("o"),Synthetic=true,Results=new[]{new ProfileResult{Id="dns.malw.link",Template=ProfileCatalog.BuiltIn.DefaultProfile.Template,Final=true,MedianMs=11,P95Ms=12,SampleCount=6,WorstMs=12,TlsMs=13,Successes=3,Attempts=3}}};
+     string metrics=customForm.PrecisionMetricsForTest(measurement);Check(metrics.Contains("11"),"closeout identity: benchmark metrics work for built-in default");
      preferences.CustomName=preferences.CustomTemplate=preferences.CustomServers="";preferences.Profile=ProfileCatalog.BuiltIn.Default;customForm.ApplyLanguage(false);Check(!customForm.CollectReportInput().CustomProfile,"closeout identity: deleted custom safely selects builtin");
     }
     var builtin=ProfileCatalog.BuiltIn.DefaultProfile;

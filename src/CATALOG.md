@@ -32,3 +32,20 @@ Each store has a single atomic `catalog-state.json` containing current/LKG data,
 A clock earlier than the last accepted time blocks imports and selects seed. Correct the clock and retry; there is no automatic expiry bypass. Corrupt state selects seed and blocks imports, preserving the corrupt file. Deliberately deleting/replacing the local state or roots is an administrative change outside the antirollback boundary. No automatic emergency downgrade/reset exists.
 
 Official implementation references: [.NET ECDsa.VerifyData](https://learn.microsoft.com/en-us/dotnet/api/system.security.cryptography.ecdsa.verifydata?view=net-10.0), [File.Replace](https://learn.microsoft.com/en-us/dotnet/api/system.io.file.replace?view=net-10.0), [FileStream.Flush(Boolean)](https://learn.microsoft.com/en-us/dotnet/api/system.io.filestream.flush?view=net-10.0).
+
+## Resolver profile evidence
+
+The embedded schema 1 `profiles.json` includes optional documentary `evidence` records for the built-in resolver profiles (22 profiles in 1.2.0: 10 primary and 12 reserve). This is separate from the signed scenario-pack store above. The 1.1.0 parser ignores unknown optional metadata fields; backward compatibility is verified against the released 1.1.0 parser.
+
+`--profiles-list` includes the typed evidence record. Profile notes and details show RU/EN summaries and source URLs. Custom and retired entries do not inherit built-in qualification. Static qualification does not enter Doctor's live provider layer, readiness, benchmark selection, capabilities, RuntimeCatalog trust, consent, or pin-rotation authority — live operation always requires fresh probes.
+
+The independent dimensions are:
+
+* `Level`: `UNKNOWN` / `LIMITED_EVIDENCE` / `VERIFIED`. Missing legacy metadata is `UNKNOWN`.
+* `OperatorClaim`: an attributed operator publication, not authenticated ownership.
+* `EndpointPublication` / `PinPublication`: exact/path-only/unknown endpoint evidence, full/partial/unpublished bundled DoH pin coverage, or an explicit published conflict.
+* `Sources`: primary HTTPS URL, `DOC_ONLY` retrieval date, source date with its kind, exact supported claim, and bundled addresses explicitly published for DoH.
+* `Observations`: dated transport outcomes, endpoint, tested pins/core targets, independently identified network hash (or explicitly unknown), and raw reference/digest.
+* `Limits`, conflict notes, and historical references remain explicit.
+
+`VERIFIED` structural admission requires successful `--bootstrap` preflight records covering the current endpoint, every bundled pin, and both core targets across at least two dates, two independently identified networks, and distinct raw digests. Schema validation checks declared bounds; unknown, duplicate, or malformed qualification fields fail conservatively. Existing journal pins/identity remain valid for `Restore` even if a profile is later retired.

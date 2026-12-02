@@ -21,7 +21,7 @@ $script:FlushCalls = 0
 $script:FlushResult = $true
 $script:FakeState = $null
 $script:FlushPhases = @(); $script:Events = @()
-function Clear-DnsResolverCache { $script:FlushCalls++; $script:FlushPhases += $script:FakeState.Phase; $script:Events += 'Flush'; return $script:FlushResult }
+function Clear-DnsResolverCache { $script:FlushCalls++; if ($null -ne $script:FakeState) { $script:FlushPhases += $script:FakeState.Phase }; $script:Events += 'Flush'; return $script:FlushResult }
 function Read-State { return $script:FakeState }
 function Save-State($State) { $script:Events += ('Save:' + $State.Phase) }
 function Get-Rules { return @() }
@@ -68,5 +68,12 @@ $failure = ''; try { Invoke-Restore | Out-Null } catch { $failure = $_.Exception
 Assert-Condition ($failure -like '*DNS_CACHE_FLUSH_UNCONFIRMED*' -and $script:FakeState.Phase -eq 'Restoring' -and ($script:Events -join ',') -eq 'Save:Restoring,Flush') 'T15_R06' 'Failed managed invalidation retains Restoring journal and refuses durable completion' 'R11-FLUSH'
 $script:FlushResult = $true; $script:Events = @(); $retry = Invoke-Restore
 Assert-Condition ($script:FakeState.Phase -eq 'Restored' -and $retry.DnsCacheFlushed -and ($script:Events -join ',') -eq 'Save:Restoring,Flush,Save:Restored,Status') 'T15_R07' 'Retry invalidates cache before proving managed completion' 'R11-FLUSH'
+
+# Missing and completed journals both return the no-op receipt without touching the shared resolver cache.
+foreach ($case in @(@{Id='T15_R08'; State=$null}, @{Id='T15_R09'; State=$script:FakeState})) {
+ $script:FakeState = $case.State; $script:FlushCalls = 0; $script:Events = @()
+ $noop = Invoke-Restore
+ Assert-Condition ($noop.Code -eq 'ROLLED_BACK' -and $noop.Result -eq 'No-op' -and $noop.DnsCacheFlushed -eq $false -and $script:FlushCalls -eq 0 -and ($script:Events -join ',') -eq 'Status') $case.Id 'No-op restore reads status without flushing the cache or writing the journal' 'R11-FLUSH'
+}
 
 Write-Host "--- Tier 15 Completed ---" -ForegroundColor Cyan

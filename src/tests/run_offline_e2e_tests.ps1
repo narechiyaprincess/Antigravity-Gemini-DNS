@@ -59,6 +59,9 @@ $global:PassCount = 0
 $global:FailCount = 0
 $global:DefectCount = 0
 $global:TestResults.Clear()
+$global:SharedSelfTestRun = $null
+$global:SharedPolicyContractRun = $null
+$global:SharedUiSmokeRuns = @{}
 
 # 1. Establish Host Safety Baseline (Read-Only)
 Write-Host "[Safety Pre-Flight] Capturing host network baseline snapshot..." -ForegroundColor DarkCyan

@@ -29,7 +29,7 @@ namespace AntigravityGeminiDns {
   public const int HedgeMs=500;   // a server that has not answered within this time is joined by the next one; the first answer wins
   static async Task<string> AskAsync(ISpeedProbe probe,string template,string server,string host,CancellationToken ct) {
    Reply r;try{r=await probe.Doh(template,server,host,TimeoutMs,ct);}catch(OperationCanceledException){throw;}catch{return null;}
-   return r?.Addresses?.FirstOrDefault(a=>IPAddress.TryParse(a,out var ip)&&ip.AddressFamily==AddressFamily.InterNetwork&&Program.PublicIp(a));
+   return r?.Addresses?.FirstOrDefault(a=>IPAddress.TryParse(a,out var ip)&&ip.AddressFamily==AddressFamily.InterNetwork&&AddressPolicy.ProtectedDestination(a));
   }
   // The servers are tried in order, as before; but one that is silent does not hold the next back for its whole timeout: after HedgeMs the next server is asked too
   // (a provider whose servers are all down then costs about one timeout, not one per server). A server that answers at once is the only one ever asked.
@@ -52,7 +52,7 @@ namespace AntigravityGeminiDns {
       }
       if(next>=servers.Length&&running.Count==0)break;
      }
-    } finally { race.Cancel(); }
+    } finally { race.Cancel(); if(running.Count>0)_=Task.WhenAll(running).ContinueWith(_=>{},TaskContinuationOptions.OnlyOnFaulted); }
    }
    return proxy;
   }

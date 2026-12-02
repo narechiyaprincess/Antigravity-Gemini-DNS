@@ -7,7 +7,7 @@ using System.Linq;
 namespace AntigravityGeminiDns {
  public sealed record RuntimeCatalogView(ScenarioPack Pack,string Source,string Reason,long HighWater,string Fingerprint);
  // Process-local opt-in only. Refresh never downloads data, writes policy or imports trust.
- public static class RuntimeCatalog {
+ public static partial class RuntimeCatalog {
   static readonly object gate=new();static string directory,rootsPath;static RuntimeCatalogView current;
   public static bool Configured {get{lock(gate)return directory!=null;}}
   public static void Configure(string store,string roots) {
@@ -15,7 +15,7 @@ namespace AntigravityGeminiDns {
    lock(gate){directory=path;rootsPath=root;current=null;}
    Refresh();
   }
-  internal static void ResetForTests(){lock(gate){directory=null;rootsPath=null;current=null;}}
+  
   public static string EvidenceRevision {get{lock(gate)return current?.Fingerprint??"embedded";}}
   public static string DisplayRevision {get{lock(gate)return current==null?"SEED embedded":current.Source+" "+current.Pack.Id+" / "+current.Pack.Revision;}}
   public static RuntimeCatalogView Current {get{lock(gate)return current;}}

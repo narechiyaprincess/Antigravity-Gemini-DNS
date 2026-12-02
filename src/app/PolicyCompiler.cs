@@ -7,7 +7,7 @@ namespace AntigravityGeminiDns {
  public static class PolicyCompiler {
   static ImmutableArray<string> Sort(IEnumerable<string> values)=>PackValidator.Sort(values);
   static ImmutableArray<string> Scopes(ImmutableArray<string> values){PolicyNames.List(values,128);return Sort(values.Select(PolicyNames.Normalize));}
-  static string Endpoint(string value) {
+  internal static string Endpoint(string value) {
    if(!Uri.TryCreate(value,UriKind.Absolute,out var u)||u.Scheme!="https"||u.UserInfo.Length!=0||u.Fragment.Length!=0||u.AbsoluteUri.Length>2048)throw new FormatException("Invalid provider endpoint");
    string host=PolicyNames.Normalize(u.IdnHost);if(host.StartsWith(".",StringComparison.Ordinal))throw new FormatException("Invalid endpoint host");
    var builder=new UriBuilder(u){Host=host};return builder.Uri.AbsoluteUri;
