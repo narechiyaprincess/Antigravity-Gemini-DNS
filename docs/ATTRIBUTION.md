@@ -1,9 +1,12 @@
-# Attribution and local packaging
+# Attribution and Packaging
 
-Antigravity-Gemini DNS (formerly Antigravity DNS) is distributed under the MIT license in the repository root. The missing local license file was restored from the project's canonical repository, https://github.com/narechiyaprincess/Antigravity-DNS/blob/main/LICENSE, on 2026-10-22.
+Antigravity-Gemini DNS is distributed under the MIT License ([LICENSE](../LICENSE)). The canonical repository is https://github.com/narechiyaprincess/Antigravity-Gemini-DNS.
 
-The native UI uses existing Antigravity-Gemini DNS brand artwork and locally painted service symbols. It does not download artwork while rendering. The Antigravity-Gemini DNS brand is distinct from Google Antigravity. Google, Gemini and browser product names and marks identify the selected services; this application is not endorsed by their owners. Selected browser icons are read from the installed executable and cached for the lifetime of the control; they are not copied into the source package.
+The native UI embeds the application icon (`src/app/app.ico`), three local service symbol assets (`src/app/Assets/Antigravity.png`, `src/app/Assets/AntigravityIDE.png`, `src/app/Assets/Gemini.png`), and locally painted vector artwork. It does not download artwork at runtime. The Antigravity-Gemini DNS brand is independent of Google. Google, Gemini, Antigravity, and browser names and marks identify the selected services; this application is not affiliated with or endorsed by their owners. Installed browser icons are read locally from the user's browser binaries at runtime and are not distributed in the package.
 
-The standalone executable contains the Microsoft .NET Windows Desktop runtime, supplied by the installed .NET SDK publishing toolchain. Runtime licensing: https://github.com/dotnet/runtime/blob/main/LICENSE.TXT and https://github.com/dotnet/runtime/blob/main/THIRD-PARTY-NOTICES.TXT. No additional UI framework or third-party NuGet dependency was introduced for this pass.
+The standalone portable executable bundles the Microsoft .NET Windows Desktop runtime supplied by the .NET SDK publishing toolchain (no third-party NuGet dependencies). Applicable runtime license and third-party notice files are distributed in `docs/licenses/`:
+- `docs/licenses/DOTNET-LICENSE.txt` (https://github.com/dotnet/runtime/blob/main/LICENSE.TXT)
+- `docs/licenses/DOTNET-THIRD-PARTY-NOTICES.txt` (https://github.com/dotnet/runtime/blob/main/THIRD-PARTY-NOTICES.TXT)
+- `docs/licenses/WINDOWS-DESKTOP-LICENSE.txt`
 
-The source archive includes editable code, embedded PowerShell scripts, the provider catalog, build and verification scripts, the application icon, project documentation and license. It deliberately excludes local state, logs, signing material, build caches and previous executables. Build and verification receipts remain beside the delivered binaries rather than becoming application resources.
+The source archive contains the buildable source code, embedded PowerShell engine scripts, DNS provider catalog, automated offline tests, build/packaging scripts, application assets, public documentation, and license notices. It excludes local state, logs, signing material, build caches, and prebuilt binaries.

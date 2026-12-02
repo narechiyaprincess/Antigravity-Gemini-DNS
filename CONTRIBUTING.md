@@ -1,37 +1,32 @@
 # Contributing
 
-Issues and pull requests may be written in Russian or English. For vulnerabilities, follow [SECURITY.md](SECURITY.md) before posting details.
+Issues and pull requests may be written in Russian or English. For suspected security vulnerabilities, follow [SECURITY.md](SECURITY.md) instead of posting public details.
 
-## Build and check
+## Build and Verification
 
-Use Windows x64, Windows PowerShell 5.1, the .NET SDK pinned in [global.json](global.json), NuGet access for the first restore, and at least 10 GiB free on source/temp drives. An interactive, non-elevated desktop is needed for the full local verification. The application itself does not need a separately installed .NET runtime.
+Requirements: Windows 10 (1809+) or Windows 11 x64, Windows PowerShell 5.1, the .NET SDK pinned in [global.json](global.json), NuGet access (or populated local runtime packs cache), and at least 10 GiB free space on build/temp drives. An interactive, non-elevated desktop is required for UI/DPI verification. The compiled app itself is self-contained and needs no separately installed .NET runtime.
 
 Run from the repository root:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\tools\verify-ci.ps1
-```
+# Fast offline check (test build, --self-test, static ownership/manifest/cleanup invariants)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\tools\test.ps1 -Mode FAST
 
-This builds the portable EXE and runs its self-test, embedded-script verification, mocked engine tests, and offline tier 14. It is the same technical gate used in Actions. For the full local gate (tiers 1–15, UI, RU/EN DPI checks, and standalone EXE checks):
+# Full STANDARD offline gate (27 steps — matches GitHub Actions .github/workflows/build.yml)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\tools\test.ps1 -Mode STANDARD
 
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\tools\verify.ps1 -Tag contribution -NoPublish
-```
-
-For a build alone:
-
-```powershell
+# Release build alone
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\app\Build.ps1
 ```
 
-Build output is `src/.work/build/AntigravityGeminiDns.exe`; logs and receipts stay under `src/.work/`. Pass `-Dotnet` to the build/verification scripts, or use `AGDNS_DOTNET` with the verification wrappers, if the SDK is outside PATH. See [BUILDING.md](docs/BUILDING.md) for individual tiers, limitations, packaging, and the distinction between local and hosted checks.
+Build output goes to `src\.work\build\AntigravityGeminiDns.exe`; logs and receipts stay under `src\.work\`. Pass `-Dotnet` or set `AGDNS_DOTNET` if the SDK is outside `PATH`. See [docs/BUILD.md](docs/BUILD.md) and [docs/TESTING.md](docs/TESTING.md) for all 4 test runner modes (`FAST`, `STANDARD`, `RELEASE`, `EXTENDED`), packaging, and field-testing boundaries.
 
-Offline tests use synthetic responses, temporary files, loopback networking, and the disposable `HKCU:\Software\AgDnsTest` namespace. Do not put personal data in that namespace. They check that live DNS policy, the ownership journal, and real autostart stay unchanged. Do not run live integration, connect, restore, or provider benchmarks as ordinary CI checks.
+Offline tests use synthetic responses, temporary files, loopback sockets, tripwire guards, and the disposable `HKCU:\Software\AgDnsTest` key (do not store personal data there). They verify that live Windows DNS policy, the ownership journal, and real autostart remain untouched. Never run live UAC mutations (`--enable`, `--restore`, `--resolve-conflicts`, `--integration`, or un-sandboxed `--patcher-apply`) in ordinary CI or without a dedicated test environment.
 
-## Pull requests
+## Pull Requests
 
-1. Start a focused branch from `main` in your fork or clone; keep unrelated changes out.
-2. Inspect existing behavior and tests, make the smallest compatible change, and run the affected checks. Changes to packaging, the engine, or the SDK also need the full local gate on a non-elevated desktop.
-3. State the problem, resulting behavior, exact commands/results, and any untested scenario in the PR. Include GUI screenshots when relevant and keep Russian/English user documentation consistent.
+1. Start a focused branch from `main`; keep unrelated changes out.
+2. Inspect existing invariants in [src/OWNERSHIP.md](src/OWNERSHIP.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), make the smallest compatible change, and run the affected checks (`test.ps1 -Mode STANDARD` for engine, packaging, UI, or SDK changes).
+3. Describe the problem, resulting behavior, exact commands/results, and any untested native scenarios in the PR. Include UI screenshots when relevant and keep Russian/English documentation synchronized.
 
-Do not include builds, ZIPs, logs, local settings, credentials, or signing material. Do not change provider trust, certificate checks, ownership/restoration rules, branding, or licensing incidentally. SDK or dependency changes need a reason and verification; this project currently has no third-party `PackageReference` entries. A passing technical CI run does not establish live provider availability or release acceptance.
+Do not commit build outputs, ZIP archives, logs, local settings, credentials, internal session reports, or signing material. Do not weaken provider trust, certificate validation, ownership/CAS invariants, or licensing incidentally. This project intentionally has zero third-party `PackageReference` entries.

@@ -1,48 +1,53 @@
-# Локальная подготовка релиза
+# Подготовка и публикация релиза
 
-1. Сохранить source preimage и список изменений, зафиксировать SDK, версию и
-   происхождение исходников. Не сбрасывать untracked/dirty файлы.
-2. Выполнить [сборку и offline gate](BUILDING.md). Не менять DNS работающего
-   компьютера ради полной зелёной таблицы. Ошибку gate исправить и перепроверить;
-   непроведённую live проверку обозначить явно.
-3. Создать новый каталог поставки с `Source Code/`, `Release/` и одним
-   `RELEASE_REPORT_v1.1.0.md`. Диагностику и экспериментальные бинарники хранить
-   за пределами этого каталога.
-4. `package-source.ps1 -OutputPath <новый staging.zip>` отбирает исходники,
-   тесты, ресурсы, SDK/build configs и документацию. Он исключает generated outputs,
-   историю локальных работ и корневые рабочие заметки; подозрительные ключи и
-   бинарники в выбранных путях вызывают отказ. Проверить список ZIP, распаковать
-   в `Source Code`, сверить хеши и сохранить staging ZIP вне поставки.
-5. Собрать `Source Code` независимо с новым `-BuildRoot` и output вне поставки.
-   Прогнать безопасные проверки из этой копии, затем убрать только собственные
-   generated outputs из source-копии. Перед удалением проверить абсолютный scope.
-6. Принятый single-file EXE скопировать как
-   `Release/Antigravity-DNS-v1.1.0-win-x64.exe`. Проверить именно переименованный
-   файл через `--version`, `--self-test`, `--verify-scripts`, synthetic UI и отдельно
-   в пустой папке. Запуск обычного GUI может перепривязать собственный включённый
-   автозапуск: тестировать synthetic modes либо изолированный профиль.
-7. Записать SDK/options/provenance/размер/подпись в `BUILDINFO.txt`, вычислить
-   `SHA256SUMS.txt` после окончательного копирования и повторно проверить.
-   Между последней проверкой и хешированием бинарник не заменять.
-8. Указать известные риски, P0/P1, действительные логи и ограничения среды в отчёте.
-   Непройденный обязательный gate означает BLOCKED, а отсутствие live mutation
-   при пройденных offline gates допускает READY WITH DOCUMENTED LIMITATIONS.
+Этот документ описывает инженерный регламент сборки, проверки и ручной публикации бинарного выпуска **Antigravity-Gemini DNS (AGDNS)**.
 
-`Package.ps1` — дополнительная ZIP-упаковка; checksum относится к поставляемому
-ZIP. `package-release.ps1` заменяет только локальные EXE/ярлык с preimages и receipt;
-это действие не требуется для независимого финального каталога. `verify.ps1`
-делает такую замену только с явным `-Publish`.
+## 1. Сборка и офлайн-гейт
 
-Этот процесс не выполняет commit, tag, push, PR или GitHub Release. Публикация —
-отдельное действие владельца. Без легитимного сертификата EXE остаётся unsigned;
-отсутствие подписи указывается, не обходится фиктивным сертификатом.
+Все проверки выполняются из корня чистого дерева исходников в Windows PowerShell 5.1 с .NET SDK, зафиксированным в [`global.json`](../global.json):
 
-## Замороженный v1.1.0 и публикация
+```powershell
+# Полный стандартный офлайн-гейт (27 шагов, неадминистративный профиль)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\tools\test.ps1 -Mode STANDARD -Tag release-check
 
-Для текущего v1.1.0 принят ранее проверенный комплект. Не пересобирайте и не заменяйте его EXE для загрузки из CI. Официальное имя asset — `Antigravity-DNS-v1.1.0-win-x64.exe`, размер — 52372130 bytes, SHA-256 — `B361DDE5FC8E4F06841100C7C67D37AD081462D9082C2F96A2EDAB2688F7D915`. С ним распространяются неизменённые `BUILDINFO.txt`, `LICENSES.txt`, `SHA256SUMS.txt`.
+# Детерминированная Release-сборка (win-x64, self-contained, single-file, PublishTrimmed=false)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\app\Build.ps1
+```
 
-Репозиторий называется `Antigravity-DNS`; продукт — `Antigravity-Gemini DNS`; build target — `AntigravityGeminiDns.exe`. Имена имеют разные назначения.
+Проверка детерминизма выполняется сборкой из двух разных каталогов (включая распакованный source archive) с одинаковой версией SDK/runtime packs и сверкой `Get-FileHash -Algorithm SHA256`.
 
-CI выполняет только build/offline verification. `release.yml` запускается вручную и загружает только логи; tag trigger, создание Release и загрузка бинарников отсутствуют. Старый шаблон в `src/tools/ci/build.yml` также manual-only.
+Дополнительно на итоговом Release EXE подтверждается:
+- `--version` совпадает с `<Version>` в `src/app/AntigravityGeminiDns.csproj`;
+- `--verify-scripts` возвращает `"Verified": true`;
+- тестовый стенд и экспериментальный брокер исключены (`--self-test` и `--broker-status` завершаются с кодом `3`: `TEST_STAND_NOT_IN_RELEASE` / `BROKER_NOT_IN_RELEASE`);
+- архитектура PE32+ x64 (`WinExe`).
 
-После интеграции source/docs/CI и успешного push browser-этап проверяет Actions, отображение README/ссылок и commit; затем отдельно создаёт tag `v1.1.0`, GitHub Release и прикрепляет точные утверждённые assets. Проверить скачанный EXE и SHA-256. Не публиковать до разрешения blockers. Дата подготовки исходников не считается датой публикации Release.
+Для защищённого финального gate (`-Mode RELEASE`) используется изолированный неадминистративный профиль Windows (`src/tools/verify.ps1`); нативная UAC-приёмка (реальное подключение, разрешение конфликтов, откат и проверка целевых клиентов) выполняется отдельно по [сценарию полевой проверки](NETWORK_COMPATIBILITY_FIELD_TEST.md).
+
+## 2. Упаковка релизных артефактов
+
+```powershell
+# Портативный ZIP (AntigravityGeminiDns-<ver>-win-x64.zip + LICENSE + docs/licenses/*) и SHA256SUMS.txt
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\app\Package.ps1 `
+  -ExePath .\src\.work\build\AntigravityGeminiDns.exe `
+  -OutputDirectory .\dist `
+  -ReadmePath .\README.md
+
+# Чистый архив исходного кода (без .git, bin/obj/.work, бинарников и внутренних отчётов)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\tools\package-source.ps1 `
+  -OutputPath .\dist\AntigravityGeminiDns-<ver>-src.zip
+```
+
+Контрольные суммы всех публикуемых файлов фиксируются в едином `SHA256SUMS.txt` (используется пользователями для ручной проверки и встроенным updater `1.2.0+` при обновлении на `1.2.1+`).
+
+## 3. Роль CI и ручная публикация GitHub Release
+
+- Рабочий процесс [`.github/workflows/build.yml`](../.github/workflows/build.yml) (синхронизирован с [`src/tools/ci/build.yml`](../src/tools/ci/build.yml)) при обычном `push` в `main` запускает сборку, неадминистративный `test.ps1 -Mode STANDARD` через `Invoke-NonElevated.ps1`, упаковку ZIP и загрузку workflow-артефакта. **Обычный `push` в ветку никогда не создаёт теги и не публикует GitHub Release.**
+- Создание черновика (`draft: true`) в `build.yml` выполняется **только** при явной отправке релизного тега `v*` после сверки тега с `<Version>` в `.csproj`.
+- Публикация тега `v*`, проверка загруженных артефактов (`AntigravityGeminiDns-<ver>-win-x64.zip`, при необходимости `AntigravityGeminiDns.exe`, `AntigravityGeminiDns-<ver>-src.zip`, `SHA256SUMS.txt`) и перевод черновика в опубликованный Release всегда выполняются владельцем вручную.
+- Без коммерческого сертификата подписи кода исполняемый файл остаётся неподписанным (`unsigned`); фиктивные или самоподписанные сертификаты не применяются.
+
+## 4. Совместимость обновлений между релизами
+
+- Переход `1.1.0 → 1.2.0` выполняется пользователями вручную (`1.1.0` не содержала встроенного updater).
+- Начиная с `1.2.0`, встроенный `UpdateChecker` ожидает на GitHub Releases архив `AntigravityGeminiDns-<ver>-win-x64.zip` (либо `AntigravityGeminiDns.exe`) и файл `SHA256SUMS.txt` (или `digest` в ответе GitHub Releases API).

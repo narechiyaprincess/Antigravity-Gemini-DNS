@@ -1,54 +1,83 @@
-[🇷🇺 Русский](../TROUBLESHOOTING.md) • [🇬🇧 English](TROUBLESHOOTING.md)
+[Русский](../TROUBLESHOOTING.md) · [English](TROUBLESHOOTING.md)
 
-# Troubleshooting the bridge
+# Troubleshooting AGDNS 1.2.0
 
-[README](README.md) · [Technical details](TECHNICAL.md) · [Report a bug](https://github.com/narechiyaprincess/Antigravity-DNS/issues/new/choose)
+[README](README.md) · [Technical Guide](TECHNICAL.md) · [Report a bug](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/issues/new/choose)
 
-## The app does not start or the bridge will not connect
+---
 
-Check the requirements: Windows 11 x64, Windows PowerShell 5.1, and native DoH. Windows 10 compatibility is unverified. Use the EXE from an [official Release](https://github.com/narechiyaprincess/Antigravity-DNS/releases/latest) and compare its SHA-256 with the release data. No separate .NET runtime is needed.
+## 1. The App Does Not Start or the Bridge Fails to Connect
 
-Connecting and restoring require administrator rights: an ordinary launch requests UAC for the operation; separately enabled elevated startup uses its existing privileges without a new prompt. If an operation fails, record the code from Logs or Details. `DOH_UNSUPPORTED_BY_OS` means the necessary native DoH commands are unavailable; see [Microsoft's requirements](https://learn.microsoft.com/en-us/windows-server/networking/dns/doh-client-support). Do not substitute manual adapter DNS changes for this check.
+- **Check requirements:** Windows 11 x64 or Windows 10 x64 build **17763 (1809)**+, Windows PowerShell 5.1, working CIM/WMI, and a running `Dnscache` (DNS Client) service. No separate .NET runtime is needed.
+- **Administrator rights (UAC):** connecting, disconnecting, and resolving system conflicts require UAC. On `UAC_CANCELLED` or `ELEVATION_EXPIRED` (if the UAC prompt was approved after the deadline), nothing is written — simply retry.
+- **`WMI_NOT_RESPONDING`:** CIM/WMI preflight did not respond, so no mutation started. Check the Windows `Winmgmt` service and retry.
+- **`DNS_SERVICE_STOPPED`:** the Windows DNS Client service (`Dnscache`) is stopped; NRPT rules require it. Start `Dnscache` and retry.
+- **Windows 10 and `DOH_UNSUPPORTED_BY_OS`:** native OS DoH cmdlets do not exist on Windows 10. AGDNS 1.2.0 handles this automatically by switching to Plain DNS over NRPT and cascading to scoped `hosts` mode (`DoH + TLS`) if port 53 is unavailable. If `NRPT_UNSUPPORTED_BY_OS` appears, verify that the `DnsClient` module is available in Windows PowerShell 5.1.
+- **`OPERATION_LOCK_ACL_FAILED`:** failed to harden `operation.lock` ACL to `SYSTEM` + `Administrators` only. Do not loosen `%ProgramData%\AntigravityDnsUnlocker` permissions manually; check antivirus or `%ProgramData%` policies.
 
-`WMI_NOT_RESPONDING` means the CIM/WMI preflight did not answer, so the app does not start a change. If an operation was already in progress and its outcome is unconfirmed, follow the recovery section below. Do not delete the journal to dismiss the message.
+---
 
-## Providers fail measurement
+## 2. Providers Fail Measurement
 
-Open Test and measure again on your network, then inspect TLS/DoH errors in Logs. Availability depends on the network and time of the test. Experimental labels and dated catalog notes do not guarantee current availability.
+1. Open **Test**, run **Test** on your current network, and inspect errors in **Logs**. Availability depends on your ISP and current network conditions.
+2. If all 10 primary profiles fail, expand **Reserve pool (12)** and test the reserve providers.
+3. Experimental profiles are never auto-selected until a fresh benchmark marks them **Works**.
+4. Never disable TLS validation or install untrusted root certificates. If a provider fails TLS, pick another working profile.
+5. To probe a custom HTTPS DoH URL (hostname, not IP literal), use the CLI:
+   ```powershell
+   .\AntigravityGeminiDns.exe --network --template "https://example.org/dns-query" --servers "203.0.113.10" | Out-Host
+   ```
 
-Choose a passing profile and confirm provider trust when connecting. Picking the best profile or selecting one manually does not connect the bridge. For custom DoH, check the HTTPS URL with a hostname (not an IP literal) and optional addresses in Settings. Saving a profile is not a successful probe.
+---
 
-Keep certificate validation enabled and do not install unknown root certificates to make a test pass. Record TLS error codes and try another available profile.
+## 3. Network Conflicts: VPN, Zapret, Firewall, GPO, Proxy, Browser
 
-## Connected, but Antigravity, Gemini, or the browser still fails
+Run **Diagnostics** (Doctor) or click **Resolve…** when a conflict banner appears on **Bridge**:
 
-- Check the independent Bridge groups: Antigravity, Gemini and Google/browser; at least one must be selected. See [services and scope](TECHNICAL.md#services-and-scope).
-- Browser Secure DNS/DoH can bypass the Windows resolver. With Google/browser services selected, use the selected browser's diagnostics and recommendations. The app does not rewrite browser settings.
-- VPN/TUN and other network software can use a different resolver or route. Compare their settings with the diagnostics. For NRPT/DoH conflicts, inspect Details and preserve other software's or corporate rules. Coordinate changes with the administrator of a managed computer.
-- If security software blocks the EXE or PowerShell, retain its message and the app's error code for diagnosis. Do not disable protection wholesale.
+- **`NRPT_CONFLICT` / `AG_UNLOCKER_NRPT_V2` (`ag_dns.exe`):** third-party NRPT rules or another unlocker overlap the target domains. Use **Resolve…** to back them up (`conflict-backup.json`) and remove them temporarily (rolled back automatically on disconnect), or use the adaptive **Bridge partially connected** mode (`PARTIAL_BRIDGE_ACTIVE`) for non-overlapping targets.
+- **`NRPT_GPO_CONFLICT` / `VPN_KILLSWITCH_BLOCKING` (AmneziaVPN, etc.):** domain Group Policy or a strict VPN kill switch overrides local NRPT (`HardPolicy`) and is never disabled by AGDNS. Use the offered scoped **`hosts`** fallback (`ALT_HOSTS_ACTIVE`, `# AGDNS_ALT_HOSTS_BEGIN..END`) or configure split tunneling in your VPN client.
+- **`FIREWALL_BLOCKED`:**
+  - When `DefaultOutboundAction=Block` is active, **Resolve…** can add scoped Allow rules for the selected DoH (443) or Plain DNS (53) without disabling Windows Firewall.
+  - Explicit third-party Outbound Block rules (`HardPolicy`) are never disabled automatically — adjust them manually in Windows Firewall if intended.
+- **`ZAPRET_INTERFERENCE`:** `winws`/Zapret is interfering with DoH traffic. **Resolve…** can add provider domains/IPs to `exclude-user` with backup (`conflict-user-backup.json`).
+- **`DEAD_LOCAL_PROXY`:** an unreachable loopback proxy (`127.0.0.1:...`) is active in Windows or IDE settings. **Resolve…** can clean it up with a backup.
+- **Browser Secure DNS:** when **Browser** is enabled, browser-level DoH bypasses Windows NRPT. Pick your browser in **Settings → Browser for Google** and set its Secure DNS to system DNS (AGDNS never modifies browser config files).
 
-A passing DNS/TLS test does not verify account login, regional restrictions, or a model response. The bridge does not modify Antigravity files. Open Antigravity Patcher is a separate linked project; it is not bundled or launched automatically, and its compatibility must be assessed separately.
+---
 
-## Disconnecting and restoring
+## 4. Patch Tab Issues
 
-Use Disconnect / Restore and approve UAC if prompted. Closing the window, exiting the tray, or deleting the EXE does not remove DNS rules. The app does not perform a blanket network reset.
+- **`NoVerifiedRuleForBuild`:** your installed Antigravity, Antigravity IDE, or `agy` build does not match a verified signature. The patcher refuses to write anything so it cannot corrupt your client.
+- **`TARGET_IN_USE`:** close all running Antigravity / IDE / `agy` processes and retry.
+- **`REPARSE_POINT_REJECTED`:** target path or a parent directory is a symlink/junction. Point to the real target path without reparse points.
+- **`StaleAfterUpdate`:** the client updated and overwrote the patched file. Run **Scan** and **Dry-Run** again.
+- **SmartScreen warning / `InvalidOrTampered` signature:** patching signed binaries (`agy.exe`, `language_server.exe`) removes their Authenticode signature. Click **Restore original** anytime to restore the exact SHA-256 backup from `%ProgramData%\AntigravityDnsUnlocker\patcher\backups\`.
+- **HTTP 403/500 despite green bridge & patch:** the patcher only removes local client-side region checks and never bypasses server account restrictions or quota errors.
 
-Restoration uses the ownership journal. Shared entries or entries changed by other software can be retained; read the result. For `RESTORE_UNCONFIRMED`, open Details and the offered recovery instructions. They are generated from that operation's journal; do not use someone else's registry-key list. Follow the steps and reboot requirement if shown, then check restoration again in the app.
+---
 
-Do not delete `%ProgramData%\AntigravityDnsUnlocker\state.json` or blindly clear NRPT/DoH: the journal identifies owned entries. Live integration tests are not a repair tool.
+## 5. Upgrading from 1.1.0 and Self-Updater Errors
 
-## Logs and a safe report
+- **Upgrading `1.1.0 → 1.2.0`:** manual only (`1.1.0` had no built-in updater). Disconnect the bridge in `1.1.0`, confirm restoration, exit from the tray, and replace the EXE with `1.2.0`. Settings and the `JC-1` journal carry over automatically.
+- **`TARGET_NOT_WRITABLE`:** the EXE lives in a protected folder (`C:\Program Files\...`). Move it to a writable user folder or update manually via **Open release ↗**.
+- **`CHECKSUM_MISMATCH` / `CHECKSUM_MISSING` / `UNSAFE_REDIRECT`:** the download failed SHA-256 verification or redirected outside allowed GitHub hosts; the existing EXE remains untouched.
+- **`RELAUNCH_FAILED` / rollback:** the updated EXE failed to launch or exited non-zero within 1.5 s; AGDNS rolled back automatically and logged details to `%LocalAppData%\AntigravityDnsUnlocker\last-update-error.log`.
 
-Generate a support report in Logs and review its preview. For an ordinary bug, provide app and Windows build versions, built-in profile, scope, error code, reproduction steps, and whether VPN/TUN or browser-specific DNS is in use. Private addresses are unnecessary.
+---
 
-Settings, history, and UI errors live in `%LocalAppData%\AntigravityDnsUnlocker`; the ownership journal and staged PowerShell resources live in `%ProgramData%\AntigravityDnsUnlocker`. These paths help diagnosis; they are not instructions to delete the folders.
+## 6. Disconnecting, Recovery, and Emergency Rollback
 
-Automatic redaction still needs review: remove personal paths, computer/network names, tokens, and private DoH URLs. Do not attach raw `settings.json`, `state.json`, or user logs. Then use the [bug report form](https://github.com/narechiyaprincess/Antigravity-DNS/issues/new/choose). Follow [SECURITY.md](../../SECURITY.md) for suspected vulnerabilities, without posting public details.
+- Always use **Disconnect** / **Restore** and approve UAC. Closing the window, exiting the tray, or deleting the EXE does not remove Windows NRPT/DoH rules.
+- **Never delete** `%ProgramData%\AntigravityDnsUnlocker\state.json`, `conflict-backup.json`, or `patcher\patcher-journal.json` manually while active, and never wipe all NRPT rules blindly.
+- **`DOH_CHANGED_INDEPENDENTLY` / `NRPT_CONFLICT` during rollback:** another app or admin modified the entry after AGDNS; rollback refuses to overwrite it and retains the backup.
+- **`RESTORE_UNCONFIRMED` / `RECOVERY_REQUIRED`:** follow the generated recovery steps in the UI or via CLI:
+  ```powershell
+  .\AntigravityGeminiDns.exe --recovery-instructions - | Out-Host
+  ```
+  If normal restoration is unavailable, export embedded `EmergencyRestore.ps1` (`--export-scripts <dir>`) and run it elevated.
 
-More information: [architecture, security, and diagnostic limits](TECHNICAL.md), [build and offline checks](../BUILDING.md).
+---
 
-## Upgrade and network-context refusal
+## 7. Logs and Safe Support Reports
 
-Before upgrading from 1.0.0, disconnect with the old version, confirm restoration and close it; then start 1.1.0. Before considering a downgrade, disconnect with 1.1.0 and confirm restoration. The restored journal remains Schema 2, which 1.0.0 rejects even with phase `Restored`. Automatic downgrade is unsupported; no reverse journal migration is provided. Preserve the journal, its access permissions and the 1.1.0 EXE for recovery. Returning to 1.0.0 requires a separately reviewed migration procedure; never delete or edit the journal.
-
-Run Doctor for diagnostics. Secondary-adapter changes may conservatively refuse an operation (known P2). Wait for stable network state and retry. [v1.1.0 limits](../RELEASE-NOTES-1.1.0-EN.md).
+Open **Test → Logs → Support report** and review the editable preview before sharing. Automatic redaction masks tokens and auth headers, but still remove personal paths, host/network names, and private URLs before filing an [issue](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/issues/new/choose). Never attach raw `settings.json`, `state.json`, `conflict-backup.json`, or `patcher-journal.json`. For suspected vulnerabilities, follow [SECURITY.md](../../SECURITY.md).
