@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <b>Windows 10 (1809+) / 11 x64 · portable EXE, .NET не нужен
+  <b>Windows 10 (1809+) / 11 x64 · portable EXE
 </p>
 
 <p align="center">
