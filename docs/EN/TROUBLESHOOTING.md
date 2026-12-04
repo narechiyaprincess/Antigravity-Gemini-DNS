@@ -1,6 +1,6 @@
 [Русский](../TROUBLESHOOTING.md) · [English](TROUBLESHOOTING.md)
 
-# Troubleshooting AGDNS 1.2.0
+# Troubleshooting AGDNS 1.2.1
 
 [README](README.md) · [Technical Guide](TECHNICAL.md) · [Report a bug](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/issues/new/choose)
 
@@ -12,7 +12,7 @@
 - **Administrator rights (UAC):** connecting, disconnecting, and resolving system conflicts require UAC. On `UAC_CANCELLED` or `ELEVATION_EXPIRED` (if the UAC prompt was approved after the deadline), nothing is written — simply retry.
 - **`WMI_NOT_RESPONDING`:** CIM/WMI preflight did not respond, so no mutation started. Check the Windows `Winmgmt` service and retry.
 - **`DNS_SERVICE_STOPPED`:** the Windows DNS Client service (`Dnscache`) is stopped; NRPT rules require it. Start `Dnscache` and retry.
-- **Windows 10 and `DOH_UNSUPPORTED_BY_OS`:** native OS DoH cmdlets do not exist on Windows 10. AGDNS 1.2.0 handles this automatically by switching to Plain DNS over NRPT and cascading to scoped `hosts` mode (`DoH + TLS`) if port 53 is unavailable. If `NRPT_UNSUPPORTED_BY_OS` appears, verify that the `DnsClient` module is available in Windows PowerShell 5.1.
+- **Windows 10 and `DOH_UNSUPPORTED_BY_OS`:** native OS DoH cmdlets do not exist on Windows 10. AGDNS handles this automatically by switching to Plain DNS over NRPT and cascading to scoped `hosts` mode (`DoH + TLS`) if port 53 is unavailable. If `NRPT_UNSUPPORTED_BY_OS` appears, verify that the `DnsClient` module is available in Windows PowerShell 5.1.
 - **`OPERATION_LOCK_ACL_FAILED`:** failed to harden `operation.lock` ACL to `SYSTEM` + `Administrators` only. Do not loosen `%ProgramData%\AntigravityDnsUnlocker` permissions manually; check antivirus or `%ProgramData%` policies.
 
 ---
@@ -39,7 +39,7 @@ Run **Diagnostics** (Doctor) or click **Resolve…** when a conflict banner appe
 - **`FIREWALL_BLOCKED`:**
   - When `DefaultOutboundAction=Block` is active, **Resolve…** can add scoped Allow rules for the selected DoH (443) or Plain DNS (53) without disabling Windows Firewall.
   - Explicit third-party Outbound Block rules (`HardPolicy`) are never disabled automatically — adjust them manually in Windows Firewall if intended.
-- **`ZAPRET_INTERFERENCE`:** `winws`/Zapret is interfering with DoH traffic. **Resolve…** can add provider domains/IPs to `exclude-user` with backup (`conflict-user-backup.json`).
+- **`ZAPRET_INTERFERENCE`:** `winws` / `winws2` (Zapret / Zapret 2) is interfering with DoH traffic. **Resolve…** can add provider domains/IPs to `exclude-user` with backup (`conflict-user-backup.json`).
 - **`DEAD_LOCAL_PROXY`:** an unreachable loopback proxy (`127.0.0.1:...`) is active in Windows or IDE settings. **Resolve…** can clean it up with a backup.
 - **Browser Secure DNS:** when **Browser** is enabled, browser-level DoH bypasses Windows NRPT. Pick your browser in **Settings → Browser for Google** and set its Secure DNS to system DNS (AGDNS never modifies browser config files).
 
@@ -48,7 +48,8 @@ Run **Diagnostics** (Doctor) or click **Resolve…** when a conflict banner appe
 ## 4. Patch Tab Issues
 
 - **`NoVerifiedRuleForBuild`:** your installed Antigravity, Antigravity IDE, or `agy` build does not match a verified signature. The patcher refuses to write anything so it cannot corrupt your client.
-- **`TARGET_IN_USE`:** close all running Antigravity / IDE / `agy` processes and retry.
+- **`TARGET_IN_USE`:** close all running Antigravity / IDE / `agy` processes (if `agy.exe --hub` is hosted by `Antigravity IDE`, the message reports the parent process) and retry.
+- **`PARTIAL_PATCH_DETECTED`:** an older 1-site patch was detected on `agy.exe`. Click **Restore original** (when backed up in the vault) and re-apply the current 4-site `agy-cli-eligibility-x64` rule.
 - **`REPARSE_POINT_REJECTED`:** target path or a parent directory is a symlink/junction. Point to the real target path without reparse points.
 - **`StaleAfterUpdate`:** the client updated and overwrote the patched file. Run **Scan** and **Dry-Run** again.
 - **SmartScreen warning / `InvalidOrTampered` signature:** patching signed binaries (`agy.exe`, `language_server.exe`) removes their Authenticode signature. Click **Restore original** anytime to restore the exact SHA-256 backup from `%ProgramData%\AntigravityDnsUnlocker\patcher\backups\`.
@@ -56,9 +57,10 @@ Run **Diagnostics** (Doctor) or click **Resolve…** when a conflict banner appe
 
 ---
 
-## 5. Upgrading from 1.1.0 and Self-Updater Errors
+## 5. Upgrading and Self-Updater Errors
 
-- **Upgrading `1.1.0 → 1.2.0`:** manual only (`1.1.0` had no built-in updater). Disconnect the bridge in `1.1.0`, confirm restoration, exit from the tray, and replace the EXE with `1.2.0`. Settings and the `JC-1` journal carry over automatically.
+- **Upgrading `1.1.0 → 1.2.x`:** manual only (`1.1.0` had no built-in updater). Disconnect the bridge in `1.1.0`, confirm restoration, exit from the tray, and replace the EXE with `1.2.x`. Settings and the `JC-1` journal carry over automatically.
+- **Upgrading `1.2.0 → 1.2.1`:** use the built-in updater on the **Info** tab (once `v1.2.1` is published) or replace the EXE manually.
 - **`TARGET_NOT_WRITABLE`:** the EXE lives in a protected folder (`C:\Program Files\...`). Move it to a writable user folder or update manually via **Open release ↗**.
 - **`CHECKSUM_MISMATCH` / `CHECKSUM_MISSING` / `UNSAFE_REDIRECT`:** the download failed SHA-256 verification or redirected outside allowed GitHub hosts; the existing EXE remains untouched.
 - **`RELAUNCH_FAILED` / rollback:** the updated EXE failed to launch or exited non-zero within 1.5 s; AGDNS rolled back automatically and logged details to `%LocalAppData%\AntigravityDnsUnlocker\last-update-error.log`.

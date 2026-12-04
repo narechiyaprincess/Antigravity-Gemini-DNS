@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <b>Repository source:</b> <code>1.2.0</code> · <b>Latest published binary:</b> <a href="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases">GitHub Releases</a> · Windows 10 (1809+) / 11 x64 · portable EXE, no .NET needed · <a href="../../CHANGELOG.md">Changelog</a>
+  <b>Target release:</b> <code>1.2.1 Hotfix</code> (documentation synchronized; published binaries on <a href="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases">GitHub Releases</a>) · Windows 10 (1809+) / 11 x64 · portable EXE, no .NET needed · <a href="../../CHANGELOG.md">Changelog</a>
 </p>
 
 <p align="center">
@@ -99,14 +99,14 @@ flowchart TD
 2. **Trust model.** The chosen DNS/DoH provider sees DNS queries for selected service domains and may return addresses of its own SNI proxy. DoH encrypts DNS queries, not all traffic on the machine; TLS certificate chain and revocation validation (`CertRevocation`) always remain enabled. Consent for built-in catalog providers is granted once and can be revoked by resetting settings.
 3. **Atomic elevated apply (`Engine.ps1`).** The elevated child acquires exclusive `operation.lock`, re-verifies the provider, context revision, expected route (`--route-expected`), and deadline (`--not-after-ms`), journals intent in `state.json`, creates owned NRPT (`AgDns:<owner>`) and DoH entries, flushes the Windows DNS cache (`ipconfig /flushdns`), and confirms live resolver answers.
 4. **Route monitoring (`RouteWatcher`).** Subscribes to Windows route changes (`NotifyRouteChange2`) to detect Wi-Fi/Ethernet switches and VPN takeovers without false refusals from unrelated secondary adapters.
-5. **Direct-first and honest status.** CLI `--assisted-connect` checks direct access first. The **Bridge** tab separates **Connection**, **DNS / TLS**, and **Route** into three distinct tiles; green verified status appears only after confirmed DNS/TLS checks.
+5. **Direct-first and unified status verification (`BridgeVerified`).** CLI `--assisted-connect` checks direct access first. The **Bridge** tab displays a unified confirmed bridge status, the active provider card, and a synchronized system tray indicator; green verified status appears only after confirmed DNS, TLS, and route checks (including automatic verification on startup when a bridge is already active and after network changes).
 
 ### Built-in Provider Catalog (`2026.12.01.1`)
 
 - **Primary pool (10 profiles):** `dns.malw.link` (default), `dns.bezmezhau.com`, `free.pereval.top`, `dns.dagami.ru`, `luma.dagami.ru`, plus experimental `dns.dns-ai.ru`, `cf.dns-ai.ru`, `eu.geohide.ru`, `dns.zapret.moe`, `doh.dagami.ru-2053`.
 - **Reserve pool (12 profiles, expandable):** `sync.bezmezhau.com`, `d.webshiftvpn.ru`, `dns.magicdns.ru`, `ad.dagami.ru`, plus experimental `dns.commonnet.work`, `doh.dagami.ru`, `geohide.ru`, `dns.geohide.ru`, `us.geohide.ru`, `dns.wlrus.cfd`, `dns.astracat.ru`, `dns.astracat.network`.
 - **Retired entries:** `xbox-dns.ru` and `dns.comss.one`. Their IDs are never reused; an active retired bridge stays visible and disconnectable, while new connections use active profiles.
-- **Custom DoH:** the `1.2.0` GUI focuses on the 22-profile built-in catalog; direct custom HTTPS DoH URL + IP pin operation remains supported via CLI (`--network` / `--enable` with `--template` and `--servers`) and `--config-import`.
+- **Custom DoH:** the GUI focuses on the 22-profile built-in catalog; direct custom HTTPS DoH URL + IP pin operation remains supported via CLI (`--network` / `--enable` with `--template` and `--servers`) and `--config-import`.
 
 ---
 
@@ -116,8 +116,8 @@ While the DNS bridge handles network routing, Antigravity clients also enforce a
 
 - **Three targets:**
   - **Antigravity** (`resources\bin\language_server.exe`, rule `antigravity-ls-region-x64`);
-  - **Antigravity IDE** (`resources\app\out\main.js`, rule `antigravity-ide-region-js`, with Electron JS cache cleanup);
-  - **CLI (`agy`)** (`agy.exe`, rule `agy-cli-eligibility-x64`).
+  - **Antigravity IDE** (`resources\app\out\main.js`, rule `antigravity-ide-region-js`, with `product.json` (`ideVersion`) detection and Electron JS cache cleanup);
+  - **CLI (`agy`)** (`agy.exe`, 4-site rule `agy-cli-eligibility-x64` covering CLI and `agy.exe --hub` in Antigravity IDE 2.9+, with dual-copy sync and parent process diagnostics on `TARGET_IN_USE`).
 - **Complete isolation from DNS:** never touches NRPT, DoH, or `hosts`. Uses its own protected vault at `%ProgramData%\AntigravityDnsUnlocker\patcher\` (`patcher-journal.json` with CAS + `Generation`, `patcher.lock`, SHA-256 `backups\`, `receipts\`).
 - **Safety guards:** `Dry-Run` previews exact byte/text hunks and predicted SHA-256 before writing; symlinks/reparse points are rejected via `FILE_FLAG_OPEN_REPARSE_POINT`; auth-bypass rules are rejected (`AUTH_BYPASS_RULE_FORBIDDEN`); unknown builds fail closed (`NoVerifiedRuleForBuild`).
 - **Important caveats:**
@@ -158,8 +158,8 @@ Core invariants are enforced in [`src/OWNERSHIP.md`](../../src/OWNERSHIP.md) (`I
 
 ## Updates via GitHub Releases
 
-- **Upgrading `1.1.0 → 1.2.0` (manual):** `1.1.0` had no built-in updater. Disconnect the bridge in `1.1.0`, confirm restoration, exit from the tray, and replace the EXE with `1.2.0`. Settings (`settings.json`), machine journal (`state.json`, `JC-1`), and autostart entries carry over automatically.
-- **Self-update (`1.2.0 → 1.2.1+`):** checks GitHub Releases (manually on the **Info** tab or optionally once per 24 h). After explicit confirmation, downloads over HTTPS:443 with a strict GitHub redirect allowlist, enforces SHA-256 (`SHA256SUMS.txt` or API `digest`), guards against Zip Slip, verifies PE32+ x64 and `--version`, performs atomic replacement (`--apply-update`) with PID start-time verification and immediate crash detection (`1500 ms`), and automatically rolls back on failure. Read-only folders (`C:\Program Files\...`) fail safely (`TARGET_NOT_WRITABLE`) and offer manual download.
+- **Upgrading `1.1.0 → 1.2.x` (manual):** `1.1.0` had no built-in updater. Disconnect the bridge in `1.1.0`, confirm restoration, exit from the tray, and replace the EXE with `1.2.0` (or `1.2.1` once published). Settings (`settings.json`), machine journal (`state.json`, `JC-1`), and autostart entries carry over automatically.
+- **Self-update (`1.2.0 → 1.2.1+`):** checks GitHub Releases (manually on the **Info** tab or optionally once per 24 h). Blocked while any bridge mutation, benchmark, patcher write, or unresolved recovery latch is active. After explicit confirmation, downloads over HTTPS:443 with a strict GitHub redirect allowlist, enforces SHA-256 (`SHA256SUMS.txt` including UTF-8 BOM, or API `digest`), guards against Zip Slip, verifies PE32+ x64 (`0x020B`) and `--version`, performs atomic replacement (`--apply-update`, handling `ReadOnly` target attributes) with PID start-time verification and immediate crash detection (`1500 ms`), and automatically rolls back on failure. Read-only folders (`C:\Program Files\...`) fail safely (`TARGET_NOT_WRITABLE`) and offer manual download.
 
 ---
 
@@ -168,11 +168,11 @@ Core invariants are enforced in [`src/OWNERSHIP.md`](../../src/OWNERSHIP.md) (`I
 | Software / Configuration | Interaction | AGDNS Behavior |
 | --- | --- | --- |
 | **VPN / TUN** (AmneziaVPN, Mihomo, sing-tun, WARP, etc.) | May capture traffic/DNS outside NRPT; strict kill switches block external DoH | Detects `Tunnel` adapters & AmneziaVPN kill switch in Doctor; offers scoped `hosts` fallback (`DoH + TLS`) without disabling kill switch |
-| **Zapret (`winws` / `WinDivert`)** | May interfere with provider DoH/HTTPS | Detects missing exclusions and optionally adds provider entries to `exclude-user` with backup & rollback |
+| **Zapret (`winws` / `winws2` / `WinDivert`)** | May interfere with provider DoH/HTTPS | Detects missing exclusions and optionally adds provider entries to `exclude-user` with backup & rollback |
 | **Browser Secure DNS** (Chrome, Edge, Brave, Firefox, etc.) | Bypasses the Windows resolver | Flags warning in Doctor and opens the chosen browser's settings page; never edits browser files |
-| **Windows Firewall** | `DefaultOutboundAction=Block` blocks DoH (443) / Plain DNS (53); explicit outbound Block rules are hard policy | Optionally adds scoped Allow rules for `DefaultOutboundAction=Block`; never disables explicit third-party Block rules (`HardPolicy`) |
+| **Windows Firewall** | `DefaultOutboundAction=Block` blocks DoH (443) / Plain DNS (53); explicit outbound Block rules are hard policy | Optionally adds scoped Allow rules for `DefaultOutboundAction=Block`; never disables explicit third-party Block rules (`HardPolicy`) (UDP/443 QUIC rules are not flagged in DoH mode) |
 | **Group Policy (GPO) NRPT** | Overrides local NRPT rules | Reports `NRPT_GPO_CONFLICT` before writing and offers scoped `hosts` fallback |
-| **Dead local proxies / third-party unlockers** (`ag_dns.exe`, `AG_UNLOCKER_NRPT_V2`) | Intercept target domains or route to unreachable `127.0.0.1` | Detects and cleans up only on consent with full backup & rollback |
+| **Dead local proxies / third-party unlockers** (`ag_dns.exe`, `ag_unlocker.exe`, `AG_UNLOCKER_NRPT_V2`) | Intercept target domains or route to unreachable `127.0.0.1` | Detects and cleans up only on consent with full backup & rollback |
 
 ---
 
@@ -187,14 +187,14 @@ Core invariants are enforced in [`src/OWNERSHIP.md`](../../src/OWNERSHIP.md) (`I
 
 ## Installation and Usage
 
-> **Release status:** `1.2.0` source code is published here and ready to [build from source](#building-from-source). Prebuilt binaries for published releases are available on [GitHub Releases](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases).
+> **Release status:** documentation is updated for **1.2.1 Hotfix**. Prebuilt binaries for published releases are available on [GitHub Releases](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases).
 
 ### Quick Start
 
 1. Place `AntigravityGeminiDns.exe` (verified against `SHA256SUMS.txt` from [Releases](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases) or built from source) in a permanent writable folder.
 2. Open **Test**, run **Test**, and pick a working profile (expand **Reserve pool (12)** if needed).
 3. On **Bridge**, select your services and click **Connect bridge**. Approve provider trust and UAC.
-4. Wait for verified status (`DNS / TLS: Verified`) and test the target service. If Antigravity requires a local region patch, open **Patch**, run **Dry-Run**, and apply if the build signature matches.
+4. Wait for verified status (`Bridge connected` / `DNS, TLS, and route verified`) and test the target service. If Antigravity requires a local region patch, open **Patch**, run **Dry-Run**, and apply if the build signature matches.
 
 ### Disconnecting and Restoring Properly
 
@@ -208,7 +208,7 @@ Core invariants are enforced in [`src/OWNERSHIP.md`](../../src/OWNERSHIP.md) (`I
 
 - **Unsigned EXE:** SmartScreen may warn on first launch; verify SHA-256 or build from source.
 - **Platform scope:** Windows 11 x64 and Windows 10 x64 (1809+); ARM64 is unsupported. Windows 10 logic (Plain DNS NRPT, `AltHosts` cascade, DWM) is covered by offline tests; native Windows 10 field acceptance is separate, and Plain DNS confidentiality depends on the local network.
-- **Offline gate vs live UAC:** automated offline suites (3384 self-tests, 858 contracts, 734 Engine PS checks, 437 offline E2E, UI/DPI stress) do not replace live interactive UAC acceptance on a target machine.
+- **Offline gate vs live UAC:** the automated 27-step `STANDARD` offline gate (self-tests, contracts, Engine PS checks, offline E2E, UI/DPI stress) does not replace live interactive UAC acceptance on a target machine.
 - **Patcher rules:** tied to verified client build signatures (`NoVerifiedRuleForBuild` on mismatch) and break Authenticode signatures on modified binaries (`agy.exe`, `language_server.exe`).
 - **Protected folders:** self-update intentionally refuses read-only locations (`C:\Program Files\...`, `TARGET_NOT_WRITABLE`).
 - **Excluded components:** test stand and experimental broker are stripped from Release EXE (`exit 3`).
@@ -220,7 +220,7 @@ Core invariants are enforced in [`src/OWNERSHIP.md`](../../src/OWNERSHIP.md) (`I
 Requires **Windows 10/11 x64**, **Windows PowerShell 5.1**, and **.NET SDK 10.0.402** (or newer patch in the same band per [`global.json`](../../global.json)). No third-party NuGet dependencies are used.
 
 ```powershell
-# Build Release portable EXE (win-x64, self-contained, single-file, PublishTrimmed=false)
+# Build Release portable EXE (win-x64, self-contained, single-file)
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\app\Build.ps1
 
 # Verify version and embedded script integrity
@@ -228,7 +228,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\app\Build.ps1
 .\src\.work\build\AntigravityGeminiDns.exe --verify-scripts | Out-Host
 ```
 
-Output is written to `src\.work\build\AntigravityGeminiDns.exe` using deterministic compilation (`PublishTrimmed=false`, `EnableCompressionInSingleFile=true`, `PublishReadyToRun=false`).
+Output is written to `src\.work\build\AntigravityGeminiDns.exe` using deterministic compilation. For `1.2.1`, builds enable `PublishTrimmed=true`, `TrimMode=full` (with the application assembly rooted), `SatelliteResourceLanguages=en;ru`, single-file compression, and selective ReadyToRun (`PublishReadyToRun=true`, `PublishReadyToRunComposite=false` for hot startup assemblies).
 
 ```powershell
 # Offline verification suites (non-admin safe)
@@ -245,6 +245,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\tools\test.ps1 -Mo
 | **1.0.0** | 2026-10-15 | Initial public release: scoped NRPT/DoH bridge, provider benchmarks, tray, autostart, RU/EN, basic restore ([v1.0.0](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.0.0)). |
 | **1.1.0** | 2026-10-26 | Renamed to Antigravity-Gemini DNS, independent service scopes, direct-first, coordinator, Doctor, Schema 2 journal, elevated autostart, 10 s benchmark budget, config export/import ([v1.1.0](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.1.0), [notes](../RELEASE-NOTES-1.1.0-EN.md)). |
 | **1.2.0** | 2026-12-02 | Built-in Patcher (Antigravity / IDE / CLI), 22-profile catalog (10 + 12) & 3-tier failover, active conflict resolution & scoped `hosts` fallback, partial bridge, Windows 10 (1809+) support, verified GitHub Releases updater, P2-A/P2-B resolved, hardened ACL/CAS, refreshed 5-tab UI ([full changelog](../../CHANGELOG.md)). |
+| **1.2.1** | 2026-12-04 | Hotfix release: unified `BridgeVerified` state & tray indicator sync (removed 3 redundant mini-cards), Antigravity IDE 2.9+ (`ideVersion`) & 4-site `CLI (agy --hub)` patcher with dual-copy sync, PowerShell 5.1 `DirectAccessDnsServers` NRPT rollback & `AltHosts` cleanup fixes, `BootId` elevation latches, QUIC/IPv6/Zapret 2 compatibility, and trimmed + selective ReadyToRun optimization ([full changelog](../../CHANGELOG.md)). |
 
 ---
 

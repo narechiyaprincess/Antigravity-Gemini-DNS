@@ -12,7 +12,7 @@ The product is **Antigravity-Gemini DNS** (AGDNS). Earlier builds were published
 | Trust store | `HKCU\Software\AntigravityDnsUnlocker\ConnectionTrustV2` | Provider trust granted earlier carries over cleanly. |
 | NRPT rule tags | `Comment = AgDns:<owner>`, `DisplayName = AgDns <owner>` | Ownership proof for rules already in Windows; restore removes only rules matching this tag and canonical fingerprint. |
 | Scoped fallback hosts markers | `# AGDNS_ALT_HOSTS_BEGIN` .. `# AGDNS_ALT_HOSTS_END` | Isolates AGDNS fallback entries inside `%SystemRoot%\System32\drivers\etc\hosts` without touching user entries. |
-| Config export schema | `agdns-config` (Version `1`) | Exported preference files remain compatible across `1.1.0` and `1.2.0` (`Ide`/`Cli` default to `Core` when importing legacy `1.1.0` files). |
+| Config export schema | `agdns-config` (Version `1`) | Exported preference files remain compatible across `1.1.0` and `1.2.x` (`Ide`/`Cli` default to `Core` when importing legacy `1.1.0` files). |
 | Window mutex / show event | `Local\AntigravityDnsUnlockerUI-…`, `…Show-…` | Internal single-instance coordination per executable copy. |
 | Optional broker (experimental, excluded from Release) | service `AntigravityDnsBrokerV1`, pipe `AntigravityDnsUnlocker.Broker.v1`, `%ProgramData%\AntigravityDnsUnlocker\broker-v1` | Retained in contract tests so any historically installed test broker remains addressable for removal. |
 | Previous-copy check | ProductName `AntigravityDnsUnlocker` accepted next to `Antigravity-Gemini DNS` | Recognizes earlier executable copies during autostart reconciliation. |
@@ -22,6 +22,7 @@ In source code these values live in `AppIdentity` (`src/app/Program.cs`); `src/a
 
 ## Upgrading between versions
 
-- **`1.1.0 → 1.2.0`:** Disconnect any active bridge in `1.1.0`, confirm restoration, exit from the tray, and replace the EXE manually (`1.1.0` had no built-in updater). Settings, trust, autostart, and journal compatibility (`JC-1`) carry over automatically; `Antigravity IDE` and `CLI (agy)` inherit the previous `Antigravity` toggle.
-- **Journal compatibility (`JC-1`):** `1.2.0` keeps Schema 2 `Phase`/`Ownership` values compatible with `1.1.0` (only additive `Generation` and `WriterVersion` fields are added, verified by `Journal.Compat.Tests.ps1`). If a newer version wrote an active journal, an older version refuses new `enable` (`JOURNAL_FROM_NEWER_VERSION`) while still allowing safe `restore`.
+- **`1.1.0 → 1.2.x`:** Disconnect any active bridge in `1.1.0`, confirm restoration, exit from the tray, and replace the EXE manually (`1.1.0` had no built-in updater). Settings, trust, autostart, and journal compatibility (`JC-1`) carry over automatically; `Antigravity IDE` and `CLI (agy)` inherit the previous `Antigravity` toggle.
+- **`1.2.0 → 1.2.1`:** Self-update from the **Info** tab (or manual EXE replacement) preserves settings, journal (`JC-1`), `conflict-backup.json` (including legacy PowerShell `{}` `DirectAccessDnsServers`), `BootUtc`-only `pending-*.json` / `patcher-pending-*.json` latches, and patcher vault state.
+- **Journal compatibility (`JC-1`):** `1.2.x` keeps Schema 2 `Phase`/`Ownership` values compatible with `1.1.0` (only additive `Generation` and `WriterVersion` fields are added, verified by `Journal.Compat.Tests.ps1`). If a newer version wrote an active journal, an older version refuses new `enable` (`JOURNAL_FROM_NEWER_VERSION`) while still allowing safe `restore`.
 - **`1.0.0` note:** Schema 2 journals cannot be read by `1.0.x` (Schema 1 only). Always disconnect and confirm restoration before switching versions.
