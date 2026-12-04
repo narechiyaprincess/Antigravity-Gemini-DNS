@@ -10,7 +10,7 @@
 # Полный стандартный офлайн-гейт (27 шагов, неадминистративный профиль)
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\tools\test.ps1 -Mode STANDARD -Tag release-check
 
-# Детерминированная Release-сборка (win-x64, self-contained, single-file, PublishTrimmed=false)
+# Детерминированная Release-сборка (win-x64, self-contained, single-file, TrimMode=full + селективный R2R)
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\app\Build.ps1
 ```
 
@@ -49,5 +49,5 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\tools\package-sour
 
 ## 4. Совместимость обновлений между релизами
 
-- Переход `1.1.0 → 1.2.0` выполняется пользователями вручную (`1.1.0` не содержала встроенного updater).
+- Переход `1.1.0 → 1.2.x` выполняется пользователями вручную (`1.1.0` не содержала встроенного updater).
 - Начиная с `1.2.0`, встроенный `UpdateChecker` ожидает на GitHub Releases архив `AntigravityGeminiDns-<ver>-win-x64.zip` (либо `AntigravityGeminiDns.exe`) и файл `SHA256SUMS.txt` (или `digest` в ответе GitHub Releases API).

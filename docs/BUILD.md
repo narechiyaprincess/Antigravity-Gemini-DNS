@@ -14,7 +14,7 @@
 .\src\.work\build\AntigravityGeminiDns.exe --verify-scripts | Out-Host
 ```
 
-Ожидаемый результат для 1.2.0 — строка `1.2.0` и `"Verified": true` в JSON. Конвейер `Out-Host` позволяет дождаться завершения GUI-процесса и получить его вывод. Скрипт публикует `Release`, `win-x64`, `PublishSingleFile=true`, `PublishTrimmed=false`, `PublishReadyToRun=false` и встраивает PowerShell-движок и каталог `profiles.json` в ресурсы сборки.
+Ожидаемый результат для `1.2.1` — строка `1.2.1` и `"Verified": true` в JSON. Конвейер `Out-Host` позволяет дождаться завершения GUI-процесса и получить его вывод. Скрипт публикует `Release`, `win-x64`, `PublishSingleFile=true`, `PublishTrimmed=true`, `TrimMode=full` (с корневым сохранением сборки приложения, `<SatelliteResourceLanguages>en;ru</SatelliteResourceLanguages>` и удалением осиротевших спутниковых сборок), селективным `PublishReadyToRun=true` (`PublishReadyToRunComposite=false` для `System.Private.CoreLib`, `AntigravityGeminiDns`, `System.Text.Json`, `System.Console`) и встраивает PowerShell-движок и каталог `profiles.json` в ресурсы сборки.
 
 Для проверки воспроизводимости соберите две чистые копии одного снимка в разных путях с той же версией SDK и runtime packs и сравните `Get-FileHash -Algorithm SHA256` обоих EXE (`Build.ps1` задаёт `Deterministic=true` и `PathMap`). Метаданные ZIP (временные метки записей) могут различаться, но встроенный `AntigravityGeminiDns.exe` должен совпадать побайтово.
 
@@ -22,7 +22,7 @@
 
 ```powershell
 .\src\app\Package.ps1 -ExePath .\src\.work\build\AntigravityGeminiDns.exe -OutputDirectory .\dist
-.\src\tools\package-source.ps1 -OutputPath .\dist\AntigravityGeminiDns-1.2.0-src.zip
+.\src\tools\package-source.ps1 -OutputPath .\dist\AntigravityGeminiDns-1.2.1-src.zip
 ```
 
 ## Проверки

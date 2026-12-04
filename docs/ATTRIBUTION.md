@@ -8,5 +8,6 @@ The standalone portable executable bundles the Microsoft .NET Windows Desktop ru
 - `docs/licenses/DOTNET-LICENSE.txt` (https://github.com/dotnet/runtime/blob/main/LICENSE.TXT)
 - `docs/licenses/DOTNET-THIRD-PARTY-NOTICES.txt` (https://github.com/dotnet/runtime/blob/main/THIRD-PARTY-NOTICES.TXT)
 - `docs/licenses/WINDOWS-DESKTOP-LICENSE.txt`
+- `docs/licenses/WINDOWS-DESKTOP-THIRD-PARTY-NOTICES.txt`
 
 The source archive contains the buildable source code, embedded PowerShell engine scripts, DNS provider catalog, automated offline tests, build/packaging scripts, application assets, public documentation, and license notices. It excludes local state, logs, signing material, build caches, and prebuilt binaries.
