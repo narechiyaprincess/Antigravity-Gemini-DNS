@@ -1,9 +1,9 @@
 # Интерфейсы: CLI, окружение, пути, доступы
 
 > **Нет HTTP-эндпоинтов и нет `.env`.** Это портативное Windows-приложение, а не сервис: внешние адреса — это
-> DoH-шаблоны и IP провайдеров из `profiles.json` (а также GitHub Releases API для проверки обновлений), «эндпоинты» для эксплуатации — команды exe, переменные
+> DoH-шаблоны и IP провайдеров из `profiles.json`, «эндпоинты» для эксплуатации — команды exe, переменные
 > окружения для сборки/тестов и пути в `%ProgramData%`/`%LocalAppData%`. Секретов в репозитории нет
-> (ключ подписи каталога не входит — см. [COMPATIBILITY-IDENTIFIERS.md](COMPATIBILITY-IDENTIFIERS.md)).
+> (ключ подписи каталога не входит — см. `docs/COMPATIBILITY-IDENTIFIERS.md`).
 
 ## Команды продукта (релизный exe)
 
@@ -11,19 +11,20 @@
 | --- | --- | --- |
 | *(без аргументов)* | открыть окно | нет |
 | `--status` / `--diagnose` | JSON-статус / диагностика моста (чтение) | нет |
-| `--enable [--repair]` / `--restore` / `--resolve-conflicts` / `--rollback-conflicts` | поставить / снять мост; устранить / откатить сетевые конфликты | **UAC** |
+| `--enable [--repair]` / `--restore` / `--resolve-conflicts [--resolve-nrpt] [--resolve-hosts] [--resolve-doh] [--resolve-firewall] [--resolve-stale] [--resolve-zapret] [--alt-hosts] [--permanent-cleanup]` / `--resolve-zapret` / `--rollback-conflicts` | поставить / снять мост; устранить / откатить сетевые конфликты (включая исключения Zapret) или включить запасной режим `hosts` | **UAC** |
 | `--network [--servers <csv>] [--template <url>] [--profile <имя>] [--plain]` | preflight провайдера (чтение) | нет |
 | `--preflight` | проверка CIM/WMI перед запросом UAC | нет |
-| `--doctor` | самодиагностика по 10 слоям (JSON; коды возврата 0/1/2) | нет |
+| `--doctor` | самодиагностика по слоям (JSON; 0/1/2) | нет |
 | `--port53` | список обнаруженных локальных TCP/UDP listeners на 53 (JSON), IPv4/IPv6, exit 1 при наличии | нет |
-| `--profiles-list` / `--codes-list` | каталог профилей (22 профиля) / таблица сообщений | нет |
+| `--profiles-list` / `--codes-list` | каталог профилей (встроенные + пользовательские) / таблица сообщений | нет |
+| `--custom-profile-list` / `--custom-profile-add --name <имя> --template <url> [--servers <csv>] [--note <текст>] [--id <id>]` / `--custom-profile-remove <id>` / `--custom-profile-test <id\|имя>` / `--custom-profile-export <file>` / `--custom-profile-import <file> [--replace]` / `--custom-profile-reset` | управление пользовательскими DNS/DoH-профилями (`custom-profiles.json`), read-only проверка L1–L4, экспорт/импорт и сброс | нет |
 | `--bootstrap <host\|url>` / `--bootstrap-resolvers <host>` | найти адреса и проверить / показать план | нет |
 | `--benchmark [--attempts N] [--budget S] [--only …] [--no-history]` | замер провайдеров (сеть) | нет |
 | `--autostart-status\|-enable\|-disable` | автозапуск (HKCU Run) | нет |
-| `--config-export <file>` / `--config-import <file>` | настройки одним JSON (`agdns-config`) | нет |
+| `--config-export <file>` / `--config-import <file>` | настройки одним JSON | нет |
 | `--recovery-instructions <state.json\|->` | ручные шаги восстановления (текст) | нет |
 | `--verify-scripts` / `--export-scripts <dir>` | проверить staged-скрипты / выгрузить их | нет |
-| `--version` / `--help` | версия / справка (релиз скрывает `#if TESTS`-команды) | нет |
+| `--version` / `--help [--en]` | версия / справка на русском (по умолчанию) или английском (`--en`; релиз скрывает `#if TESTS`-команды) | нет |
 | `--antigravity`, `--ide`, `--cli`, `--gemini-desktop` (`--gemini`), `--browser`, `--no-core`, `--google` | выбор из 5 профилей служб (`--google` — устаревший алиас `--gemini` + `--browser`) | — |
 | `--patcher-scan [--patcher-rules <file>] [--patcher-vault <dir>] [--patcher-pending-root <dir>] [--patcher-test-root <dir>]` | скан состояния целей патчера (`antigravity`, `ide`, `cli`), только чтение | нет |
 | `--patcher-dry-run <antigravity\|ide\|cli> [--rule <id>] [--patcher-test-root <dir>]` | предпросмотр байтовых/текстовых правок без записи | нет |
@@ -35,14 +36,14 @@
 Служебные (вызывает только сам продукт): `--network-worker [--session]`, `--integration`,
 `--operation-id <32hex> --not-after-ms <ms> [--prepared-revision <64hex> --prepared-until-ms <ms> --route-expected <64hex>]`,
 `--elevated-startup-enable|disable|xml`, `--patcher-elevated-apply|restore <target> --operation-id <id> --not-after-ms <ms>`,
-`--apply-update --update-target <exe> --update-pid <pid> [--update-parent-start <ticks>] --update-expected-sha <64hex> [--update-minimized]`,
+`--apply-update --update-target <exe> --update-pid <pid> --update-expected-sha <64hex> [--update-minimized]`,
 `--post-update-cleanup <stage-dir>`, `--assisted-*`, `--scenario-probe-*`, `--policy-*`.
 
 ## Команды тестового exe (`src/tests`)
 
-`--self-test` (`OFFLINE_WIRE_PASS`, включает тесты патчера, конфликт-резолвера и updater), `--all-contract-tests [assembly]`, `--conflict-resolution-test`, `--ui-smoke <png> [--states] [--en] [--dpi N] [--bench]`,
+`--self-test` (`OFFLINE_WIRE_PASS`, вкл. тесты патчера, конфликт-резолвера, updater и hardening; точный счётчик фиксируется в логе `self_test.txt`), `--all-contract-tests [assembly]`, `--conflict-resolution-test`, `--patcher-self-test`, `--ui-smoke <png> [--states] [--en] [--dpi N] [--bench]`,
 `--ui-surfaces`, `--ui-stress`, `--benchmark-synthetic <json>`, `--bootstrap-synthetic|alternative-synthetic|health-synthetic|connect-synthetic <json>`,
-`--prepare-reader-test|live-test`, `--network-lifetime-test`, `--route-contract-test`, `--transport-comparison-test`,
+`--prepare-reader-test` / `--prepare-reader-live-test <session|one-shot>`, `--network-lifetime-test`, `--route-contract-test`, `--transport-comparison-test`,
 `--semantic-trust-test`, `--catalog-evidence-test`, `--benchmark-coverage-test`, `--catalog-contract-test`,
 `--assisted-contract-test`, `--scenario-contract-test`, `--policy-contract-test`, `--foundation-test`,
 `--elevated-ui-contract-test`, `--autostart-ui-contract-test`, `--autostart-registry-contract-test`, `--autostart-registry-fixture <dir>`,
@@ -50,10 +51,12 @@
 `--uikit-boundary-contract-test`, `--ui-session-contract-test`, `--ui-seam-contract-test`, `--trust-dependency-contract-test`,
 `--durable-path-contract-test`, `--recovery-ui-contract-test`, `--mutation-ui-contract-test`, `--diagnostic-ui-contract-test`,
 `--read-ui-contract-test`, `--browser-contract-test`, `--legacy-admission-test`, `--legacy-expired-admission-test`,
-`--prepare-reader-fixture <a b>`, `--prepare-reader-parent-fixture <dir>`, `--patcher-test-root <dir>`.
+`--prepare-reader-fixture <a b>`, `--prepare-reader-parent-fixture <dir>`.
 
-Релизный exe на все эти команды отвечает `TEST_STAND_NOT_IN_RELEASE` (код 3), на `--broker-*` —
+Релизный exe на перечисленные самостоятельные тестовые команды отвечает `TEST_STAND_NOT_IN_RELEASE` (код 3); на `--broker-*` —
 `BROKER_NOT_IN_RELEASE` (код 3).
+
+`--patcher-test-root <абсолютный-каталог>` — параметр патчера, не самостоятельная команда: Release допускает его для read-only `--patcher-scan`/`--patcher-dry-run`, а мутации фикстур требуют тестовой сборки. Elevated worker этот параметр отклоняет.
 
 ## Переменные окружения
 
@@ -80,18 +83,18 @@
 
 | Объект | Значение |
 | --- | --- |
-| `%ProgramData%\AntigravityDnsUnlocker\` | `state.json`, `state.previous.json`, `conflict-backup.json`, `operation.lock`, `bin\<sha16>\`, `receipts\`, `operation-<id>.json`, `updates\` (staging для elevated updater); ACL: SYSTEM + Administrators full, owner Administrators. Изолированный каталог патчера `patcher\`: `patcher-journal.json` (CAS), `patcher.lock`, `backups\<ORIG_SHA256>.bin`, `receipts\patcher-receipt-<32hex>.json` |
-| `%LocalAppData%\AntigravityDnsUnlocker\` | `settings.json`, `conflict-user-backup.json`, `pending-<id>.json` (admission до UAC), `last-operation.json`, `last-update-error.log`, `bin\<sha16>\` (staging неэлевированного процесса), `updates\stage-<id>\` (временный staging скачанных обновлений GitHub Releases); отдельно `patcher-pending\patcher-pending-<32hex>.json` для UAC патчера |
-| `%ProgramFiles%\Antigravity-Gemini DNS\` | защищённая копия EXE для повышенного автозапуска и `startup.lock` |
+| `%ProgramData%\AntigravityDnsUnlocker\` | `state.json`, `state.previous.json`, `conflict-backup.json`, `operation.lock`, `bin\<sha16>\`, `receipts\`, `operation-<id>.json`; ACL: SYSTEM + Administrators full, owner Administrators. Изолированный каталог патчера `patcher\`: `patcher-journal.json` (CAS), `patcher.lock`, `backups\<ORIG_SHA256>.bin`, `receipts\patcher-receipt-<32hex>.json` |
+| `%LocalAppData%\AntigravityDnsUnlocker\` | `settings.json`, `custom-profiles.json` (пользовательские DoH-профили, схема v1, до 32 записей), `conflict-user-backup.json`, `pending-<id>.json` (admission до UAC), `last-operation.json`, `bin\<hash16>\` (staging неэлевированного процесса), `updates\stage-<id>\` (временный staging скачанных обновлений GitHub Releases); отдельно `patcher-pending\patcher-pending-<32hex>.json` для UAC патчера |
 | `HKCU\Software\AgDnsTest` | только фикстуры тестов; самотест создаёт и удаляет, gate требует отсутствия перед стартом |
-| `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\AntigravityDnsUnlocker` | обычный автозапуск |
-| Задача планировщика `Antigravity-Gemini DNS Elevated Logon` | опциональный повышенный автозапуск (highest run level, интерактивная, не SYSTEM) |
-| NRPT / DoH / AltHosts | правила `AgDns:<owner>`, регистрации DoH для доменов каталога и (только при явном/каскадном включении запасного режима) маркерный блок `# AGDNS_ALT_HOSTS_BEGIN..END` в `hosts` |
+| `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\AntigravityDnsUnlocker` | автозапуск |
+| Задача планировщика `Antigravity-Gemini DNS Elevated Logon` | опциональный элевированный автозапуск (highest run level, интерактивная, не SYSTEM) |
+| NRPT / DoH | NRPT ограничивает выбранные домены каталога; DoH-регистрации задаются системно для IP провайдера, без изменения DNS-серверов адаптеров. Владение и условия сохранения общих регистраций определяет журнал |
 
 ## Доступы
 
-- **Пользователь:** чтение статуса, окно, замер, диагностика, настройки — без прав администратора.
-- **Администратор (UAC):** `--enable`/`--restore`/`--resolve-conflicts`/`--rollback-conflicts`, запись патчера в защищённый каталог, установка задачи повышенного автозапуска, запись в `%ProgramData%`.
-- **SYSTEM/Administrators:** владельцы защищённого каталога и `operation.lock`; Users — только чтение/выполнение для staged-скриптов.
-- **Gate:** одноразовый неэлевированный интерактивный профиль Win11 guest (отдельный SID); см. [BUILD.md](BUILD.md).
-- **Внешние сети:** DoH/TLS-проверки провайдеров и опциональная проверка/загрузка обновлений по HTTPS с GitHub Releases (`api.github.com` / `github.com` / `objects.githubusercontent.com`, отключаемо в настройках). Облачные аккаунты и телеметрия не используются.
+- **Пользователь:** чтение статуса, окно, настройки — без прав администратора.
+- **Администратор (UAC):** `--enable`/`--restore`, установка задачи, запись в `%ProgramData%`.
+- **SYSTEM/Administrators:** владельцы защищённого каталога; Users — только чтение/выполнение.
+- **Gate:** одноразовый неэлевированный интерактивный профиль Win11 guest (`QEMU` / `Windows Sandbox`, отдельный SID);
+  см. `docs/BUILD.md`.
+- **Облака/аккаунты:** не используются. Внешние сети — DoH/TLS-проверки провайдеров и опциональная проверка/загрузка обновлений по HTTPS с GitHub Releases (`api.github.com` / `github.com` / `objects.githubusercontent.com`, отключаемо в настройках).

@@ -14,20 +14,24 @@
 .\src\.work\build\AntigravityGeminiDns.exe --verify-scripts | Out-Host
 ```
 
-Ожидаемый результат для `1.2.1` — строка `1.2.1` и `"Verified": true` в JSON. Конвейер `Out-Host` позволяет дождаться завершения GUI-процесса и получить его вывод. Скрипт публикует `Release`, `win-x64`, `PublishSingleFile=true`, `PublishTrimmed=true`, `TrimMode=full` (с корневым сохранением сборки приложения, `<SatelliteResourceLanguages>en;ru</SatelliteResourceLanguages>` и удалением осиротевших спутниковых сборок), селективным `PublishReadyToRun=true` (`PublishReadyToRunComposite=false` для `System.Private.CoreLib`, `AntigravityGeminiDns`, `System.Text.Json`, `System.Console`) и встраивает PowerShell-движок и каталог `profiles.json` в ресурсы сборки.
+Ожидаемый результат для 1.2.2 — строка `1.2.2` и `"Verified": true` в JSON. Конвейер `Out-Host` позволяет дождаться завершения GUI-процесса и получить его вывод. Скрипт публикует `Release`, `win-x64`, `PublishSingleFile=true`, `PublishTrimmed=true`, `TrimMode=full` (с корневым сохранением сборки приложения, без `Microsoft.CSharp`/DLR и `System.Xml.Linq`, с удалением осиротевших спутниковых ресурсов после тримминга), селективным `PublishReadyToRun=true` (`PublishReadyToRunComposite=false`, R2R только для `System.Private.CoreLib`, `AntigravityGeminiDns`, `System.Text.Json` и `System.Console`), `SatelliteResourceLanguages=en;ru` и встраивает PowerShell-движок и каталог `profiles.json` в ресурсы сборки. Подробная декомпозиция веса, матрица сборок и верификация регрессий вынесены в [BUILD_FOOTPRINT_AUDIT.md](BUILD_FOOTPRINT_AUDIT.md), [BUILD_OPTIMIZATION_REPORT.md](BUILD_OPTIMIZATION_REPORT.md) и [BUILD_REGRESSION_REPORT.md](BUILD_REGRESSION_REPORT.md).
 
 Для проверки воспроизводимости соберите две чистые копии одного снимка в разных путях с той же версией SDK и runtime packs и сравните `Get-FileHash -Algorithm SHA256` обоих EXE (`Build.ps1` задаёт `Deterministic=true` и `PathMap`). Метаданные ZIP (временные метки записей) могут различаться, но встроенный `AntigravityGeminiDns.exe` должен совпадать побайтово.
 
 ## Упаковка
 
 ```powershell
-.\src\app\Package.ps1 -ExePath .\src\.work\build\AntigravityGeminiDns.exe -OutputDirectory .\dist
-.\src\tools\package-source.ps1 -OutputPath .\dist\AntigravityGeminiDns-1.2.1-src.zip
+.\src\tools\package-source.ps1 -OutputPath .\dist\AntigravityGeminiDns-1.2.2-src.zip
+.\src\app\Package.ps1 -ExePath .\src\.work\build\AntigravityGeminiDns.exe -OutputDirectory .\dist -ReadmePath .\README.md -SourceZipPath .\dist\AntigravityGeminiDns-1.2.2-src.zip
 ```
+
+При передаче `-SourceZipPath` скрипт `Package.ps1` записывает в `SHA256SUMS.txt` ровно две строки (для `AntigravityGeminiDns-1.2.2-win-x64.zip` и `AntigravityGeminiDns-1.2.2-src.zip`) с независимой проверкой хеша внутреннего `AntigravityGeminiDns.exe`; без `-SourceZipPath` — одну строку для portable ZIP. Итоговый комплект 1.2.2 состоит из portable ZIP (EXE, `README.md`, MIT `LICENSE` и четыре .NET notices из `docs/licenses/`), source ZIP и `SHA256SUMS.txt` с обеими ZIP-суммами. Скрипт `src/tools/package-release.ps1` отвечает за локальную замену бинарника/ярлыка, а portable ZIP создаёт `src/app/Package.ps1`. Кандидат 1.2.2 ограничен **19 800 000 B** для EXE. Полная последовательность проверки и допуска описана в `docs/v1.2.2/ROADMAP_AND_ACCEPTANCE.md` (раздел Release Engineering). Сборка из зафиксированного коммита и повторная сборка из unpacked source ZIP обязаны дать одинаковый EXE при одинаковых SDK и runtime packs. [Семантическое версионирование](https://semver.org/spec/v2.0.0.html) · [global.json и roll-forward](https://learn.microsoft.com/en-us/dotnet/core/tools/global-json).
+
+Текущий source ZIP содержит выборку из 12 документов `docs/`, указанную в `$publicDocs` скрипта упаковки (включая [RELEASE_SIGNING_GUIDE.md](RELEASE_SIGNING_GUIDE.md)), а не весь документационный комплект: `INDEX.md`, `PRODUCT_QUALITY_GUIDELINES.md` и `docs/v1.2.2/` в него не включаются. Ссылки на эти материалы в упакованных документах рассчитаны на полный checkout; архив не заменяет комплект спецификации 1.2.2. Порядок проверки контрольных сумм `SHA256SUMS.txt`, подписания Git-тегов (OpenSSH / GPG), GitHub Artifact Attestations и статус цифровой подписи Authenticode описаны в [RELEASE_SIGNING_GUIDE.md](RELEASE_SIGNING_GUIDE.md).
 
 ## Проверки
 
-- `src\tests\Build-Tests.ps1` собирает отдельный тестовый EXE (`-OutputDirectory` позволяет держать его отдельно от продукта). Публичный Release EXE возвращает код `3` на `--self-test` и `--broker-status`.
-- `src\tools\test.ps1 -Mode FAST` и `src\tools\test.ps1 -Mode STANDARD` запускают офлайн-проверки (сборка, `--self-test`, `NO_TEST_STAND`, контракты, `Engine.ps1` под tripwire, UI smoke/DPI, offline E2E) в неадминистративном профиле.
+- `src\tests\Build-Tests.ps1` собирает отдельный тестовый EXE (`-OutputDirectory` позволяет держать его отдельно от продукта). Публичный Release EXE возвращает код `3` на `--self-test`, `--conflict-resolution-test`, `--patcher-self-test` и `--broker-status`.
+- `src\tools\test.ps1 -Mode FAST` и `src\tools\test.ps1 -Mode STANDARD` запускают офлайн-проверки (сборка, `--self-test`, `NO_TEST_STAND`, контракты, `Engine.ps1` под tripwire, UI smoke/DPI, offline E2E) в неповышенном одноразовом профиле после проверки отсутствия тестового HKCU-ключа по [TESTING.md](TESTING.md).
 - Полный `src\tools\verify.ps1` требует изолированного неадминистративного интерактивного профиля (`-Tag`, `-DisposableProfileSid`, `-OwnerProfileSid`) и отсутствия ветки `HKCU:\Software\AgDnsTest`. Прогон с `-NoBuild` или `-ExeOverride` даёт статус `TESTS_PASS_SOURCE_UNPROVEN`.
 - Подключение с UAC, реальная смена маршрута, восстановление сетевого состояния и ручной переход с 1.1.0 проверяются отдельно по [сценарию полевой проверки](NETWORK_COMPATIBILITY_FIELD_TEST.md) с сетевым снимком до и после.

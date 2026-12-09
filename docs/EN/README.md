@@ -6,11 +6,12 @@
 
 <p align="center">
   A portable open-source Windows 10/11 x64 utility that benchmarks DNS/DoH profiles and applies selective name resolution <b>only</b> to Antigravity, Gemini, and chosen Google services.<br>
-  The rest of your computer's network traffic continues to use standard Windows routing.
+  All other traffic on your computer stays on standard Windows routing.
 </p>
 
 <p align="center">
-  <b>Target release:</b> <code>1.2.1 Hotfix</code> (documentation synchronized; published binaries on <a href="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases">GitHub Releases</a>) · Windows 10 (1809+) / 11 x64 · portable EXE, no .NET needed · <a href="../../CHANGELOG.md">Changelog</a>
+  <b>Windows 10 (1809+) / 11 x64 · Portable EXE (.NET bundled) · Open Source (MIT)</b><br>
+  <sub>Documentation prepared for <b>1.2.2</b> (GitHub Release publication is handled separately; latest published release: <a href="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.1">v1.2.1</a>).</sub>
 </p>
 
 <p align="center">
@@ -19,10 +20,11 @@
 
 <p align="center">
   <a href="#key-features">Features</a> ·
-  <a href="#how-the-network-mechanism-works">How it works</a> ·
+  <a href="#how-the-network-layer-works">How it works</a> ·
+  <a href="#dnsdoh-profiles">Profiles</a> ·
   <a href="#built-in-patcher">Patcher</a> ·
-  <a href="#diagnostics-conflicts-and-logs">Diagnostics</a> ·
-  <a href="#installation-and-usage">Usage</a> ·
+  <a href="#diagnostics-and-conflicts">Diagnostics</a> ·
+  <a href="#installation-and-getting-started">Usage</a> ·
   <a href="#building-from-source">Build</a> ·
   <a href="#documentation">Docs</a>
 </p>
@@ -30,26 +32,26 @@
 <p align="center">
   <img src="../../assets/screenshots/bridge-en.png" width="260" alt="Bridge tab: connected and verified DNS/TLS status with 5 independent service toggles">
   &nbsp;
-  <img src="../../assets/screenshots/benchmark-en.png" width="260" alt="Test tab: 22 built-in DNS/DoH profiles with expandable reserve pool">
+  <img src="../../assets/screenshots/benchmark-en.png" width="260" alt="Test tab: built-in DNS/DoH profiles with expandable reserve pool">
   &nbsp;
-  <img src="../../assets/screenshots/patcher-en.png" width="260" alt="Patch tab: Antigravity, Antigravity IDE, and CLI (agy) patcher with dry-run and restore">
+  <img src="../../assets/screenshots/patcher-en.png" width="260" alt="Patch tab: Antigravity, Antigravity IDE, and CLI (agy) patcher with Dry-Run and restore">
 </p>
-<p align="center"><sub>Native AGDNS 1.2.0 UI: Bridge with 5 service toggles, Test across 22 profiles (10 primary + 12 reserve), and the built-in Patch tab.</sub></p>
+<p align="center"><sub>Native AGDNS UI: Bridge with 5 independent service toggles, Test across DNS/DoH profiles, and the built-in Patch tab.</sub></p>
 
 ---
 
 ## Why AGDNS
 
-When Antigravity, Gemini, or specific Google services are restricted regionally or via DNS filtering, routing the entire system through a full VPN is often disruptive — breaking local services, adding overhead, and requiring manual split tunneling.
+When Antigravity, Gemini, or specific Google services are restricted regionally or via DNS filtering, routing the entire machine through a full VPN often disrupts local services and adds latency.
 
-**AGDNS takes a scoped approach:**
+**AGDNS solves this selectively:**
 
-- Creates **domain-scoped Windows NRPT** (Name Resolution Policy Table) rules exclusively for the selected services and binds them to a verified DNS-over-HTTPS (DoH) provider.
-- On **Windows 10** without native OS DoH cmdlets, uses Plain DNS via NRPT with an automatic cascade to a scoped fallback `hosts` mode (`DoH + TLS`).
+- Creates **domain-scoped Windows NRPT** (Name Resolution Policy Table) rules exclusively for selected services and binds them to a verified DNS-over-HTTPS (DoH) provider.
+- On **Windows 10** without native OS DoH cmdlets, uses Plain DNS via NRPT with an automatic fallback to a scoped `hosts` mode (`DoH + TLS`) if port 53 is unavailable.
 - Includes an **independent built-in Patcher** for local client-side region checks in Antigravity, Antigravity IDE, and CLI (`agy`).
-- Enforces strict ownership boundaries: touches only its own rules, backs up third-party state before consent-based conflict resolution, and restores cleanly.
+- Enforces strict ownership boundaries: modifies only its own rules, backs up state before consent-based conflict resolution, and restores cleanly on disconnect.
 
-> **Scope boundary:** AGDNS is **not a VPN** and does not guarantee account sign-in or model availability. A green Bridge status confirms verified DNS and TLS transport, not authenticated service access or server-side account eligibility (`HTTP 403/500`).
+> **Scope boundary:** AGDNS is **not a VPN** and does not guarantee account sign-in or model availability. A green Bridge status confirms verified DNS and TLS routing, not authenticated service access or server-side account eligibility (`HTTP 403/500`).
 
 ---
 
@@ -65,26 +67,26 @@ All five toggles on the **Bridge** tab are independent (at least one must be sel
 | **Gemini Desktop** | `--gemini` / `--gemini-desktop` | `gemini.google.com`, `geminiweb-pa.clients6.google.com` | Gemini desktop and web client |
 | **Browser** | `--browser` | `.google.com`, `.googleapis.com`, `.gstatic.com`, `.googleusercontent.com`, `.google` | Suffix rules for Google services in browsers |
 
-`Antigravity`, `Antigravity IDE`, and `CLI (agy)` share the core exact host set (`EffectiveCore`), preserving full `1.1.0` journal compatibility (`JC-1`) and avoiding unnecessary UAC reconnects when toggling among them.
+`Antigravity`, `Antigravity IDE`, and `CLI (agy)` share the core exact host set (`EffectiveCore`), avoiding redundant UAC reconnects when toggling among them and preserving `1.1.0` journal compatibility (`JC-1`).
 
 ---
 
 ## Key Features
 
-- <img src="../../assets/icons/globe.svg" width="16" height="16" alt=""> **Scoped DNS/DoH Bridge (Windows 10 1809+ and Windows 11).** Uses Windows NRPT + native DoH (`AllowFallbackToUdp=false`) on Windows 11. On Windows 10 without native DoH, falls back to Plain DNS via NRPT and cascades to scoped `hosts` (`DoH + TLS`) if port 53 is unavailable.
-- <img src="../../assets/icons/gauge.svg" width="16" height="16" alt=""> **22-Profile Catalog and Benchmark.** Built-in catalog `2026.12.01.1` provides **10 primary profiles** and **12 expandable reserve profiles** (**9 standard** and **13 experimental** in total). Benchmarks measure DoH availability, latency (median, P95, spread), TLS handshakes, and target-domain answers within a 10 s network budget (`MaxParallel = 4`), with history and 3-tier failover (**Top-3 → Primary → Reserve**).
-- <img src="../../assets/icons/check.svg" width="16" height="16" alt=""> **Active Conflict Resolution and Partial Bridge.** Detects foreign NRPT rules (including AG Unlocker remnants), `hosts` overlaps, DoH conflicts, dead local proxies, Windows Firewall `DefaultOutboundAction=Block`, Zapret interference, and strict VPN kill switches. The **Resolve…** dialog saves backups and rolls them back on disconnect; overlapping third-party NRPT rules allow an adaptive partial bridge (`PARTIAL_BRIDGE_ACTIVE`).
-- <img src="../../assets/icons/power.svg" width="16" height="16" alt=""> **Built-in Client Patcher (Patch tab).** Local scanning, `Dry-Run` preview, application, and rollback for **Antigravity**, **Antigravity IDE**, and **CLI (`agy`)** using an isolated CAS vault, reparse-point checks, and SHA-256 backups.
-- <img src="../../assets/icons/info.svg" width="16" height="16" alt=""> **10-Layer Doctor Diagnostics and Redacted Logs.** Checks network, journal, NRPT rules, conflicts, port 53, provider DoH/TLS, Windows resolver answers, target TLS, VPN/proxy, and browser Secure DNS. The **Logs** overlay automatically redacts secrets and builds an editable support report with preview.
-- <img src="../../assets/icons/gear.svg" width="16" height="16" alt=""> **Updates, Tray, and Automation.** Verified GitHub Releases self-updater (active for `1.2.0 → 1.2.1+`), RU/EN UI at 96–192 DPI, status-colored tray icon, standard and optional elevated autostart, full CLI, and preference export/import (`--config-export` / `--config-import`).
+- <img src="../../assets/icons/globe.svg" width="16" height="16" alt=""> **Scoped DNS/DoH Bridge (Windows 10 1809+ and Windows 11).** Uses Windows NRPT + native DoH (`AllowFallbackToUdp=false`) on Windows 11. On Windows 10 without native DoH, uses Plain DNS via NRPT and cascades to scoped `hosts` (`DoH + TLS`) with hosts-aware verification and preservation of user `hosts` lines on restore.
+- <img src="../../assets/icons/gauge.svg" width="16" height="16" alt=""> **17-Profile Audited Catalog, Custom DoH Profiles, and Benchmarking.** Built-in catalog `2026.12.08.1` includes **7 primary** and **10 reserve** profiles. Add your own HTTPS DoH profiles in **Settings** or CLI (`custom-profiles.json`) with L1–L4 checks, import, and export. Benchmarking tests DoH, TLS, and HTTP responses (10 s budget, `MaxParallel = 4`), demotes profiles hitting Google `/sorry` or `HTTP 429`, and supports 3-tier failover (**Top-3 → Primary → Reserve**).
+- <img src="../../assets/icons/check.svg" width="16" height="16" alt=""> **Active Conflict Resolution and Partial Bridge.** Detects foreign NRPT rules (including AG Unlocker remnants), `hosts` overlaps, DoH conflicts, dead local proxies, Windows Firewall `DefaultOutboundAction=Block`, Zapret / Zapret 2 (with WAL transactions and elevated UAC handling for protected directories), and strict VPN kill switches. **Resolve…** saves backups and rolls them back on disconnect; partial domain overlap supports `PARTIAL_BRIDGE_ACTIVE`.
+- <img src="../../assets/icons/power.svg" width="16" height="16" alt=""> **Built-in Client Patcher (Patch tab).** Local scanning, **Dry-Run** preview, application, and rollback for **Antigravity**, **Antigravity IDE**, and **CLI (`agy`)** (including `agy 1.5.25+` and paired `~/.gemini/bin/agy.exe` + `%LOCALAPPDATA%\agy\bin\agy.exe` sync), streaming SHA-256 hashing, and an isolated backup vault.
+- <img src="../../assets/icons/info.svg" width="16" height="16" alt=""> **L1–L5 Layered Diagnostics and 10-Layer Doctor.** Separates DoH/DNS (L1), Windows policy (L2), TLS SNI (L3), and HTTP responses (L4) with Google `/sorry` anti-bot, `HTTP 429`, and `IP A ≠ IP B` mismatch detection. The **Logs** overlay redacts secrets and builds a non-blocking, editable support report.
+- <img src="../../assets/icons/gear.svg" width="16" height="16" alt=""> **UI, Tray, and Automation.** Full RU/EN UI (96–200% DPI), toggleable **Interface animations** (`0%` CPU when idle or in the tray, and `43%` lower CPU usage in the active window), offline changelog and built-in update check on the **Info** tab, status-colored tray icon, standard and elevated autostart, config export/import (`--config-export` / `--config-import`), and CLI.
 
 ---
 
-## How the Network Mechanism Works
+## How the Network Layer Works
 
 ```mermaid
 flowchart TD
-    UI["AGDNS UI / CLI\nprepare · benchmark · RouteContext"] --> TRUST["Preview & Explicit Provider Consent"]
+    UI["AGDNS UI / CLI\nprepare · benchmark · route context"] --> TRUST["Preview & Explicit Provider Consent"]
     TRUST --> UAC["UAC → Engine.ps1\noperation.lock · re-verify context"]
     UAC --> JRN["CAS Journal state.json\nJC-1 · Generation · Owner"]
     UAC --> WIN11["Windows 11\nNRPT + native DoH"]
@@ -95,71 +97,67 @@ flowchart TD
     ALT --> VER
 ```
 
-1. **Unprivileged preparation (`prepare`).** Without elevation, AGDNS captures a single observation snapshot (`Get-Observation`: journal, NRPT rules, effective policy, DoH registrations), probes the provider via a persistent read-only worker (`--network-worker --session`), and computes route-relevant context (`RouteContext`) for the exact prepared provider IPs.
-2. **Trust model.** The chosen DNS/DoH provider sees DNS queries for selected service domains and may return addresses of its own SNI proxy. DoH encrypts DNS queries, not all traffic on the machine; TLS certificate chain and revocation validation (`CertRevocation`) always remain enabled. Consent for built-in catalog providers is granted once and can be revoked by resetting settings.
-3. **Atomic elevated apply (`Engine.ps1`).** The elevated child acquires exclusive `operation.lock`, re-verifies the provider, context revision, expected route (`--route-expected`), and deadline (`--not-after-ms`), journals intent in `state.json`, creates owned NRPT (`AgDns:<owner>`) and DoH entries, flushes the Windows DNS cache (`ipconfig /flushdns`), and confirms live resolver answers.
-4. **Route monitoring (`RouteWatcher`).** Subscribes to Windows route changes (`NotifyRouteChange2`) to detect Wi-Fi/Ethernet switches and VPN takeovers without false refusals from unrelated secondary adapters.
-5. **Direct-first and unified status verification (`BridgeVerified`).** CLI `--assisted-connect` checks direct access first. The **Bridge** tab displays a unified confirmed bridge status, the active provider card, and a synchronized system tray indicator; green verified status appears only after confirmed DNS, TLS, and route checks (including automatic verification on startup when a bridge is already active and after network changes).
+1. **Unprivileged preparation.** Without elevation, AGDNS captures a state snapshot (journal, NRPT rules, effective policy, DoH registrations), probes the provider through a read-only network worker, and records the active route context.
+2. **Trust model.** The selected DNS/DoH provider receives DNS queries only for selected service domains and may return addresses of its SNI proxy. DoH encrypts DNS queries rather than all PC traffic; TLS certificate chain and revocation checks always remain enabled. Catalog consent is granted once and can be revoked by resetting settings.
+3. **Atomic elevated apply.** Elevated `Engine.ps1` acquires exclusive `operation.lock`, re-verifies the provider, context revision, and route, writes intent to `state.json`, creates owned NRPT (`AgDns:<owner>`) and DoH entries, flushes the Windows DNS cache, and confirms live Windows resolver answers.
+4. **Route monitoring and verified status.** AGDNS watches Wi-Fi/Ethernet and VPN route changes, re-verifies an active bridge on startup and network transitions, and shows green status (**Bridge connected** / **DNS, TLS and route verified**) only after confirmed DNS, TLS, and route checks. `--assisted-connect` checks direct access first.
 
-### Built-in Provider Catalog (`2026.12.01.1`)
+---
 
-- **Primary pool (10 profiles):** `dns.malw.link` (default), `dns.bezmezhau.com`, `free.pereval.top`, `dns.dagami.ru`, `luma.dagami.ru`, plus experimental `dns.dns-ai.ru`, `cf.dns-ai.ru`, `eu.geohide.ru`, `dns.zapret.moe`, `doh.dagami.ru-2053`.
-- **Reserve pool (12 profiles, expandable):** `sync.bezmezhau.com`, `d.webshiftvpn.ru`, `dns.magicdns.ru`, `ad.dagami.ru`, plus experimental `dns.commonnet.work`, `doh.dagami.ru`, `geohide.ru`, `dns.geohide.ru`, `us.geohide.ru`, `dns.wlrus.cfd`, `dns.astracat.ru`, `dns.astracat.network`.
-- **Retired entries:** `xbox-dns.ru` and `dns.comss.one`. Their IDs are never reused; an active retired bridge stays visible and disconnectable, while new connections use active profiles.
-- **Custom DoH:** the GUI focuses on the 22-profile built-in catalog; direct custom HTTPS DoH URL + IP pin operation remains supported via CLI (`--network` / `--enable` with `--template` and `--servers`) and `--config-import`.
+## DNS/DoH Profiles
+
+### Built-in Catalog (`2026.12.08.1`)
+
+Following a live security audit, the catalog includes **17 active profiles**:
+
+- **Primary pool (7 profiles):**
+  - 5 standard (Tier A): `dns.malw.link` (default), `dns.bezmezhau.com`, `free.pereval.top`, `sync.bezmezhau.com`, `pereval.portbuddy.tech`;
+  - 2 experimental (Tier B, explicit user choice without auto-failover): `luma.dagami.ru`, `dns.magicdns.ru`.
+- **Reserve pool (10 experimental Tier B profiles, expandable):** `dns.zapret.moe`, `dns.dagami.ru`, `ad.dagami.ru`, `api.magicinfo.art`, `dns.magicdns.ru-8443`, `api.magicinfo.art-8443`, `api.magicinfo.art-rpc`, `5u35p8m9i7.cloudflare-gateway.com`, `doh.dagami.ru-2053`, `doh.dagami.ru`.
+- **Retired entries (`retired`, 13 entries):** `xbox-dns.ru`, `dns.comss.one`, `dns.dns-ai.ru`, `cf.dns-ai.ru`, `dns.wlrus.cfd`, `d.webshiftvpn.ru`, and `geohide.ru` / `astracat` / `dns.commonnet.work` nodes. IDs are never reused; an already active retired bridge remains visible and disconnectable.
+
+### Custom DNS/DoH Profiles
+
+When public SmartDNS nodes degrade or trigger Google `/sorry` anti-bot challenges, you can use your own HTTPS DoH server:
+
+- **In the UI:** **Settings → Custom DNS profiles** — add, edit, verify (L1–L4), import, export, and reset; custom profiles appear directly on the **Bridge** and **Test** tabs.
+- **Via CLI:** `--custom-profile-list`, `--custom-profile-add`, `--custom-profile-remove`, `--custom-profile-test`, `--custom-profile-export`, `--custom-profile-import`, `--custom-profile-reset`.
+- **Storage and rules:** stored locally in `%LOCALAPPDATA%\AntigravityDnsUnlocker\custom-profiles.json` (up to 32 profiles, 256 KiB limit, `https://` domain URLs only, 0–4 public IPv4 pins; legacy custom settings migrate automatically).
 
 ---
 
 ## Built-in Patcher
 
-While the DNS bridge handles network routing, Antigravity clients also enforce a local client-side region check. The **Patch** tab (and `--patcher-*` CLI) addresses this independently of the DNS bridge:
+While the DNS bridge opens the network path, Antigravity clients also enforce a local client-side region check. The **Patch** tab (and `--patcher-*` CLI) handles this independently of the DNS bridge:
 
-- **Three targets:**
+- **Three independent targets:**
   - **Antigravity** (`resources\bin\language_server.exe`, rule `antigravity-ls-region-x64`);
-  - **Antigravity IDE** (`resources\app\out\main.js`, rule `antigravity-ide-region-js`, with `product.json` (`ideVersion`) detection and Electron JS cache cleanup);
-  - **CLI (`agy`)** (`agy.exe`, 4-site rule `agy-cli-eligibility-x64` covering CLI and `agy.exe --hub` in Antigravity IDE 2.9+, with dual-copy sync and parent process diagnostics on `TARGET_IN_USE`).
-- **Complete isolation from DNS:** never touches NRPT, DoH, or `hosts`. Uses its own protected vault at `%ProgramData%\AntigravityDnsUnlocker\patcher\` (`patcher-journal.json` with CAS + `Generation`, `patcher.lock`, SHA-256 `backups\`, `receipts\`).
-- **Safety guards:** `Dry-Run` previews exact byte/text hunks and predicted SHA-256 before writing; symlinks/reparse points are rejected via `FILE_FLAG_OPEN_REPARSE_POINT`; auth-bypass rules are rejected (`AUTH_BYPASS_RULE_FORBIDDEN`); unknown builds fail closed (`NoVerifiedRuleForBuild`).
-- **Important caveats:**
-  - Patching signed third-party binaries (`agy.exe`, `language_server.exe`) **invalidates their Authenticode digital signature** (shown explicitly in Technical Details), which may trigger SmartScreen or antivirus warnings.
-  - When a third-party client updates, status changes to `StaleAfterUpdate` until re-verified.
-  - The patcher only removes local client-side region checks and **never** bypasses server `HTTP 403/500` errors, account restrictions, or subscription checks.
+  - **Antigravity IDE** (`resources\app\out\main.js`, rule `antigravity-ide-region-js`, version detection via `product.json` `ideVersion` and Electron JS cache cleanup);
+  - **CLI (`agy`)** (`agy.exe`, rules `agy-cli-eligibility-x64` and `agy-cli-eligibility-1525-x64` for `1.5.25+`, automatic sync of paired copies `~/.gemini/bin/agy.exe` and `%LOCALAPPDATA%\agy\bin\agy.exe` used by **Antigravity IDE**, plus locking-process diagnostics on `TARGET_IN_USE`).
+- **Isolation and safety:** never touches NRPT, DoH, or `hosts`. Stores data in `%ProgramData%\AntigravityDnsUnlocker\patcher\` (`patcher-journal.json` with CAS, `patcher.lock`, SHA-256 original backups). Supports **Dry-Run** preview of hunks and checksums before writing, rejects symlinks/reparse points, forbids auth-bypass rules, uses streaming SHA-256 (avoiding loading the full 268+ MiB `agy.exe` into memory), and fails closed on unknown builds (`NoVerifiedRuleForBuild`).
+- **Caveats:**
+  - Patching signed third-party binaries (`agy.exe`, `language_server.exe`) removes their Authenticode signature (displayed neutrally as *“removed by AGDNS patch (Google LLC)”*); restoring the original backup restores the signature completely.
+  - When a client updates, status changes to `StaleAfterUpdate` until re-verified.
+  - The patcher addresses only the local client-side region check and **never** bypasses server `HTTP 403/500` errors, account restrictions, or plan limits.
 
 ---
 
-## Diagnostics, Conflicts, and Logs
+## Diagnostics and Conflicts
 
 <p align="center">
   <img src="../../assets/screenshots/diagnostics-en.png" width="260" alt="10-layer Doctor diagnostics showing foreign NRPT, port 53, browser Secure DNS, network, and journal">
   &nbsp;
   <img src="../../assets/screenshots/settings-en.png" width="260" alt="Settings tab: startup, tray, language, Google browser, reserve offer, update check, reset">
   &nbsp;
-  <img src="../../assets/screenshots/info-en.png" width="260" alt="Info tab: version 1.2.0, GitHub update check, GitHub and Telegram links">
+  <img src="../../assets/screenshots/info-en.png" width="260" alt="Info tab: version info, GitHub update check, GitHub and Telegram links">
 </p>
-<p align="center"><sub>10-layer Doctor diagnostics, Settings, and Info tab with GitHub Releases update verification.</sub></p>
+<p align="center"><sub>10-layer Doctor diagnostics, Settings, and Info tab.</sub></p>
 
-- **10-Layer Doctor Diagnostics:** checks network, journal/interrupted operations, owned NRPT rules, conflicts (foreign NRPT, GPO, `hosts`, `Dnscache`, Firewall, Zapret, AmneziaVPN kill switch, dead proxy), local port 53, provider DoH/TLS, live Windows resolver answers, target TLS, VPN/proxy, and browser Secure DNS.
-- **Active Conflict Resolution:** previews every planned fix before elevation, stores backups in `%ProgramData%\AntigravityDnsUnlocker\conflict-backup.json` and `%LocalAppData%\AntigravityDnsUnlocker\conflict-user-backup.json`, and rolls back temporary fixes automatically on disconnect. If third-party software or an admin modifies a backed-up DoH/NRPT record afterward, rollback refuses to overwrite it (`DOH_CHANGED_INDEPENDENTLY` / `NRPT_CONFLICT`).
-- **Logs and Support Reports:** the **Logs** overlay automatically redacts tokens, `Authorization` headers, API keys, and passwords. Support reports always open in an editable preview and are never transmitted automatically.
-
----
-
-## Security, Recovery, and Rollback
-
-Core invariants are enforced in [`src/OWNERSHIP.md`](../../src/OWNERSHIP.md) (`INV-01`–`INV-12`):
-
-- **Single writer & locked ACL:** only `Engine.ps1` writes DNS policy under `operation.lock` restricted to `SYSTEM` + `Administrators` (`OPERATION_LOCK_ACL_FAILED` fail-closed on ACL failure).
-- **Proven ownership:** restore removes only rules matching `AgDns:<owner>`, journal name, and canonical field fingerprint. Foreign, `Shared`, and ambiguous `Pending` records are preserved.
-- **CAS journal & interruption safety:** `state.json` writes atomically with `Flush(true)`, SHA-256 CAS, and monotonic `Generation`. `pending-<id>.json` latches unconfirmed UAC elevations until verified recovery.
-- **Runtime integrity:** embedded scripts stage to a protected ACL directory verified by SHA-256 before every PowerShell launch (`SCRIPT_TAMPERED`); `CheckRunningImage` compares the on-disk EXE against the kernel-mapped image.
-- **Emergency recovery:** `--restore`, `--recovery-instructions -`, and embedded `EmergencyRestore.ps1` (`--export-scripts`) provide CLI/manual rollback using the same ownership boundaries.
-
----
-
-## Updates via GitHub Releases
-
-- **Upgrading `1.1.0 → 1.2.x` (manual):** `1.1.0` had no built-in updater. Disconnect the bridge in `1.1.0`, confirm restoration, exit from the tray, and replace the EXE with `1.2.0` (or `1.2.1` once published). Settings (`settings.json`), machine journal (`state.json`, `JC-1`), and autostart entries carry over automatically.
-- **Self-update (`1.2.0 → 1.2.1+`):** checks GitHub Releases (manually on the **Info** tab or optionally once per 24 h). Blocked while any bridge mutation, benchmark, patcher write, or unresolved recovery latch is active. After explicit confirmation, downloads over HTTPS:443 with a strict GitHub redirect allowlist, enforces SHA-256 (`SHA256SUMS.txt` including UTF-8 BOM, or API `digest`), guards against Zip Slip, verifies PE32+ x64 (`0x020B`) and `--version`, performs atomic replacement (`--apply-update`, handling `ReadOnly` target attributes) with PID start-time verification and immediate crash detection (`1500 ms`), and automatically rolls back on failure. Read-only folders (`C:\Program Files\...`) fail safely (`TARGET_NOT_WRITABLE`) and offer manual download.
+- **L1–L5 Layered Diagnostics and 10-Layer Doctor:**
+  - Network checks separate DoH/DNS (**L1**), Windows policy (**L2**), TLS SNI (**L3**), and HTTP responses (**L4**, detecting Google `/sorry` anti-bot redirects and `HTTP 429`); application/account access (**L5**) is verified inside the target service.
+  - **Doctor** (Test → Logs → Diagnostics, or `F6`) checks network, journal, NRPT/`hosts` rules, conflicts (foreign NRPT, GPO, `hosts`, `Dnscache` service, Firewall, Zapret, AmneziaVPN kill switch, dead proxy, `proxy-ide-override`, `ag-unlocker-loopback`), port 53, provider DoH/TLS, live Windows resolver answers (including `IP A ≠ IP B` mismatch), target TLS, VPN/proxy, and browser Secure DNS.
+- **Active Conflict Resolution (Resolve…):** previews planned actions before elevation and saves backups (`conflict-backup.json` and `conflict-user-backup.json`) that automatically roll back on disconnect (unless permanent cleanup is chosen). If third-party software or an admin modifies a backed-up DoH/NRPT record afterward, rollback refuses to overwrite it and keeps the backup.
+- **Logs and Support Reports:** the **Logs** overlay shows concise screen messages while preserving full technical details for copying, and automatically redacts tokens, API keys, passwords, Windows usernames, and custom profile names. Support reports run in the background without blocking the UI, open in an editable preview, and are never sent automatically.
 
 ---
 
@@ -167,57 +165,78 @@ Core invariants are enforced in [`src/OWNERSHIP.md`](../../src/OWNERSHIP.md) (`I
 
 | Software / Configuration | Interaction | AGDNS Behavior |
 | --- | --- | --- |
-| **VPN / TUN** (AmneziaVPN, Mihomo, sing-tun, WARP, etc.) | May capture traffic/DNS outside NRPT; strict kill switches block external DoH | Detects `Tunnel` adapters & AmneziaVPN kill switch in Doctor; offers scoped `hosts` fallback (`DoH + TLS`) without disabling kill switch |
-| **Zapret (`winws` / `winws2` / `WinDivert`)** | May interfere with provider DoH/HTTPS | Detects missing exclusions and optionally adds provider entries to `exclude-user` with backup & rollback |
-| **Browser Secure DNS** (Chrome, Edge, Brave, Firefox, etc.) | Bypasses the Windows resolver | Flags warning in Doctor and opens the chosen browser's settings page; never edits browser files |
+| **VPN / TUN** (AmneziaVPN, Mihomo, sing-tun, WARP, etc.) | May capture traffic or DNS outside NRPT; strict kill switches block external DoH | Detects `Tunnel` adapters and AmneziaVPN kill switch in Doctor; offers scoped `hosts` fallback (`DoH + TLS`) without disabling the kill switch |
+| **Zapret / Zapret 2** (`winws.exe` / `winws2.exe` / `WinDivert`) | May interfere with provider DoH/HTTPS connections | Detects missing exclusions and optionally adds provider entries to `exclude-user` via WAL transactions with backup, manual-edit preservation, and elevated UAC support for protected directories |
+| **Browser Secure DNS** (Chrome, Edge, Brave, Firefox, etc.) | Bypasses the Windows resolver | Flags a warning in Doctor and on Bridge, and opens the selected browser's settings page; never edits browser files |
 | **Windows Firewall** | `DefaultOutboundAction=Block` blocks DoH (443) / Plain DNS (53); explicit outbound Block rules are hard policy | Optionally adds scoped Allow rules for `DefaultOutboundAction=Block`; never disables explicit third-party Block rules (`HardPolicy`) (UDP/443 QUIC rules are not flagged in DoH mode) |
 | **Group Policy (GPO) NRPT** | Overrides local NRPT rules | Reports `NRPT_GPO_CONFLICT` before writing and offers scoped `hosts` fallback |
-| **Dead local proxies / third-party unlockers** (`ag_dns.exe`, `ag_unlocker.exe`, `AG_UNLOCKER_NRPT_V2`) | Intercept target domains or route to unreachable `127.0.0.1` | Detects and cleans up only on consent with full backup & rollback |
+| **Local proxies / third-party unlockers** (`ag_dns.exe`, `ag_unlocker.exe`, `AG_UNLOCKER_NRPT_V2`) | Intercept target domains or route to unreachable `127.0.0.1` | Detects and cleans up only on consent with full backup and rollback |
+
+---
+
+## Security, Recovery, and Rollback
+
+Core invariants are defined in [`src/OWNERSHIP.md`](../../src/OWNERSHIP.md) (`INV-01`–`INV-12`):
+
+- **Single writer and proven ownership:** only elevated `Engine.ps1` writes DNS policy under `operation.lock` restricted to `SYSTEM` and `Administrators`. Restore removes only rules confirmed by `AgDns:<owner>`, journal entry, and canonical field fingerprint; foreign, shared, and user `hosts` entries are preserved.
+- **CAS journal and fail-closed recovery:** `state.json` writes atomically with SHA-256 CAS and monotonic `Generation`; corrupted journals or `conflict-backup.json` fail closed. Interrupted elevations lock further mutations until recovery (**Restore**).
+- **Runtime integrity:** embedded scripts stage to a protected ACL directory verified against reparse points and SHA-256 before every PowerShell launch; `CheckRunningImage` compares the on-disk EXE against the running image.
+- **Emergency recovery:** `--restore`, `--recovery-instructions -`, and embedded `EmergencyRestore.ps1` (`--export-scripts`) provide CLI/manual rollback under the same ownership rules.
 
 ---
 
 ## System Requirements
 
-- **OS:** Windows 11 x64 or Windows 10 x64 build **17763 (1809)** or later (2004–22H2 / 19041–19045 recommended on Win10).
+- **OS:** Windows 11 x64 (primary: NRPT + native DoH) or Windows 10 x64 build **17763 (1809)** or later (NRPT Plain DNS / `hosts` fallback; 2004–22H2 recommended).
 - **Windows components:** Windows PowerShell 5.1, working CIM/WMI, running `Dnscache` service.
-- **Runtime:** self-contained portable EXE; no separate .NET installation required.
-- **Privileges:** standard user for status, benchmarks, and diagnostics; **UAC** required for connect/disconnect, system conflict resolution, protected patcher writes, and elevated autostart task setup.
+- **Runtime:** .NET 10 Windows Desktop runtime is bundled inside the portable EXE — no separate .NET install required.
+- **Privileges:** standard user for status, benchmarks, and diagnostics; **UAC** for bridge connect/disconnect, system conflict resolution, protected patcher writes, and elevated autostart setup.
 
 ---
 
-## Installation and Usage
+## Installation and Getting Started
 
-> **Release status:** documentation is updated for **1.2.1 Hotfix**. Prebuilt binaries for published releases are available on [GitHub Releases](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases).
+Prebuilt releases are published on [GitHub Releases](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases). Version `1.2.2` is prepared for release (`AntigravityGeminiDns-1.2.2-win-x64.zip`, `AntigravityGeminiDns-1.2.2-src.zip`, and `SHA256SUMS.txt`); until `v1.2.2` is published, the latest available release is [`v1.2.1`](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.1) (standalone EXE).
 
 ### Quick Start
 
-1. Place `AntigravityGeminiDns.exe` (verified against `SHA256SUMS.txt` from [Releases](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases) or built from source) in a permanent writable folder.
-2. Open **Test**, run **Test**, and pick a working profile (expand **Reserve pool (12)** if needed).
-3. On **Bridge**, select your services and click **Connect bridge**. Approve provider trust and UAC.
-4. Wait for verified status (`Bridge connected` / `DNS, TLS, and route verified`) and test the target service. If Antigravity requires a local region patch, open **Patch**, run **Dry-Run**, and apply if the build signature matches.
+1. Download the release from [GitHub Releases](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases) and verify its SHA-256 checksum (`SHA256SUMS.txt` for `1.2.2` or the release `digest` for `1.2.1`):
+   ```powershell
+   Get-FileHash .\AntigravityGeminiDns-1.2.2-win-x64.zip -Algorithm SHA256
+   ```
+2. Place `AntigravityGeminiDns.exe` (extracted from the archive or built from source) in a permanent user-writable folder (for example, `D:\Tools\AGDNS\`, not `Temp` or `Program Files`).
+3. On the **Test** tab, run a benchmark (7 primary profiles; expand **Reserve pool (10)** or add your own profile in **Settings → Custom DNS profiles** if needed).
+4. On the **Bridge** tab, select a provider and target services (`Antigravity`, `Antigravity IDE`, `CLI (agy)`, `Gemini Desktop`, `Browser`), click **Connect bridge**, and approve provider consent and UAC.
+5. Wait for **Bridge connected** and test your service. If Antigravity clients need a local region patch, open **Patch**, run **Dry-Run**, and apply if the build signature matches.
 
-### Disconnecting and Restoring Properly
+### Upgrading from Previous Versions
 
-- Always use **Disconnect** (or **Restore**) and approve UAC to remove AGDNS rules and roll back temporary conflict fixes.
-- Closing the window, exiting the tray, or deleting the EXE **does not** remove active Windows DNS rules.
-- Never delete `%ProgramData%\AntigravityDnsUnlocker\state.json` manually while a bridge is active.
+- **From `1.2.0` / `1.2.1`:** open the **Info** tab, check for updates, and confirm installation (automatic checks also run on launch and every 12 hours, verifying SHA-256, `PE32+ x64`, `--version`, downgrade protection, and rollback on failure), or exit via the tray and replace the EXE manually. Settings (`settings.json`), machine journal (`state.json`), and patcher vault are preserved.
+- **From `1.1.0`:** automatic self-update is not supported — disconnect the active bridge in `1.1.0`, wait for restore confirmation, exit via the tray, and replace the EXE manually.
+
+### Disconnecting and Removing Cleanly
+
+- Always use **Disconnect** (or **Restore**) and approve UAC to remove Windows DNS rules and roll back temporary conflict fixes.
+- Closing the window, exiting the tray, or deleting the EXE **does not** remove active NRPT/DoH/`hosts` rules.
+- To remove the app completely: disconnect the bridge → restore patched files on **Patch** if needed → disable autostart in **Settings** → exit via the tray → delete the EXE.
+- **Never delete** `%ProgramData%\AntigravityDnsUnlocker\state.json` manually while a bridge is active.
 
 ---
 
 ## Known Limitations
 
-- **Unsigned EXE:** SmartScreen may warn on first launch; verify SHA-256 or build from source.
-- **Platform scope:** Windows 11 x64 and Windows 10 x64 (1809+); ARM64 is unsupported. Windows 10 logic (Plain DNS NRPT, `AltHosts` cascade, DWM) is covered by offline tests; native Windows 10 field acceptance is separate, and Plain DNS confidentiality depends on the local network.
-- **Offline gate vs live UAC:** the automated 27-step `STANDARD` offline gate (self-tests, contracts, Engine PS checks, offline E2E, UI/DPI stress) does not replace live interactive UAC acceptance on a target machine.
-- **Patcher rules:** tied to verified client build signatures (`NoVerifiedRuleForBuild` on mismatch) and break Authenticode signatures on modified binaries (`agy.exe`, `language_server.exe`).
-- **Protected folders:** self-update intentionally refuses read-only locations (`C:\Program Files\...`, `TARGET_NOT_WRITABLE`).
-- **Excluded components:** test stand and experimental broker are stripped from Release EXE (`exit 3`).
+- **Unsigned EXE (`NotSigned`):** `AntigravityGeminiDns.exe` is not signed with a paid Authenticode certificate, so Windows SmartScreen may warn on first launch. Verify `SHA256SUMS.txt` or build reproducibly from source (see [`docs/RELEASE_SIGNING_GUIDE.md`](../RELEASE_SIGNING_GUIDE.md)).
+- **Public SmartDNS providers:** free DoH availability and Google `/sorry` anti-bot challenges depend on the network and operator. Use **Settings → Custom DNS profiles** if public nodes degrade.
+- **Platform scope (Windows 10 / ARM64):** targets Windows 11 x64 and Windows 10 x64 (`1809+`); ARM64 is unsupported. Windows 10 Plain DNS and `ALT_HOSTS_ACTIVE` paths are verified by offline automated tests, while native field testing on a separate Windows 10 VM was not run in the `1.2.2` cycle; without native DoH, Plain DNS confidentiality depends on the local network.
+- **Patcher:** tied to verified client build signatures (`NoVerifiedRuleForBuild` on mismatch) and removes Authenticode signatures on modified binaries until rollback.
+- **Protected directories:** in-place self-update intentionally refuses read-only paths (`C:\Program Files\...`, `TARGET_NOT_WRITABLE`); replace the EXE manually.
+- **Offline gate and excluded components:** the 29-step automated `STANDARD` offline gate does not replace live UAC acceptance on a target machine; the test stand and experimental broker are excluded from Release EXE (`exit 3`).
 
 ---
 
 ## Building from Source
 
-Requires **Windows 10/11 x64**, **Windows PowerShell 5.1**, and **.NET SDK 10.0.402** (or newer patch in the same band per [`global.json`](../../global.json)). No third-party NuGet dependencies are used.
+Requires **Windows 10/11 x64**, **Windows PowerShell 5.1**, and **.NET SDK 10.0.402** (or newer patch in the `10.0.4xx` band per [`global.json`](../../global.json)). No third-party NuGet packages are used.
 
 ```powershell
 # Build Release portable EXE (win-x64, self-contained, single-file)
@@ -228,13 +247,22 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\app\Build.ps1
 .\src\.work\build\AntigravityGeminiDns.exe --verify-scripts | Out-Host
 ```
 
-Output is written to `src\.work\build\AntigravityGeminiDns.exe` using deterministic compilation. For `1.2.1`, builds enable `PublishTrimmed=true`, `TrimMode=full` (with the application assembly rooted), `SatelliteResourceLanguages=en;ru`, single-file compression, and selective ReadyToRun (`PublishReadyToRun=true`, `PublishReadyToRunComposite=false` for hot startup assemblies).
+Output is written to `src\.work\build\AntigravityGeminiDns.exe`. Release builds for `1.2.2` are deterministic (`Deterministic=true`, `PathMap`) and use `PublishTrimmed=true`, `TrimMode=full` (application assembly rooted), `SatelliteResourceLanguages=en;ru`, single-file compression, and selective ReadyToRun (`PublishReadyToRun=true`, `PublishReadyToRunComposite=false` for hot startup assemblies).
 
 ```powershell
 # Offline verification suites (non-admin safe)
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\tools\test.ps1 -Mode FAST
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\tools\test.ps1 -Mode STANDARD
+
+# Read-only CLI diagnostics
+.\src\.work\build\AntigravityGeminiDns.exe --profiles-list | Out-Host
+.\src\.work\build\AntigravityGeminiDns.exe --custom-profile-list | Out-Host
+.\src\.work\build\AntigravityGeminiDns.exe --doctor | Out-Host
+.\src\.work\build\AntigravityGeminiDns.exe --benchmark --no-history | Out-Host
+.\src\.work\build\AntigravityGeminiDns.exe --patcher-scan | Out-Host
 ```
+
+See [`docs/BUILD.md`](../BUILD.md) and [`docs/TESTING.md`](../TESTING.md) for packaging, reproducibility, and test gates.
 
 ---
 
@@ -243,9 +271,10 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\tools\test.ps1 -Mo
 | Version | Date | Highlights |
 | --- | --- | --- |
 | **1.0.0** | 2026-10-15 | Initial public release: scoped NRPT/DoH bridge, provider benchmarks, tray, autostart, RU/EN, basic restore ([v1.0.0](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.0.0)). |
-| **1.1.0** | 2026-10-26 | Renamed to Antigravity-Gemini DNS, independent service scopes, direct-first, coordinator, Doctor, Schema 2 journal, elevated autostart, 10 s benchmark budget, config export/import ([v1.1.0](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.1.0), [notes](../RELEASE-NOTES-1.1.0-EN.md)). |
-| **1.2.0** | 2026-12-02 | Built-in Patcher (Antigravity / IDE / CLI), 22-profile catalog (10 + 12) & 3-tier failover, active conflict resolution & scoped `hosts` fallback, partial bridge, Windows 10 (1809+) support, verified GitHub Releases updater, P2-A/P2-B resolved, hardened ACL/CAS, refreshed 5-tab UI ([full changelog](../../CHANGELOG.md)). |
-| **1.2.1** | 2026-12-04 | Hotfix release: unified `BridgeVerified` state & tray indicator sync (removed 3 redundant mini-cards), Antigravity IDE 2.9+ (`ideVersion`) & 4-site `CLI (agy --hub)` patcher with dual-copy sync, PowerShell 5.1 `DirectAccessDnsServers` NRPT rollback & `AltHosts` cleanup fixes, `BootId` elevation latches, QUIC/IPv6/Zapret 2 compatibility, and trimmed + selective ReadyToRun optimization ([full changelog](../../CHANGELOG.md)). |
+| **1.1.0** | 2026-10-26 | Renamed to Antigravity-Gemini DNS, independent service scopes, direct-first, Doctor, Schema 2 journal, elevated autostart, 10 s benchmark budget, config export/import ([v1.1.0](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.1.0)). |
+| **1.2.0** | 2026-12-02 | Built-in Patcher (Antigravity / IDE / CLI), expanded catalog & 3-tier failover, active conflict resolution & scoped `hosts` fallback, partial bridge, Windows 10 (1809+) support, verified GitHub updater, hardened ACL/CAS, 5-tab UI ([v1.2.0](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.0)). |
+| **1.2.1** | 2026-12-04 | Hotfix release: unified `BridgeVerified` state & tray sync, Antigravity IDE 2.9+ (`ideVersion`) & 4-site `CLI (agy --hub)` patcher with dual-copy sync, NRPT/`hosts`/Firewall rollback fixes, `BootId` latches, Zapret 2 support, and trimmed + selective ReadyToRun build ([v1.2.1](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.1)). |
+| **1.2.2** | *Prepared* | Consolidated stabilization release: audited 17-profile catalog (7 primary + 10 reserve), custom DNS/DoH profiles in Settings & CLI, L1–L5 diagnostics with `/sorry` and `HTTP 429` detection, `CLI (agy)` `1.5.25+` patcher & streaming SHA-256, Zapret WAL + elevated support, redesigned Info tab with offline changelog, `0%` idle CPU & `43%` lower active CPU ([release notes](../v1.2.2/RELEASE_NOTES_1.2.2.md), [changelog](../../CHANGELOG.md)). |
 
 ---
 
@@ -253,13 +282,13 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\tools\test.ps1 -Mo
 
 | Users | Developers & Auditors |
 | --- | --- |
-| [Русский README](../../README.md) | [Architecture & File Map (RU)](../ARCHITECTURE.md) |
-| [Troubleshooting (EN)](TROUBLESHOOTING.md) · [RU](../TROUBLESHOOTING.md) | [Technical Guide (EN)](TECHNICAL.md) · [RU](../TECHNICAL.md) |
-| [Changelog (RU)](../../CHANGELOG.md) | [Ownership Invariants & Bridge States](../../src/OWNERSHIP.md) |
+| [Русский README](../../README.md) | [Documentation Index (RU)](../INDEX.md) |
+| [Changelog (RU)](../../CHANGELOG.md) | [Architecture & File Map (RU)](../ARCHITECTURE.md) |
+| [Release Verification & Signing (RU)](../RELEASE_SIGNING_GUIDE.md) | [Ownership Invariants & Bridge States](../../src/OWNERSHIP.md) |
 | [Security Policy (RU)](../../SECURITY.md) | [CLI, Paths & Environment (RU)](../INTERFACES.md) |
 | [Compatibility Identifiers](../COMPATIBILITY-IDENTIFIERS.md) | [Build (RU)](../BUILD.md) · [Testing (RU)](../TESTING.md) |
-| [v1.1.0 Release Notes (EN)](../RELEASE-NOTES-1.1.0-EN.md) · [RU](../RELEASE-NOTES-1.1.0.md) | [Release Process (RU)](../RELEASING.md) · [Contributing](../../CONTRIBUTING.md) |
-| [Attribution & Licenses](../ATTRIBUTION.md) | [Module Contracts: Assisted](../../src/ASSISTED.md) · [Catalog](../../src/CATALOG.md) · [Probes](../../src/SCENARIO-PROBES.md) |
+| [Attribution & Licenses](../ATTRIBUTION.md) | [Network Field Test (RU)](../NETWORK_COMPATIBILITY_FIELD_TEST.md) · [Test Stand (RU)](../TEST_STAND.md) |
+| [v1.2.2 Release Notes](../v1.2.2/RELEASE_NOTES_1.2.2.md) | [Module Contracts: Assisted](../../src/ASSISTED.md) · [Catalog](../../src/CATALOG.md) · [Probes](../../src/SCENARIO-PROBES.md) |
 
 ---
 
