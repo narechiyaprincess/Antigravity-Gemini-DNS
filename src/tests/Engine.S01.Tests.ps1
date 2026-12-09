@@ -123,4 +123,25 @@ try{
  $heldStream.Dispose()
 }
 
+# Regression (F-ENG-01): Read-StateBytesSafe/Read-State/Get-AssistedContext use FileShare.Delete and Save-State retries CAS inside lock loop.
+Reset-Mocks;Enable-State $true $false | Out-Null
+$sHeld=[IO.File]::Open($script:StatePath,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)
+try{
+ $rUnderShare=Read-State
+ $ctxUnderShare=Get-AssistedContext
+ Check ($null -ne $rUnderShare -and $rUnderShare.Phase -eq 'Active' -and $ctxUnderShare.Phase -eq 'Active') 'F-ENG-01: Read-State and Get-AssistedContext succeed under FileShare.ReadWrite|Delete'
+}finally{
+ $sHeld.Dispose()
+}
+$exclusiveHold=[IO.File]::Open($script:StatePath,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+try{
+ $sCached=New-Object psobject -Property @{Schema=2;LeaseVersion=1;LeaseManaged=$false;Leases=@();Owner='0123456789abcdef0123456789abcdef';Phase='Active';Protocol='DoH';Template=$script:Template;Targets=$script:Targets;Servers=$script:Servers;Rules=@();Doh=@();UpdatedUtc=''}
+ Reject {Save-State $sCached} 'STATE_LOCKED_BY_OTHER_PROCESS' 'F-ENG-01: Save-State under exclusive FileShare.None retries CAS read and returns STATE_LOCKED_BY_OTHER_PROCESS'
+}finally{
+ $exclusiveHold.Dispose()
+}
+# Regression (ADV-01): 0-byte truncated state.json must fail closed as STATE_INVALID (never unroll to $null/absent).
+[IO.File]::WriteAllBytes($script:StatePath,[byte[]]@())
+Reject {Read-State} 'STATE_INVALID' 'ADV-01: 0-byte truncated state.json fails closed as STATE_INVALID instead of absent'
+
 Write-Output ('ENGINE_S01_PASS '+$script:Tests)

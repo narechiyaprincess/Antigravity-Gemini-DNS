@@ -7,8 +7,8 @@ namespace AntigravityGeminiDns {
   internal static PatchTargetStatus[] PatchCaptureStates(){
    var noRules=ImmutableArray<PatchRuleSummary>.Empty;
    return new[]{
-    new PatchTargetStatus(PatchTargetId.Antigravity,"Antigravity",PatchState.Patched,"",@"C:\Apps\Antigravity\resources\bin\language_server.exe","2.36.0","Fixture",new string('A',64),1048576,true,false,true,null,null,null,null,noRules,Architecture:"x64"),
-    new PatchTargetStatus(PatchTargetId.AntigravityIde,"Antigravity IDE",PatchState.IncompatibleVersion,"",@"C:\Apps\Antigravity IDE\resources\app\main.js","2.36.0","Fixture",new string('B',64),262144,false,false,false,null,PatcherCodes.NoVerifiedRuleForBuild,null,null,noRules),
+    new PatchTargetStatus(PatchTargetId.Antigravity,"Antigravity",PatchState.Patched,"",@"C:\Users\demo\AppData\Local\Programs\Antigravity\resources\bin\language_server.exe","2.38.0","Fixture",new string('A',64),219886387,true,false,true,null,null,null,null,noRules,Architecture:"x64",SignatureState:PatchSignatureState.InvalidatedByPatch,SignaturePublisher:"Google LLC"),
+    new PatchTargetStatus(PatchTargetId.AntigravityIde,"Antigravity IDE",PatchState.IncompatibleVersion,"",@"C:\Users\demo\AppData\Local\Programs\Antigravity IDE\resources\app\out\main.js","2.10.0","Fixture",new string('B',64),12897485,false,false,false,null,PatcherCodes.NoVerifiedRuleForBuild,null,null,noRules,Architecture:"JS"),
     new PatchTargetStatus(PatchTargetId.CliAgy,"CLI (agy)",PatchState.NotInstalled,"",null,null,null,null,0,false,false,false,null,PatcherCodes.NotInstalled,null,null,noRules)
    };
   }

@@ -4,10 +4,8 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
-using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
-using System.Text.Json;
 using System.Windows.Forms;
 
 namespace AntigravityGeminiDns {
@@ -24,7 +22,7 @@ namespace AntigravityGeminiDns {
    Invalidate();
   }
   bool OrbitStep(){
-   if(IsDisposed||!OrbitBusy||!Visible||FindForm()?.WindowState==FormWindowState.Minimized){orbitRunning=false;return false;}
+   if(IsDisposed||!OrbitBusy||!Motion.Enabled||!Visible||FindForm()?.WindowState==FormWindowState.Minimized){orbitRunning=false;return false;}
    long now=Stopwatch.GetTimestamp();orbitAngle+=(float)((now-orbitTick)*240d/Stopwatch.Frequency);orbitTick=now;Invalidate();return true;
   }
   protected override void OnVisibleChanged(EventArgs e){base.OnVisibleChanged(e);if(Visible&&OrbitBusy)SetOrbit(true,OrbitInk);}
@@ -96,10 +94,24 @@ namespace AntigravityGeminiDns {
     ink=ForeColor==Theme.MutedDim?Theme.MutedDim:Theme.Mix(Theme.Muted,Theme.Disabled,.12f);
     edge=subtle?Theme.Mix(Theme.Line,b,.20f):Theme.Line;
    }else if(subtle){
+    ink=ForeColor!=Color.White&&ForeColor!=Theme.Text?ForeColor:b==Theme.Red?Theme.Red:Theme.Mix(b,Color.White,.55f);
+    if(b==Theme.Red){
+     Color top=Theme.Mix(Theme.Bg,Theme.Danger,.24f+.12f*hoverA.Value);
+     c=Theme.Mix(Theme.Bg,Theme.Danger,.14f+.08f*hoverA.Value);
+     c=Theme.Mix(c,Color.Black,.14f*downA.Value);
+     edge=Theme.Mix(Theme.Red,Theme.Bg,.36f-.18f*hoverA.Value);
+     float radUnitsSub=RadiusUnits();float radSub=Math.Min(Height/2f,radUnitsSub*k);
+     var rectSub=new RectangleF(.5f,.5f,Math.Max(1,Width-2),Math.Max(1,Height-2));
+     using(var p=Theme.Round(rectSub,radSub)){
+      Theme.FillGradientCard(g,p,rectSub,Theme.Mix(top,Color.Black,.14f*downA.Value),c);
+      using(var pen=new Pen(edge,1f))g.DrawPath(pen,p);
+     }
+     if(ShowFocusCues)Theme.FocusRing(g,this,radUnitsSub);
+     goto DrawContent;
+    }
     c=Theme.Mix(Theme.Mix(b,Theme.Bg,.82f),b,.16f*hoverA.Value);
     c=Theme.Mix(c,Color.Black,.14f*downA.Value);
     edge=Theme.Mix(b,Theme.Bg,.38f-.16f*hoverA.Value);
-    ink=ForeColor!=Color.White&&ForeColor!=Theme.Text?ForeColor:Theme.Mix(b,Color.White,.55f);
    }else if(b==Theme.Accent){
     Color hovered=Theme.Mix(Theme.Accent,Theme.AccentHover,hoverA.Value);
     c=Theme.Mix(hovered,Theme.AccentPressed,downA.Value);
@@ -124,11 +136,30 @@ namespace AntigravityGeminiDns {
    }
    float radUnits=RadiusUnits();
    float rad=Math.Min(Height/2f,radUnits*k);
-   using(var p=Theme.Round(new RectangleF(.5f,.5f,Math.Max(1,Width-2),Math.Max(1,Height-2)),rad)){
-    using(var br=new SolidBrush(c))g.FillPath(br,p);
+   var rect=new RectangleF(.5f,.5f,Math.Max(1,Width-2),Math.Max(1,Height-2));
+   bool useGradient=Enabled&&!Theme.HighContrast&&!subtle&&(b==Theme.Accent||b==Theme.GreenSolid||b==Theme.Danger);
+   using(var p=Theme.Round(rect,rad)){
+    if(useGradient){
+     Color top=Theme.Mix(c,Color.White,.08f*(1f-downA.Value));
+     Color bot=Theme.Mix(c,Color.Black,.06f);
+     Theme.FillGradientCard(g,p,rect,top,bot);
+     if(Width>6){
+      var saved=g.Save();g.SetClip(p,CombineMode.Intersect);
+      using(var sheen=new Pen(Color.FromArgb((int)(38*(1f-downA.Value)),Color.White),1f))g.DrawLine(sheen,1f,1f,Width-2f,1f);
+      g.Restore(saved);
+     }
+    }else{
+     using(var br=new SolidBrush(c))g.FillPath(br,p);
+     if(Enabled&&!Theme.HighContrast&&b==Theme.Raised&&Width>6){
+      var saved=g.Save();g.SetClip(p,CombineMode.Intersect);
+      using(var sheen=new Pen(Color.FromArgb(20,Color.White),1f))g.DrawLine(sheen,1f,1f,Width-2f,1f);
+      g.Restore(saved);
+     }
+    }
     if(edge!=Color.Empty)using(var pen=new Pen(edge,1f))g.DrawPath(pen,p);
    }
    if(ShowFocusCues)Theme.FocusRing(g,this,radUnits);
+   DrawContent:
    var flags=TextFormatFlags.VerticalCenter|One;
    if(icon!=IconKind.None){
     float sz=IconBoxSize();
@@ -142,7 +173,11 @@ namespace AntigravityGeminiDns {
     TextRenderer.DrawText(g,Text,Font,new Rectangle(x0+iw+gap,0,Math.Max(0,Width-(x0+iw+gap)-(int)(12*k)),Height),ink,flags|TextFormatFlags.EndEllipsis);
     return;
    }
-   if(string.IsNullOrEmpty(Glyph)){TextRenderer.DrawText(g,Text,Font,new Rectangle(0,0,Width,Height),ink,flags|TextFormatFlags.HorizontalCenter|TextFormatFlags.EndEllipsis);return;}
+   if(string.IsNullOrEmpty(Glyph)){
+    int padX=(int)Math.Round(10*k);
+    TextRenderer.DrawText(g,Text,Font,new Rectangle(padX,0,Math.Max(0,Width-2*padX),Height),ink,flags|TextFormatFlags.HorizontalCenter|TextFormatFlags.EndEllipsis);
+    return;
+   }
    // glyph and text are centred together as one group
    using(var gf=GlyphFont()){
     int tw=TextRenderer.MeasureText(g,Text??"",Font,Size.Empty,One).Width,gw=TextRenderer.MeasureText(g,Glyph,gf,Size.Empty,One).Width,gap=(int)(9*k);
@@ -154,7 +189,7 @@ namespace AntigravityGeminiDns {
  }
 
  internal sealed class ToggleRow:Surface{
-  bool on;readonly Anim onA;string sub;IconKind icon;bool divider;Color subColor=Theme.Muted;
+  bool on;readonly Anim onA,hoverA;string sub;IconKind icon;bool divider;Color subColor=Theme.Muted;
   [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public bool ShowIconTile{get;set;}=true;
   [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public bool Checked{get=>on;set{if(on!=value){on=value;onA.To(on?1f:0f);AccessibilityNotifyClients(AccessibleEvents.StateChange,-1);CheckedChanged?.Invoke(this,EventArgs.Empty);}}}
   // Optional second line (what the switch does), an icon on the left and a hairline under the row (rows inside one card).
@@ -171,20 +206,29 @@ namespace AntigravityGeminiDns {
    public override string DefaultAction=>L.En?"Toggle":"Переключить";
    public override void DoDefaultAction(){if(owner.Enabled)owner.Checked=!owner.Checked;}
   }
-  public ToggleRow(){AccessibleRole=AccessibleRole.CheckButton;Cursor=Cursors.Hand;Font=Theme.F(9);Height=40;onA=new Anim(this,0f,160);}
+  public ToggleRow(){AccessibleRole=AccessibleRole.CheckButton;Cursor=Cursors.Hand;Font=Theme.F(9);Height=40;onA=new Anim(this,0f,160);hoverA=new Anim(this,0f,Theme.HoverMs);}
+  protected override void OnMouseEnter(EventArgs e){if(Enabled)hoverA.To(1f);base.OnMouseEnter(e);}
+  protected override void OnMouseLeave(EventArgs e){hoverA.To(0f);base.OnMouseLeave(e);}
   protected override void OnClick(EventArgs e){if(Enabled)Checked=!Checked;base.OnClick(e);}
-  protected override void OnEnabledChanged(EventArgs e){Cursor=Enabled?Cursors.Hand:Cursors.Default;Invalidate();base.OnEnabledChanged(e);}
+  protected override void OnEnabledChanged(EventArgs e){if(!Enabled)hoverA.To(0f,true);Cursor=Enabled?Cursors.Hand:Cursors.Default;Invalidate();base.OnEnabledChanged(e);}
   protected override void OnTextChanged(EventArgs e){AccessibleName=Text;Invalidate();base.OnTextChanged(e);}
   protected override bool IsInputKey(Keys k)=>k==Keys.Space||base.IsInputKey(k);
   protected override void OnKeyUp(KeyEventArgs e){if(e.KeyCode==Keys.Space&&Enabled)Checked=!Checked;base.OnKeyUp(e);}
   protected override void OnPaint(PaintEventArgs e){
    var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;float k=K,v=onA.Value;
+   if(Enabled&&hoverA.Value>0)using(var hp=Theme.Round(new RectangleF(0,2*k,Math.Max(1,Width-1),Math.Max(1,Height-4*k)),Theme.RadiusMd*k))using(var hb=new SolidBrush(Color.FromArgb((int)(180*hoverA.Value),Theme.RowHover)))g.FillPath(hb,hp);
    int left=RowKit.Icon(g,icon,k,Height,Enabled,ShowIconTile);
    float w=40*k,h=22*k,x=Width-w-2*k,y=(Height-h)/2f;
    RowKit.Texts(g,Text,sub,Font,new Rectangle(left,0,Math.Max(1,(int)(x-left-8*k)),Height),Enabled?Theme.Text:Theme.Muted,Enabled?subColor:Theme.MutedDim,k);
    Color trackFill=Enabled?Theme.Mix(Theme.TrackOff,Theme.Accent,v):Theme.TrackDisabled;
-   using(var p=Theme.Round(new RectangleF(x,y,w,h),h/2f)){
-    using(var b=new SolidBrush(trackFill))g.FillPath(b,p);
+   var trackRect=new RectangleF(x,y,w,h);
+   using(var p=Theme.Round(trackRect,h/2f)){
+    if(Enabled&&v>0.01f&&w>0&&h>0){
+     Color top=Theme.Mix(trackFill,Theme.AccentHover,.35f*v);
+     using(var b=new LinearGradientBrush(trackRect,top,trackFill,LinearGradientMode.Vertical))g.FillPath(b,p);
+    }else{
+     using(var b=new SolidBrush(trackFill))g.FillPath(b,p);
+    }
     if(!Enabled||v<0.5f)using(var pen=new Pen(Enabled?Theme.Line:Theme.Divider,1f))g.DrawPath(pen,p);
    }
    float d=h-6*k,kx=x+3*k+(w-d-6*k)*v;
@@ -194,7 +238,7 @@ namespace AntigravityGeminiDns {
   }
  }
 
- internal enum IconKind{None,Power,Tray,Minimize,Bell,Globe,Server,Compass,Download,Shield,Patch,Cli,Refresh,Copy,Search,Pulse,Stopwatch,Sliders,Terminal,Wrench,Info,Back}
+ internal enum IconKind{None,Power,Tray,Minimize,Bell,Globe,Server,Compass,Download,Shield,Patch,Cli,Refresh,Copy,Search,Pulse,Stopwatch,Sliders,Terminal,Wrench,Info,Back,Close,Spark,Folder,Layers,Database,Award}
 
  internal enum ChevronDirection{Right,Down,Left,Up}
 
@@ -349,6 +393,47 @@ namespace AntigravityGeminiDns {
       g.DrawLine(pen,2.6f,8f,13.4f,8f);
       g.DrawLines(pen,new[]{new PointF(7.2f,3.4f),new PointF(2.6f,8f),new PointF(7.2f,12.6f)});
       break;
+     case IconKind.Close:   // crisp X
+      g.DrawLine(pen,2.8f,2.8f,13.2f,13.2f);
+      g.DrawLine(pen,13.2f,2.8f,2.8f,13.2f);
+      break;
+     case IconKind.Spark:   // 4-point sparkle
+      using(var sp=new GraphicsPath()){
+       sp.AddPolygon(new[]{new PointF(8f,1.8f),new PointF(9.6f,6.4f),new PointF(14.2f,8f),new PointF(9.6f,9.6f),new PointF(8f,14.2f),new PointF(6.4f,9.6f),new PointF(1.8f,8f),new PointF(6.4f,6.4f)});
+       g.DrawPath(pen,sp);
+      }
+      break;
+     case IconKind.Folder:   // rounded folder
+      using(var fp=new GraphicsPath()){
+       fp.AddLine(2.0f,4.5f,2.0f,12.5f);
+       fp.AddArc(2.0f,10.5f,2.6f,2.6f,180,-90);
+       fp.AddLine(3.3f,13.1f,12.7f,13.1f);
+       fp.AddArc(11.4f,10.5f,2.6f,2.6f,90,-90);
+       fp.AddLine(14.0f,11.8f,14.0f,5.6f);
+       fp.AddArc(11.4f,4.3f,2.6f,2.6f,0,-90);
+       fp.AddLine(12.7f,4.3f,7.8f,4.3f);
+       fp.AddLine(6.4f,2.9f,3.3f,2.9f);
+       fp.AddArc(2.0f,2.9f,2.6f,2.6f,270,-90);
+       fp.CloseFigure();
+       g.DrawPath(pen,fp);
+      }
+      break;
+     case IconKind.Layers:   // stacked layers
+      g.DrawPolygon(pen,new[]{new PointF(8f,2.1f),new PointF(13.8f,5.1f),new PointF(8f,8.1f),new PointF(2.2f,5.1f)});
+      g.DrawLines(pen,new[]{new PointF(2.2f,8.0f),new PointF(8f,11.0f),new PointF(13.8f,8.0f)});
+      g.DrawLines(pen,new[]{new PointF(2.2f,10.9f),new PointF(8f,13.9f),new PointF(13.8f,10.9f)});
+      break;
+     case IconKind.Database:   // cylindrical database
+      g.DrawEllipse(pen,2.6f,2.0f,10.8f,3.4f);
+      g.DrawLine(pen,2.6f,3.7f,2.6f,12.3f);
+      g.DrawLine(pen,13.4f,3.7f,13.4f,12.3f);
+      g.DrawArc(pen,2.6f,6.3f,10.8f,3.4f,0f,180f);
+      g.DrawArc(pen,2.6f,10.6f,10.8f,3.4f,0f,180f);
+      break;
+     case IconKind.Award:   // medal with ribbons
+      g.DrawEllipse(pen,3.6f,2.0f,8.8f,8.8f);
+      g.DrawLines(pen,new[]{new PointF(5.6f,10.2f),new PointF(4.8f,14.0f),new PointF(8f,12.4f),new PointF(11.2f,14.0f),new PointF(10.4f,10.2f)});
+      break;
     }
    }
    g.SmoothingMode=sm;g.PixelOffsetMode=po;g.Restore(saved);
@@ -379,7 +464,7 @@ namespace AntigravityGeminiDns {
    Font fitTitle=null;
    try{
     if(!string.IsNullOrEmpty(title)&&TextRenderer.MeasureText(g,title,font,Size.Empty,m).Width>r.Width)
-     fitTitle=Theme.Fit(g,title,font.SizeInPoints,7.5f,r.Width,font.Bold);
+     fitTitle=Theme.Fit(g,title,font.SizeInPoints,7.5f,r.Width,font.Bold,scale:k);
     var tf=fitTitle??font;
     if(string.IsNullOrEmpty(sub)){TextRenderer.DrawText(g,title,tf,r,ink,f|TextFormatFlags.VerticalCenter);return;}
     Font fitSub=null;
@@ -417,6 +502,7 @@ namespace AntigravityGeminiDns {
   public enum Mark{Glyph,Telegram}
   public Mark Kind=Mark.Glyph;public IconKind Icon;public bool Divider,ShowChevron=true;string sub,rightVal="";readonly Anim hoverA;
   [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public bool ShowIconTile{get;set;}=true;
+  [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public bool DangerAccent{get;set;}
   [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public string Subtitle{get=>sub;set{if(sub!=value){sub=value;Invalidate();}}}
   [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public string RightValue{get=>rightVal;set{value=value??"";if(rightVal!=value){rightVal=value;Invalidate();}}}
   public LinkRow(){AccessibleRole=AccessibleRole.Link;Cursor=Cursors.Hand;Font=Theme.F(9.5f,true);Height=48;hoverA=new Anim(this,0f,Theme.HoverMs);}
@@ -430,7 +516,7 @@ namespace AntigravityGeminiDns {
 
   protected override void OnPaint(PaintEventArgs e){
    var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;float k=K;
-   if(Enabled&&hoverA.Value>0&&ShowChevron)using(var p=Theme.Round(new RectangleF(-4*k,2*k,Width+8*k-1,Height-4*k),Theme.RadiusMd*k))using(var b=new SolidBrush(Color.FromArgb((int)(200*hoverA.Value),Theme.RowHover)))g.FillPath(b,p);
+   if(Enabled&&hoverA.Value>0&&ShowChevron)using(var p=Theme.Round(new RectangleF(0,2*k,Math.Max(1,Width-1),Math.Max(1,Height-4*k)),Theme.RadiusMd*k))using(var b=new SolidBrush(Color.FromArgb((int)(200*hoverA.Value),Theme.RowHover)))g.FillPath(b,p);
    int left;
    if(Kind==Mark.Telegram){float s=26*k;Branding.DrawTelegram(g,new RectangleF(0,(Height-s)/2f,s,s));left=(int)(s+8*k);}
    else left=RowKit.Icon(g,Icon,k,Height,Enabled,ShowIconTile);
@@ -444,10 +530,11 @@ namespace AntigravityGeminiDns {
      rightReserve=Width-vx+(int)(8*k);
     }
    }
-   RowKit.Texts(g,Text,sub,Font,new Rectangle(left,0,Math.Max(1,(int)(Width-left-rightReserve)),Height),Enabled?Theme.Text:Theme.Muted,Enabled?Theme.Muted:Theme.MutedDim,k);
+   Color titleInk=!Enabled?Theme.Muted:DangerAccent?Theme.Red:Theme.Text;
+   RowKit.Texts(g,Text,sub,Font,new Rectangle(left,0,Math.Max(1,(int)(Width-left-rightReserve)),Height),titleInk,Enabled?Theme.Muted:Theme.MutedDim,k);
    if(ShowChevron){
-    Color chevInk=Enabled?Theme.Mix(Theme.Muted,Theme.Text,hoverA.Value):Theme.MutedDim;
-    Icons.DrawChevron(g,new RectangleF(Width-16*k,(Height-12*k)/2f,12*k,12*k),chevInk,ChevronDirection.Right,1.5f*k);
+    Color chevInk=Enabled?Theme.Mix(Theme.Muted,DangerAccent?Theme.Red:Theme.Text,hoverA.Value):Theme.MutedDim;
+    Icons.DrawChevron(g,new RectangleF(Width-16*k+1.5f*k*hoverA.Value,(Height-12*k)/2f,12*k,12*k),chevInk,ChevronDirection.Right,1.5f*k);
    }
    if(Divider)RowKit.Divider(g,left,Width,Height,k);if(ShowFocusCues)Theme.FocusRing(g,this,Theme.RadiusMd);
   }
@@ -457,13 +544,23 @@ namespace AntigravityGeminiDns {
  internal sealed class DarkVScrollBar:Surface{
   const int WM_VSCROLL=0x0115,WM_MOUSEWHEEL=0x020A,WM_KEYDOWN=0x0100,WM_SETFONT=0x0030;
   const int EM_GETFIRSTVISIBLELINE=0x00CE,EM_GETLINECOUNT=0x00BA,EM_LINESCROLL=0x00B6,EM_REPLACESEL=0x00C2,EM_GETRECT=0x00B2;
+  const int EM_GETSCROLLPOS=0x04DD,EM_SETSCROLLPOS=0x04DE;
   [StructLayout(LayoutKind.Sequential)]struct RECT{public int Left,Top,Right,Bottom;}
+  [StructLayout(LayoutKind.Sequential)]struct POINT{public int X,Y;}
   [DllImport("user32.dll")]static extern IntPtr SendMessage(IntPtr hwnd,int msg,IntPtr wParam,IntPtr lParam);
   [DllImport("user32.dll")]static extern IntPtr SendMessage(IntPtr hwnd,int msg,IntPtr wParam,ref RECT rect);
+  [DllImport("user32.dll")]static extern IntPtr SendMessage(IntPtr hwnd,int msg,IntPtr wParam,ref POINT pt);
 
   TextBoxBase target;TextBoxWatcher watcher;
   int totalLines=1,visibleLines=1,firstLine;
+  int pixelContentH,pixelViewportH=1,pixelScrollY;
+  double wheelRemainderPx;
+  int lastWheelSign;
   bool hoverThumb,dragging;int dragOffsetY;
+
+  [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public bool SmoothPixelScroll{get;set;}
+  [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public float WheelPixelsPerNotch{get;set;}=24f;
+  bool UsePixelScroll=>SmoothPixelScroll&&target is RichTextBox;
 
   public DarkVScrollBar(){SetStyle(ControlStyles.Selectable,false);TabStop=false;Cursor=Cursors.Default;Width=10;}
 
@@ -475,7 +572,7 @@ namespace AntigravityGeminiDns {
 
   public void Bind(TextBoxBase box){
    if(target==box)return;
-   if(watcher!=null){watcher.ReleaseHandle();watcher=null;}
+   if(watcher!=null){watcher.Detach();watcher=null;}
    if(target!=null){
     target.TextChanged-=OnTargetChanged;
     target.SizeChanged-=OnTargetChanged;
@@ -484,7 +581,8 @@ namespace AntigravityGeminiDns {
     target.FontChanged-=OnTargetChanged;
    }
    target=box;
-   if(target==null)return;
+   wheelRemainderPx=0;lastWheelSign=0;
+   if(target==null){SyncFromTarget();return;}
    if(target is TextBox tb)tb.ScrollBars=ScrollBars.None;
    else if(target is RichTextBox rtb)rtb.ScrollBars=RichTextBoxScrollBars.None;
    target.TextChanged+=OnTargetChanged;
@@ -498,7 +596,7 @@ namespace AntigravityGeminiDns {
 
   protected override void Dispose(bool disposing){
    if(disposing){
-    if(watcher!=null){watcher.ReleaseHandle();watcher=null;}
+    if(watcher!=null){watcher.Detach();watcher=null;}
     if(target!=null){
      target.TextChanged-=OnTargetChanged;
      target.SizeChanged-=OnTargetChanged;
@@ -515,15 +613,73 @@ namespace AntigravityGeminiDns {
   void OnTargetKeyUp(object s,KeyEventArgs e)=>SyncFromTarget();
   void OnTargetMouseUp(object s,MouseEventArgs e)=>SyncFromTarget();
 
-  internal bool NeedsScroll=>totalLines>visibleLines;
+  internal bool NeedsScroll=>UsePixelScroll?(pixelContentH>pixelViewportH):(totalLines>visibleLines);
+  internal int ScrollPositionPx=>UsePixelScroll?pixelScrollY:firstLine;
+  internal int MaxScrollPx=>UsePixelScroll?Math.Max(0,pixelContentH-pixelViewportH):Math.Max(0,totalLines-visibleLines);
+
+  int GetRichScrollY(){
+   if(target==null||!target.IsHandleCreated)return 0;
+   var pt=new POINT();
+   SendMessage(target.Handle,EM_GETSCROLLPOS,IntPtr.Zero,ref pt);
+   return Math.Max(0,pt.Y);
+  }
+
+  void SetRichScrollY(int y){
+   if(target==null||!target.IsHandleCreated)return;
+   int maxPx=Math.Max(0,pixelContentH-pixelViewportH);
+   var pt=new POINT{X=0,Y=Math.Clamp(y,0,maxPx)};
+   SendMessage(target.Handle,EM_SETSCROLLPOS,IntPtr.Zero,ref pt);
+  }
+
+  public void ScrollToTop(){
+   wheelRemainderPx=0;lastWheelSign=0;
+   if(target==null||target.IsDisposed||!target.IsHandleCreated){SyncFromTarget();return;}
+   if(UsePixelScroll){
+    var pt=new POINT{X=0,Y=0};
+    SendMessage(target.Handle,EM_SETSCROLLPOS,IntPtr.Zero,ref pt);
+    SyncFromTarget();
+   }else{
+    ScrollToFirstLine(0);
+   }
+  }
 
   public void SyncFromTarget(){
-   if(target==null||target.IsDisposed||!target.IsHandleCreated){totalLines=1;visibleLines=1;firstLine=0;UpdateVisibility();return;}
-   int lines=Math.Max(1,(int)SendMessage(target.Handle,EM_GETLINECOUNT,IntPtr.Zero,IntPtr.Zero));
-   int first=Math.Max(0,(int)SendMessage(target.Handle,EM_GETFIRSTVISIBLELINE,IntPtr.Zero,IntPtr.Zero));
+   if(target==null||target.IsDisposed||!target.IsHandleCreated){totalLines=1;visibleLines=1;firstLine=0;pixelContentH=0;pixelViewportH=1;pixelScrollY=0;UpdateVisibility();return;}
    var rc=new RECT();SendMessage(target.Handle,EM_GETRECT,IntPtr.Zero,ref rc);
    int rectH=rc.Bottom>rc.Top?rc.Bottom-rc.Top:target.ClientSize.Height;
    int lineH=Math.Max(1,TextRenderer.MeasureText("Ag",target.Font,Size.Empty,TextFormatFlags.NoPadding).Height);
+   if(UsePixelScroll&&target is RichTextBox rtb){
+    int curY=GetRichScrollY();
+    int vpH=Math.Max(1,rectH);
+    int len=rtb.TextLength;
+    int contentH=0;
+    if(len>0){
+     int lastIdx=len-1;
+     int lastY=rtb.GetPositionFromCharIndex(lastIdx).Y;
+     if(lastIdx>0)lastY=Math.Max(lastY,rtb.GetPositionFromCharIndex(lastIdx-1).Y);
+     int tailH=(int)Math.Ceiling(lineH*1.35f)+(int)Math.Ceiling(5f*K);
+     contentH=Math.Max(0,curY+lastY+tailH);
+    }
+    pixelViewportH=vpH;
+    pixelContentH=contentH;
+    int maxPx=Math.Max(0,pixelContentH-pixelViewportH);
+    pixelScrollY=Math.Clamp(curY,0,maxPx);
+    totalLines=Math.Max(1,(int)Math.Ceiling(pixelContentH/(double)lineH));
+    visibleLines=Math.Max(1,(int)Math.Floor(pixelViewportH/(double)lineH));
+    firstLine=Math.Clamp((int)Math.Round(pixelScrollY/(double)lineH),0,Math.Max(0,totalLines-visibleLines));
+    UpdateVisibility();
+    Invalidate();
+    return;
+   }
+   int lines=Math.Max(1,(int)SendMessage(target.Handle,EM_GETLINECOUNT,IntPtr.Zero,IntPtr.Zero));
+   int first=Math.Max(0,(int)SendMessage(target.Handle,EM_GETFIRSTVISIBLELINE,IntPtr.Zero,IntPtr.Zero));
+   if(lines>1){
+    int idx0=target.GetFirstCharIndexFromLine(0),idx1=target.GetFirstCharIndexFromLine(1);
+    if(idx0>=0&&idx1>idx0){
+     int step=target.GetPositionFromCharIndex(idx1).Y-target.GetPositionFromCharIndex(idx0).Y;
+     if(step>0)lineH=step;
+    }
+   }
    int vis=Math.Max(1,rectH/lineH);
    totalLines=lines;visibleLines=vis;firstLine=Math.Clamp(first,0,Math.Max(0,lines-vis));
    UpdateVisibility();
@@ -537,17 +693,42 @@ namespace AntigravityGeminiDns {
 
   RectangleF ThumbRect(){
    float k=K,pad=2*k,trackW=6*k,x=(Width-trackW)/2f,trackH=Math.Max(1f,Height-2*pad);
-   if(totalLines<=visibleLines)return new RectangleF(x,pad,trackW,trackH);
-   float ratio=Math.Clamp((float)visibleLines/totalLines,0f,1f);
+   if(!NeedsScroll)return new RectangleF(x,pad,trackW,trackH);
+   float ratio,t;
+   if(UsePixelScroll){
+    ratio=Math.Clamp((float)pixelViewportH/Math.Max(1,pixelContentH),0f,1f);
+    int maxPx=Math.Max(1,pixelContentH-pixelViewportH);
+    t=Math.Clamp((float)pixelScrollY/maxPx,0f,1f);
+   }else{
+    ratio=Math.Clamp((float)visibleLines/totalLines,0f,1f);
+    int maxFirst=Math.Max(1,totalLines-visibleLines);
+    t=Math.Clamp((float)firstLine/maxFirst,0f,1f);
+   }
    float thumbH=Math.Max(20*k,Math.Min(trackH,trackH*ratio));
-   int maxFirst=Math.Max(1,totalLines-visibleLines);
-   float t=Math.Clamp((float)firstLine/maxFirst,0f,1f);
    float y=pad+(trackH-thumbH)*t;
    return new RectangleF(x,y,trackW,thumbH);
   }
 
   internal void ScrollByWheel(int delta){
-   if(target==null||!target.IsHandleCreated||!NeedsScroll)return;
+   if(target==null||!target.IsHandleCreated||!NeedsScroll||delta==0)return;
+   if(UsePixelScroll){
+    int sign=Math.Sign(delta);
+    if(lastWheelSign!=0&&lastWheelSign!=sign)wheelRemainderPx=0;
+    lastWheelSign=sign;
+    int maxPx=Math.Max(0,pixelContentH-pixelViewportH);
+    if(maxPx<=0){wheelRemainderPx=0;return;}
+    double stepPerNotch=Math.Max(8.0,WheelPixelsPerNotch*K);
+    double move=-(delta/120.0)*stepPerNotch+wheelRemainderPx;
+    int whole=(int)Math.Truncate(move);
+    wheelRemainderPx=move-whole;
+    if(whole==0)return;
+    int cur=GetRichScrollY();
+    int next=Math.Clamp(cur+whole,0,maxPx);
+    if(next==cur){wheelRemainderPx=0;return;}
+    SetRichScrollY(next);
+    SyncFromTarget();
+    return;
+   }
    int lines=-(delta/120)*3;
    if(lines==0)lines=delta>0?-1:1;
    SendMessage(target.Handle,EM_LINESCROLL,IntPtr.Zero,(IntPtr)lines);
@@ -571,8 +752,15 @@ namespace AntigravityGeminiDns {
     var thumb=ThumbRect();
     float travel=Math.Max(1f,trackH-thumb.Height);
     float t=Math.Clamp((e.Y-dragOffsetY-pad)/travel,0f,1f);
-    int maxFirst=Math.Max(0,totalLines-visibleLines);
-    ScrollToFirstLine((int)Math.Round(t*maxFirst));
+    if(UsePixelScroll){
+     wheelRemainderPx=0;
+     int maxPx=Math.Max(0,pixelContentH-pixelViewportH);
+     SetRichScrollY((int)Math.Round(t*maxPx));
+     SyncFromTarget();
+    }else{
+     int maxFirst=Math.Max(0,totalLines-visibleLines);
+     ScrollToFirstLine((int)Math.Round(t*maxFirst));
+    }
     return;
    }
    bool hot=ThumbRect().Contains(e.Location);
@@ -585,6 +773,12 @@ namespace AntigravityGeminiDns {
    var thumb=ThumbRect();
    if(e.Y>=thumb.Top&&e.Y<=thumb.Bottom){
     dragging=true;dragOffsetY=(int)(e.Y-thumb.Top);Capture=true;Invalidate();
+   }else if(UsePixelScroll){
+    wheelRemainderPx=0;
+    int maxPx=Math.Max(0,pixelContentH-pixelViewportH);
+    int pagePx=Math.Max(20,pixelViewportH-(int)Math.Round(24*K));
+    SetRichScrollY(Math.Clamp(pixelScrollY+(e.Y<thumb.Top?-pagePx:pagePx),0,maxPx));
+    SyncFromTarget();
    }else{
     int step=Math.Max(1,visibleLines-1);
     ScrollToFirstLine(e.Y<thumb.Top?firstLine-step:firstLine+step);
@@ -605,23 +799,31 @@ namespace AntigravityGeminiDns {
   }
 
   sealed class TextBoxWatcher:NativeWindow{
-   readonly DarkVScrollBar owner;readonly TextBoxBase box;
+   readonly DarkVScrollBar owner;readonly TextBoxBase box;bool detached;
    public TextBoxWatcher(DarkVScrollBar owner,TextBoxBase box){
     this.owner=owner;this.box=box;
     if(box.IsHandleCreated)AssignHandle(box.Handle);
     box.HandleCreated+=OnHandleCreated;
     box.HandleDestroyed+=OnHandleDestroyed;
    }
-   void OnHandleCreated(object s,EventArgs e){if(!box.IsDisposed)AssignHandle(box.Handle);}
+   public void Detach(){
+    if(detached)return;
+    detached=true;
+    box.HandleCreated-=OnHandleCreated;
+    box.HandleDestroyed-=OnHandleDestroyed;
+    ReleaseHandle();
+   }
+   void OnHandleCreated(object s,EventArgs e){if(!detached&&!box.IsDisposed)AssignHandle(box.Handle);}
    void OnHandleDestroyed(object s,EventArgs e){ReleaseHandle();}
    protected override void WndProc(ref Message m){
+    if(detached){base.WndProc(ref m);return;}
     if(m.Msg==WM_MOUSEWHEEL&&owner.NeedsScroll){
      int delta=(short)((m.WParam.ToInt64()>>16)&0xFFFF);
      owner.ScrollByWheel(delta);
      return;
     }
     base.WndProc(ref m);
-    if(m.Msg==WM_VSCROLL||m.Msg==EM_LINESCROLL||m.Msg==WM_KEYDOWN||m.Msg==EM_REPLACESEL||m.Msg==WM_SETFONT){
+    if(m.Msg==WM_VSCROLL||m.Msg==EM_LINESCROLL||m.Msg==WM_KEYDOWN||m.Msg==EM_REPLACESEL||m.Msg==WM_SETFONT||m.Msg==EM_SETSCROLLPOS){
      owner.SyncFromTarget();
     }
    }
@@ -640,6 +842,7 @@ namespace AntigravityGeminiDns {
    Controls.Add(ScrollBar);
    ScrollBar.Bind(Box);
    ScrollBar.VisibleChanged+=(_,__)=>LayoutChildren();
+   Box.HandleCreated+=(_,__)=>ScrollBar.SyncFromTarget();
    LayoutChildren();
   }
   public override Color BackColor{get=>base.BackColor;set{base.BackColor=value;if(Box!=null)Box.BackColor=value;}}
@@ -662,6 +865,209 @@ namespace AntigravityGeminiDns {
    int gap=ScrollBar.Visible?(int)Math.Round(4*k):0;
    Box.SetBounds(0,0,Math.Max(1,Width-sbW-gap),Math.Max(1,Height));
    ScrollBar.SetBounds(Math.Max(0,Width-sbW),0,Math.Max(1,sbW),Math.Max(1,Height));
+  }
+ }
+
+ internal sealed class DarkCheckBox:Surface{
+  bool on;readonly Anim checkA,hoverA,downA;
+  [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public bool Checked{get=>on;set{if(on!=value){on=value;checkA.To(on?1f:0f);AccessibilityNotifyClients(AccessibleEvents.StateChange,-1);CheckedChanged?.Invoke(this,EventArgs.Empty);}}}
+  public event EventHandler CheckedChanged;
+  protected override AccessibleObject CreateAccessibilityInstance()=>new CheckAccessible(this);
+  sealed class CheckAccessible:ControlAccessibleObject{
+   readonly DarkCheckBox owner;public CheckAccessible(DarkCheckBox c):base(c){owner=c;}
+   public override AccessibleStates State=>base.State|(owner.Checked?AccessibleStates.Checked:AccessibleStates.None);
+   public override string DefaultAction=>L.En?"Toggle":"Переключить";
+   public override void DoDefaultAction(){if(owner.Enabled)owner.Checked=!owner.Checked;}
+  }
+  public DarkCheckBox(){AccessibleRole=AccessibleRole.CheckButton;Cursor=Cursors.Hand;Font=Theme.F(9f);Height=28;checkA=new Anim(this,0f,140);hoverA=new Anim(this,0f,Theme.HoverMs);downA=new Anim(this,0f,Theme.PressMs);}
+  protected override void OnMouseEnter(EventArgs e){if(Enabled)hoverA.To(1f);base.OnMouseEnter(e);}
+  protected override void OnMouseLeave(EventArgs e){hoverA.To(0f);downA.To(0f);base.OnMouseLeave(e);}
+  protected override void OnMouseDown(MouseEventArgs e){if(Enabled&&e.Button==MouseButtons.Left)downA.To(1f);base.OnMouseDown(e);}
+  protected override void OnMouseUp(MouseEventArgs e){downA.To(0f);base.OnMouseUp(e);}
+  protected override void OnClick(EventArgs e){if(Enabled)Checked=!Checked;base.OnClick(e);}
+  protected override void OnEnabledChanged(EventArgs e){if(!Enabled){hoverA.To(0f,true);downA.To(0f,true);}Cursor=Enabled?Cursors.Hand:Cursors.Default;Invalidate();base.OnEnabledChanged(e);}
+  protected override void OnTextChanged(EventArgs e){AccessibleName=Text;Invalidate();base.OnTextChanged(e);}
+  protected override bool IsInputKey(Keys k)=>k==Keys.Space||base.IsInputKey(k);
+  protected override void OnKeyUp(KeyEventArgs e){if(e.KeyCode==Keys.Space&&Enabled)Checked=!Checked;base.OnKeyUp(e);}
+  protected override void OnPaint(PaintEventArgs e){
+   var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;float k=K,v=checkA.Value;
+   float sz=16*k,x=2*k,y=(Height-sz)/2f;
+   var boxRect=new RectangleF(x,y,sz,sz);
+   Color boxFill=!Enabled?Theme.Disabled:Theme.Mix(Theme.Mix(Theme.Field,Theme.Raised,hoverA.Value*.5f),Theme.Accent,v);
+   Color boxEdge=!Enabled?Theme.Line:Theme.Mix(Theme.Mix(Theme.ControlBorder,Theme.AccentHover,hoverA.Value),Theme.Accent,v);
+   using(var p=Theme.Round(boxRect,4*k)){
+    using(var b=new SolidBrush(boxFill))g.FillPath(b,p);
+    using(var pen=new Pen(boxEdge,1.25f*k))g.DrawPath(pen,p);
+   }
+   if(v>0.05f){
+    Color tickInk=Enabled?Color.FromArgb((int)(255*v),Theme.ActionOn):Theme.MutedDim;
+    using(var pen=new Pen(tickInk,1.8f*k){StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round}){
+     g.DrawLines(pen,new[]{new PointF(x+sz*.24f,y+sz*.52f),new PointF(x+sz*.44f,y+sz*.72f),new PointF(x+sz*.78f,y+sz*.30f)});
+    }
+   }
+   int tx=(int)Math.Round(x+sz+8*k);
+   TextRenderer.DrawText(g,Text,Font,new Rectangle(tx,0,Math.Max(1,Width-tx),Height),Enabled?Theme.Text:Theme.Muted,TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.NoPadding|TextFormatFlags.EndEllipsis);
+   if(ShowFocusCues)Theme.FocusRing(g,this,Theme.RadiusSm);
+  }
+ }
+
+ internal sealed class DarkTextField:RoundPanel{
+  public readonly TextBox Box=new TextBox{BorderStyle=BorderStyle.None,BackColor=Theme.Field,ForeColor=Theme.Text};
+  public DarkTextField(){
+   Fill=Theme.Field;Border=Theme.Line;Radius=Theme.RadiusMd;Height=Theme.FieldHeight;
+   Box.Font=Theme.F(9f);
+   Box.GotFocus+=(_,__)=>{Border=Theme.Accent;Invalidate();};
+   Box.LostFocus+=(_,__)=>{Border=Theme.Line;Invalidate();};
+   Box.HandleCreated+=(_,__)=>Theme.AttachDarkEditMenu(Box,Box.ReadOnly);
+   Controls.Add(Box);
+   LayoutBox();
+  }
+  [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public override string Text{get=>Box.Text;set=>Box.Text=value??"";}
+  [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public string Placeholder{get=>Box.PlaceholderText;set=>Box.PlaceholderText=value??"";}
+  [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public bool ReadOnly{get=>Box.ReadOnly;set{Box.ReadOnly=value;if(Box.IsHandleCreated)Theme.AttachDarkEditMenu(Box,value);}}
+  protected override void OnSizeChanged(EventArgs e){base.OnSizeChanged(e);LayoutBox();}
+  void LayoutBox(){
+   if(Box==null)return;
+   float k=Theme.ScaleOf(this);
+   int padX=(int)Math.Round(10*k);
+   int h=Box.PreferredHeight;
+   Box.SetBounds(padX,Math.Max(1,(Height-h)/2),Math.Max(1,Width-2*padX),h);
+  }
+ }
+
+ internal sealed class DarkListBox:Surface{
+  readonly List<string> items=new List<string>();
+  int selected=-1,hover=-1,scrollPx;
+  public event EventHandler SelectedIndexChanged;
+  public DarkListBox(){AccessibleRole=AccessibleRole.List;Cursor=Cursors.Hand;Font=Theme.F(9f);}
+  [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public int ItemHeight{get;set;}=30;
+  [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public string EmptyText{get;set;}="";
+  [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public int SelectedIndex{get=>selected;set{if(value<-1||value>=items.Count)value=-1;if(selected!=value){selected=value;EnsureVisible(selected);Invalidate();SelectedIndexChanged?.Invoke(this,EventArgs.Empty);}}}
+  public void SetItems(System.Collections.Generic.IEnumerable<string> values){items.Clear();if(values!=null)items.AddRange(values);if(selected>=items.Count)selected=items.Count-1;hover=-1;ClampScroll();EnsureVisible(selected);Invalidate();}
+  public string SelectedItem=>selected>=0&&selected<items.Count?items[selected]:null;
+  int RowHeightPx=>Math.Max(1,(int)Math.Round(ItemHeight*K));
+  int PadPx=>(int)Math.Round(4*K);
+  int ViewportH=>Math.Max(1,Height-2*PadPx);
+  int MaxScrollPx=>Math.Max(0,items.Count*RowHeightPx-ViewportH);
+  void ClampScroll(){scrollPx=Math.Clamp(scrollPx,0,MaxScrollPx);}
+  void EnsureVisible(int idx){
+   if(idx<0||idx>=items.Count)return;
+   int rowH=RowHeightPx,top=idx*rowH,bot=top+rowH;
+   if(top<scrollPx)scrollPx=top;
+   else if(bot>scrollPx+ViewportH)scrollPx=bot-ViewportH;
+   ClampScroll();
+  }
+  int IndexAt(int y){
+   int pad=PadPx;
+   if(y<pad||y>=Height-pad)return -1;
+   int idx=(y-pad+scrollPx)/RowHeightPx;
+   return idx>=0&&idx<items.Count?idx:-1;
+  }
+  protected override void OnResize(EventArgs e){base.OnResize(e);ClampScroll();Invalidate();}
+  protected override void OnMouseWheel(MouseEventArgs e){
+   base.OnMouseWheel(e);
+   int max=MaxScrollPx;if(max<=0)return;
+   int step=Math.Max(RowHeightPx,(int)Math.Round(RowHeightPx*1.5));
+   int delta=e.Delta>0?-step:step;
+   int next=Math.Clamp(scrollPx+delta,0,max);
+   if(next!=scrollPx){scrollPx=next;hover=IndexAt(PointToClient(Cursor.Position).Y);Invalidate();}
+  }
+  protected override void OnMouseMove(MouseEventArgs e){base.OnMouseMove(e);int next=IndexAt(e.Y);if(hover!=next){hover=next;Invalidate();}}
+  protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);if(hover!=-1){hover=-1;Invalidate();}}
+  protected override void OnMouseDown(MouseEventArgs e){base.OnMouseDown(e);Focus();if(e.Button==MouseButtons.Left){int idx=IndexAt(e.Y);if(idx>=0)SelectedIndex=idx;}}
+  protected override bool IsInputKey(Keys k)=>k==Keys.Up||k==Keys.Down||k==Keys.Home||k==Keys.End||k==Keys.PageUp||k==Keys.PageDown||base.IsInputKey(k);
+  protected override void OnKeyDown(KeyEventArgs e){
+   if(items.Count==0){base.OnKeyDown(e);return;}
+   int pageStep=Math.Max(1,ViewportH/RowHeightPx);
+   if(e.KeyCode==Keys.Down){SelectedIndex=Math.Min(items.Count-1,selected+1);e.Handled=true;}
+   else if(e.KeyCode==Keys.Up){SelectedIndex=Math.Max(0,selected<=0?0:selected-1);e.Handled=true;}
+   else if(e.KeyCode==Keys.PageDown){SelectedIndex=Math.Min(items.Count-1,Math.Max(0,selected)+pageStep);e.Handled=true;}
+   else if(e.KeyCode==Keys.PageUp){SelectedIndex=Math.Max(0,selected-pageStep);e.Handled=true;}
+   else if(e.KeyCode==Keys.Home){SelectedIndex=0;e.Handled=true;}
+   else if(e.KeyCode==Keys.End){SelectedIndex=items.Count-1;e.Handled=true;}
+   base.OnKeyDown(e);
+  }
+  protected override void OnPaint(PaintEventArgs e){
+   var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;float k=K;
+   ClampScroll();
+   var outer=new RectangleF(0,0,Math.Max(1,Width-1),Math.Max(1,Height-1));
+   using(var p=Theme.Round(outer,Theme.RadiusMd*k)){
+    using(var b=new SolidBrush(Theme.Field))g.FillPath(b,p);
+    using(var pen=new Pen(Theme.Line,1f))g.DrawPath(pen,p);
+   }
+   int pad=PadPx,rowH=RowHeightPx;
+   if(items.Count==0&&!string.IsNullOrEmpty(EmptyText)){
+    var emptyRect=new Rectangle(pad,pad,Math.Max(1,Width-2*pad),Math.Max(1,Height-2*pad));
+    TextRenderer.DrawText(g,EmptyText,Font,emptyRect,Theme.MutedDim,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.WordBreak|TextFormatFlags.NoPadding);
+   }
+   int maxScroll=MaxScrollPx;
+   int sbW=maxScroll>0?(int)Math.Round(7*k):0;
+   int rowW=Math.Max(1,Width-2*pad-sbW);
+   var clipRect=new Rectangle(pad,pad,Math.Max(1,Width-2*pad),Math.Max(1,Height-2*pad));
+   var saved=g.Save();g.SetClip(clipRect,CombineMode.Intersect);
+   int firstIdx=Math.Max(0,scrollPx/rowH);
+   for(int i=firstIdx;i<items.Count;i++){
+    int y=pad+i*rowH-scrollPx;
+    if(y>=Height-pad)break;
+    var rowRect=new RectangleF(pad,y,rowW,rowH);
+    if(i==selected){
+     using(var rp=Theme.Round(rowRect,Theme.RadiusSm*k))using(var rb=new SolidBrush(Theme.NavSel))g.FillPath(rb,rp);
+     using(var bar=new SolidBrush(Theme.Accent))g.FillRectangle(bar,rowRect.X+2*k,rowRect.Y+5*k,2.5f*k,Math.Max(2f,rowRect.Height-10*k));
+    }else if(i==hover){
+     using(var rp=Theme.Round(rowRect,Theme.RadiusSm*k))using(var rb=new SolidBrush(Theme.RowHover))g.FillPath(rb,rp);
+    }
+    var textRect=new Rectangle((int)Math.Round(rowRect.X+10*k),(int)rowRect.Y,Math.Max(1,(int)Math.Round(rowRect.Width-16*k)),(int)rowRect.Height);
+    TextRenderer.DrawText(g,items[i],Font,textRect,i==selected?Theme.Text:Theme.TextSub,TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.NoPadding|TextFormatFlags.EndEllipsis);
+   }
+   g.Restore(saved);
+   if(maxScroll>0){
+    int trackH=Math.Max(1,Height-2*pad);
+    int totalH=Math.Max(trackH,items.Count*rowH);
+    int thumbH=Math.Max((int)Math.Round(18*k),(int)Math.Round(trackH*(double)trackH/totalH));
+    int thumbY=pad+(int)Math.Round((trackH-thumbH)*(double)scrollPx/maxScroll);
+    float thumbX=Width-pad-4*k;
+    using var tp=Theme.Round(new RectangleF(thumbX,thumbY,3.5f*k,thumbH),2*k);
+    using var tb=new SolidBrush(Theme.Line);
+    g.FillPath(tb,tp);
+   }
+   if(ShowFocusCues)Theme.FocusRing(g,this,Theme.RadiusMd);
+  }
+ }
+
+ internal sealed class ToastOverlay:RoundPanel{
+  readonly Anim fadeA;
+  System.Windows.Forms.Timer hideTimer;
+  string message="";
+  Color dotColor=Theme.Green;
+  public ToastOverlay(){
+   Fill=Theme.Raised;Border=Theme.BorderStrong;Radius=Theme.RadiusCtrl;TopSheen=Color.FromArgb(24,Color.White);
+   Visible=false;Font=Theme.F(8.5f,true);
+   fadeA=new Anim(this,0f,150);
+  }
+  public void ShowToast(string text,Color? accent=null,int durationMs=2600){
+   message=text??"";
+   dotColor=accent??Theme.Green;
+   if(hideTimer==null){hideTimer=new System.Windows.Forms.Timer();hideTimer.Tick+=(_,__)=>{hideTimer.Stop();HideToast();};}
+   hideTimer.Stop();
+   Visible=true;BringToFront();
+   fadeA.To(1f,!Motion.Enabled);
+   if(durationMs>0){hideTimer.Interval=durationMs;hideTimer.Start();}
+   Invalidate();
+  }
+  public void HideToast(){
+   hideTimer?.Stop();
+   fadeA.To(0f,true);
+   Visible=false;
+  }
+  protected override void Dispose(bool disposing){if(disposing){hideTimer?.Dispose();hideTimer=null;}base.Dispose(disposing);}
+  protected override void OnPaint(PaintEventArgs e){
+   base.OnPaint(e);
+   var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;float k=Theme.ScaleOf(this);
+   float d=7*k,dx=12*k,dy=(Height-d)/2f;
+   using(var b=new SolidBrush(Color.FromArgb((int)(255*fadeA.Value),dotColor)))g.FillEllipse(b,dx,dy,d,d);
+   int tx=(int)Math.Round(dx+d+8*k);
+   Color ink=Color.FromArgb((int)(255*fadeA.Value),Theme.Text);
+   TextRenderer.DrawText(g,message,Font,new Rectangle(tx,0,Math.Max(1,Width-tx-(int)Math.Round(10*k)),Height),ink,TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.NoPadding|TextFormatFlags.EndEllipsis);
   }
  }
 }

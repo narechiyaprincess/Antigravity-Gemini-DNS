@@ -51,10 +51,23 @@ namespace AntigravityGeminiDns {
    bool hasRule = false;
    bool hasOpId = false;
    bool hasNotAfter = false;
+   bool hasTargetPath = false;
+   bool hasSyncCopies = false;
+   bool hasCallerProfile = false;
    for (; i < args.Length; i++) {
     string flag = args[i];
     if (!flag.StartsWith("--", StringComparison.Ordinal)) {
      throw new ArgumentException("Unexpected positional argument: " + flag);
+    }
+    if (string.Equals(flag, "--en", StringComparison.OrdinalIgnoreCase)) {
+     continue;
+    }
+    if (string.Equals(flag, "--sync-copies", StringComparison.OrdinalIgnoreCase)) {
+     if (cmd != "--patcher-elevated-apply" && cmd != "--patcher-elevated-restore") {
+      throw new ArgumentException("--sync-copies is only supported on elevated patcher worker commands.");
+     }
+     hasSyncCopies = true;
+     continue;
     }
     if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal)) {
      throw new ArgumentException("Missing value for " + flag);
@@ -65,7 +78,15 @@ namespace AntigravityGeminiDns {
       hasRule = true;
       break;
      case "--target-path":
-      if (string.IsNullOrWhiteSpace(val) || !Path.IsPathFullyQualified(val)) throw new ArgumentException("--target-path must be an absolute path.");
+      if (string.IsNullOrWhiteSpace(val) || !Path.IsPathFullyQualified(val) || val.StartsWith(@"\\", StringComparison.Ordinal) || val.StartsWith("//", StringComparison.Ordinal)) throw new ArgumentException("--target-path must be a local absolute path.");
+      hasTargetPath = true;
+      break;
+     case "--caller-profile":
+      if (cmd != "--patcher-elevated-apply" && cmd != "--patcher-elevated-restore") {
+       throw new ArgumentException("--caller-profile is only supported on elevated patcher worker commands.");
+      }
+      if (!Path.IsPathFullyQualified(val) || val.StartsWith(@"\\", StringComparison.Ordinal) || val.StartsWith("//", StringComparison.Ordinal)) throw new ArgumentException("--caller-profile must be a local absolute path.");
+      hasCallerProfile = true;
       break;
      case "--expected-hash":
       if (!Regex.IsMatch(val, "^[a-fA-F0-9]{64}$")) throw new ArgumentException("Invalid SHA-256 hash.");
@@ -73,7 +94,7 @@ namespace AntigravityGeminiDns {
      case "--patcher-vault":
      case "--patcher-pending-root":
      case "--patcher-rules":
-      if (string.IsNullOrWhiteSpace(val)) throw new ArgumentException("Empty path value for " + flag);
+      if (string.IsNullOrWhiteSpace(val) || val.StartsWith(@"\\", StringComparison.Ordinal) || val.StartsWith("//", StringComparison.Ordinal)) throw new ArgumentException("Invalid or network path value for " + flag);
 #if !TESTS
       if (cmd == "--patcher-elevated-apply" || cmd == "--patcher-elevated-restore") {
        throw new ArgumentException("TEST_STAND_NOT_IN_RELEASE: " + flag + " is not permitted on elevated worker in release builds.");
@@ -89,7 +110,7 @@ namespace AntigravityGeminiDns {
       if (cmd == "--patcher-elevated-apply" || cmd == "--patcher-elevated-restore") {
        throw new ArgumentException("Elevated worker cannot use --patcher-test-root.");
       }
-      if (!Path.IsPathFullyQualified(val)) throw new ArgumentException("--patcher-test-root must be an absolute path.");
+      if (!Path.IsPathFullyQualified(val) || val.StartsWith(@"\\", StringComparison.Ordinal) || val.StartsWith("//", StringComparison.Ordinal)) throw new ArgumentException("--patcher-test-root must be a local absolute path.");
       break;
      case "--operation-id":
       if (!OpIdRegex.IsMatch(val)) throw new ArgumentException("Invalid --operation-id.");
@@ -107,6 +128,12 @@ namespace AntigravityGeminiDns {
     i++;
    }
 
+   if (hasSyncCopies && hasTargetPath) {
+    throw new ArgumentException("Cannot combine explicit --target-path override with --sync-copies.");
+   }
+   if (hasCallerProfile && !hasSyncCopies) {
+    throw new ArgumentException("--caller-profile requires --sync-copies.");
+   }
    if (cmd == "--patcher-apply" && !hasRule) {
     throw new ArgumentException("--patcher-apply requires --rule <id>.");
    }
@@ -125,6 +152,9 @@ namespace AntigravityGeminiDns {
    if (!IsCommand(args)) return false;
 
    try {
+    if (args.Any(a => string.Equals(a, "--en", StringComparison.OrdinalIgnoreCase))) {
+     L.En = true;
+    }
     Validate(args);
     string cmd = args[0].ToLowerInvariant();
     string testRoot = GetOption(args, "--patcher-test-root");
@@ -134,6 +164,8 @@ namespace AntigravityGeminiDns {
     string ruleId = GetOption(args, "--rule");
     string targetPath = GetOption(args, "--target-path");
     string expectedHash = GetOption(args, "--expected-hash");
+    string callerProfile = GetOption(args, "--caller-profile");
+    bool syncCopies = args.Any(a => string.Equals(a, "--sync-copies", StringComparison.OrdinalIgnoreCase));
 
     PatchRuleCatalog catalog = PatchRuleCatalog.BuiltIn;
     if (!string.IsNullOrWhiteSpace(rulesFile)) {
@@ -197,7 +229,9 @@ namespace AntigravityGeminiDns {
      IncludeHostPaths = includeHost,
      AllowElevation = string.IsNullOrWhiteSpace(testRoot),
      Catalog = catalog,
-     TargetPathOverride = targetPath
+     TargetPathOverride = targetPath,
+     SyncAdditionalCopies = syncCopies,
+     CallerUserProfileOverride = callerProfile
     };
 
     if (cmd == "--patcher-dry-run") {
@@ -230,7 +264,7 @@ namespace AntigravityGeminiDns {
     return true;
    } catch (Exception ex) {
     Console.Error.WriteLine("PATCHER_ERROR: " + ex.Message);
-    exitCode = 1;
+    exitCode = ex.Message.Contains("TEST_STAND_NOT_IN_RELEASE", StringComparison.Ordinal) ? 3 : 1;
     return true;
    }
   }
@@ -277,10 +311,24 @@ namespace AntigravityGeminiDns {
     return 1;
    }
 
+   options.ReceiptRoot = journal.ReceiptsDirectory;
    options.AdmittedReceipt = session;
-   var result = action == "patcher-apply"
-    ? PatchExecutor.Apply(targetId, ruleId, expectedHash, options)
-    : PatchExecutor.Restore(targetId, options);
+   PatchOperationResult result;
+   try {
+    result = action == "patcher-apply"
+     ? PatchExecutor.Apply(targetId, ruleId, expectedHash, options)
+     : PatchExecutor.Restore(targetId, options);
+   } catch (Exception ex) {
+    result = PatchExecutor.Fail(
+     targetId,
+     PatchState.RecoveryNeeded,
+     ex is PatcherException pe ? pe.Code : PatcherCodes.ReadFailed,
+     ex.Message,
+     options.GetTargetPathOverride(targetId),
+     ruleId,
+     null
+    );
+   }
    int code = ExitCodeFor(result);
    session.Finish(code, result);
    Console.WriteLine(JsonSerializer.Serialize(result, PatcherJson.Options));

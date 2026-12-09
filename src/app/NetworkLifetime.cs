@@ -23,17 +23,16 @@ namespace AntigravityGeminiDns {
   internal const int ProtocolBytes=1024*1024;
   static readonly SemaphoreSlim admission=new(MaximumWorkers,MaximumWorkers);
   static int active,peak,started,drained;
-  static long lastCancelDrainTicks,maxCancelDrainTicks;
+  static long maxCancelDrainTicks;
   internal static int Active=>Volatile.Read(ref active);
   internal static int Peak=>Volatile.Read(ref peak);
   internal static int Started=>Volatile.Read(ref started);
   internal static int Drained=>Volatile.Read(ref drained);
-  internal static double LastCancelDrainMilliseconds=>TimeSpan.FromTicks(Interlocked.Read(ref lastCancelDrainTicks)).TotalMilliseconds;
   internal static double MaxCancelDrainMilliseconds=>TimeSpan.FromTicks(Interlocked.Read(ref maxCancelDrainTicks)).TotalMilliseconds;
 
   static void PeakValue(int value) {int old;do{old=Volatile.Read(ref peak);if(old>=value)return;}while(Interlocked.CompareExchange(ref peak,value,old)!=old);}
   static void CancelDrainValue(TimeSpan value) {
-   long ticks=value.Ticks;Interlocked.Exchange(ref lastCancelDrainTicks,ticks);
+   long ticks=value.Ticks;
    long old;do{old=Interlocked.Read(ref maxCancelDrainTicks);if(old>=ticks)return;}while(Interlocked.CompareExchange(ref maxCancelDrainTicks,ticks,old)!=old);
   }
 

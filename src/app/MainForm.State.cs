@@ -1,19 +1,14 @@
 using System;
-using System.Collections.Generic;
-using System.IO;
-using System.Linq;
-using System.Net;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Windows.Forms;
 
 namespace AntigravityGeminiDns {
  public sealed partial class MainForm {
   partial void ReadRecoveryJournalForTests(ref bool handled,ref string journal);
   string ReadRecoveryJournal(){bool handled=false;string journal=null;ReadRecoveryJournalForTests(ref handled,ref journal);return handled?journal:Recovery.ReadJournal();}
   internal static bool DiagnosisPassed(string output){
-   try{using(var doc=JsonDocument.Parse(output))return doc.RootElement.TryGetProperty("NrptEffective",out var n)&&n.ValueKind==JsonValueKind.String&&n.GetString().StartsWith("Policy + Windows resolver answers match");}catch{return false;}
+   try{using(var doc=JsonDocument.Parse(output))return doc.RootElement.TryGetProperty("NrptEffective",out var n)&&n.ValueKind==JsonValueKind.String&&(n.GetString().StartsWith("Policy + Windows resolver answers match")||n.GetString().StartsWith("Alternative hosts entries match Windows resolver"));}catch{return false;}
   }
   internal (long Revision,string Context) CaptureDiagnosticContext()=>(Volatile.Read(ref evidenceSerial),HealthContext());
   internal void ApplyDiagnosticEvidence(string output,(long Revision,string Context) captured){
@@ -26,8 +21,7 @@ namespace AntigravityGeminiDns {
     var p=Current;var captured=CaptureDiagnosticContext();var result=await Program.Engine(action,false,false,p.Servers,p.Template,p.Custom?null:p.Name,token);
     if(IsDisposed)return;
     if(action=="diagnose"){Log("Диагностика:");LogBlock(result.Output);ApplyDiagnosticEvidence(result.Output,captured);lastDiagnosis=result;history.Append("diagnose",CodeOfOutput(result.Output),result.Code==0,p.Custom?"custom":p.Name);}
-    // enable/restore already end with the status after their own work (enable: the status itself, restore: a Status
-    // field). Showing the operation's own answer is S3-B: no second engine start, and never a screen that contradicts it.
+    // enable/restore already return post-operation status, avoiding a redundant engine start.
     var direct=StatusFromOperation(action,result.Code,result.Output);
     Present(direct??result.Output);
    }catch(OperationCanceledException){if(!IsDisposed)Title(()=>L.T("Операция отменена"));}
@@ -72,6 +66,10 @@ namespace AntigravityGeminiDns {
      if(conflictCheck){
       string code=CodeOfOutput(r.Output);
       history.Append("conflict-check",string.IsNullOrEmpty(code)?"ENGINE_ERROR":CodeTable.TokenOf(code),r.Code==0&&known&&!HasBlockingPolicyConflict,p.Custom?"custom":p.Name);
+     }
+     if(isActive&&!BridgeVerified&&!healthRunning&&!recoveryNeeded&&windowSession.Interactive&&healthSched!=null){
+      healthSched.Trigger(HealthTrigger.Manual);
+      _=HealthTick();
      }
     }
    }catch(OperationCanceledException){}

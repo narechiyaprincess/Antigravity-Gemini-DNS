@@ -120,6 +120,11 @@ namespace AntigravityGeminiDns {
      Check(fake.Enables==1&&form.ElevatedOn&&form.AutostartOn&&notice==null&&!AutostartHelper.IsEnabled(Environment.ProcessPath),"elevated startup window: on = one confirmation, the plain Run entry is removed so two copies cannot start "+en);
      fake.State=ElevatedStartupState.Stale;form.ApplyElevatedInfo(new ElevatedStartupInfo(ElevatedStartupState.Stale,null,"FAKE"));
      Check(!form.ElevatedOn&&form.AutostartOn&&form.ElevatedSubtitle==(en?"Copy is out of date: switch on to update":"Копия устарела: включите, чтобы обновить"),"elevated startup window: a stale copy shows off with the update hint, autostart stays on "+en);
+     string staleNeedle=en?"The Program Files startup copy is out of date":"Копия автозапуска в Program Files устарела";
+     int staleLogs1=form.LogTextForTest.Split('\n').Count(l=>l.Contains(staleNeedle,StringComparison.Ordinal));
+     form.ApplyElevatedInfo(new ElevatedStartupInfo(ElevatedStartupState.Stale,null,"FAKE"));
+     int staleLogs2=form.LogTextForTest.Split('\n').Count(l=>l.Contains(staleNeedle,StringComparison.Ordinal));
+     Check(staleLogs1==1&&staleLogs2==1&&fake.Enables==1,"IMP-08 F-013: Stale portable copy logs one-time update hint without silent elevation (en="+en+")");
      fake.State=ElevatedStartupState.Off;fake.EnableResult=ElevatedStartup.Cancelled;form.ApplyElevatedInfo(new ElevatedStartupInfo(ElevatedStartupState.Off,null,"FAKE"));
      form.SwitchElevatedAsync(true,false).GetAwaiter().GetResult();
      Check(!form.ElevatedOn&&notice==(en?"The startup operation was cancelled.":"Операция автозапуска отменена.")&&form.ElevatedSubtitle==(en?"Administrator rights required (UAC)":"Нужны права администратора (UAC)")&&!AutostartHelper.IsEnabled(Environment.ProcessPath),"elevated startup window: a refused confirmation retains state, explains cancellation, and shows contextual UAC note "+en);
@@ -136,6 +141,62 @@ namespace AntigravityGeminiDns {
      var slow=new FakeElevatedBackend();form.ElevatedBackend=null;form.ApplyElevatedInfo(new ElevatedStartupInfo(ElevatedStartupState.Off,null,"FAKE"));
      form.SwitchElevatedAsync(true,false).GetAwaiter().GetResult();
      Check(!form.ElevatedOn&&slow.Enables==0,"elevated startup window: without a backend (smoke mode) nothing is attempted "+en);
+
+     // IMP-09 (F-007, F-023): safe owned dual Run cleanup under On, preserving foreign Run / Stale / Unknown, and clear UNCONFIRMED text
+     AutostartHelper.SetEnabled(true,Environment.ProcessPath);
+     Check(AutostartHelper.IsOwnedTarget(Environment.ProcessPath),"IMP-09 F-007: current EXE passes IsOwnedTarget "+en);
+     form.ApplyElevatedInfo(new ElevatedStartupInfo(ElevatedStartupState.On,null,"FAKE"));
+     Check(AutostartHelper.CurrentTarget()==null&&form.AutostartSubtitle=="","IMP-09 F-007: confirmed ElevatedStartupState.On cleans owned dual Run entry safely with readback "+en);
+
+     using(var k=Microsoft.Win32.Registry.CurrentUser.CreateSubKey(isoKey)){
+      k.SetValue(AutostartHelper.ValueName,"\"C:\\ForeignVendor\\unrelated-tool.exe\" --minimized",Microsoft.Win32.RegistryValueKind.String);
+     }
+     Check(!AutostartHelper.IsOwnedTarget(AutostartHelper.CurrentTarget()),"IMP-09 F-007: foreign Run entry is rejected by IsOwnedTarget "+en);
+     form.ApplyElevatedInfo(new ElevatedStartupInfo(ElevatedStartupState.On,null,"FAKE"));
+     Check(AutostartHelper.CurrentTarget()!=null&&form.AutostartSubtitle==L.T("Требуется восстановление"),"IMP-09 F-007: foreign Run entry is preserved untouched with amber warning "+en);
+     AutostartHelper.SetEnabled(false);
+
+     AutostartHelper.SetEnabled(true,Environment.ProcessPath);
+     form.ApplyElevatedInfo(new ElevatedStartupInfo(ElevatedStartupState.Unknown,null,"STARTUP_OPERATION_UNCONFIRMED"));
+     Check(AutostartHelper.IsEnabled(Environment.ProcessPath)&&form.ElevatedSubtitle==(en?"Previous startup operation is unconfirmed":"Предыдущая операция автозапуска не подтверждена"),
+      "IMP-09 F-023: Unknown / STARTUP_OPERATION_UNCONFIRMED preserves Run entry and displays specific message "+en);
+     AutostartHelper.SetEnabled(false);
+    }
+
+    // IMP-09 (F-012): Single-instance IPC identity, DACL+MIC SDDL, and guarded kernel handles
+    {
+     string curSid=SingleInstanceIpc.CurrentUserSid();
+     Check(ElevatedStartup.ValidSid(curSid),"IMP-09 F-012: valid user SID resolved");
+     string n1=SingleInstanceIpc.BuildInstanceName("UI",curSid);
+     string n2=SingleInstanceIpc.BuildInstanceName("Show",curSid);
+     Check(n1.StartsWith(@"Local\"+AppIdentity.StorageName+"-UI-v2-",StringComparison.Ordinal)&&n2!=n1,"IMP-09 F-012: UI/Show names follow user-scoped v2 contract without copy/version split");
+     Check(SingleInstanceIpc.BuildInstanceName("UI","S-1-5-21-1-2-3-1000")!=SingleInstanceIpc.BuildInstanceName("UI","S-1-5-21-1-2-3-1001"),"IMP-09 F-012: distinct user SIDs produce isolated IPC channels");
+     string evSddl=SingleInstanceIpc.BuildInstanceSddl(curSid,true);
+     string muSddl=SingleInstanceIpc.BuildInstanceSddl(curSid,false);
+     Check(evSddl.StartsWith("D:P(",StringComparison.Ordinal)&&evSddl.Contains("(A;;GA;;;SY)(A;;GA;;;BA)")&&evSddl.Contains(";"+curSid+")")&&evSddl.Contains("S:(ML;;NW;;;ME)")&&!evSddl.Contains(";WD)")&&!evSddl.Contains(";AU)")&&muSddl.Contains(";"+curSid+")")&&muSddl.Contains("S:(ML;;NW;;;ME)"),
+      "IMP-09 F-012: SDDL restricts DACL to SY/BA/UserSID and enforces Medium NO_WRITE_UP MIC");
+
+     string testTag="test-"+Guid.NewGuid().ToString("N");
+     string muName=SingleInstanceIpc.BuildInstanceName("UI",curSid,testTag);
+     string evName=SingleInstanceIpc.BuildInstanceName("Show",curSid,testTag);
+     Check(SingleInstanceIpc.TryCreateGuardedMutex(muName,curSid,out var muH1,out bool muNew1)&&muNew1,"IMP-09 F-012: first guarded mutex acquisition succeeds");
+     using(muH1){
+      Check(SingleInstanceIpc.TryCreateGuardedEvent(evName,curSid,out var evH1,out bool evNew1)&&evNew1,"IMP-09 F-012: guarded show event created with owner verification");
+      using(evH1){
+       Check(SingleInstanceIpc.TryCreateGuardedMutex(muName,curSid,out var muH2,out bool muNew2)&&!muNew2,"IMP-09 F-012: duplicate detects existing mutex cleanly");
+       muH2.Dispose();
+       Check(SingleInstanceIpc.TrySignalExistingShowEvent(evName,curSid),"IMP-09 F-012: second instance signals existing show event cleanly");
+       using var waitEv=new EventWaitHandle(false,EventResetMode.AutoReset);
+       var prevWait=waitEv.SafeWaitHandle;waitEv.SafeWaitHandle=evH1;
+       bool signaled=waitEv.WaitOne(100);
+       waitEv.SafeWaitHandle=prevWait;
+       Check(signaled,"IMP-09 F-012: show event receives activation signal from duplicate");
+       bool rejectedForeign=false;
+       try{SingleInstanceIpc.TryCreateGuardedMutex(muName,"S-1-5-21-9-9-9-9999",out var badH,out _);badH?.Dispose();}catch{}
+       rejectedForeign=!SingleInstanceIpc.TrySignalExistingShowEvent(evName,"S-1-5-21-9-9-9-9999");
+       Check(rejectedForeign,"IMP-09 F-012: foreign SID fails owner verification");
+      }
+     }
     }
    }finally{L.En=en0;AutostartHelper.KeyName=realKey;try{Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(@"Software\AgDnsTest",false);}catch{}}
   }

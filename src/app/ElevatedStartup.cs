@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Security.AccessControl;
@@ -9,7 +8,7 @@ using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Xml.Linq;
+using System.Xml;
 
 namespace AntigravityGeminiDns {
  // Optional startup with administrator rights: ONE Windows (UAC) confirmation creates a logon task for the current user that runs a protected copy of this exe
@@ -46,37 +45,62 @@ namespace AntigravityGeminiDns {
   }
   // The exe path goes into an XML element and a command line: absolute, an .exe, no quotes or control characters.
   internal static bool ValidExePath(string exe)=>!string.IsNullOrWhiteSpace(exe)&&Path.IsPathFullyQualified(exe)&&string.Equals(Path.GetExtension(exe),".exe",StringComparison.OrdinalIgnoreCase)&&!exe.Any(c=>c=='"'||c=='<'||c=='>'||char.IsControl(c));
+  const string TaskXmlNamespace="http://schemas.microsoft.com/windows/2004/02/mit/task";
   internal static string BuildTaskXml(string sid,string exe) {
    if(!ValidSid(sid))throw new ArgumentException("SID");if(!ValidExePath(exe))throw new ArgumentException("EXE");
-   XNamespace ns="http://schemas.microsoft.com/windows/2004/02/mit/task";
-   var doc=new XDocument(new XDeclaration("1.0","UTF-16",null),new XElement(ns+"Task",new XAttribute("version","1.4"),
-    new XElement(ns+"RegistrationInfo",new XElement(ns+"Description","Antigravity-Gemini DNS: starts the protected copy with administrator rights at logon (created once with one Windows confirmation; remove it in the program's settings).")),
-    new XElement(ns+"Triggers",new XElement(ns+"LogonTrigger",new XElement(ns+"Enabled","true"),new XElement(ns+"UserId",sid),new XElement(ns+"Delay","PT5S"))),
-    new XElement(ns+"Principals",new XElement(ns+"Principal",new XAttribute("id","Author"),new XElement(ns+"UserId",sid),new XElement(ns+"LogonType","InteractiveToken"),new XElement(ns+"RunLevel","HighestAvailable"))),
-    new XElement(ns+"Settings",new XElement(ns+"MultipleInstancesPolicy","IgnoreNew"),new XElement(ns+"DisallowStartIfOnBatteries","false"),new XElement(ns+"StopIfGoingOnBatteries","false"),
-     new XElement(ns+"AllowHardTerminate","true"),new XElement(ns+"StartWhenAvailable","false"),new XElement(ns+"ExecutionTimeLimit","PT0S"),new XElement(ns+"Enabled","true")),
-    new XElement(ns+"Actions",new XAttribute("Context","Author"),new XElement(ns+"Exec",new XElement(ns+"Command",exe),new XElement(ns+"Arguments","--minimized")))));
-   using var sw=new Utf16StringWriter();doc.Save(sw);return sw.ToString();
+   using var sw=new Utf16StringWriter();
+   using(var xw=XmlWriter.Create(sw,new XmlWriterSettings{Encoding=Encoding.Unicode,Indent=true})){
+    void Elem(string name,string value)=>xw.WriteElementString(name,TaskXmlNamespace,value);
+    xw.WriteStartDocument();
+    xw.WriteStartElement("Task",TaskXmlNamespace);xw.WriteAttributeString("version","1.4");
+    xw.WriteStartElement("RegistrationInfo",TaskXmlNamespace);Elem("Description","Antigravity-Gemini DNS: starts the protected copy with administrator rights at logon (created once with one Windows confirmation; remove it in the program's settings).");xw.WriteEndElement();
+    xw.WriteStartElement("Triggers",TaskXmlNamespace);xw.WriteStartElement("LogonTrigger",TaskXmlNamespace);Elem("Enabled","true");Elem("UserId",sid);Elem("Delay","PT5S");xw.WriteEndElement();xw.WriteEndElement();
+    xw.WriteStartElement("Principals",TaskXmlNamespace);xw.WriteStartElement("Principal",TaskXmlNamespace);xw.WriteAttributeString("id","Author");Elem("UserId",sid);Elem("LogonType","InteractiveToken");Elem("RunLevel","HighestAvailable");xw.WriteEndElement();xw.WriteEndElement();
+    xw.WriteStartElement("Settings",TaskXmlNamespace);Elem("MultipleInstancesPolicy","IgnoreNew");Elem("DisallowStartIfOnBatteries","false");Elem("StopIfGoingOnBatteries","false");Elem("AllowHardTerminate","true");Elem("StartWhenAvailable","false");Elem("ExecutionTimeLimit","PT0S");Elem("Enabled","true");xw.WriteEndElement();
+    xw.WriteStartElement("Actions",TaskXmlNamespace);xw.WriteAttributeString("Context","Author");xw.WriteStartElement("Exec",TaskXmlNamespace);Elem("Command",exe);Elem("Arguments","--minimized");xw.WriteEndElement();xw.WriteEndElement();
+    xw.WriteEndElement();
+    xw.WriteEndDocument();
+   }
+   return sw.ToString();
   }
   sealed class Utf16StringWriter:StringWriter{public override Encoding Encoding=>Encoding.Unicode;}
   // What a registered task really does, read back from its XML: the program, the privilege level and the account.
   internal static (string Exe,bool Highest,string Sid,bool Enabled)? ParseTaskXml(string xml) {
    try {
-    var root=XDocument.Parse(xml).Root;XNamespace ns="http://schemas.microsoft.com/windows/2004/02/mit/task";
-    if(root?.Name!=ns+"Task")return null;
-    XElement One(XElement parent,string name)=>parent?.Elements(ns+name).SingleOrDefault();
-    bool Fields(XElement element,params string[] names)=>element!=null&&element.Elements().All(e=>names.Contains(e.Name.LocalName)&&e.Name.Namespace==ns)&&element.Elements().GroupBy(e=>e.Name).All(g=>g.Count()==1);
+    var doc=new XmlDocument{XmlResolver=null};
+    using(var sr=new StringReader(xml))
+    using(var xr=XmlReader.Create(sr,new XmlReaderSettings{DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null}))doc.Load(xr);
+    var root=doc.DocumentElement;
+    if(root==null||root.LocalName!="Task"||root.NamespaceURI!=TaskXmlNamespace)return null;
+    XmlElement One(XmlElement parent,string name){
+     if(parent==null)return null;
+     XmlElement match=null;
+     foreach(XmlNode n in parent.ChildNodes)if(n is XmlElement e&&e.LocalName==name&&e.NamespaceURI==TaskXmlNamespace){if(match!=null)return null;match=e;}
+     return match;
+    }
+    int ElementCount(XmlElement parent){int c=0;if(parent!=null)foreach(XmlNode n in parent.ChildNodes)if(n is XmlElement)c++;return c;}
+    bool Fields(XmlElement element,params string[] names){
+     if(element==null)return false;
+     var seen=new HashSet<string>(StringComparer.Ordinal);
+     foreach(XmlNode n in element.ChildNodes){
+      if(n is not XmlElement e)continue;
+      if(e.NamespaceURI!=TaskXmlNamespace||!names.Contains(e.LocalName)||!seen.Add(e.LocalName))return false;
+     }
+     return true;
+    }
     var actions=One(root,"Actions");var principals=One(root,"Principals");var triggers=One(root,"Triggers");var settings=One(root,"Settings");
-    if(actions?.Elements().Count()!=1||principals?.Elements().Count()!=1||triggers?.Elements().Count()!=1||settings==null)return null;
+    if(ElementCount(actions)!=1||ElementCount(principals)!=1||ElementCount(triggers)!=1||settings==null)return null;
     var exec=One(actions,"Exec");var principal=One(principals,"Principal");var trigger=One(triggers,"LogonTrigger");
     if(!Fields(exec,"Command","Arguments","WorkingDirectory")||!Fields(principal,"UserId","LogonType","RunLevel")||!Fields(trigger,"Enabled","UserId","Delay"))return null;
-    string sid=ResolveUserSid(One(principal,"UserId")?.Value);
-    if(!ValidSid(sid)||One(principal,"LogonType")?.Value!="InteractiveToken"||!SameAccount(One(trigger,"UserId")?.Value,sid)||One(trigger,"Delay")?.Value!="PT5S"||
-     string.Equals(One(trigger,"Enabled")?.Value,"false",StringComparison.OrdinalIgnoreCase)||actions.Attribute("Context")?.Value!=principal.Attribute("id")?.Value||principal.Attribute("id")==null)return null;
-    string command=One(exec,"Command")?.Value?.Trim().Trim('"');string args=One(exec,"Arguments")?.Value?.Trim()??"";
-    if(!ValidExePath(command)||!string.IsNullOrWhiteSpace(One(exec,"WorkingDirectory")?.Value))return null;
-    bool highest=string.Equals(principal?.Element(ns+"RunLevel")?.Value,"HighestAvailable",StringComparison.OrdinalIgnoreCase);
-    bool enabled=!string.Equals(One(settings,"Enabled")?.Value,"false",StringComparison.OrdinalIgnoreCase);
+    string sid=ResolveUserSid(One(principal,"UserId")?.InnerText);
+    string actionsCtx=actions.HasAttribute("Context")?actions.GetAttribute("Context"):null;
+    string principalId=principal.HasAttribute("id")?principal.GetAttribute("id"):null;
+    if(!ValidSid(sid)||One(principal,"LogonType")?.InnerText!="InteractiveToken"||!SameAccount(One(trigger,"UserId")?.InnerText,sid)||One(trigger,"Delay")?.InnerText!="PT5S"||
+     string.Equals(One(trigger,"Enabled")?.InnerText,"false",StringComparison.OrdinalIgnoreCase)||actionsCtx!=principalId||principalId==null)return null;
+    string command=One(exec,"Command")?.InnerText?.Trim().Trim('"');string args=One(exec,"Arguments")?.InnerText?.Trim()??"";
+    if(!ValidExePath(command)||!string.IsNullOrWhiteSpace(One(exec,"WorkingDirectory")?.InnerText))return null;
+    bool highest=string.Equals(One(principal,"RunLevel")?.InnerText,"HighestAvailable",StringComparison.OrdinalIgnoreCase);
+    bool enabled=!string.Equals(One(settings,"Enabled")?.InnerText,"false",StringComparison.OrdinalIgnoreCase);
     if(args!="--minimized")return null;   // not the task this program creates
     return (command,highest,sid,enabled);
    }catch{return null;}
@@ -213,10 +237,10 @@ namespace AntigravityGeminiDns {
    session.Check();
    string src=Environment.ProcessPath;
    if(!ValidExePath(src)||!File.Exists(src)||!AppIdentity.ProductNames.Contains(AutostartHelper.ProductOf(src)??"",StringComparer.Ordinal))return BadSource;
-   // AG-P0-05: Prevent UAC image-swap LPE — verify the bytes read from ProcessPath match the kernel-mapped running image.
+   // Verify the bytes read from ProcessPath match the kernel-mapped running image (prevents UAC image swap).
    byte[] srcBytes;
    try {
-    using(var fs=new FileStream(src,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))using(var ms=new MemoryStream()){fs.CopyTo(ms);srcBytes=ms.ToArray();}
+    using(var fs=new FileStream(src,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)){srcBytes=ScriptStore.ReadStreamExact(fs);}
     ScriptStore.CheckRunningImage(srcBytes,ScriptStore.RunningImagePath());
    }catch{return BadSource;}
    string dir=InstallDir;string dest=InstalledExe;

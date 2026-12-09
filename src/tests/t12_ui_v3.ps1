@@ -26,11 +26,11 @@ Assert-Condition ($offenders.Count -eq 0) 'T12_N01' 'No string of the program sa
 $csproj = Get-Src 'AntigravityGeminiDns.csproj'
 $mf = Get-Src 'MainForm.cs'
 $programIdentity = Get-Src 'Program.cs'
-Assert-Condition ($csproj -match '<AssemblyName>AntigravityGeminiDns</AssemblyName>' -and $csproj -match '<Version>1\.2\.0</Version>' -and $programIdentity -match 'StorageName="AntigravityDnsUnlocker"' -and $programIdentity -match 'ValueName=AppIdentity\.StorageName' -and $programIdentity -match '@"Local\\"\+AppIdentity\.StorageName\+"UI-"' -and $programIdentity -match '@"Local\\"\+AppIdentity\.StorageName\+"Show-"' -and $programIdentity -match 'Path.GetFullPath\(Environment.ProcessPath' -and $programIdentity -match 'SHA256.HashData') 'T12_N02' 'The assembly name, version 1.2.0 and the compatibility registry/mutex identity are preserved' 'R-UIV3'
+Assert-Condition ($csproj -match '<AssemblyName>AntigravityGeminiDns</AssemblyName>' -and $csproj -match '<Version>1\.2\.2</Version>' -and $programIdentity -match 'StorageName="AntigravityDnsUnlocker"' -and $programIdentity -match 'ValueName=AppIdentity\.StorageName' -and $programIdentity -match 'SingleInstanceIpc\.TryAcquire' -and $programIdentity -match 'BuildInstanceName\("UI"' -and $programIdentity -match 'BuildInstanceName\("Show"' -and $programIdentity -match '@"Local\\"\+AppIdentity\.StorageName\+"-"\+kind\+"-v2-"' -and $programIdentity -match 'SHA256\.HashData') 'T12_N02' 'The assembly name, version 1.2.2 and the compatibility registry/mutex identity are preserved' 'R-UIV3'
 
 # N03: "DNS is not proxied": no text says so; the one place that names a proxy says what it is (the provider's intermediary server)
 $lang = Get-Src 'Lang.cs'
-$proxyLines = @($lang -split "`n" | Where-Object { $_ -match 'прокси|[Pp]roxy' -and $_ -notmatch '"DEAD_LOCAL_PROXY"' })
+$proxyLines = @($lang -split "`n" | Where-Object { $_ -match 'прокси|[Pp]roxy' -and $_ -notmatch '"DEAD_LOCAL_PROXY"|"Неработающий локальный прокси"|"Неработающий прокси/URL в настройках Antigravity"' })
 $bad = @($proxyLines | Where-Object { $_ -notmatch 'сервер-посредник \(SNI-прокси\)|intermediary server \(SNI proxy\)' })
 Assert-Condition ($lang -notmatch 'проксир' -and $bad.Count -eq 0) 'T12_N03' 'The dictionary never says "проксировать"/"прокси DNS"; "SNI-прокси" appears only as the explanation of the provider''s intermediary server in the trust question' 'R-UIV3' -FailureMessage (($bad | Select-Object -First 3) -join ' | ')
 

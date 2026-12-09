@@ -4,7 +4,7 @@ param(
  [ValidateSet('status','enable','disable')][string]$Autostart,
  [ValidateSet('Registry','Task')][string]$AutostartMethod='Registry',
  [switch]$TrustProxy,[switch]$Plain,[switch]$LibraryOnly,[switch]$Repair,
- [switch]$ResolveStale,[switch]$ResolveNrpt,[switch]$ResolveHosts,[switch]$ResolveDoh,[switch]$ResolveFirewall,[switch]$AltHosts,[switch]$PermanentCleanup,
+ [switch]$ResolveStale,[switch]$ResolveNrpt,[switch]$ResolveHosts,[switch]$ResolveDoh,[switch]$ResolveFirewall,[switch]$AltHosts,[switch]$ResolveZapret,[switch]$PermanentCleanup,
  [string[]]$Servers,
  [string]$Template,
  [string]$ProfileName,
@@ -72,17 +72,15 @@ $script:Repair=[bool]$Repair
 # older program can tell that a newer one wrote it. 1.1.0 ignores unknown journal fields, keeps them on restore and drops them on a fresh apply (JC-1).
 $script:WriterVersion=if($WriterVersion -match '^\d{1,4}\.\d{1,4}\.\d{1,4}$'){$WriterVersion}else{''}
 $script:NotAfterMs=[long]$NotAfterMs   # 0 = no limit (library use, EmergencyRestore.ps1)
-# The route-relevant context the window prepared against (P2-A); computed by the program that starts this engine
-# (the same EvidenceContext projection the window used), so both sides use one projection.
+# Route-relevant context prepared by the caller using the same EvidenceContext projection.
 $script:ExpectedRouteContext=$ExpectedRouteContext
 $script:PreparedRouteDestinations=@($ExpectedRouteDestinations -split ',' | Where-Object {$_})
 # Compare-and-swap for state.json: the SHA-256 of the journal as this process last read or wrote it, and the highest Generation seen.
 # Both belong to one journal path; a library user that points StatePath elsewhere starts without a reference.
 $script:JournalExpected=$null;$script:JournalGeneration=0L;$script:JournalReferencePath=$null
-# Test seam: S01 sets this to simulate an elevated run of Open-OperationLock without requiring elevation.
-# Production leaves it $false, so a non-admin test run keeps its scratch lock accessible (see Open-OperationLock).
+# Test seam: simulates an elevated Open-OperationLock run without requiring elevation (always $false in production).
 $script:ForceProtectOperationLock=$false
-function Use-JournalReference {if($script:JournalReferencePath -ne $script:StatePath){$script:JournalExpected=$null;$script:JournalGeneration=0L;$script:JournalReferencePath=$script:StatePath}}
+function Use-JournalReference {if($script:JournalReferencePath -ne $script:StatePath){$script:JournalExpected=$null;$script:JournalGeneration=0L;$script:LastStateText='absent';$script:JournalReferencePath=$script:StatePath}}
 $script:Root=Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'AntigravityDnsUnlocker'   # compatibility name, shared with older builds (docs/COMPATIBILITY-IDENTIFIERS.md); the known folder, as the exe does (an environment variable can be set by the user)
 $script:StatePath=Join-Path $script:Root 'state.json'
 # The exe passes its own (or, when elevated, its hash-verified protected copy's) path; the sibling lookup remains for library/test use.
@@ -183,8 +181,21 @@ function Test-IsAgDnsRuleSignature($Rule) {
  if($null -eq $Rule){return $false}
  $c=if($Rule.PSObject.Properties['Comment']){[string]$Rule.Comment}else{''}
  $d=if($Rule.PSObject.Properties['DisplayName']){[string]$Rule.DisplayName}else{''}
- if($c -match '^AgDns:([A-Za-z0-9_-]{3,64})$'){return $d -ceq ('AgDns '+$Matches[1])}
- return $false
+ if($c -notmatch '^AgDns:([A-Za-z0-9_-]{3,64})$' -or $d -cne ('AgDns '+$Matches[1])){return $false}
+ $ne=if($Rule.PSObject.Properties['NameEncoding']){[string]$Rule.NameEncoding}else{''}
+ if($ne -and $ne -notin @('Disable','disable')){return $false}
+ if($Rule.PSObject.Properties['DirectAccessEnabled'] -and [bool]$Rule.DirectAccessEnabled){return $false}
+ if($Rule.PSObject.Properties['DirectAccessDnsServers'] -and @(Split-Servers $Rule.DirectAccessDnsServers).Count -gt 0){return $false}
+ if($Rule.PSObject.Properties['DirectAccessProxyName'] -and ![string]::IsNullOrWhiteSpace([string]$Rule.DirectAccessProxyName)){return $false}
+ if($Rule.PSObject.Properties['DirectAccessProxyType'] -and ![string]::IsNullOrWhiteSpace([string]$Rule.DirectAccessProxyType)){return $false}
+ if($Rule.PSObject.Properties['DirectAccessQueryIPsecEncryption'] -and ![string]::IsNullOrWhiteSpace([string]$Rule.DirectAccessQueryIPsecEncryption)){return $false}
+ if($Rule.PSObject.Properties['DirectAccessQueryIPsecRequired'] -and [bool]$Rule.DirectAccessQueryIPsecRequired){return $false}
+ if($Rule.PSObject.Properties['DnsSecEnabled'] -and [bool]$Rule.DnsSecEnabled){return $false}
+ if($Rule.PSObject.Properties['DnsSecQueryIPsecEncryption'] -and ![string]::IsNullOrWhiteSpace([string]$Rule.DnsSecQueryIPsecEncryption)){return $false}
+ if($Rule.PSObject.Properties['DnsSecQueryIPsecRequired'] -and [bool]$Rule.DnsSecQueryIPsecRequired){return $false}
+ if($Rule.PSObject.Properties['DnsSecValidationRequired'] -and [bool]$Rule.DnsSecValidationRequired){return $false}
+ if($Rule.PSObject.Properties['IPsecCARestriction'] -and ![string]::IsNullOrWhiteSpace([string]$Rule.IPsecCARestriction)){return $false}
+ return $true
 }
 function Get-NamespaceRelation([string]$ForeignNs,[string]$Target) {
  if(!(Test-Overlap $ForeignNs $Target)){return 'Disjoint'}
@@ -227,17 +238,51 @@ function Test-ForeignRuleCompatible($Rule,[string[]]$AllowedServers,$DohList,[bo
  }
  return $true
 }
+$script:LastStateText='absent'
+function Read-StateBytesSafe([string]$Path,[int]$MaxAttempts=3,[int]$DelayMs=100) {
+ for($attempt=0;$attempt -lt $MaxAttempts;$attempt++){
+  $fs=$null;$ms=$null
+  try{
+   $fs=[IO.FileStream]::new($Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+   $ms=[IO.MemoryStream]::new()
+   $fs.CopyTo($ms)
+   return ,($ms.ToArray())
+  }catch [IO.FileNotFoundException],[IO.DirectoryNotFoundException]{
+   return $null
+  }catch [IO.IOException]{
+   $hr=$_.Exception.HResult
+   $retryable=($hr -eq -2147024864 -or $hr -eq -2147024863 -or $hr -eq -2147023721 -or $hr -eq -2147023720)
+   if(!$retryable -or $attempt -ge ($MaxAttempts-1)){throw}
+   Start-Sleep -Milliseconds $DelayMs
+  }finally{
+   if($null -ne $ms){$ms.Dispose()}
+   if($null -ne $fs){$fs.Dispose()}
+  }
+ }
+ return $null
+}
 function Read-State {
  Use-JournalReference
- if(!(Test-Path -LiteralPath $script:StatePath)){$script:JournalExpected='absent';return $null}
+ if(!(Test-Path -LiteralPath $script:StatePath)){$script:JournalExpected='absent';$script:LastStateText='absent';return $null}
  try {
-  # The bytes are read once: the same bytes are parsed and become the compare-and-swap reference of Save-State.
-  $s=$null;$raw=$null;for($try=0;$try -lt 3 -and !$s;$try++){try{$raw=[IO.File]::ReadAllBytes($script:StatePath);$s=[Text.Encoding]::UTF8.GetString($raw).TrimStart([char]0xFEFF) | ConvertFrom-Json}catch{if($try -ge 2){throw};Start-Sleep -Milliseconds 150}}
+  # The bytes are read once with FileShare.Delete (INV-06): the same bytes are parsed and become the compare-and-swap reference of Save-State.
+  $s=$null;$raw=$null;$text=$null
+  for($try=0;$try -lt 3 -and !$s;$try++){
+   try{
+    $raw=Read-StateBytesSafe $script:StatePath 3 100
+    if($null -eq $raw){$script:JournalExpected='absent';$script:LastStateText='absent';return $null}
+    $text=[Text.Encoding]::UTF8.GetString($raw).TrimStart([char]0xFEFF)
+    $s=$text | ConvertFrom-Json
+   }catch{
+    if($try -ge 2){throw}
+    Start-Sleep -Milliseconds 150
+   }
+  }
   if($s.Schema -notin @(1,2)){throw 'STATE_VERSION_UNSUPPORTED'}
   if($s.Schema -eq 1){$s | Add-Member -NotePropertyName LeaseVersion -NotePropertyValue 1 -Force;$s | Add-Member -NotePropertyName LeaseManaged -NotePropertyValue $false -Force;$s | Add-Member -NotePropertyName Leases -NotePropertyValue @() -Force}
   if($s.LeaseVersion -ne 1 -or $s.LeaseManaged -isnot [bool] -or !$s.PSObject.Properties['Leases'] -or @($s.Leases).Count -gt 128){throw 'lease schema'}
   $ids=@();foreach($lease in @($s.Leases)){
-   if($lease.Id -notmatch '^[a-f0-9]{32}$' -or $lease.Owner -notmatch '^[A-Za-z0-9:._-]{1,192}$' -or $lease.ExpiresUtcMs -isnot [long] -and $lease.ExpiresUtcMs -isnot [int] -or $lease.ExpiresUtcMs -le 0 -or $lease.Policy -ne 'RestoreWhenUnreferenced' -or $lease.Id -in $ids){throw 'lease'}
+   if($lease.Id -notmatch '^[a-f0-9]{32}$' -or $lease.Owner -notmatch '^[A-Za-z0-9:._-]{1,192}$' -or ($lease.ExpiresUtcMs -isnot [long] -and $lease.ExpiresUtcMs -isnot [int]) -or $lease.ExpiresUtcMs -le 0 -or $lease.Policy -ne 'RestoreWhenUnreferenced' -or $lease.Id -in $ids){throw 'lease'}
    $ids+= $lease.Id
   }
   if(!$s.LeaseManaged -and @($s.Leases).Count -gt 0){throw 'unmanaged leases'}
@@ -259,9 +304,13 @@ function Read-State {
   }
   # Generation/WriterVersion are optional (journals of 1.0/1.1 have neither); a malformed value counts as absent.
   $script:JournalExpected=Get-BytesHash $raw
+  $script:LastStateText=$text
   if($s.PSObject.Properties['Generation']){try{$g=[long]$s.Generation;if($g -gt $script:JournalGeneration){$script:JournalGeneration=$g}}catch{}}
   return $s
- }catch {throw ('STATE_INVALID: journal unreadable ('+$_.Exception.Message+'); no system settings changed. Preserve state.json for recovery.')}
+ }catch {
+  if($_.Exception.Message -eq 'STATE_VERSION_UNSUPPORTED'){throw}
+  throw ('STATE_INVALID: journal unreadable ('+$_.Exception.Message+'); no system settings changed. Preserve state.json for recovery.')
+ }
 }
 # SYSTEM and Administrators: full control; Users: read and execute; nothing inherited from the parent.
 function New-ProtectedDirectoryAcl {
@@ -277,7 +326,7 @@ function New-ProtectedDirectoryAcl {
 function New-ProtectedDirectory([string]$Path) { [IO.Directory]::CreateDirectory($Path,(New-ProtectedDirectoryAcl)) | Out-Null }
 function Initialize-StateDirectory {
  if(!(Test-Path -LiteralPath $script:Root)){New-ProtectedDirectory $script:Root}
- $item=Get-Item -LiteralPath $script:Root
+ $item=Get-Item -LiteralPath $script:Root -Force -ErrorAction Stop
  if($item.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'STATE_PATH_REPARSE_POINT'}
  $ownerSid=(Get-Acl -LiteralPath $script:Root).GetOwner([Security.Principal.SecurityIdentifier]).Value
  if($ownerSid -notin @('S-1-5-18','S-1-5-32-544')){throw 'STATE_DIR_UNTRUSTED: directory owner is not SYSTEM/Administrators; remove it manually'}
@@ -312,22 +361,24 @@ function Save-State($State) {
  $bytes=[Text.UTF8Encoding]::new($false).GetBytes(($State | ConvertTo-Json -Depth 10))
  Write-JournalBytes $temp $bytes
  Invoke-EngineCheckpoint 'JournalDurableBeforeReplace'
- # Compare-and-swap: state.json must still be the journal this process last read or wrote under operation.lock. Anything else
- # (a manual edit, an engine of another copy that did not honour the lock) is not overwritten.
- $current=if(Test-Path -LiteralPath $script:StatePath){Get-BytesHash ([IO.File]::ReadAllBytes($script:StatePath))}else{'absent'}
- if($null -ne $script:JournalExpected -and $current -ne $script:JournalExpected){Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue;throw 'STATE_CHANGED_CONCURRENTLY: state.json changed outside this operation; nothing was overwritten'}
- # A reader that opened state.json without delete sharing makes Replace fail with a sharing violation. A short wait covers a passing reader;
- # a process that keeps the file open gets a named refusal instead of an unexplained error.
+ # Compare-and-swap and replace run inside the same retry loop using delete-sharing reads (INV-06):
+ # a passing reader or AV lock retries cleanly, a persistent lock gives STATE_LOCKED_BY_OTHER_PROCESS,
+ # and any outside modification between read and commit refuses with STATE_CHANGED_CONCURRENTLY.
  for($try=0;;$try++){
-  try{if($current -ne 'absent'){[IO.File]::Replace($temp,$script:StatePath,(Join-Path $script:Root 'state.previous.json'),$true)}else{[IO.File]::Move($temp,$script:StatePath)};break}
-  catch [IO.IOException]{
+  try{
+   $curBytes=Read-StateBytesSafe $script:StatePath 1 0
+   $current=if($null -ne $curBytes){Get-BytesHash $curBytes}else{'absent'}
+   if($null -ne $script:JournalExpected -and $current -ne $script:JournalExpected){Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue;throw 'STATE_CHANGED_CONCURRENTLY: state.json changed outside this operation; nothing was overwritten'}
+   if($current -ne 'absent'){[IO.File]::Replace($temp,$script:StatePath,(Join-Path $script:Root 'state.previous.json'),$true)}else{[IO.File]::Move($temp,$script:StatePath)}
+   break
+  }catch [IO.IOException]{
    $hr=$_.Exception.HResult
-   $retryable=($hr -eq -2147024864 -or $hr -eq -2147023721 -or $hr -eq -2147023720)
+   $retryable=($hr -eq -2147024864 -or $hr -eq -2147024863 -or $hr -eq -2147023721 -or $hr -eq -2147023720)
    if(!$retryable -or $try -ge 4){Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue;if($retryable){throw 'STATE_LOCKED_BY_OTHER_PROCESS: another program keeps state.json open; close it or sign out and retry'};throw}
    Start-Sleep -Milliseconds 200
   }
  }
- $script:JournalExpected=Get-BytesHash $bytes;$script:JournalGeneration=$g+1
+ $script:JournalExpected=Get-BytesHash $bytes;$script:JournalGeneration=$g+1;$script:LastStateText=[Text.Encoding]::UTF8.GetString($bytes)
  } finally {
   if(Test-Path -LiteralPath $temp){Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue}
  }
@@ -339,11 +390,8 @@ function Test-NewerWriter($State) {
 function Get-BytesHash([byte[]]$Bytes) {
  $sha=[Security.Cryptography.SHA256]::Create();try{return [BitConverter]::ToString($sha.ComputeHash($Bytes)).Replace('-','')}finally{$sha.Dispose()}
 }
-# The program that starts this engine answers its read-only network questions over the two pipes it already owns (S2):
-# a request is one JSON line on stderr, the answer one JSON line on stdin. Nothing is cached between requests, the
-# answers come from the same code the command line uses, and no second copy of the exe is started. stdout stays the
-# result channel (the program passes the engine's own error text through to the caller).
-# $script:EngineServiceTransport is a test seam; production writes to stderr and reads the answer from stdin.
+# Framed JSON service channel over stderr (request) and stdin (response) into the caller process;
+# stdout stays reserved for the final engine JSON result. $script:EngineServiceTransport is a test seam.
 $script:EngineService=[bool]$EngineService
 $script:EngineServiceId=0
 $script:EngineServiceTransport=$null
@@ -396,6 +444,17 @@ function Get-SystemAnswers([string]$Domain,[string]$Type='A') {
  }
  if($script:SystemAnswerCache.ContainsKey($key)){$v=@($script:SystemAnswerCache[$key]);[void]$script:SystemAnswerCache.Remove($key);return $v}
  try { $single=Invoke-EngineService 'system' ([ordered]@{Host=$Domain;Type=$(if($Type -eq 'AAAA'){28}else{1});Flags=@(Get-GeminiArgs $script:Targets)});if($null -eq $single){return @()};return @($single.Addresses) }catch{return @()}
+}
+function Get-SystemHostsAnswers([string]$Domain,[string]$Type='A') {
+ # Hosts-aware query (DNS_QUERY_BYPASS_CACHE without NO_HOSTS_FILE) used when ALT_HOSTS_ACTIVE verifies pinned hosts entries.
+ if($script:EngineService){
+  try {
+   $single=Invoke-EngineService 'system-hosts' ([ordered]@{Host=$Domain;Type=$(if($Type -eq 'AAAA'){28}else{1});Flags=@(Get-GeminiArgs $script:Targets)})
+   if($null -ne $single -and $single.PSObject.Properties['Addresses']){return @($single.Addresses)}
+  }catch{}
+  return @()
+ }
+ return @(Get-SystemAnswers $Domain $Type)
 }
 function Get-HostsFilePath {
  if((Test-Path variable:script:TestHostsPath) -and $script:TestHostsPath){return [string]$script:TestHostsPath}
@@ -621,8 +680,7 @@ function Get-ConflictSource($Conflict) {
  }
 }
 function Get-Observation {
- # One read of the three CIM/DnsClient observations (state, rules, effective policy). Each of them costs seconds on a
- # slow resolver, so a caller that needs the status *and* the raw rows (diagnose) must not pay for them twice (S3-A).
+ # Single read of state, NRPT rules, and effective policy so callers do not pay twice for slow CIM queries.
  [pscustomobject]@{State=(Read-State);Rules=@(Get-Rules);Effective=@(Get-Effective)}
 }
 function Get-Status {
@@ -632,7 +690,7 @@ function Get-Status {
  Get-StatusFromObservation $o.State $o.Rules $o.Effective
 }
 function Get-ActiveVpnAdapters {
- try { return @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object {$_.Status -eq 'Up' -and (($_.Name+' '+$_.InterfaceDescription) -match 'VPN|Tunnel|WireGuard|Amnezia|Wintun|Tailscale|sing-box|sing-tun|tun2proxy|Mihomo|Clash|Karing|Hiddify|Nekoray|Nekobox|Happ|CloudflareWARP|WARP|Outline|ZeroTier|OpenVPN|\b(?:tun|tap)\d*\b') -and (($_.Name+' '+$_.InterfaceDescription) -notmatch 'Teredo')} | Select-Object -ExpandProperty InterfaceDescription) } catch { return @() }
+ try { return @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object {$_.Status -eq 'Up' -and (($_.Name+' '+$_.InterfaceDescription) -match 'VPN|Tunnel|WireGuard|Amnezia|Wintun|Tailscale|sing-box|sing-tun|tun2proxy|Mihomo|Clash|FlClash|Karing|Hiddify|Nekoray|Nekobox|Happ|Throne|v2ray|xray|CloudflareWARP|\bWARP\b|Outline|ZeroTier|OpenVPN|Mullvad|Proton|NordLynx|Surfshark|ExpressVPN|AnyConnect|PANGP|Forti|SoftEther|Psiphon|Hamachi|ByeDPI|\b(?:tun|tap)\d*\b') -and (($_.Name+' '+$_.InterfaceDescription) -notmatch 'Teredo')} | Select-Object -ExpandProperty InterfaceDescription) } catch { return @() }
 }
 function Test-BogusIp([string]$Ip) {
  return ([string]$Ip -match '^(0\.|10\.|127\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|198\.1[89]\.|(?:22[4-9]|2[34]\d|25[0-5])\.|::$|::1$|::ffff:|64:ff9b:|fc|fd|fe80|ff)')
@@ -758,29 +816,30 @@ function Get-StatusFromObservation($s,$rules,$effective,$doh,$DohObserved=$false
   if($s.PSObject.Properties['ProfileName'] -and $s.ProfileName){$resolver=$s.ProfileName}
   elseif($s.PSObject.Properties['Template'] -and $s.Template){$resolver=$s.Template}
  }
- $cb=$null;try{$cb=Read-ConflictBackup}catch{}
- $hasConflictBackup=($null -ne $cb) -and (Test-ConflictBackupHasEntries $cb)
- $altHostsActive=($null -ne $cb -and $cb.PSObject.Properties['AltHosts'] -and $null -ne $cb.AltHosts -and [bool]$cb.AltHosts.Active)
- if($altHostsActive){
-  $hfCheck=Get-HostsFilePath
-  if(Test-Path -LiteralPath $hfCheck){
-   $hlCheck=@(try{[IO.File]::ReadAllLines($hfCheck,[Text.UTF8Encoding]::new($false))}catch{@()})
-   if(@($hlCheck | Where-Object {$_.Trim() -eq '# AGDNS_ALT_HOSTS_BEGIN'}).Count -eq 0){$altHostsActive=$false}
-  }else{$altHostsActive=$false}
- }
- $altHostsTargets=@(if($altHostsActive -and $cb.AltHosts.PSObject.Properties['Applied']){@($cb.AltHosts.Applied | ForEach-Object {$_.Host})})
+ $cb=$null;$cbReadFailed=$false;try{$cb=Read-ConflictBackup}catch{$cbReadFailed=$true}
+ $hasMachineZapretBackup=Test-Path -LiteralPath (Get-MachineZapretBackupPath)
+ $hasConflictBackup=$cbReadFailed -or (($null -ne $cb) -and (Test-ConflictBackupHasEntries $cb)) -or $hasMachineZapretBackup
+ $hasDisconnectRollbackPending=$cbReadFailed -or (($null -ne $cb) -and (Test-ConflictBackupHasDisconnectPending $cb)) -or (Test-MachineZapretHasDisconnectPending)
+ $altHostsFlag=($null -ne $cb -and $cb.PSObject.Properties['AltHosts'] -and $null -ne $cb.AltHosts -and [bool]$cb.AltHosts.Active)
+ $altBlockState=if($altHostsFlag){Test-AltHostsBlockState $cb (Get-HostsFilePath)}else{'Off'}
+ $altHostsActive=($altBlockState -eq 'ActiveExact')
+ $altHostsEntries=@(if($altHostsFlag -and $cb.AltHosts.PSObject.Properties['Applied']){@($cb.AltHosts.Applied | Where-Object {$_ -and $_.PSObject.Properties['Host'] -and $_.PSObject.Properties['Address']} | ForEach-Object {[pscustomobject]@{Host=[string]$_.Host;Address=[string]$_.Address}})})
+ $altHostsTargets=@(if($altHostsActive){@($altHostsEntries | ForEach-Object {$_.Host})})
  $altHostsServers=@(if($altHostsActive -and $cb.AltHosts.PSObject.Properties['Servers']){@($cb.AltHosts.Servers)})
  if(!$active -and $altHostsActive -and (!$s -or $s.Phase -eq 'Restored')){
   $state='Alternative active';$code='ALT_HOSTS_ACTIVE'
   if($cb.AltHosts.PSObject.Properties['ProfileName'] -and $cb.AltHosts.ProfileName){$resolver=[string]$cb.AltHosts.ProfileName}
   elseif($cb.AltHosts.PSObject.Properties['Template'] -and $cb.AltHosts.Template){$resolver=[string]$cb.AltHosts.Template}
+ }elseif(!$active -and $altHostsFlag -and $altBlockState -in @('Missing','PartialOrDrifted','Unreadable') -and (!$s -or $s.Phase -eq 'Restored')){
+  $state='Failed (restorable)';$code='RECOVERY_REQUIRED'
+  if($cb.AltHosts.PSObject.Properties['ProfileName'] -and $cb.AltHosts.ProfileName){$resolver=[string]$cb.AltHosts.ProfileName}
+  elseif($cb.AltHosts.PSObject.Properties['Template'] -and $cb.AltHosts.Template){$resolver=[string]$cb.AltHosts.Template}
  }
  $partialTargetsList=@(@($skippedTargets)+@($narrowerForeignTargets)+@($upgradeableTargets) | Where-Object {$_} | Sort-Object -Unique)
- [pscustomobject]@{State=$state;Code=$code;Resolver=$resolver;ProfileName=$(if($s -and $s.PSObject.Properties['ProfileName']){$s.ProfileName}elseif($altHostsActive -and $cb.AltHosts.PSObject.Properties['ProfileName']){[string]$cb.AltHosts.ProfileName}else{''});Template=$(if($s -and $s.PSObject.Properties['Template']){$s.Template}elseif($altHostsActive -and $cb.AltHosts.PSObject.Properties['Template']){[string]$cb.AltHosts.Template}else{$script:Template});Protocol=$(if($s -and $s.Phase -ne 'Restored'){$s.Protocol}elseif($altHostsActive){'Alternative hosts'}else{'Not configured'});Targets=@(if($s -and $s.Phase -ne 'Restored'){$s.Targets}else{$script:Targets});Servers=@(if($s -and $s.Phase -ne 'Restored'){$s.Servers}elseif($altHostsActive){$altHostsServers});Rules=@(if($s){$s.Rules});JournalPhase=$(if($s){$s.Phase}else{'Absent'});Conflicts=@($analysis.Conflicts | Select-Object Namespace,NameServers,Kind,@{Name='Source';Expression={Get-ConflictSource $_}},@{Name='Name';Expression={if($_.Rule.PSObject.Properties['Name']){[string]$_.Rule.Name}else{''}}},@{Name='DisplayName';Expression={if($_.Rule.PSObject.Properties['DisplayName']){[string]$_.Rule.DisplayName}else{''}}},@{Name='Comment';Expression={if($_.Rule.PSObject.Properties['Comment']){[string]$_.Rule.Comment}else{''}}});HostsConflicts=@($analysis.HostsConflicts);CoexistingRules=@($analysis.CoexistingRules | Select-Object Namespace,NameServers,Relation);CompatibleRules=@($analysis.CompatibleForeign | ForEach-Object {[pscustomobject]@{Target=$_.Target;Name=$_.Rule.Name;NameServers=$_.NameServers}});StaleAgdnsRules=@($analysis.StaleAgdns | Select-Object Name,Namespace,Comment);AdoptedTargets=@($adoptedTargets);AppliedTargets=@($appliedTargets);SkippedTargets=@($skippedTargets);NarrowerForeignTargets=@($narrowerForeignTargets);UpgradeAvailable=($upgradeableTargets.Count -gt 0);UpgradeableTargets=@($upgradeableTargets);CanPartialActivate=([bool]$analysis.CanPartialActivate);ConflictKind=$analysis.ConflictKind;ConflictTargets=@($analysis.ConflictTargets);HasConflictBackup=$hasConflictBackup;AltHostsActive=$altHostsActive;AltHostsTargets=$altHostsTargets;Partial=$partial;PartialTargets=$partialTargetsList;DohSupported=$dohSupported;NrptSupported=$nrptSupported;TransportProof='Not verified on wire';Application='AUTH_REQUIRED_FOR_E2E_TEST';Active=$active}
+ [pscustomobject]@{State=$state;Code=$code;Resolver=$resolver;ProfileName=$(if($s -and $s.PSObject.Properties['ProfileName']){$s.ProfileName}elseif(($altHostsActive -or $altHostsFlag) -and $cb.AltHosts.PSObject.Properties['ProfileName']){[string]$cb.AltHosts.ProfileName}else{''});Template=$(if($s -and $s.PSObject.Properties['Template']){$s.Template}elseif(($altHostsActive -or $altHostsFlag) -and $cb.AltHosts.PSObject.Properties['Template']){[string]$cb.AltHosts.Template}else{$script:Template});Protocol=$(if($s -and $s.Phase -ne 'Restored'){$s.Protocol}elseif($altHostsActive -or $altHostsFlag){'Alternative hosts'}else{'Not configured'});Targets=@(if($s -and $s.Phase -ne 'Restored'){$s.Targets}else{$script:Targets});Servers=@(if($s -and $s.Phase -ne 'Restored'){$s.Servers}elseif($altHostsActive -or $altHostsFlag){$altHostsServers});Rules=@(if($s){$s.Rules});JournalPhase=$(if($s){$s.Phase}else{'Absent'});Conflicts=@($analysis.Conflicts | Select-Object Namespace,NameServers,Kind,@{Name='Source';Expression={Get-ConflictSource $_}},@{Name='Name';Expression={if($_.Rule.PSObject.Properties['Name']){[string]$_.Rule.Name}else{''}}},@{Name='DisplayName';Expression={if($_.Rule.PSObject.Properties['DisplayName']){[string]$_.Rule.DisplayName}else{''}}},@{Name='Comment';Expression={if($_.Rule.PSObject.Properties['Comment']){[string]$_.Rule.Comment}else{''}}});HostsConflicts=@($analysis.HostsConflicts);CoexistingRules=@($analysis.CoexistingRules | Select-Object Namespace,NameServers,Relation);CompatibleRules=@($analysis.CompatibleForeign | ForEach-Object {[pscustomobject]@{Target=$_.Target;Name=$_.Rule.Name;NameServers=$_.NameServers}});StaleAgdnsRules=@($analysis.StaleAgdns | Select-Object Name,Namespace,Comment);AdoptedTargets=@($adoptedTargets);AppliedTargets=@($appliedTargets);SkippedTargets=@($skippedTargets);NarrowerForeignTargets=@($narrowerForeignTargets);UpgradeAvailable=($upgradeableTargets.Count -gt 0);UpgradeableTargets=@($upgradeableTargets);CanPartialActivate=([bool]$analysis.CanPartialActivate);ConflictKind=$analysis.ConflictKind;ConflictTargets=@($analysis.ConflictTargets);HasConflictBackup=$hasConflictBackup;HasDisconnectRollbackPending=$hasDisconnectRollbackPending;AltHostsActive=$altHostsActive;AltHostsState=$altBlockState;AltHostsEntries=@($altHostsEntries);AltHostsTargets=$altHostsTargets;Partial=$partial;PartialTargets=$partialTargetsList;DohSupported=$dohSupported;NrptSupported=$nrptSupported;TransportProof='Not verified on wire';Application='AUTH_REQUIRED_FOR_E2E_TEST';Active=$active}
 }
 function Diagnose {
- # One observation for the status and for the answer check below: the second Read-State/Get-Effective pair used to run
- # after the network probe and only re-read what the status had already measured (S3-A).
+ # Reuse a single CIM/DnsClient observation for both status projection and answer verification.
  $observation=Get-Observation
  $status=Get-StatusFromObservation $observation.State $observation.Rules $observation.Effective
  if($status.Servers -and $status.Servers.Count -gt 0){$script:Servers=@($status.Servers)}
@@ -789,8 +848,14 @@ function Diagnose {
  $diagPlain=($observation.State -and $observation.State.Phase -ne 'Restored' -and $observation.State.Protocol -eq 'Plain DNS')
  $network=Get-Network ([bool]$diagPlain);$effective=@($observation.Effective);$s=$observation.State
  Reset-SystemAnswers @('A','AAAA') @('www.microsoft.com')
- $probeTargets=@(if($status.Active -and @($status.AppliedTargets).Count -gt 0){Get-UnshadowedProbeHosts $status.AppliedTargets $status.SkippedTargets $status.NarrowerForeignTargets}else{Get-Hosts $script:Targets})
- $answers=@(foreach($t in $probeTargets){[pscustomobject]@{Host=$t;A=@(Get-SystemAnswers $t 'A');AAAA=@(Get-SystemAnswers $t 'AAAA')}})
+ $useHostsAware=($status.AltHostsActive -and !$status.Active)
+ if($useHostsAware -and @($status.AltHostsTargets).Count -gt 0){
+  $script:Targets=@(@($script:Targets)+@($status.AltHostsTargets) | Where-Object {$_} | Select-Object -Unique)
+  $probeTargets=@($status.AltHostsTargets | Where-Object {$_} | Select-Object -Unique)
+ }else{
+  $probeTargets=@(if($status.Active -and @($status.AppliedTargets).Count -gt 0){Get-UnshadowedProbeHosts $status.AppliedTargets $status.SkippedTargets $status.NarrowerForeignTargets}else{Get-Hosts $script:Targets})
+ }
+ $answers=@(foreach($t in $probeTargets){[pscustomobject]@{Host=$t;A=@(if($useHostsAware){Get-SystemHostsAnswers $t 'A'}else{Get-SystemAnswers $t 'A'});AAAA=@(if($useHostsAware){Get-SystemHostsAnswers $t 'AAAA'}else{Get-SystemAnswers $t 'AAAA'})}})
  $foreignHealth=@(Get-ForeignTargetHealth (@($status.SkippedTargets)+@($status.NarrowerForeignTargets)))
  $vpn=@(Get-ActiveVpnAdapters)
  $nrpt='Not configured'
@@ -808,6 +873,20 @@ function Diagnose {
    $nrpt=if(Test-VpnDnsInterception $failedAnswerEntries $vpn){'VPN_DNS_BLOCKED'}else{'NRPT_NOT_EFFECTIVE'}
    $status.Active=$false;$status.State='Failed (restorable)';$status.Code=$nrpt
    if($policyOk -and $passedHosts.Count -gt 0){$status.Partial=$true;$status.PartialTargets=@($failedHosts)}
+  }
+ }elseif($status.AltHostsActive -and @($status.AltHostsEntries).Count -gt 0){
+  $altMismatch=@()
+  foreach($ae in @($status.AltHostsEntries)){
+   $h=[string]$ae.Host;$expIp=[string]$ae.Address
+   $row=@($answers | Where-Object {$_.Host -ieq $h} | Select-Object -First 1)
+   $ips=@(if($row -and $row.A){@($row.A | Where-Object {$_})})
+   if($ips.Count -eq 0 -or @($ips | Where-Object {$_ -cne $expIp}).Count -gt 0 -or @($ips | Where-Object {Test-BogusIp ([string]$_)}).Count -gt 0){$altMismatch+=$h}
+  }
+  if($altMismatch.Count -eq 0){
+   $nrpt='Alternative hosts entries match Windows resolver (wire destination unverified)'
+  }else{
+   $nrpt='ALT_HOSTS_MISMATCH: '+($altMismatch -join ', ')
+   $status.AltHostsActive=$false;$status.State='Failed (restorable)';$status.Code='HOSTS_CONFLICT'
   }
  }
  [pscustomobject]@{State=$status.State;Code=$status.Code;Status=$status;Network=$network;SystemResolver=$answers;ForeignHealth=$foreignHealth;NrptEffective=$nrpt;DoHEncrypted='Direct probe: see Network; Windows resolver wire encryption: NOT VERIFIED';ControlAnswers=@(Get-SystemAnswers 'www.microsoft.com');VpnPresent=$vpn;Application='AUTH_REQUIRED_FOR_E2E_TEST';Note='Provider uses DNS + third-party SNI proxy. TLS verification stays enabled. DNS answers do not prove account eligibility or model response.'}
@@ -858,10 +937,9 @@ function Get-AssistedContext {
  $rows=@($rows)
  $eff=@($effective | ForEach-Object {[pscustomobject]@{Namespaces=@($_.Namespace | Sort-Object);Servers=@((Split-Servers $_.NameServers) | Sort-Object)}} | Sort-Object {($_.Namespaces -join ',')+':'+($_.Servers -join ',')})
  $registrations=@($doh | ForEach-Object {[pscustomobject]@{Server=[string]$_.ServerAddress;Template=[string]$_.DohTemplate;Auto=[bool]$_.AutoUpgrade;Fallback=[bool]$_.AllowFallbackToUdp}} | Sort-Object Server)
- # P2-A (v1.2.0): no adapter list here. Every adapter (a blinking second Wi-Fi, Teredo, IPv6 temporary addresses) moved this revision, and a
- # stale preview was refused for a change that does not touch the bridge. The network side is the window's filtered route context,
- # checked again by Assert-AssistedRoute with the same projection the window used; this revision is the system state the write depends on.
- $journal=if(Test-Path -LiteralPath $script:StatePath){Get-Content -LiteralPath $script:StatePath -Raw -Encoding UTF8}else{'absent'}
+ # Exclude raw adapter lists from this revision (unrelated adapter flaps must not invalidate previews);
+ # route changes are checked separately by Assert-AssistedRoute using the caller's filtered route projection.
+ $journal=if($null -ne $script:LastStateText){$script:LastStateText}else{'absent'}
  $analysis=Analyze-DnsRules $rules $effective $state $script:Targets @($script:Servers) $doh $dohSupported ([string]$script:Template)
  $conflict=$analysis.HasBlockingConflict
  $data=[ordered]@{Journal=(Assisted-Hash $journal);Rules=$rows;Effective=$eff;Doh=$registrations;ForeignConflict=$conflict}
@@ -934,8 +1012,7 @@ function Assert-AssistedRevision($Context) {
  if($script:ExpectedUntilMs -le $now -or $script:ExpectedUntilMs -gt ($now+300000)){throw 'ASSISTED_PREVIEW_EXPIRED'}
  if($Context.Revision -cne $script:ExpectedRevision){throw 'ASSISTED_PREVIEW_STALE: system context changed; no native operation started'}
 }
-# The snapshot a prepared action may act on, checked against the window it was prepared with. $null when the caller
-# prepared nothing, so a caller that also needs the status reads the three observations once (S3-A).
+# Read and verify the prepared context snapshot once ($null when the caller did not supply ExpectedRevision).
 function Get-AssistedActionContext {
  if(!$script:ExpectedRevision){return $null}
  $context=Get-AssistedContext
@@ -1054,6 +1131,7 @@ function Clear-DnsResolverCache {
  try { & (Join-Path ([Environment]::SystemDirectory) 'ipconfig.exe') /flushdns | Out-Null; return ($LASTEXITCODE -eq 0) } catch { return $false }
 }
 $script:ConflictBackupPath=Join-Path $script:Root 'conflict-backup.json'
+function Get-MachineZapretBackupPath { return (Join-Path $script:Root 'zapret-backup.json') }
 function New-EmptyConflictBackup {
  return [pscustomobject]@{Schema=1;UpdatedUtc='';NrptRules=@();HostsEntries=@();DohEntries=@();FirewallAllowRules=@();FirewallDisabledBlockRules=@();AltHosts=[pscustomobject]@{Active=$false;ProfileName='';Template='';UpdatedUtc='';Applied=@();Skipped=@()}}
 }
@@ -1063,13 +1141,53 @@ function Test-ConflictBackupHasEntries($Backup) {
  if($Backup.PSObject.Properties['AltHosts'] -and $null -ne $Backup.AltHosts -and [bool]$Backup.AltHosts.Active){return $true}
  return $false
 }
+function Test-EntryRestoreOnDisconnect($Entry) {
+ if($null -eq $Entry){return $false}
+ if(!$Entry.PSObject.Properties['RestorePolicy'] -or [string]::IsNullOrWhiteSpace([string]$Entry.RestorePolicy)){return $true}
+ return ([string]$Entry.RestorePolicy -eq 'RestoreOnDisconnect')
+}
+function Test-ConflictBackupHasDisconnectPending($Backup) {
+ if($null -eq $Backup){return $false}
+ if($Backup.PSObject.Properties['AltHosts'] -and $null -ne $Backup.AltHosts -and [bool]$Backup.AltHosts.Active){return $true}
+ foreach($k in @('NrptRules','HostsEntries','DohEntries','FirewallAllowRules','FirewallDisabledBlockRules')){
+  if($Backup.PSObject.Properties[$k]){
+   foreach($item in @($Backup.$k)){
+    if(Test-EntryRestoreOnDisconnect $item){return $true}
+   }
+  }
+ }
+ return $false
+}
+function Test-MachineZapretHasDisconnectPending {
+ $zp=Get-MachineZapretBackupPath
+ if(!(Test-Path -LiteralPath $zp)){return $false}
+ try{
+  $item=Get-Item -LiteralPath $zp -Force -ErrorAction Stop
+  if($item.Attributes -band [IO.FileAttributes]::ReparsePoint){return $true}
+  $raw=Read-StateBytesSafe $zp 2 50
+  if($null -eq $raw -or $raw.Length -eq 0){return $true}
+  $zb=([Text.Encoding]::UTF8.GetString($raw).TrimStart([char]0xFEFF)) | ConvertFrom-Json
+  if($null -eq $zb -or $zb -isnot [PSCustomObject]){return $true}
+  if($zb.PSObject.Properties['ZapretTransaction'] -and $null -ne $zb.ZapretTransaction){return $true}
+  if($zb.PSObject.Properties['ZapretFiles']){
+   foreach($zf in @($zb.ZapretFiles)){
+    if(Test-EntryRestoreOnDisconnect $zf){return $true}
+   }
+  }
+  return $false
+ }catch{return $true}
+}
 function Read-ConflictBackup {
  if(!(Test-Path -LiteralPath $script:ConflictBackupPath)){return $null}
- $item=Get-Item -LiteralPath $script:ConflictBackupPath -ErrorAction Stop
+ $item=Get-Item -LiteralPath $script:ConflictBackupPath -Force -ErrorAction Stop
  if($item.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'CONFLICT_BACKUP_REPARSE_POINT'}
- $raw=[IO.File]::ReadAllBytes($script:ConflictBackupPath)
- $b=[Text.Encoding]::UTF8.GetString($raw).TrimStart([char]0xFEFF) | ConvertFrom-Json
- if($null -eq $b){return $null}
+ $raw=Read-StateBytesSafe $script:ConflictBackupPath 3 100
+ if($null -eq $raw){return $null}
+ if($raw.Length -eq 0){throw 'CONFLICT_BACKUP_INVALID: empty conflict-backup.json'}
+ $text=[Text.Encoding]::UTF8.GetString($raw).TrimStart([char]0xFEFF)
+ if([string]::IsNullOrWhiteSpace($text)){throw 'CONFLICT_BACKUP_INVALID: empty conflict-backup.json'}
+ $b=$text | ConvertFrom-Json
+ if($null -eq $b -or $b -isnot [PSCustomObject]){throw 'CONFLICT_BACKUP_INVALID: malformed conflict-backup.json'}
  foreach($k in @('NrptRules','HostsEntries','DohEntries','FirewallAllowRules','FirewallDisabledBlockRules')){
   if(!$b.PSObject.Properties[$k] -or $null -eq $b.$k){$b | Add-Member -NotePropertyName $k -NotePropertyValue @() -Force}
   else{$b | Add-Member -NotePropertyName $k -NotePropertyValue @($b.$k) -Force}
@@ -1123,13 +1241,19 @@ function Protect-ConflictBackupFile([string]$Path) {
 function Write-HostsLinesAtomic([string]$HostsFile,[string[]]$Lines) {
  $dir=Split-Path -Parent $HostsFile
  if($dir -and !(Test-Path -LiteralPath $dir)){New-Item -ItemType Directory -Path $dir -Force | Out-Null}
- $item=if(Test-Path -LiteralPath $HostsFile){Get-Item -LiteralPath $HostsFile -ErrorAction Stop}else{$null}
+ if($dir -and (Test-Path -LiteralPath $dir)){
+  $dirItem=Get-Item -LiteralPath $dir -Force -ErrorAction Stop
+  if($dirItem.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'HOSTS_REPARSE_POINT'}
+ }
+ $item=if(Test-Path -LiteralPath $HostsFile){Get-Item -LiteralPath $HostsFile -Force -ErrorAction Stop}else{$null}
  if($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'HOSTS_REPARSE_POINT'}
  $wasReadOnly=($null -ne $item) -and (($item.Attributes -band [IO.FileAttributes]::ReadOnly) -ne 0)
  $content=if(@($Lines).Count -gt 0){(@($Lines) -join "`r`n")+"`r`n"}else{''}
  $bytes=[Text.UTF8Encoding]::new($false).GetBytes($content)
+ $expectedSha=Get-BytesSha256Hex $bytes
  $tmp=Join-Path $dir ('hosts.'+[guid]::NewGuid().ToString('N')+'.tmp')
  $bak=Join-Path $dir ('hosts.'+[guid]::NewGuid().ToString('N')+'.bak')
+ $preimageBak=$null
  try{
   Write-JournalBytes $tmp $bytes
   if($wasReadOnly){[IO.File]::SetAttributes($HostsFile,($item.Attributes -band (-bnot [IO.FileAttributes]::ReadOnly)))}
@@ -1140,38 +1264,73 @@ function Write-HostsLinesAtomic([string]$HostsFile,[string[]]$Lines) {
     if(Test-Path -LiteralPath $HostsFile){[IO.File]::Replace($tmp,$HostsFile,$bak,$true)}
     else{[IO.File]::Move($tmp,$HostsFile)}
     $replaced=$true
-    return
+    break
    }catch{
     $lastErr=$_
     if($attempt -lt 7){Start-Sleep -Milliseconds 100}
    }
   }
+  if($replaced){
+   $rbBytes=$null
+   for($rbTry=0;$rbTry -lt 4;$rbTry++){
+    try{$rbBytes=Read-StateBytesSafe $HostsFile 2 50;if($null -ne $rbBytes){break}}catch{if($rbTry -ge 3){throw};Start-Sleep -Milliseconds 75}
+   }
+   if($null -eq $rbBytes -or (Get-BytesSha256Hex $rbBytes) -cne $expectedSha){throw 'HOSTS_READBACK_MISMATCH'}
+   return
+  }
   # Antivirus/filter drivers often hold hosts open with FILE_SHARE_READ, blocking atomic rename/replace.
-  # Fall back to a synced in-place write (with a durable pre-write backup for automatic rollback on write error).
+  # Save durable pre-image into $script:Root BEFORE modifying in-place, avoid SetLength(0) before write,
+  # and verify SHA-256 readback (restoring pre-image and keeping backup on disk if restore cannot verify).
   if(!$replaced -and (Test-Path -LiteralPath $HostsFile)){
-   $postItem=Get-Item -LiteralPath $HostsFile -ErrorAction Stop
+   $postItem=Get-Item -LiteralPath $HostsFile -Force -ErrorAction Stop
    if($postItem.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'HOSTS_REPARSE_POINT'}
    $origBytes=[IO.File]::ReadAllBytes($HostsFile)
-   Write-JournalBytes $bak $origBytes
+   $origSha=Get-BytesSha256Hex $origBytes
+   Initialize-StateDirectory
+   $preimageBak=Join-Path $script:Root ('hosts-inplace-'+[guid]::NewGuid().ToString('N')+'.preimage')
+   Write-JournalBytes $preimageBak $origBytes
+   if((Get-BytesSha256Hex ([IO.File]::ReadAllBytes($preimageBak))) -cne $origSha){throw 'HOSTS_PREIMAGE_BACKUP_FAILED'}
    $inPlaceStream=$null
+   $writeVerified=$false
    try{
-    $inPlaceStream=[IO.FileStream]::new($HostsFile,[IO.FileMode]::Open,[IO.FileAccess]::Write,[IO.FileShare]::Read,4096,[IO.FileOptions]::WriteThrough)
-    $inPlaceStream.SetLength(0)
+    $inPlaceStream=[IO.FileStream]::new($HostsFile,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::Read,4096,[IO.FileOptions]::WriteThrough)
+    $inPlaceStream.Seek(0,[IO.SeekOrigin]::Begin) | Out-Null
     $inPlaceStream.Write($bytes,0,$bytes.Length)
+    $inPlaceStream.SetLength($bytes.Length)
     $inPlaceStream.Flush($true)
+    $inPlaceStream.Seek(0,[IO.SeekOrigin]::Begin) | Out-Null
+    $actualBytes=New-Object byte[] $bytes.Length
+    $readTotal=0
+    while($readTotal -lt $actualBytes.Length){
+     $n=$inPlaceStream.Read($actualBytes,$readTotal,$actualBytes.Length-$readTotal)
+     if($n -le 0){break}
+     $readTotal+=$n
+    }
+    if($readTotal -ne $bytes.Length -or $inPlaceStream.Length -ne $bytes.Length -or (Get-BytesSha256Hex $actualBytes) -cne $expectedSha){
+     throw 'HOSTS_INPLACE_READBACK_MISMATCH'
+    }
+    $writeVerified=$true
     return
    }catch{
+    $rollbackVerified=$false
     if($null -ne $inPlaceStream){
      try{
-      $inPlaceStream.SetLength(0)
       $inPlaceStream.Seek(0,[IO.SeekOrigin]::Begin) | Out-Null
       $inPlaceStream.Write($origBytes,0,$origBytes.Length)
+      $inPlaceStream.SetLength($origBytes.Length)
       $inPlaceStream.Flush($true)
+      $inPlaceStream.Dispose();$inPlaceStream=$null
+      if((Get-BytesSha256Hex ([IO.File]::ReadAllBytes($HostsFile))) -ceq $origSha){$rollbackVerified=$true}
      }catch{}
+    }else{
+     # Stream never opened (hosts untouched): safe to clean up preimage backup if file hash still matches preimage.
+     try{if((Get-BytesSha256Hex ([IO.File]::ReadAllBytes($HostsFile))) -ceq $origSha){$rollbackVerified=$true}}catch{}
     }
+    if(!$rollbackVerified){$preimageBak=$null}
     throw
    }finally{
     if($null -ne $inPlaceStream){$inPlaceStream.Dispose()}
+    if($writeVerified -and $preimageBak -and (Test-Path -LiteralPath $preimageBak)){Remove-Item -LiteralPath $preimageBak -Force -ErrorAction SilentlyContinue}
    }
   }
   if($null -ne $lastErr){throw $lastErr}
@@ -1179,7 +1338,12 @@ function Write-HostsLinesAtomic([string]$HostsFile,[string[]]$Lines) {
   if($wasReadOnly -and (Test-Path -LiteralPath $HostsFile)){try{$curAttr=[IO.File]::GetAttributes($HostsFile);[IO.File]::SetAttributes($HostsFile,($curAttr -bor [IO.FileAttributes]::ReadOnly))}catch{}}
   if(Test-Path -LiteralPath $tmp){Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}
   if(Test-Path -LiteralPath $bak){Remove-Item -LiteralPath $bak -Force -ErrorAction SilentlyContinue}
+  if($preimageBak -and (Test-Path -LiteralPath $preimageBak)){Remove-Item -LiteralPath $preimageBak -Force -ErrorAction SilentlyContinue}
  }
+}
+function Get-BytesSha256Hex([byte[]]$Data) {
+ $h=[Security.Cryptography.SHA256]::Create()
+ try{return ([BitConverter]::ToString($h.ComputeHash($(if($null -eq $Data){[byte[]]@()}else{$Data})))).Replace('-','')}finally{$h.Dispose()}
 }
 function Test-HostLineMatchesScope([string]$Line,[string[]]$Scope) {
  $clean=($Line -split '#')[0].Trim()
@@ -1196,6 +1360,40 @@ function Test-HostLineMatchesScope([string]$Line,[string[]]$Scope) {
  }
  return $null
 }
+function Strip-OwnedAltHostsLines([string[]]$Lines,$Backup) {
+ $arr=@($Lines)
+ $ranges=@(Get-PairedBlockRanges $arr '# AGDNS_ALT_HOSTS_BEGIN' '# AGDNS_ALT_HOSTS_END')
+ if($ranges.Count -eq 0){return $arr}
+ $ownedMap=@{}
+ if($null -ne $Backup -and $Backup.PSObject.Properties['AltHosts'] -and $null -ne $Backup.AltHosts -and $Backup.AltHosts.PSObject.Properties['Applied']){
+  foreach($ae in @($Backup.AltHosts.Applied)){
+   if($ae -and $ae.PSObject.Properties['Host'] -and $ae.PSObject.Properties['Address']){
+    $ownedMap[([string]$ae.Host).ToLowerInvariant()]=[string]$ae.Address
+   }
+  }
+ }
+ $out=New-Object System.Collections.Generic.List[string]
+ for($i=0;$i -lt $arr.Count;$i++){
+  $t=if($null -eq $arr[$i]){''}else{[string]$arr[$i]}
+  $inRange=$false
+  foreach($r in $ranges){
+   if($i -ge $r.Start -and $i -le $r.End){
+    $inRange=$true
+    if($i -eq $r.Start -or $i -eq $r.End){break}
+    $m=[regex]::Match($t,'^\s*(\S+)\s+(\S+)\s+# AGDNS_ALT\s*$')
+    $isOwned=$false
+    if($m.Success){
+     $hk=$m.Groups[2].Value.ToLowerInvariant()
+     if($ownedMap.Count -eq 0 -or ($ownedMap.ContainsKey($hk) -and $ownedMap[$hk] -ceq $m.Groups[1].Value)){$isOwned=$true}
+    }
+    if(!$isOwned){$out.Add($t)}
+    break
+   }
+  }
+  if(!$inRange){$out.Add($t)}
+ }
+ return $out.ToArray()
+}
 function Strip-AgdnsAltHostsLines([string[]]$Lines) {
  $arr=@($Lines)
  $ranges=@(Get-PairedBlockRanges $arr '# AGDNS_ALT_HOSTS_BEGIN' '# AGDNS_ALT_HOSTS_END')
@@ -1207,15 +1405,61 @@ function Strip-AgdnsAltHostsLines([string[]]$Lines) {
  }
  return $out.ToArray()
 }
+function Test-AltHostsBlockState($Backup,[string]$HostsFile='') {
+ if($null -eq $Backup -or !$Backup.PSObject.Properties['AltHosts'] -or $null -eq $Backup.AltHosts -or ![bool]$Backup.AltHosts.Active){return 'Off'}
+ $applied=@($Backup.AltHosts.Applied | Where-Object {$_ -and $_.PSObject.Properties['Host'] -and $_.PSObject.Properties['Address']})
+ if($applied.Count -lt 1){return 'PartialOrDrifted'}
+ if(!$HostsFile){$HostsFile=Get-HostsFilePath}
+ if(!(Test-Path -LiteralPath $HostsFile)){return 'Missing'}
+ try{
+  $hfItem=Get-Item -LiteralPath $HostsFile -Force -ErrorAction Stop
+  if($hfItem.Attributes -band [IO.FileAttributes]::ReparsePoint){return 'Unreadable'}
+  $lines=@([IO.File]::ReadAllLines($HostsFile,[Text.UTF8Encoding]::new($false)))
+ }catch{return 'Unreadable'}
+ $ranges=@(Get-PairedBlockRanges $lines '# AGDNS_ALT_HOSTS_BEGIN' '# AGDNS_ALT_HOSTS_END')
+ if($ranges.Count -eq 0){return 'Missing'}
+ if($ranges.Count -gt 1){return 'PartialOrDrifted'}
+ $begCount=@($lines | Where-Object {$_.Trim() -eq '# AGDNS_ALT_HOSTS_BEGIN'}).Count
+ $endCount=@($lines | Where-Object {$_.Trim() -eq '# AGDNS_ALT_HOSTS_END'}).Count
+ if($begCount -ne 1 -or $endCount -ne 1){return 'PartialOrDrifted'}
+ $r=$ranges[0]
+ $blockMap=@{}
+ for($i=$r.Start+1;$i -lt $r.End;$i++){
+  $ln=[string]$lines[$i]
+  $m=[regex]::Match($ln,'^\s*(\S+)\s+(\S+)\s+# AGDNS_ALT\s*$')
+  if(!$m.Success){return 'PartialOrDrifted'}
+  $hk=$m.Groups[2].Value.ToLowerInvariant()
+  if($blockMap.ContainsKey($hk)){return 'PartialOrDrifted'}
+  $blockMap[$hk]=$m.Groups[1].Value
+ }
+ if($blockMap.Count -ne $applied.Count){return 'PartialOrDrifted'}
+ $expectedHosts=@()
+ foreach($ae in $applied){
+  $h=[string]$ae.Host;$ip=[string]$ae.Address
+  $hk=$h.ToLowerInvariant()
+  if(!$blockMap.ContainsKey($hk) -or $blockMap[$hk] -cne $ip -or (Test-BogusIp $ip)){return 'PartialOrDrifted'}
+  $expectedHosts+=$h
+ }
+ if(Test-HostsConflict $expectedHosts $HostsFile){return 'PartialOrDrifted'}
+ return 'ActiveExact'
+}
+function Test-HasAgdnsAltHostsBlock([string]$HostsFile='') {
+ if(!$HostsFile){$HostsFile=Get-HostsFilePath}
+ if(!(Test-Path -LiteralPath $HostsFile)){return $false}
+ try{
+  $lines=@([IO.File]::ReadAllLines($HostsFile,[Text.UTF8Encoding]::new($false)))
+  return (@(Get-PairedBlockRanges $lines '# AGDNS_ALT_HOSTS_BEGIN' '# AGDNS_ALT_HOSTS_END').Count -gt 0)
+ }catch{return $false}
+}
 function Clear-AgdnsAltHostsBlock([string]$HostsFile='') {
  if(!$HostsFile){$HostsFile=Get-HostsFilePath}
  $changed=$false
+ $cb=Read-ConflictBackup
  if(Test-Path -LiteralPath $HostsFile){
   $orig=@([IO.File]::ReadAllLines($HostsFile,[Text.UTF8Encoding]::new($false)))
-  $stripped=@(Strip-AgdnsAltHostsLines $orig)
+  $stripped=@(Strip-OwnedAltHostsLines $orig $cb)
   if($stripped.Count -ne $orig.Count){Write-HostsLinesAtomic $HostsFile $stripped;$changed=$true}
  }
- $cb=Read-ConflictBackup
  if($cb -and $cb.PSObject.Properties['AltHosts'] -and $cb.AltHosts -and [bool]$cb.AltHosts.Active){
   $cb.AltHosts=[pscustomobject]@{Active=$false;ProfileName='';Template='';UpdatedUtc='';Applied=@();Skipped=@()}
   Save-ConflictBackup $cb
@@ -1334,8 +1578,32 @@ function New-FwAllowRule([string]$Name,[string]$DisplayName,[string]$Program,[st
  if($RemotePort){$params['RemotePort']=$RemotePort}
  New-NetFirewallRule @params | Out-Null
 }
-function Enable-FwBlockRule([string]$Name) { Enable-NetFirewallRule -Name $Name -ErrorAction SilentlyContinue | Out-Null }
-function Remove-FwCompatRule([string]$Name) { Remove-NetFirewallRule -Name $Name -ErrorAction SilentlyContinue | Out-Null }
+function Enable-FwBlockRule([string]$Name) {
+ try{Enable-NetFirewallRule -Name $Name -ErrorAction Stop | Out-Null}
+ catch{
+  if($_.CategoryInfo -and $_.CategoryInfo.Category -eq [Management.Automation.ErrorCategory]::ObjectNotFound){return}
+  throw
+ }
+}
+function Assert-FwCompatRuleOwnedOrAbsent([string]$Name) {
+ $existing=@(Get-NetFirewallRule -Name $Name -ErrorAction SilentlyContinue)
+ foreach($ex in $existing){
+  $g=if($ex.PSObject.Properties['Group']){[string]$ex.Group}else{''}
+  $act=if($ex.PSObject.Properties['Action']){[string]$ex.Action}else{''}
+  $dir=if($ex.PSObject.Properties['Direction']){[string]$ex.Direction}else{''}
+  if($g -cne 'Antigravity-Gemini DNS' -or $act -ine 'Allow' -or $dir -ine 'Outbound'){
+   throw ('FIREWALL_OWNERSHIP_MISMATCH: '+$Name)
+  }
+ }
+}
+function Remove-FwCompatRule([string]$Name) {
+ Assert-FwCompatRuleOwnedOrAbsent $Name
+ try{Remove-NetFirewallRule -Name $Name -ErrorAction Stop | Out-Null}
+ catch{
+  if($_.CategoryInfo -and $_.CategoryInfo.Category -eq [Management.Automation.ErrorCategory]::ObjectNotFound){return}
+  throw
+ }
+}
 function Apply-State($selected,$net,[bool]$Unencrypted,$InitialLease=$null) {
  $doh=@(if(!$Unencrypted){Get-Doh})
  $preRules=@(Get-Rules);$preEffective=@(Get-Effective)
@@ -1346,14 +1614,14 @@ function Apply-State($selected,$net,[bool]$Unencrypted,$InitialLease=$null) {
  if($verifyHosts.Count -eq 0){throw $(if($analysis.ConflictCode){$analysis.ConflictCode}else{'NRPT_CONFLICT'})}
  if(!$Unencrypted -and (Test-DohRegistrationConflict $selected @())){throw 'DOH_REGISTRATION_CONFLICT'}
  $preCb=Read-ConflictBackup
- $hadAltHosts=($preCb -and $preCb.PSObject.Properties['AltHosts'] -and $preCb.AltHosts -and [bool]$preCb.AltHosts.Active)
- $cleanedStale=@(Remove-StaleAgdnsRules $analysis.StaleAgdns)
+ $hadAltHosts=($preCb -and $preCb.PSObject.Properties['AltHosts'] -and $preCb.AltHosts -and [bool]$preCb.AltHosts.Active) -or (Test-HasAgdnsAltHostsBlock)
  Initialize-StateDirectory
  $owner=[guid]::NewGuid().ToString('N')
  $s=[pscustomobject]@{Schema=2;LeaseVersion=1;LeaseManaged=($null -ne $InitialLease);Leases=@(if($InitialLease){$InitialLease});Owner=$owner;Phase='Applying';ProfileName=$script:ProfileName;Template=$script:Template;Protocol=$(if($Unencrypted){'Plain DNS'}else{'DoH'});Targets=$script:Targets;Servers=$selected;Rules=@(foreach($t in $script:Targets){[pscustomobject]@{Namespace=$t;Name=$null;Fingerprint=$null}});Doh=@(if(!$Unencrypted){foreach($ip in $selected){$new=(@($doh | Where-Object {$_.ServerAddress -eq $ip}).Count -eq 0);[pscustomobject]@{Server=$ip;Template=$script:Template;Created=$new;Ownership=$(if($new){'Planned'}else{'Shared'})}}});UpdatedUtc=''}
  Save-State $s
  try {
   Invoke-EngineCheckpoint 'ApplyingJournal'
+  $cleanedStale=@(Remove-StaleAgdnsRules $analysis.StaleAgdns)
   foreach($d in @($s.Doh | Where-Object {$_.Created})) {
    $d.Ownership='Pending';Save-State $s;Invoke-EngineCheckpoint 'PendingDohJournal'
    Add-DnsClientDohServerAddress -ServerAddress $d.Server -DohTemplate $d.Template -AllowFallbackToUdp $false -AutoUpgrade $true -ErrorAction Stop | Out-Null
@@ -1416,8 +1684,7 @@ function Apply-State($selected,$net,[bool]$Unencrypted,$InitialLease=$null) {
   # so a failed NRPT apply rollback never destroys a previously working AltHosts fallback.
   if($hadAltHosts){$null=Clear-AgdnsAltHostsBlock}
   $s.Phase='Active';Save-State $s;Invoke-EngineCheckpoint 'ActiveJournal'
-  # One snapshot answers the readback and the revision the caller compares (S3-A): Get-Status followed by a second
-  # Get-AssistedContext read the same three CIM/DnsClient observations twice, which is where the seconds went.
+  # Single post-apply snapshot provides both readback status and context revision.
   $status=$null;$context=$null
   try{$assisted=Get-AssistedContext;$status=$assisted.Status;$context=$assisted.Revision}catch{}
   # The revision stays best effort: an unreadable context only makes the caller run its full diagnose, never a rollback.
@@ -1450,6 +1717,7 @@ function Restore-PreviousProfile($Prev,[string]$NewFailure) {
   if($prevSelected.Count -lt 1){throw 'DOH_NO_VALIDATED_ENDPOINT: the previous provider no longer passes preflight'}
   Apply-State $prevSelected $prevNet $plain | Out-Null
  }catch{
+  [void](Clear-DnsResolverCache)
   $script:Servers=$saved.Servers;$script:Template=$saved.Template;$script:ProfileName=$saved.ProfileName;$script:Targets=$saved.Targets
   throw ('RECOVERY_REQUIRED: the new profile was not applied ('+$NewFailure+') and the previous profile '+$prevName+' could not be restored ('+$_.Exception.Message+'). The bridge is not active.')
  }
@@ -1495,8 +1763,7 @@ function Enable-State([bool]$Trust,[bool]$Unencrypted) {
  if($s -and $s.Phase -eq 'Active' -and !(Same-NamespaceSet $s.Targets $script:Targets) -and !(Test-KnownScope $s.Targets)){throw 'RESTORE_BEFORE_SCOPE_UPGRADE'}
  # An identical request is a configuration read-back, not another network measurement. Explicit Repair still revalidates the provider.
  if($s -and $s.Phase -eq 'Active' -and !$script:Repair -and (Same-Set $s.Servers $script:Servers) -and (Same-NamespaceSet $s.Targets $script:Targets) -and $s.Template -eq $script:Template -and $s.Protocol -eq $(if($Unencrypted){'Plain DNS'}else{'DoH'})){
-  # One snapshot serves the revision check and the readback (S3-A): the same three observations answered both, and
-  # paying for them twice is where the seconds of a repeated "connect" went.
+  # Single snapshot serves both revision verification and readback on an already-matching connect.
   $assisted=Get-AssistedActionContext
   $status=if($assisted){$assisted.Status}else{Get-Status}
   if($status.Active -and ($status.State -eq 'DNS active' -or ($status.State -eq 'Partial active' -and !$status.UpgradeAvailable))){return $status}
@@ -1573,7 +1840,7 @@ function Invoke-ResolveConflicts {
  $cb=Read-ConflictBackup
  if($null -eq $cb){$cb=New-EmptyConflictBackup}
  $policy=if($PermanentCleanup){'PermanentCleanup'}else{'RestoreOnDisconnect'}
- $anyExplicit=$ResolveStale -or $ResolveNrpt -or $ResolveHosts -or $ResolveDoh -or $ResolveFirewall -or $AltHosts
+ $anyExplicit=$ResolveStale -or $ResolveNrpt -or $ResolveHosts -or $ResolveDoh -or $ResolveFirewall -or $AltHosts -or $ResolveZapret
  $doStale=$ResolveStale -or !$anyExplicit
  $s=Read-State
  $selectedServers=@($script:Servers)
@@ -1643,7 +1910,7 @@ function Invoke-ResolveConflicts {
     Comment=$(if($r.PSObject.Properties['Comment']){[string]$r.Comment}else{''});
     NameEncoding=$(if($r.PSObject.Properties['NameEncoding'] -and $r.NameEncoding){[string]$r.NameEncoding}else{'Disable'});
     DirectAccessEnabled=$(if($r.PSObject.Properties['DirectAccessEnabled']){[bool]$r.DirectAccessEnabled}else{$false});
-    DirectAccessDnsServers=$(if($r.PSObject.Properties['DirectAccessDnsServers']){@(Split-Servers $r.DirectAccessDnsServers)}else{@()});
+    DirectAccessDnsServers=@(if($r.PSObject.Properties['DirectAccessDnsServers']){Split-Servers $r.DirectAccessDnsServers});
     DirectAccessProxyName=$(if($r.PSObject.Properties['DirectAccessProxyName']){[string]$r.DirectAccessProxyName}else{''});
     DirectAccessProxyType=$(if($r.PSObject.Properties['DirectAccessProxyType']){[string]$r.DirectAccessProxyType}else{''});
     DirectAccessQueryIPsecEncryption=$(if($r.PSObject.Properties['DirectAccessQueryIPsecEncryption']){[string]$r.DirectAccessQueryIPsecEncryption}else{''});
@@ -1670,23 +1937,33 @@ function Invoke-ResolveConflicts {
    Save-ConflictBackup $cb
    if($remaining.Count -gt 0){
     Set-DnsClientNrptRule -Name $r.Name -Namespace $remaining -ErrorAction Stop | Out-Null
+    $rb=@(Get-Rules | Where-Object {$_.Name -eq $r.Name})
+    if($rb.Count -ne 1 -or !(Same-NamespaceSet $rb[0].Namespace $remaining)){throw 'NRPT_READBACK_FAILED'}
    }else{
     Remove-DnsClientNrptRule -Name $r.Name -Force -ErrorAction Stop | Out-Null
+    $rb=@(Get-Rules | Where-Object {$_.Name -eq $r.Name})
+    if($rb.Count -ne 0){throw 'NRPT_READBACK_FAILED'}
    }
    $resolvedNrpt+=[string]$r.Name
   }
  }
 
+ $altPrefetchedNet=$null
+ if($AltHosts -and $ResolveHosts){
+  if($s -and $s.Phase -ne 'Restored'){throw 'ALT_HOSTS_REQUIRES_DISCONNECTED_NRPT: disable or restore standard NRPT bridge before enabling alternative hosts mode'}
+  if(@($script:Targets | Where-Object {!$_.StartsWith('.')}).Count -lt 1){throw 'ALT_HOSTS_NO_EXACT_TARGETS'}
+  $altPrefetchedNet=Get-Network $false
+  if(@($altPrefetchedNet.Candidates | Where-Object {$_.DohValidated}).Count -lt 1){throw 'DOH_NO_VALIDATED_ENDPOINT: alternative hosts mode requires validated DoH+TLS answers'}
+ }
+
  if($ResolveHosts -and (Test-Path -LiteralPath $hostsFile)){
   $origLines=@([IO.File]::ReadAllLines($hostsFile,[Text.UTF8Encoding]::new($false)))
-  $altRanges=@(Get-PairedBlockRanges $origLines '# AGDNS_ALT_HOSTS_BEGIN' '# AGDNS_ALT_HOSTS_END')
-  $agUnlockerRanges=@(Get-PairedBlockRanges $origLines '# AG_UNLOCKER_HOSTS_BEGIN' '# AG_UNLOCKER_HOSTS_END' -PrefixMatch)
+  $cleanedAlt=@(Strip-OwnedAltHostsLines $origLines $cb)
+  $agUnlockerRanges=@(Get-PairedBlockRanges $cleanedAlt '# AG_UNLOCKER_HOSTS_BEGIN' '# AG_UNLOCKER_HOSTS_END' -PrefixMatch)
   $kept=New-Object System.Collections.Generic.List[string]
   $newHostsBackup=@()
-  for($i=0;$i -lt $origLines.Count;$i++){
-   $ln=[string]$origLines[$i]
-   # Never back up AGDNS's own AltHosts lines into foreign HostsEntries.
-   if(Test-IndexInRanges $i $altRanges){continue}
+  for($i=0;$i -lt $cleanedAlt.Count;$i++){
+   $ln=[string]$cleanedAlt[$i]
    if(Test-IndexInRanges $i $agUnlockerRanges){
     $newHostsBackup+=[pscustomobject]@{RestorePolicy=$policy;Line=$ln;Target='#AG_UNLOCKER'}
     $resolvedHosts++
@@ -1701,10 +1978,19 @@ function Invoke-ResolveConflicts {
    $kept.Add($ln)
   }
   if($resolvedHosts -gt 0){
-   $cb.HostsEntries=@(@($cb.HostsEntries)+$newHostsBackup)
+   $prevHostsEntries=@($cb.HostsEntries)
+   $prevAltHostsState=$cb.AltHosts
+   $cb.HostsEntries=@($prevHostsEntries+$newHostsBackup)
    if($cb.AltHosts -and [bool]$cb.AltHosts.Active){$cb.AltHosts=[pscustomobject]@{Active=$false;ProfileName='';Template='';UpdatedUtc='';Applied=@();Skipped=@()}}
    Save-ConflictBackup $cb
-   Write-HostsLinesAtomic $hostsFile (Strip-AgdnsAltHostsLines $kept.ToArray())
+   try{
+    Write-HostsLinesAtomic $hostsFile $kept.ToArray()
+   }catch{
+    $cb.HostsEntries=$prevHostsEntries
+    $cb.AltHosts=$prevAltHostsState
+    try{Save-ConflictBackup $cb}catch{}
+    throw
+   }
   }
  }
 
@@ -1757,10 +2043,24 @@ function Invoke-ResolveConflicts {
     )
    }
    foreach($at in $allowTargets){
-    $cb.FirewallAllowRules=@(@($cb.FirewallAllowRules | Where-Object {$_.Name -ne $at.Name})+[pscustomobject]@{RestorePolicy=$policy;Name=$at.Name})
+    Assert-FwCompatRuleOwnedOrAbsent $at.Name
+    $prevFwList=@($cb.FirewallAllowRules)
+    $existingFw=@($prevFwList | Where-Object {$_.Name -eq $at.Name})
+    $fwPolicy=if($existingFw.Count -gt 0 -and $existingFw[0].RestorePolicy -eq 'RestoreOnDisconnect'){'RestoreOnDisconnect'}else{$policy}
+    $cb.FirewallAllowRules=@(@($prevFwList | Where-Object {$_.Name -ne $at.Name})+[pscustomobject]@{RestorePolicy=$fwPolicy;Name=$at.Name})
     Save-ConflictBackup $cb
-    Remove-FwCompatRule $at.Name
-    New-FwAllowRule $at.Name $at.Display $at.Program $at.Proto $at.Addrs $at.Port $at.Svc
+    try{
+     Remove-FwCompatRule $at.Name
+     New-FwAllowRule $at.Name $at.Display $at.Program $at.Proto $at.Addrs $at.Port $at.Svc
+    }catch{
+     if(@(Get-FwAllAgdnsCompatRules | Where-Object {$_.Name -eq $at.Name}).Count -eq 0){
+      $cb.FirewallAllowRules=$prevFwList
+      try{Save-ConflictBackup $cb}catch{}
+     }
+     throw
+    }
+    $rbFw=@(Get-FwAllAgdnsCompatRules | Where-Object {$_.Name -eq $at.Name})
+    if($rbFw.Count -lt 1){throw ('FIREWALL_READBACK_FAILED: '+$at.Name)}
     $resolvedFwAllow+=$at.Name
    }
   }
@@ -1772,7 +2072,7 @@ function Invoke-ResolveConflicts {
   $altSkipped=@($script:Targets | Where-Object {$_.StartsWith('.')})
   if($exactHosts.Count -lt 1){throw 'ALT_HOSTS_NO_EXACT_TARGETS'}
   if(!$ResolveHosts -and (Test-HostsConflict $exactHosts $hostsFile)){throw 'HOSTS_CONFLICT: earlier non-AGDNS hosts entries would shadow alternative hosts mode'}
-  $net=Get-Network $false
+  $net=if($null -ne $altPrefetchedNet){$altPrefetchedNet}else{Get-Network $false}
   $candidates=@($net.Candidates | Where-Object {$_.DohValidated})
   if($candidates.Count -lt 1){throw 'DOH_NO_VALIDATED_ENDPOINT: alternative hosts mode requires validated DoH+TLS answers'}
   $preferred=@($candidates | Where-Object {$_.Server -in $selectedServers})
@@ -1803,7 +2103,7 @@ function Invoke-ResolveConflicts {
   if($altApplied.Count -lt 1){throw 'ALT_HOSTS_NO_VALIDATED_ANSWERS'}
   $orig=if(Test-Path -LiteralPath $hostsFile){@([IO.File]::ReadAllLines($hostsFile,[Text.UTF8Encoding]::new($false)))}else{@()}
   $stripped=New-Object System.Collections.Generic.List[string]
-  foreach($l in (Strip-AgdnsAltHostsLines $orig)){$stripped.Add([string]$l)}
+  foreach($l in (Strip-OwnedAltHostsLines $orig $cb)){$stripped.Add([string]$l)}
   foreach($nl in $newLines){$stripped.Add($nl)}
   $prevAltHosts=$cb.AltHosts
   $cb.AltHosts=[pscustomobject]@{Active=$true;ProfileName=$script:ProfileName;Template=$script:Template;UpdatedUtc=[DateTime]::UtcNow.ToString('o');Servers=@($preferred | Select-Object -ExpandProperty Server);Applied=@($altApplied);Skipped=@($altSkipped)}
@@ -1818,23 +2118,36 @@ function Invoke-ResolveConflicts {
  }
 
  Save-ConflictBackup $cb
+ $resolvedZapret=0
+ if($ResolveZapret){
+  $zres=Invoke-EngineService 'zapret-apply' ([ordered]@{Servers=@($selectedServers);Template=[string]$script:Template;Targets=@($script:Targets);RestorePolicy=$policy;MachineRoot=[string]$script:Root})
+  if($null -eq $zres -or ![bool]$zres.Ok){
+   $zCode=if($zres -and $zres.PSObject.Properties['Code'] -and $zres.Code){[string]$zres.Code}else{'ZAPRET_EXCLUSION_FAILED'}
+   $zDet=if($zres -and $zres.PSObject.Properties['Detail'] -and $zres.Detail){': '+[string]$zres.Detail}else{''}
+   throw ($zCode+$zDet)
+  }
+  if($zres.PSObject.Properties['AppliedCount']){$resolvedZapret=[int]$zres.AppliedCount}
+ }
  $flushed=(($resolvedStale.Count -gt 0) -or ($resolvedNrpt.Count -gt 0) -or ($resolvedHosts -gt 0) -or ($resolvedDoh.Count -gt 0) -or ($AltHosts)) -and (Clear-DnsResolverCache)
  $status=Get-Status
  $code=if($AltHosts){'ALT_HOSTS_ACTIVE'}elseif($gpoRemaining -and $ResolveNrpt){'NRPT_GPO_CONFLICT'}else{'CONFLICT_RESOLVED'}
  return [pscustomobject]@{
   State=$status.State;Code=$code;ResolvedStale=@($resolvedStale);ResolvedNrpt=@($resolvedNrpt);ResolvedHosts=$resolvedHosts;ResolvedDoh=@($resolvedDoh);
   ResolvedFirewallAllow=@($resolvedFwAllow);DisabledFirewallBlock=@($disabledFwBlock);GpoRemaining=$gpoRemaining;
-  AltHostsActive=([bool]$cb.AltHosts.Active);AltHostsApplied=@($altApplied);AltHostsSkipped=@($altSkipped);
-  HasConflictBackup=(Test-ConflictBackupHasEntries $cb);DnsCacheFlushed=$flushed;Status=$status
+  AltHostsActive=([bool]$cb.AltHosts.Active);AltHostsApplied=@($altApplied);AltHostsSkipped=@($altSkipped);ResolvedZapretFiles=$resolvedZapret;
+  HasConflictBackup=((Test-ConflictBackupHasEntries $cb) -or (Test-Path -LiteralPath (Get-MachineZapretBackupPath)));DnsCacheFlushed=$flushed;Status=$status
  }
 }
 function Invoke-RollbackConflicts([switch]$OnlyRestoreOnDisconnect,[switch]$SkipContextCheck) {
  if(!$SkipContextCheck){Assert-AssistedContext}
  $cb=Read-ConflictBackup
- if($null -eq $cb -or !(Test-ConflictBackupHasEntries $cb)){
+ $hasCb=($null -ne $cb) -and (Test-ConflictBackupHasEntries $cb)
+ $hasMz=Test-Path -LiteralPath (Get-MachineZapretBackupPath)
+ if(!$hasCb -and !$hasMz){
   $st=$null;try{$st=Get-Status}catch{}
   return [pscustomobject]@{State=$(if($st){$st.State}else{'Not configured'});Code='CONFLICT_ROLLBACK_DONE';Result='No-op';RestoredNrpt=0;RestoredHosts=0;RestoredDoh=0;RestoredFirewall=0;RemovedAltHosts=$false;DnsCacheFlushed=$false;Status=$st}
  }
+ if($null -eq $cb){$cb=New-EmptyConflictBackup}
  $hostsFile=Get-HostsFilePath
  $restoredNrpt=0;$restoredHosts=0;$restoredDoh=0;$restoredFw=0;$removedAltHosts=$false
  $keepNrpt=@();$keepHosts=@();$keepDoh=@();$keepFwAllow=@();$keepFwBlock=@()
@@ -1854,6 +2167,11 @@ function Invoke-RollbackConflicts([switch]$OnlyRestoreOnDisconnect,[switch]$Skip
     $existing[0].Namespace=@($entry.Namespace)
    }
    $restoredNrpt++
+  }elseif($existing.Count -gt 0){
+   if($existing.Count -ne 1 -or !(Same-NamespaceSet $existing[0].Namespace @($entry.Namespace)) -or !(Same-Set (Split-Servers $existing[0].NameServers) @($entry.NameServers))){
+    throw 'NRPT_CONFLICT: foreign rule changed independently; backup retained'
+   }
+   $restoredNrpt++
   }elseif($existing.Count -eq 0){
    # Avoid duplicate NRPT rules on partial retry (Add-DnsClientNrptRule assigns a fresh GUID).
    $dup=@($allRules | Where-Object {
@@ -1862,21 +2180,29 @@ function Invoke-RollbackConflicts([switch]$OnlyRestoreOnDisconnect,[switch]$Skip
     ($(if($_.PSObject.Properties['Comment']){[string]$_.Comment}else{''}) -ceq $(if($entry.PSObject.Properties['Comment']){[string]$entry.Comment}else{''}))
    })
    if($dup.Count -eq 0){
-    $addParams=@{Namespace=@($entry.Namespace);ErrorAction='Stop'}
-    if(@($entry.NameServers).Count -gt 0){$addParams['NameServers']=@($entry.NameServers)}
+    $addParams=@{Namespace=[string[]]@($entry.Namespace | Where-Object {$_ -is [string] -and $_});ErrorAction='Stop'}
+    $nsServers=@(if($entry.PSObject.Properties['NameServers'] -and ($entry.NameServers -is [string] -or $entry.NameServers -is [Array])){Split-Servers $entry.NameServers})
+    if($nsServers.Count -gt 0){$addParams['NameServers']=[string[]]$nsServers}
     if($entry.PSObject.Properties['DisplayName'] -and $entry.DisplayName){$addParams['DisplayName']=[string]$entry.DisplayName}
     if($entry.PSObject.Properties['Comment'] -and $entry.Comment){$addParams['Comment']=[string]$entry.Comment}
     if($entry.PSObject.Properties['NameEncoding'] -and $entry.NameEncoding){$addParams['NameEncoding']=[string]$entry.NameEncoding}
-    if($entry.PSObject.Properties['DirectAccessEnabled'] -and [bool]$entry.DirectAccessEnabled){$addParams['DAEnable']=$true}
-    if($entry.PSObject.Properties['DirectAccessDnsServers'] -and @($entry.DirectAccessDnsServers).Count -gt 0){$addParams['DANameServers']=@($entry.DirectAccessDnsServers)}
-    if($entry.PSObject.Properties['DirectAccessProxyName'] -and $entry.DirectAccessProxyName){$addParams['DAProxyServerName']=[string]$entry.DirectAccessProxyName}
-    if($entry.PSObject.Properties['DirectAccessProxyType'] -and $entry.DirectAccessProxyType){$addParams['DAProxyType']=[string]$entry.DirectAccessProxyType}
-    if($entry.PSObject.Properties['DirectAccessQueryIPsecEncryption'] -and $entry.DirectAccessQueryIPsecEncryption){$addParams['DAIPsecEncryptionType']=[string]$entry.DirectAccessQueryIPsecEncryption}
-    if($entry.PSObject.Properties['DirectAccessQueryIPsecRequired'] -and [bool]$entry.DirectAccessQueryIPsecRequired){$addParams['DAIPsecRequired']=$true}
-    if($entry.PSObject.Properties['DnsSecEnabled'] -and [bool]$entry.DnsSecEnabled){$addParams['DnsSecEnable']=$true}
-    if($entry.PSObject.Properties['DnsSecQueryIPsecEncryption'] -and $entry.DnsSecQueryIPsecEncryption){$addParams['DnsSecIPsecEncryptionType']=[string]$entry.DnsSecQueryIPsecEncryption}
-    if($entry.PSObject.Properties['DnsSecQueryIPsecRequired'] -and [bool]$entry.DnsSecQueryIPsecRequired){$addParams['DnsSecIPsecRequired']=$true}
-    if($entry.PSObject.Properties['DnsSecValidationRequired'] -and [bool]$entry.DnsSecValidationRequired){$addParams['DnsSecValidationRequired']=$true}
+    $daOn=$entry.PSObject.Properties['DirectAccessEnabled'] -and [bool]$entry.DirectAccessEnabled
+    if($daOn){
+     $addParams['DAEnable']=$true
+     $daServers=@(if($entry.PSObject.Properties['DirectAccessDnsServers'] -and ($entry.DirectAccessDnsServers -is [string] -or $entry.DirectAccessDnsServers -is [Array])){Split-Servers $entry.DirectAccessDnsServers})
+     if($daServers.Count -gt 0){$addParams['DANameServers']=[string[]]$daServers}
+     if($entry.PSObject.Properties['DirectAccessProxyName'] -and $entry.DirectAccessProxyName){$addParams['DAProxyServerName']=[string]$entry.DirectAccessProxyName}
+     if($entry.PSObject.Properties['DirectAccessProxyType'] -and $entry.DirectAccessProxyType){$addParams['DAProxyType']=[string]$entry.DirectAccessProxyType}
+     if($entry.PSObject.Properties['DirectAccessQueryIPsecEncryption'] -and $entry.DirectAccessQueryIPsecEncryption){$addParams['DAIPsecEncryptionType']=[string]$entry.DirectAccessQueryIPsecEncryption}
+     if($entry.PSObject.Properties['DirectAccessQueryIPsecRequired'] -and [bool]$entry.DirectAccessQueryIPsecRequired){$addParams['DAIPsecRequired']=$true}
+    }
+    $dnssecOn=$entry.PSObject.Properties['DnsSecEnabled'] -and [bool]$entry.DnsSecEnabled
+    if($dnssecOn){
+     $addParams['DnsSecEnable']=$true
+     if($entry.PSObject.Properties['DnsSecQueryIPsecEncryption'] -and $entry.DnsSecQueryIPsecEncryption){$addParams['DnsSecIPsecEncryptionType']=[string]$entry.DnsSecQueryIPsecEncryption}
+     if($entry.PSObject.Properties['DnsSecQueryIPsecRequired'] -and [bool]$entry.DnsSecQueryIPsecRequired){$addParams['DnsSecIPsecRequired']=$true}
+     if($entry.PSObject.Properties['DnsSecValidationRequired'] -and [bool]$entry.DnsSecValidationRequired){$addParams['DnsSecValidationRequired']=$true}
+    }
     if($entry.PSObject.Properties['IPsecCARestriction'] -and $entry.IPsecCARestriction){$addParams['IPsecTrustAuthority']=[string]$entry.IPsecCARestriction}
     Add-DnsClientNrptRule @addParams | Out-Null
     $allRules+=[pscustomobject]@{Name=[string]$entry.Name;Namespace=@($entry.Namespace);NameServers=@($entry.NameServers);Comment=$(if($entry.PSObject.Properties['Comment']){[string]$entry.Comment}else{''})}
@@ -1894,19 +2220,32 @@ function Invoke-RollbackConflicts([switch]$OnlyRestoreOnDisconnect,[switch]$Skip
   if($shouldRestore){$hostsNeedRestore+=$he}else{$keepHosts+=$he}
  }
  $needAltRemove=($cb.AltHosts -and [bool]$cb.AltHosts.Active)
- if(($hostsNeedRestore.Count -gt 0 -or $needAltRemove) -and (Test-Path -LiteralPath $hostsFile)){
-  $origLines=@([IO.File]::ReadAllLines($hostsFile,[Text.UTF8Encoding]::new($false)))
-  $afterStrip=@(Strip-AgdnsAltHostsLines $origLines)
-  if($afterStrip.Count -ne $origLines.Count){$removedAltHosts=$true}
-  $out=New-Object System.Collections.Generic.List[string]
-  foreach($l in $afterStrip){$out.Add([string]$l)}
-  foreach($he in $hostsNeedRestore){
-   $ln=[string]$he.Line
-   if(!$out.Contains($ln)){$out.Add($ln)}
-   $restoredHosts++
+ if($hostsNeedRestore.Count -gt 0 -or $needAltRemove){
+  if(Test-Path -LiteralPath $hostsFile){
+   $origLines=@([IO.File]::ReadAllLines($hostsFile,[Text.UTF8Encoding]::new($false)))
+   $afterStrip=@(if($needAltRemove){Strip-OwnedAltHostsLines $origLines $cb}else{$origLines})
+   if($afterStrip.Count -ne $origLines.Count){$removedAltHosts=$true}
+   $out=New-Object System.Collections.Generic.List[string]
+   foreach($l in $afterStrip){$out.Add([string]$l)}
+   foreach($he in $hostsNeedRestore){
+    $ln=[string]$he.Line
+    if(!$out.Contains($ln)){$out.Add($ln)}
+    $restoredHosts++
+   }
+   Write-HostsLinesAtomic $hostsFile $out.ToArray()
+  }elseif($hostsNeedRestore.Count -gt 0){
+   $out=New-Object System.Collections.Generic.List[string]
+   foreach($he in $hostsNeedRestore){
+    $ln=[string]$he.Line
+    if(!$out.Contains($ln)){$out.Add($ln)}
+    $restoredHosts++
+   }
+   Write-HostsLinesAtomic $hostsFile $out.ToArray()
+   if($needAltRemove){$removedAltHosts=$true}
+  }elseif($needAltRemove){
+   $removedAltHosts=$true
   }
-  Write-HostsLinesAtomic $hostsFile $out.ToArray()
- }elseif($needAltRemove){$removedAltHosts=$true}
+ }
  $cb.HostsEntries=@($keepHosts)
  $cb.AltHosts=[pscustomobject]@{Active=$false;ProfileName='';Template='';UpdatedUtc='';Applied=@();Skipped=@()}
  Save-ConflictBackup $cb
@@ -1930,24 +2269,50 @@ function Invoke-RollbackConflicts([switch]$OnlyRestoreOnDisconnect,[switch]$Skip
   Save-ConflictBackup $cb
  }
 
+ $fwErrors=@()
  foreach($fa in @($cb.FirewallAllowRules)){
   $shouldRestore=(!$OnlyRestoreOnDisconnect) -or ($fa.RestorePolicy -eq 'RestoreOnDisconnect')
   if(!$shouldRestore){$keepFwAllow+=$fa;continue}
-  try{Remove-FwCompatRule $fa.Name;$restoredFw++}catch{$keepFwAllow+=$fa}
+  if([string]$fa.Name -notlike 'AGDNS-Compat-*'){
+   $keepFwAllow+=$fa
+   $fwErrors+=('unowned:'+$fa.Name)
+   continue
+  }
+  try{
+   Remove-FwCompatRule $fa.Name
+   if(@(Get-FwAllAgdnsCompatRules | Where-Object {$_.Name -eq $fa.Name}).Count -gt 0){throw 'FIREWALL_REMOVE_READBACK_FAILED'}
+   $restoredFw++
+  }catch{$keepFwAllow+=$fa;$fwErrors+=('remove:'+$fa.Name+':'+$_.Exception.Message)}
  }
  foreach($fb in @($cb.FirewallDisabledBlockRules)){
   $shouldRestore=(!$OnlyRestoreOnDisconnect) -or ($fb.RestorePolicy -eq 'RestoreOnDisconnect')
   if(!$shouldRestore){$keepFwBlock+=$fb;continue}
-  try{Enable-FwBlockRule $fb.Name;$restoredFw++}catch{$keepFwBlock+=$fb}
+  try{Enable-FwBlockRule $fb.Name;$restoredFw++}catch{$keepFwBlock+=$fb;$fwErrors+=('enable:'+$fb.Name+':'+$_.Exception.Message)}
  }
 
  $cb.NrptRules=@($keepNrpt);$cb.HostsEntries=@($keepHosts);$cb.DohEntries=@($keepDoh)
  $cb.FirewallAllowRules=@($keepFwAllow);$cb.FirewallDisabledBlockRules=@($keepFwBlock)
  $cb.AltHosts=[pscustomobject]@{Active=$false;ProfileName='';Template='';UpdatedUtc='';Applied=@();Skipped=@()}
  Save-ConflictBackup $cb
+ if($fwErrors.Count -gt 0){throw ('ENGINE_ERROR: firewall rollback failed ('+($fwErrors -join '; ')+'); backup retained')}
+ $zapretSkipped=$null
+ if($hasMz){
+  if($script:EngineService){
+   $zrb=Invoke-EngineService 'zapret-rollback' ([ordered]@{OnlyRestoreOnDisconnect=[bool]$OnlyRestoreOnDisconnect;MachineRoot=[string]$script:Root})
+   if($null -eq $zrb -or ![bool]$zrb.Ok){
+    $zCode=if($zrb -and $zrb.PSObject.Properties['Code'] -and $zrb.Code){[string]$zrb.Code}else{'ZAPRET_ROLLBACK_FAILED'}
+    $zDet=if($zrb -and $zrb.PSObject.Properties['Detail'] -and $zrb.Detail){': '+[string]$zrb.Detail}else{''}
+    throw ($zCode+$zDet)
+   }
+  }else{
+   $zapretSkipped='ZAPRET_ROLLBACK_FAILED'
+  }
+ }
  $flushed=(($restoredNrpt -gt 0) -or ($restoredHosts -gt 0) -or ($restoredDoh -gt 0) -or $removedAltHosts) -and (Clear-DnsResolverCache)
  $st=$null;try{$st=Get-Status}catch{}
- return [pscustomobject]@{State=$(if($st){$st.State}else{'Not configured'});Code='CONFLICT_ROLLBACK_DONE';Result='Conflict changes rolled back';RestoredNrpt=$restoredNrpt;RestoredHosts=$restoredHosts;RestoredDoh=$restoredDoh;RestoredFirewall=$restoredFw;RemovedAltHosts=$removedAltHosts;DnsCacheFlushed=$flushed;Status=$st}
+ $rbOut=[pscustomobject]@{State=$(if($st){$st.State}else{'Not configured'});Code='CONFLICT_ROLLBACK_DONE';Result='Conflict changes rolled back';RestoredNrpt=$restoredNrpt;RestoredHosts=$restoredHosts;RestoredDoh=$restoredDoh;RestoredFirewall=$restoredFw;RemovedAltHosts=$removedAltHosts;DnsCacheFlushed=$flushed;Status=$st}
+ if($zapretSkipped){$rbOut | Add-Member -NotePropertyName ZapretRollbackSkipped -NotePropertyValue $zapretSkipped -Force}
+ return $rbOut
 }
 # A restore answers with the status after it (Status field), so the window needs no second engine start. A status that cannot be read is simply left out.
 function Invoke-Restore {
@@ -1956,17 +2321,17 @@ function Invoke-Restore {
  $cb=$null;$cbErr=$null
  try{$cb=Read-ConflictBackup}catch{$cbErr=$_.Exception.Message}
  $conflictRollback=$null
- if($cb -and (Test-ConflictBackupHasEntries $cb)){
+ if(!$cbErr -and (($cb -and (Test-ConflictBackupHasEntries $cb)) -or (Test-Path -LiteralPath (Get-MachineZapretBackupPath)))){
   # Context was already verified on entry under operation.lock before Restore-State mutated state.json/NRPT/DoH.
   $conflictRollback=Invoke-RollbackConflicts -OnlyRestoreOnDisconnect -SkipContextCheck
   $r | Add-Member -NotePropertyName ConflictRollback -NotePropertyValue $conflictRollback -Force
- }else{
-  # Even if conflict-backup.json is missing/corrupt, clean any orphaned AGDNS_ALT_HOSTS_BEGIN..END block in hosts.
+ }elseif(!$cbErr){
+  # Even if conflict-backup.json is absent, remove only AGDNS-owned # AGDNS_ALT entries and markers, preserving foreign lines.
   $hostsFile=Get-HostsFilePath
   if(Test-Path -LiteralPath $hostsFile){
    try{
     $orig=@([IO.File]::ReadAllLines($hostsFile,[Text.UTF8Encoding]::new($false)))
-    $stripped=@(Strip-AgdnsAltHostsLines $orig)
+    $stripped=@(Strip-OwnedAltHostsLines $orig $null)
     if($stripped.Count -ne $orig.Count){Write-HostsLinesAtomic $hostsFile $stripped;[void](Clear-DnsResolverCache)}
    }catch{}
   }
@@ -1980,22 +2345,25 @@ function Invoke-Restore {
  }catch{}
  if($staleCleaned.Count -gt 0){$r | Add-Member -NotePropertyName StaleRulesCleaned -NotePropertyValue @($staleCleaned) -Force}
  # Clean any orphaned AGDNS-Compat-* firewall rules not retained by PermanentCleanup in conflict-backup.json.
- try{
-  $retainedFw=@()
-  $cbAfter=$null;try{$cbAfter=Read-ConflictBackup}catch{}
-  if($cbAfter -and $cbAfter.PSObject.Properties['FirewallAllowRules']){$retainedFw=@($cbAfter.FirewallAllowRules | ForEach-Object {[string]$_.Name})}
-  foreach($fwRule in @(Get-FwAllAgdnsCompatRules)){
-   if($fwRule -and $fwRule.Name -like 'AGDNS-Compat-*' -and ($fwRule.Name -notin $retainedFw)){
-    Remove-FwCompatRule $fwRule.Name
+ # When conflict-backup.json is unreadable/corrupt ($cbErr), preserve firewall rules instead of assuming none are PermanentCleanup.
+ if(!$cbErr){
+  try{
+   $retainedFw=@()
+   $cbAfter=$null;try{$cbAfter=Read-ConflictBackup}catch{}
+   if($cbAfter -and $cbAfter.PSObject.Properties['FirewallAllowRules']){$retainedFw=@($cbAfter.FirewallAllowRules | ForEach-Object {[string]$_.Name})}
+   foreach($fwRule in @(Get-FwAllAgdnsCompatRules)){
+    if($fwRule -and $fwRule.Name -like 'AGDNS-Compat-*' -and ($fwRule.Name -notin $retainedFw)){
+     try{Remove-FwCompatRule $fwRule.Name}catch{}
+    }
    }
-  }
- }catch{}
- if($cbErr){$r | Add-Member -NotePropertyName ConflictBackupError -NotePropertyValue $cbErr -Force}
+  }catch{}
+ }
  # The bridge answers are still in the Windows cache: flush once the policy is gone. A failed flush is reported in DnsCacheFlushed, never an error.
  if(!$r.PSObject.Properties['DnsCacheFlushed']){
   $flushed=(($r.Result -ne 'No-op') -or ($staleCleaned.Count -gt 0) -or ($null -ne $conflictRollback -and [bool]$conflictRollback.DnsCacheFlushed)) -and (Clear-DnsResolverCache)
   $r | Add-Member -NotePropertyName DnsCacheFlushed -NotePropertyValue $flushed
  }
+ if($cbErr){throw $cbErr}
  $after=$null;try{$after=Get-Status}catch{}
  if($after){$r | Add-Member -NotePropertyName Status -NotePropertyValue $after -Force}
  return $r
@@ -2109,6 +2477,7 @@ function Acquire-NativeLease {
  $s=Read-State
  $lease=[pscustomobject]@{Id=$LeaseId;Owner=$LeaseOwner;ExpiresUtcMs=$LeaseUntilMs;Policy='RestoreWhenUnreferenced'}
  if($s -and $s.Phase -ne 'Restored'){
+  if(Test-NewerWriter $s){throw ('JOURNAL_FROM_NEWER_VERSION: the bridge was written by version '+$s.WriterVersion+'; disconnect it there or restore it here')}
   if($s.Phase -ne 'Active'){throw 'RECOVERY_REQUIRED'}
   $protocol=if($Plain){'Plain DNS'}else{'DoH'}
   if(!$s.LeaseManaged -or !(Same-Set $s.Targets $script:Targets) -or !(Same-Set $s.Servers $script:Servers) -or $s.Template -ne $script:Template -or $s.Protocol -ne $protocol){throw 'LEASE_CONFIGURATION_CONFLICT'}

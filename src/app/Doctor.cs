@@ -20,12 +20,13 @@ namespace AntigravityGeminiDns {
   public DoctorLayer[] Layers=new DoctorLayer[0];
   public string FirstFailedId;   // the first layer in order that failed, null when none did
   public string Verdict;         // The reducer's bounded conclusion; incomplete evidence never implies application readiness.
+  public string LayerSummary;    // Explicit L1..L5 health projection; L5 application semantics always remain UNVERIFIED.
   public DateTime Utc;
   public string ContextRevision;public Observation[] Observations=Array.Empty<Observation>();
   public ReadinessResult Readiness=new ReadinessResult{State=ReadinessState.Unknown,Reason="MISSING_OBSERVATIONS"};
   public bool HasWarnings=>Layers.Any(l=>l.Level==DoctorLevel.Warning)||Observations.Any(o=>o.Layer=="http"&&Doctor.IsHttpRefusal(o.Reason));
   public int ExitCode=>Readiness.State==ReadinessState.Failed?1:Readiness.State==ReadinessState.Off||Readiness.State==ReadinessState.LikelyReady?0:2;
-  public string ToJson()=>JsonSerializer.Serialize(new{Verdict,FirstFailedId,Utc,ContextRevision,
+  public string ToJson()=>JsonSerializer.Serialize(new{Verdict,LayerSummary,FirstFailedId,Utc,ContextRevision,
    Readiness=new{State=Readiness.State.ToString(),Completeness=Readiness.Completeness.ToString(),Readiness.Required,Readiness.Confirmed,Readiness.Missing,Readiness.Reason},
    Layers=Layers.Select(l=>new{l.Id,Level=l.Level.ToString(),l.Summary,l.Detail}).ToArray(),
    Observations=Observations.Select(o=>new{o.Id,o.Layer,o.Scope,o.ClientPath,o.Source,o.Method,o.ObservedUtc,o.ExpiresUtc,o.ContextRevision,Outcome=o.Outcome.ToString(),o.Reason,o.Critical}).ToArray()},Program.JsonOptions);
@@ -35,6 +36,7 @@ namespace AntigravityGeminiDns {
    var sb=new StringBuilder();
    sb.AppendLine(Verdict);
    sb.AppendLine(Readiness.State+" | "+Readiness.Confirmed+"/"+Readiness.Required+" | "+Utc.ToString("u"));
+   if(!string.IsNullOrEmpty(LayerSummary))sb.AppendLine(LayerSummary);
    foreach(var l in Layers){
     sb.AppendLine("  ["+Doctor.Word(l.Level)+"] "+l.Id+": "+l.Summary);
     if(!string.IsNullOrWhiteSpace(l.Detail))sb.AppendLine("      "+l.Detail.Replace("\r\n","\n").Replace("\n","\n      "));
@@ -81,8 +83,11 @@ namespace AntigravityGeminiDns {
   public bool? DnsClientServiceRunning;
   public bool FirewallBlocked;
   public bool DeadLocalProxy;
+  public bool AgUnlockerLoopback;
+  public bool DeadIdeProxy;
   public bool ZapretUnexcluded;
   public bool AmneziaKillSwitch;
+  internal ConflictResolver.ServiceRunState? DnsClientServiceState;
   public string[] NetworkSignals=Array.Empty<string>();
   public string[] ProviderRoutes=Array.Empty<string>();
   public string[] BrowsersWithSecureDns=new string[0];
@@ -133,13 +138,21 @@ namespace AntigravityGeminiDns {
 
    // conflicts: somebody else's policy for the same hosts takes the answer away from us.
    string staleText=i.StaleAgdnsCount>0?L.F("Устаревшие правила AGDNS: {0}",i.StaleAgdnsCount):null;
-   bool dnsSvcStopped=i.DnsClientServiceRunning==false;
-   string conflictDetail=string.Join(" | ",new[]{dnsSvcStopped?L.T("Служба DNS-клиента (Dnscache) остановлена"):null,string.Join(", ",i.ForeignConflicts),i.AgUnlockerMarker?AgUnlockerMarkerText:null,staleText,i.FirewallBlocked?L.T("Блокировка Windows Firewall"):null,i.DeadLocalProxy?L.T("Неработающий локальный прокси"):null,i.AmneziaKillSwitch?L.T("Активен строгий Kill Switch AmneziaVPN"):null,i.ZapretUnexcluded?L.T("Zapret без исключений DoH/HTTPS"):null}.Where(s=>!string.IsNullOrEmpty(s)));
-   bool blockingConflict=dnsSvcStopped||i.EngineCode=="NRPT_CONFLICT"||i.EngineCode=="NRPT_GPO_CONFLICT"||i.EngineCode=="HOSTS_CONFLICT"||i.EngineCode=="NRPT_OR_HOSTS_CONFLICT"||i.EngineCode=="DNS_SERVICE_STOPPED"||i.FirewallBlocked||i.DeadLocalProxy||i.AmneziaKillSwitch;
-   layers.Add(engineSilent&&!dnsSvcStopped?Skip(IdConflicts,L.T(EngineSilent))
-     :blockingConflict?Layer(IdConflicts,DoctorLevel.Fail,CodeTable.Lookup(dnsSvcStopped?"DNS_SERVICE_STOPPED":i.AmneziaKillSwitch?"VPN_KILLSWITCH_BLOCKING":i.FirewallBlocked?"FIREWALL_BLOCKED":i.DeadLocalProxy?"DEAD_LOCAL_PROXY":i.EngineCode).Title,conflictDetail)
+   bool dnsSvcStopped=i.DnsClientServiceRunning==false||i.DnsClientServiceState==ConflictResolver.ServiceRunState.Stopped;
+   string dnsSvcUnknownNote=i.DnsClientServiceState==ConflictResolver.ServiceRunState.Unknown&&!dnsSvcStopped?L.T("Состояние службы Dnscache неизвестно"):null;
+   string conflictDetail=string.Join(" | ",new[]{dnsSvcStopped?L.T("Служба DNS-клиента (Dnscache) остановлена"):dnsSvcUnknownNote,string.Join(", ",i.ForeignConflicts),i.AgUnlockerMarker?AgUnlockerMarkerText:null,staleText,i.FirewallBlocked?L.T("Блокировка Windows Firewall"):null,i.DeadLocalProxy?L.T("Неработающий локальный прокси"):null,i.AgUnlockerLoopback?L.T("AG Unlocker (ag_dns.exe) слушает 127.65.71.x:443"):null,i.DeadIdeProxy?L.T("Неработающий прокси/URL в настройках Antigravity"):null,i.AmneziaKillSwitch?L.T("Активен строгий Kill Switch AmneziaVPN"):null,i.ZapretUnexcluded?L.T("Zapret без исключений DoH/HTTPS"):null}.Where(s=>!string.IsNullOrEmpty(s)));
+   bool localBlocking=dnsSvcStopped||i.FirewallBlocked||i.DeadLocalProxy||i.AmneziaKillSwitch||i.AgUnlockerLoopback||i.DeadIdeProxy;
+   bool blockingConflict=localBlocking||i.EngineCode=="NRPT_CONFLICT"||i.EngineCode=="NRPT_GPO_CONFLICT"||i.EngineCode=="HOSTS_CONFLICT"||i.EngineCode=="NRPT_OR_HOSTS_CONFLICT"||i.EngineCode=="DNS_SERVICE_STOPPED";
+   string blockingTitle=dnsSvcStopped?CodeTable.Lookup("DNS_SERVICE_STOPPED").Title
+    :i.AmneziaKillSwitch?CodeTable.Lookup("VPN_KILLSWITCH_BLOCKING").Title
+    :i.FirewallBlocked?CodeTable.Lookup("FIREWALL_BLOCKED").Title
+    :(i.DeadLocalProxy||i.DeadIdeProxy)?CodeTable.Lookup("DEAD_LOCAL_PROXY").Title
+    :i.AgUnlockerLoopback?L.T("Обнаружен перехват AG Unlocker")
+    :CodeTable.Lookup(i.EngineCode).Title;
+   layers.Add(engineSilent&&!localBlocking?Skip(IdConflicts,L.T(EngineSilent),conflictDetail)
+     :blockingConflict?Layer(IdConflicts,DoctorLevel.Fail,blockingTitle,conflictDetail)
      :i.ForeignConflicts.Length>0||i.ZapretUnexcluded||i.StaleAgdnsCount>0?Layer(IdConflicts,DoctorLevel.Warning,i.ZapretUnexcluded?CodeTable.Lookup("ZAPRET_INTERFERENCE").Title:i.ForeignConflicts.Length>0?L.F("Чужие правила NRPT для тех же доменов: {0}",i.ForeignConflicts.Length):staleText,conflictDetail)
-     :Layer(IdConflicts,DoctorLevel.Ok,L.T("Чужих правил нет")));
+     :Layer(IdConflicts,DoctorLevel.Ok,L.T("Чужих правил нет"),dnsSvcUnknownNote));
 
    // port53: a foreign listener never fails the check; the bridge does not use port 53, but the listener can still intercept queries.
    layers.Add(i.Port53.Length>0?Layer(IdPort53,DoctorLevel.Warning,L.F("Порт 53 занят: {0}",LocalPort53.Describe(i.Port53)))
@@ -147,11 +160,13 @@ namespace AntigravityGeminiDns {
 
    // provider: the bridge's addresses answer over DoH and TLS right now.
    ProviderProbe p=i.Provider;
-   string probeSkip=!bridge?BridgeOff:p==null?"Провайдер не проверялся":null;
-   layers.Add(probeSkip!=null?Skip(IdProvider,L.T(probeSkip))
-     :p.Validated.Length==0?Layer(IdProvider,DoctorLevel.Fail,L.T("Ни один адрес провайдера не отвечает по DoH и TLS"))
-     :p.Validated.Length<Math.Max(1,i.Servers.Length)?Layer(IdProvider,DoctorLevel.Warning,L.F("Отвечают {0} из {1} адресов провайдера",p.Validated.Length,Math.Max(1,i.Servers.Length)))
-     :Layer(IdProvider,DoctorLevel.Ok,L.T("Провайдер отвечает по DoH и TLS")));
+   string probeSkip=!bridge?BridgeOff:i.AltHostsActive?"Запасной режим hosts (DoH не используется)":p==null?"Провайдер не проверялся":null;
+   string providerHttpDetail=p==null?null:string.Join("; ",p.TransportDetails.Where(kv=>IsHttpRefusal(kv.Value)).Select(kv=>kv.Key+": "+kv.Value));
+   if(string.IsNullOrEmpty(providerHttpDetail))providerHttpDetail=null;
+   layers.Add(probeSkip!=null?Skip(IdProvider,L.T(probeSkip),providerHttpDetail)
+     :p.Validated.Length==0?Layer(IdProvider,DoctorLevel.Fail,L.T("Ни один адрес провайдера не отвечает по DoH и TLS"),providerHttpDetail)
+     :p.Validated.Length<Math.Max(1,i.Servers.Length)?Layer(IdProvider,DoctorLevel.Warning,L.F("Отвечают {0} из {1} адресов провайдера",p.Validated.Length,Math.Max(1,i.Servers.Length)),providerHttpDetail)
+     :Layer(IdProvider,DoctorLevel.Ok,L.T("Провайдер отвечает по DoH и TLS"),providerHttpDetail));
 
    // answers: the protected hosts get an answer from the bridge's addresses.
    // Suffix namespaces (e.g. .google.com) cannot be queried directly as hosts; they are noted separately instead of marking answers incomplete.
@@ -164,9 +179,11 @@ namespace AntigravityGeminiDns {
    string suffixNote=suffixTargets.Length>0?L.T("Суффиксы NRPT (поимённо не проверяются): ")+string.Join(", ",suffixTargets):null;
    string notMeasured=unmeasured.Length>0?L.T("Не проверены: ")+string.Join(", ",unmeasured):suffixNote;
    bool suffixOnlyOk=exactTargets.Length==0&&suffixTargets.Length>0&&p!=null&&p.Answers.Count>0&&p.Answers.Values.All(v=>v!=null&&v.Length>0);
-   layers.Add(probeSkip!=null||engineSilent?Skip(IdAnswers,L.T(probeSkip??EngineSilent))
+   string answersSkip=!bridge?BridgeOff:engineSilent?EngineSilent:(p==null&&!i.AltHostsActive?"Провайдер не проверялся":null);
+   layers.Add(answersSkip!=null?Skip(IdAnswers,L.T(answersSkip))
      :i.SystemAnswersMatch==false?Layer(IdAnswers,DoctorLevel.Fail,L.T("Защищённые домены не получили ответа от адресов моста"),notMeasured)
      :i.SystemAnswersMatch==null?Skip(IdAnswers,L.T("Защищённые домены не проверялись"))
+     :i.AltHostsActive?Layer(IdAnswers,DoctorLevel.Ok,L.T("Запасной режим hosts отвечает для защищённых доменов"),notMeasured)
      :suffixOnlyOk?Layer(IdAnswers,DoctorLevel.Ok,L.T("Контрольные домены суффиксов получают ответ"),suffixNote)
      :measured.Length==0?Skip(IdAnswers,L.T("Защищённые домены не проверялись"))
      :answersMissing||i.EngineCode=="NRPT_NOT_EFFECTIVE"?Layer(IdAnswers,DoctorLevel.Fail,L.T("Защищённые домены не получили ответа от адресов моста"),notMeasured)
@@ -191,8 +208,12 @@ namespace AntigravityGeminiDns {
    // The support report masks the first detail line that contains local adapter names.
    string vpnDetail=(i.VpnAdapters.Length>0?string.Join(", ",i.VpnAdapters):"—")+"\n"+string.Join(" | ",signals.Append(routeDetails));
    layers.Add(Layer(IdVpn,possibleInterference?DoctorLevel.Warning:DoctorLevel.Ok,vpnSummary,vpnDetail));
-   string browserSkipDetail=(bridge&&(Program.HasGoogle(i.Targets)||Program.HasGemini(i.Targets)))
+   bool hasGeminiTarget=Program.HasGemini(i.Targets)||(i.Targets!=null&&i.Targets.Any(t=>string.Equals(t,"gemini.google.com",StringComparison.OrdinalIgnoreCase)));
+   string browserSkipDetail=(bridge&&(Program.HasGoogle(i.Targets)||hasGeminiTarget))
     ?L.T("Если Gemini в браузере открывается нестабильно: Chrome/Edge могут держать кэш DNS или HTTP/3 (QUIC UDP/443). Закройте все окна браузера или сбросьте chrome://net-internals/#dns и #sockets.")
+     +(hasGeminiTarget&&!Program.HasGoogle(i.Targets)
+      ?"\n"+L.T("При предупреждении Google о подозрительном трафике (разные IP на /sorry): gemini.google.com идёт через мост, а www.google.com — напрямую. Включите «Браузер» или смените DNS-профиль.")
+      :"\n"+L.T("Если Google показывает проверку /sorry с двумя разными IP, общий IP-адрес посредника ограничен со стороны Google или www.google.com идёт напрямую — выберите другой DNS-профиль."))
     :null;
    string secureDnsDetail=i.BrowsersWithSecureDns.Length>0?string.Join(", ",i.BrowsersWithSecureDns)+(browserSkipDetail==null?"":"\n"+browserSkipDetail):null;
    layers.Add(i.BrowsersWithSecureDns.Length>0?Layer(IdBrowser,DoctorLevel.Warning,L.T("Secure DNS включён в браузере: браузер может обходить мост"),secureDnsDetail)
@@ -203,7 +224,7 @@ namespace AntigravityGeminiDns {
    var observations=new List<Observation>();
    foreach(var layer in arr){
     i.Observations.TryGetValue(layer.Id,out var stamp);
-    bool critical=layer.Id==IdNetwork||layer.Id==IdJournal||blockingConflict&&layer.Id==IdConflicts||(bridge||!i.ConfigurationKnown)&&(layer.Id==IdRules||layer.Id==IdConflicts||layer.Id==IdProvider||layer.Id==IdAnswers||layer.Id==IdTls&&i.TlsOk.HasValue);
+    bool critical=layer.Id==IdNetwork||layer.Id==IdJournal||blockingConflict&&layer.Id==IdConflicts||(bridge||!i.ConfigurationKnown)&&(layer.Id==IdRules||layer.Id==IdConflicts||(layer.Id==IdProvider&&!i.AltHostsActive)||layer.Id==IdAnswers||layer.Id==IdTls&&i.TlsOk.HasValue);
     var o=new Observation{Id=layer.Id,Layer=layer.Id,Scope=(layer.Id==IdProvider||layer.Id==IdAnswers||layer.Id==IdTls)?i.Targets.ToArray():Array.Empty<string>(),
      ClientPath=stamp?.ClientPath,Source=stamp?.Source,Method=stamp?.Method,ObservedUtc=stamp?.ObservedUtc??default,
      ExpiresUtc=stamp?.ExpiresUtc??default,ContextRevision=stamp?.ContextRevision,Critical=critical,
@@ -211,7 +232,8 @@ namespace AntigravityGeminiDns {
      Reason=layer.Detail??layer.Summary};
     if(i.Provider?.Incomplete==true&&(layer.Id==IdProvider||layer.Id==IdAnswers||layer.Id==IdTls)){o.Outcome=ObservationOutcome.Unknown;o.Reason="NETWORK_ADMISSION_TIMEOUT";}
     if(stamp==null||stamp.Outcome==ObservationOutcome.Unknown){o.Outcome=ObservationOutcome.Unknown;o.Reason=stamp?.Reason??"MISSING_OBSERVATION";}
-    if(!o.HasProvenance||!o.Fresh(utc,i.ContextRevision)||o.Outcome==ObservationOutcome.Unknown){
+    bool preserveConfirmedLocalFail=layer.Level==DoctorLevel.Fail&&(layer.Id==IdJournal||(layer.Id==IdConflicts&&localBlocking))&&o.HasProvenance&&o.Outcome==ObservationOutcome.Failed;
+    if(!preserveConfirmedLocalFail&&(!o.HasProvenance||!o.Fresh(utc,i.ContextRevision)||o.Outcome==ObservationOutcome.Unknown)){
      layer.Level=DoctorLevel.Skipped;layer.Summary=L.T("Проверка неполна или устарела");layer.Detail=o.Reason;
     }
     layer.Observation=o;observations.Add(o);
@@ -224,8 +246,13 @@ namespace AntigravityGeminiDns {
    var readiness=EvidenceReducer.Reduce(observations,i.ContextRevision,utc,bridge,i.ConfigurationKnown,i.PartialBridge);
    var firstFail=arr.FirstOrDefault(l=>l.Level==DoctorLevel.Fail);
    var firstWarn=arr.FirstOrDefault(l=>l.Level==DoctorLevel.Warning);
-   var refusedCodes=i.Provider==null?Array.Empty<int>():i.Provider.TransportDetails.Values.SelectMany(HttpStatusCodes).Where(c=>c==401||c==403||c==429||(c>=500&&c<=599)).Distinct().ToArray();
-   string refusedVerdict=refusedCodes.Length==0?null
+   var provObs=observations.FirstOrDefault(o=>o.Id==IdProvider);
+   bool providerEvidenceValid=i.Provider!=null&&i.Provider.Incomplete!=true&&
+    (i.AltHostsActive||(provObs!=null&&provObs.HasProvenance&&provObs.Fresh(utc,i.ContextRevision)&&provObs.Outcome!=ObservationOutcome.Unknown));
+   bool hasAntiBot=providerEvidenceValid&&i.Provider.TransportDetails.Values.Any(IsAntiBotRedirect);
+   var refusedCodes=!providerEvidenceValid?Array.Empty<int>():i.Provider.TransportDetails.Values.SelectMany(HttpStatusCodes).Where(c=>c==401||c==403||c==429||(c>=500&&c<=599)).Distinct().ToArray();
+   string refusedVerdict=hasAntiBot?L.T("TLS доступен; Google вернул проверку на подозрительный трафик (/sorry) для IP посредника. Выберите другой профиль")
+    :refusedCodes.Length==0?null
     :refusedCodes.Contains(403)?L.T("TLS доступен; HTTP 403 (сервер отказал в доступе). Причина не установлена")
     :refusedCodes.Contains(429)?L.T("TLS доступен; HTTP 429 (ограничение частоты или квоты). Причина не установлена")
     :refusedCodes.Any(c=>c>=500&&c<=599)?L.T("TLS доступен; HTTP 5xx (ошибка сервера или посредника). Причина не установлена")
@@ -236,13 +263,16 @@ namespace AntigravityGeminiDns {
     readiness.Completeness!=EvidenceCompleteness.Complete?L.T("Проверка неполна: работа моста не подтверждена"):
     refusedVerdict!=null?refusedVerdict:
     firstWarn!=null?firstWarn.Summary:L.T("Сетевые проверки пройдены; работа приложения не проверена");
-   return new DoctorReport{Layers=arr,FirstFailedId=firstFail?.Id,Verdict=verdict,Utc=utc,ContextRevision=i.ContextRevision,Observations=observations.ToArray(),Readiness=readiness};
+   string LState(string id){var l=arr.FirstOrDefault(x=>x.Id==id);return l==null?"SKIP":l.Level==DoctorLevel.Ok?"OK":l.Level==DoctorLevel.Warning?"WARN":l.Level==DoctorLevel.Fail?"FAIL":"SKIP";}
+   string l4=!providerEvidenceValid?"SKIP":hasAntiBot?"ANTIBOT":refusedCodes.Contains(429)?"RATELIMIT":refusedCodes.Length>0?"REFUSED":(i.Provider.TransportDetails.Values.Any(v=>!string.IsNullOrEmpty(v)&&v.StartsWith("TLS_OK_HTTP_",StringComparison.Ordinal))?"OK":"SKIP");
+   string layerSummary="L1(DoH):"+LState(IdProvider)+" L2(DNS):"+LState(IdAnswers)+" L3(TLS):"+(LState(IdTls)=="SKIP"?LState(IdProvider):LState(IdTls))+" L4(HTTP):"+l4+" L5(App):UNVERIFIED";
+   return new DoctorReport{Layers=arr,FirstFailedId=firstFail?.Id,Verdict=verdict,LayerSummary=layerSummary,Utc=utc,ContextRevision=i.ContextRevision,Observations=observations.ToArray(),Readiness=readiness};
   }
 
   internal static int[] HttpStatusCodes(string detail) {
    if(string.IsNullOrEmpty(detail))return Array.Empty<int>();
    var list=new List<int>();
-   foreach(string part in detail.Split(';',StringSplitOptions.TrimEntries|StringSplitOptions.RemoveEmptyEntries)) {
+   foreach(string part in detail.Split(new[]{';',','},StringSplitOptions.TrimEntries|StringSplitOptions.RemoveEmptyEntries)) {
     const string prefix="TLS_OK_HTTP_";
     int at=part.IndexOf(prefix,StringComparison.Ordinal);
     if(at<0)continue;
@@ -251,7 +281,8 @@ namespace AntigravityGeminiDns {
    }
    return list.ToArray();
   }
-  internal static bool IsHttpRefusal(string detail)=>HttpStatusCodes(detail).Any(c=>c==401||c==403||c==429||(c>=500&&c<=599));
+  internal static bool IsAntiBotRedirect(string detail)=>!string.IsNullOrEmpty(detail)&&(detail.IndexOf("_ANTIBOT",StringComparison.OrdinalIgnoreCase)>=0||detail.IndexOf("/sorry",StringComparison.OrdinalIgnoreCase)>=0);
+  internal static bool IsHttpRefusal(string detail)=>IsAntiBotRedirect(detail)||HttpStatusCodes(detail).Any(c=>c==401||c==403||c==429||(c>=500&&c<=599));
 
   // Five minutes is a diagnostic snapshot budget, invalidated sooner by network/policy/client-context changes.
   public static readonly TimeSpan Freshness=TimeSpan.FromMinutes(5);
@@ -309,7 +340,7 @@ namespace AntigravityGeminiDns {
    i.AgUnlockerMarker=HasAgUnlockerMarker(st);
   }
 
-  static string Str(JsonElement e,string name)=>e.TryGetProperty(name,out var v)&&v.ValueKind==JsonValueKind.String?v.GetString():null;
+  internal static string Str(JsonElement e,string name)=>e.TryGetProperty(name,out var v)&&v.ValueKind==JsonValueKind.String?v.GetString():null;
   static bool Bool(JsonElement e,string name)=>e.TryGetProperty(name,out var v)&&v.ValueKind==JsonValueKind.True;
   static string[] Strings(JsonElement e,string name)=>e.TryGetProperty(name,out var v)&&v.ValueKind==JsonValueKind.Array?v.EnumerateArray().Where(x=>x.ValueKind==JsonValueKind.String).Select(x=>x.GetString()).ToArray():new string[0];
   internal static bool HasAgUnlockerMarker(string json) {
@@ -334,7 +365,7 @@ namespace AntigravityGeminiDns {
   // Virtual adapters that can take DNS away from the bridge: a tunnel type or a name that says VPN/TUN (excluding passive Teredo). Pure over a plain list.
   static bool IsTeredoName(string name,string description)=>((name??"")+" "+(description??"")).IndexOf("teredo",StringComparison.OrdinalIgnoreCase)>=0;
   public static string[] VpnNames(IEnumerable<(string Name,string Description,bool Tunnel,bool Up)> adapters)=>adapters
-   .Where(a=>a.Up&&!IsTeredoName(a.Name,a.Description)&&(a.Tunnel||System.Text.RegularExpressions.Regex.IsMatch((a.Name??"")+" "+(a.Description??""),@"vpn|tunnel|wireguard|amnezia|wintun|tailscale|sing-box|sing-tun|tun2proxy|mihomo|clash|karing|hiddify|nekoray|nekobox|happ|cloudflarewarp|\bwarp\b|outline|zerotier|openvpn|mullvad|proton|\b(?:tun|tap)\d*\b",System.Text.RegularExpressions.RegexOptions.IgnoreCase)))
+   .Where(a=>a.Up&&!IsTeredoName(a.Name,a.Description)&&(a.Tunnel||System.Text.RegularExpressions.Regex.IsMatch((a.Name??"")+" "+(a.Description??""),@"vpn|tunnel|wireguard|amnezia|wintun|tailscale|sing-box|sing-tun|tun2proxy|mihomo|clash|flclash|karing|hiddify|nekoray|nekobox|happ|throne|v2ray|xray|cloudflarewarp|\bwarp\b|outline|zerotier|openvpn|mullvad|proton|nordlynx|surfshark|expressvpn|anyconnect|pangp|forti|softether|psiphon|hamachi|byedpi|\b(?:tun|tap)\d*\b",System.Text.RegularExpressions.RegexOptions.IgnoreCase)))
    .Select(a=>a.Name).ToArray();
   internal static string ReadSystemProxy() {
    try {
@@ -359,7 +390,30 @@ namespace AntigravityGeminiDns {
     var network=EvidenceContext.NetworkRevision();if(network==null)return null;
     var env=new LiveBrowserEnv();
     var browser=string.Join("|",BrowserCatalog.Detect(env).Select(b=>b.Name+":"+BrowserCatalog.Evaluate(b,env).Status).OrderBy(x=>x,StringComparer.Ordinal));
-    return EvidenceContext.Hash(network+"|"+Recovery.ReadJournal()+"|"+ProfileCatalog.BuiltIn.Version+"|"+browser+"|native-windows-resolver");
+    string journal=Recovery.ReadJournal();
+    string cb=Recovery.ReadConflictBackup();
+    string route="";
+    if(!string.IsNullOrWhiteSpace(journal)){
+     try{
+      using var jdoc=JsonDocument.Parse(journal);
+      if(jdoc.RootElement.TryGetProperty("Servers",out var sv)&&sv.ValueKind==JsonValueKind.Array){
+       var srvs=sv.EnumerateArray().Where(x=>x.ValueKind==JsonValueKind.String).Select(x=>x.GetString()).Where(Program.PublicIp).ToArray();
+       if(srvs.Length>0)route=EvidenceContext.RouteContext(srvs)??"";
+      }
+     }catch{}
+    }
+    string hostsStamp="";
+    if(!string.IsNullOrWhiteSpace(cb)&&cb.Contains("\"AltHosts\"",StringComparison.Ordinal)){
+     try{
+      string hp=Path.Combine(Environment.SystemDirectory,"drivers","etc","hosts");
+      var fi=new FileInfo(hp);
+      if(fi.Exists&&fi.Length<=4*1024*1024){
+       using var fs=new FileStream(hp,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
+       hostsStamp=fi.Length+"|"+fi.LastWriteTimeUtc.Ticks+"|"+Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(fs));
+      }else hostsStamp=fi.Exists?(fi.Length+"|"+fi.LastWriteTimeUtc.Ticks):"missing";
+     }catch{hostsStamp="err";}
+    }
+    return EvidenceContext.Hash(network+"|"+route+"|"+journal+"|"+cb+"|"+hostsStamp+"|"+ProfileCatalog.BuiltIn.Version+"|"+RuntimeCatalog.EvidenceRevision+"|"+CustomProfileStore.Revision()+"|"+browser+"|native-windows-resolver");
    }catch{return null;}
   }
   public async Task<DoctorInput> CollectAsync(CancellationToken ct) {
@@ -385,26 +439,26 @@ namespace AntigravityGeminiDns {
      Doctor.ApplyStatus(i,output,code);
     }catch(OperationCanceledException){throw;}catch{Doctor.ApplyStatus(i,null,1);}
     foreach(string id in new[]{Doctor.IdRules,Doctor.IdConflicts})Record(id,"Windows NRPT engine status","bounded status/readback","windows-system-resolver",i.EngineReason==null?ObservationOutcome.Passed:ObservationOutcome.Unknown,i.EngineReason);
-    if(i.BridgeOn&&i.Servers.Length>0&&(i.PlainDns||!string.IsNullOrEmpty(i.Template))){
-     var live=new HealthMonitor.Live();
+    var live=new HealthMonitor.Live();
+    if(i.BridgeOn&&!i.AltHostsActive&&i.Servers.Length>0&&(i.PlainDns||!string.IsNullOrEmpty(i.Template))){
      try{
       var probeTargets=(i.PartialBridge&&i.AppliedTargets.Length>0)?i.AppliedTargets:i.Targets;
-      i.Provider=await live.Provider(i.Servers,i.Template,probeTargets,i.PlainDns,ct);
-      if((i.RulesOk||i.AltHostsActive)&&i.Provider.Validated.Length>0&&(Program.IsKnownScope(probeTargets)||(i.PartialBridge&&probeTargets.Length>0))){
+      var scopeTargets=i.Targets.Length>0?i.Targets:probeTargets;
+      var scopeFlags=Program.ScopeFlagsCovering(scopeTargets);
+      i.Provider=await live.Provider(i.Servers,i.Template,scopeTargets,i.PlainDns,ct);
+      if(!i.AltHostsActive&&i.RulesOk&&i.Provider.Validated.Length>0&&(scopeFlags.Core||scopeFlags.Gemini||scopeFlags.Google)){
        var hosts=HealthMonitor.UnshadowedProbeHosts(probeTargets,i.SkippedTargets,i.NarrowerForeignTargets);
        if(hosts.Length>0){
         using var netSess=NetworkLifetime.OpenSession();
-        i.SystemAnswersMatch=await Program.InScopeAsync(Program.HasCore(probeTargets),Program.HasGemini(probeTargets),Program.HasGoogle(probeTargets),async()=>{
+        i.SystemAnswersMatch=await Program.InScopeAsync(scopeFlags.Core,scopeFlags.Gemini,scopeFlags.Google,async()=>{
          ProviderProbe fresh=null;
          foreach(var host in hosts){
-          var answers=i.AltHostsActive
-           ?(await System.Net.Dns.GetHostAddressesAsync(host,ct)).Where(a=>a.AddressFamily==System.Net.Sockets.AddressFamily.InterNetwork).Select(a=>a.ToString()).ToArray()
-           :await live.SystemAnswers(host,ct);
+          var answers=await live.SystemAnswers(host,ct);
           if(!i.Provider.Answers.TryGetValue(host,out var expected)||expected.Length==0)return (bool?)null;
           if(answers.Length==0)return false;
           if(answers.Any(address=>!expected.Contains(address))){
            if(answers.Any(address=>!Program.PublicIp(address)))return false;
-           fresh??=await live.Provider(i.Servers,i.Template,probeTargets,i.PlainDns,ct);
+           fresh??=await live.Provider(i.Servers,i.Template,scopeTargets,i.PlainDns,ct);
            if(!fresh.Answers.TryGetValue(host,out var freshExp)||freshExp.Length==0||answers.Any(address=>!freshExp.Contains(address)))return false;
           }
          }
@@ -413,10 +467,74 @@ namespace AntigravityGeminiDns {
        }
       }
      }
-     catch(OperationCanceledException){throw;}catch{}
+     catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}catch{}
     }
-    foreach(string id in new[]{Doctor.IdProvider,Doctor.IdTls})Record(id,"provider probe","DoH query + certificate-validated target TLS","direct-provider",i.Provider==null?ObservationOutcome.Unknown:ObservationOutcome.Passed,i.Provider==null?"PROVIDER_NOT_MEASURED":null);
-    Record(Doctor.IdAnswers,"Windows system resolver and provider probe","IPv4 answer comparison for applied scope","windows-system-resolver",i.SystemAnswersMatch==true?ObservationOutcome.Passed:i.SystemAnswersMatch==false?ObservationOutcome.Failed:ObservationOutcome.Unknown,i.SystemAnswersMatch.HasValue?null:"SYSTEM_DNS_NOT_MEASURED");
+    if(i.BridgeOn&&i.AltHostsActive){
+     try{
+      var altEntries=new List<(string Host,string Address)>();
+      void ParseAltRows(string rawJson,bool fromStatus){
+       if(string.IsNullOrWhiteSpace(rawJson))return;
+       try{
+        using var sdoc=JsonDocument.Parse(rawJson);
+        JsonElement arr;
+        if(fromStatus){
+         if(!sdoc.RootElement.TryGetProperty("AltHostsEntries",out arr)||arr.ValueKind!=JsonValueKind.Array)return;
+        }else{
+         if(!sdoc.RootElement.TryGetProperty("AltHosts",out var ah)||ah.ValueKind!=JsonValueKind.Object||!ah.TryGetProperty("Applied",out arr)||arr.ValueKind!=JsonValueKind.Array)return;
+        }
+        foreach(var row in arr.EnumerateArray()){
+         string h=Doctor.Str(row,"Host"),a=Doctor.Str(row,"Address");
+         if(!string.IsNullOrWhiteSpace(h)&&!string.IsNullOrWhiteSpace(a))altEntries.Add((h,a));
+        }
+       }catch{}
+      }
+      ParseAltRows(statusOutput,fromStatus:true);
+      if(altEntries.Count==0)ParseAltRows(Recovery.ReadConflictBackup(),fromStatus:false);
+      if(altEntries.Count>0){
+       i.Provider??=new ProviderProbe();
+       var altScope=altEntries.Select(e=>e.Host).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+       using var netSess=NetworkLifetime.OpenSession();
+       bool allSysOk=true;
+       bool anySysMeasured=false;
+       foreach(var (ahost,aaddr) in altEntries){
+        try{
+         var sys=await HealthMonitor.InAppliedScope(altScope,()=>live.SystemHostsAnswers(ahost,ct))??Array.Empty<string>();
+         anySysMeasured=true;
+         if(sys.Length==0||sys.Any(x=>!string.Equals(x,aaddr,StringComparison.Ordinal))||sys.Any(x=>!Program.PublicIp(x)))allSysOk=false;
+        }catch(NetworkAdmissionTimeoutException) when(!ct.IsCancellationRequested){i.Provider.Incomplete=true;}
+        catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}
+        catch{allSysOk=false;anySysMeasured=true;}
+        try{
+         var tls=await Probing.TlsAsync(aaddr,443,ahost,5000,ct);
+         if(tls.Error=="NETWORK_ADMISSION_TIMEOUT"){i.Provider.Incomplete=true;}
+         else{
+          if(tls.Ok){
+           string httpRes=await Program.Tls(aaddr,ahost,ct);
+           if(httpRes=="NETWORK_ADMISSION_TIMEOUT")i.Provider.Incomplete=true;
+           else if(!string.IsNullOrEmpty(httpRes))i.Provider.TransportDetails[ahost]=httpRes;
+          }
+          if(!tls.Ok)i.TlsOk=false;else if(i.TlsOk==null)i.TlsOk=true;
+         }
+        }catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}
+        catch{i.TlsOk=false;}
+       }
+       if(anySysMeasured)i.SystemAnswersMatch=allSysOk;
+      }
+     }catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}catch(Exception ex){
+      if(i.EngineReason==null&&i.ForeignConflicts.Length==0&&i.Observations.TryGetValue(Doctor.IdConflicts,out var cObs)){
+       cObs.Outcome=ObservationOutcome.Unknown;
+       cObs.Reason="CONFLICT_SCAN_FAILED:"+ex.GetType().Name;
+      }
+     }
+    }
+    foreach(string id in new[]{Doctor.IdProvider,Doctor.IdTls}){
+     bool measured=id==Doctor.IdTls?(i.TlsOk.HasValue||i.Provider!=null):(i.Provider!=null);
+     ObservationOutcome provOut=!i.BridgeOn?ObservationOutcome.Skipped:(measured?ObservationOutcome.Passed:ObservationOutcome.Unknown);
+     string provReason=!i.BridgeOn?"BRIDGE_OFF":(measured?null:"PROVIDER_NOT_MEASURED");
+     Record(id,"provider probe","DoH query + certificate-validated target TLS","direct-provider",provOut,provReason);
+    }
+    ObservationOutcome ansOut=!i.BridgeOn?ObservationOutcome.Skipped:(i.SystemAnswersMatch==true?ObservationOutcome.Passed:i.SystemAnswersMatch==false?ObservationOutcome.Failed:ObservationOutcome.Unknown);
+    Record(Doctor.IdAnswers,"Windows system resolver and provider probe","IPv4 answer comparison for applied scope","windows-system-resolver",ansOut,!i.BridgeOn?"BRIDGE_OFF":(i.SystemAnswersMatch.HasValue?null:"SYSTEM_DNS_NOT_MEASURED"));
     try{
      i.Port53=LocalPort53.Find(53,out bool complete);
      bool observed=complete||i.Port53.Length>0;
@@ -428,8 +546,9 @@ namespace AntigravityGeminiDns {
      var nics=NetworkInterface.GetAllNetworkInterfaces().Where(n=>{
       if(n.NetworkInterfaceType!=NetworkInterfaceType.Tunnel)return true;
       try{
-       var p=n.GetIPProperties();int idx=p.GetIPv4Properties()?.Index??-1;
-       if(idx<0)try{idx=p.GetIPv6Properties()?.Index??-1;}catch{}
+       var p=n.GetIPProperties();int idx=-1;
+       try{idx=p.GetIPv4Properties()?.Index??-1;}catch(NetworkInformationException){}
+       if(idx<0)try{idx=p.GetIPv6Properties()?.Index??-1;}catch(NetworkInformationException){}
        var addrs=p.UnicastAddresses.Where(a=>!a.Address.IsIPv6LinkLocal).Select(a=>a.Address.ToString()).ToArray();
        bool passiveTeredo=idx!=primary&&addrs.Length>0&&addrs.All(a=>a.StartsWith("2001:0:",StringComparison.OrdinalIgnoreCase)||a.StartsWith("fe80:",StringComparison.OrdinalIgnoreCase));
        return !passiveTeredo;
@@ -439,13 +558,28 @@ namespace AntigravityGeminiDns {
      i.NetworkSignals=Interference.Observe();
      i.ProviderRoutes=Interference.Routes(i.Servers,EvidenceContext.BestInterfaceFor);
      try{
-      i.DnsClientServiceRunning=ConflictResolver.IsDnsClientServiceRunning();
+      var svcState=ConflictResolver.QueryServiceRunState("Dnscache");
+      i.DnsClientServiceState=svcState;
+      i.DnsClientServiceRunning=svcState==ConflictResolver.ServiceRunState.Running?true:svcState==ConflictResolver.ServiceRunState.Stopped?false:(bool?)null;
       var scan=await ConflictResolver.ScanLiveAsync(statusOutput,i.Servers.Length>0?i.Servers:Program.Servers,i.Template,i.Targets.Length>0?i.Targets:Program.Targets,i.PlainDns||!WindowsCapabilities.NativeDohSupported,ct);
-      i.FirewallBlocked=scan.CanResolveFirewall;
+      i.FirewallBlocked=scan.HasFirewallBlock;
       i.DeadLocalProxy=scan.Input.Proxy?.HasDeadLocalProxy??false;
+      i.AgUnlockerLoopback=scan.Items.Any(it=>it.Id=="ag-unlocker-loopback"&&it.Severity==ConflictSeverity.Blocking);
+      i.DeadIdeProxy=scan.Items.Any(it=>it.Id=="proxy-ide-override"&&it.Severity==ConflictSeverity.Blocking);
       i.ZapretUnexcluded=scan.CanResolveZapret;
       i.AmneziaKillSwitch=scan.Input.Amnezia?.StrictKillSwitch??false;
-     }catch(OperationCanceledException){throw;}catch{}
+      if(i.EngineReason!=null&&(i.DnsClientServiceRunning==false||i.FirewallBlocked||i.DeadLocalProxy||i.AmneziaKillSwitch||i.AgUnlockerLoopback||i.DeadIdeProxy)){
+       if(i.Observations.TryGetValue(Doctor.IdConflicts,out var cObs)){
+        cObs.Outcome=ObservationOutcome.Passed;
+        cObs.Reason="CONFIRMED_LOCAL_CONFLICT";
+       }
+      }
+     }catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}catch(Exception ex){
+      if(i.EngineReason==null&&i.ForeignConflicts.Length==0&&i.Observations.TryGetValue(Doctor.IdConflicts,out var cObs)){
+       cObs.Outcome=ObservationOutcome.Unknown;
+       cObs.Reason="CONFLICT_SCAN_FAILED:"+ex.GetType().Name;
+      }
+     }
      Record(Doctor.IdVpn,"Windows network and settings","active adapters, tool/proxy signals, and OS route selection","local-host");
     }catch(Exception e){Record(Doctor.IdVpn,"Windows adapters","active tunnel/name/proxy observation","local-host",ObservationOutcome.Unknown,e.GetType().Name);}
     try{

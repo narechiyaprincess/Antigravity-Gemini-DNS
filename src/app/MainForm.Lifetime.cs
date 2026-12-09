@@ -1,13 +1,8 @@
 using System;
-using System.Collections.Generic;
 using System.Drawing;
-using System.IO;
 using System.Linq;
-using System.Net;
 using System.Runtime.InteropServices;
-using System.Text.Json;
 using System.Threading;
-using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace AntigravityGeminiDns {
@@ -15,31 +10,65 @@ namespace AntigravityGeminiDns {
   const int DwmCloak=13; // DWMWA_CLOAK
   const uint RedrawFirstFrame=0x0001|0x0004|0x0080|0x0100; // RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW
   [DllImport("user32.dll")]static extern bool RedrawWindow(IntPtr hwnd,IntPtr updateRect,IntPtr updateRegion,uint flags);
+  [DllImport("user32.dll")]static extern bool SetForegroundWindow(IntPtr hwnd);
   [DllImport("dwmapi.dll")]static extern int DwmFlush();
   bool firstFramePublished,firstFrameCloaked;
   System.Windows.Forms.Timer startupTimer;
+  long lastTrayClickTick;
   protected override bool ShowWithoutActivation=>windowSession?.ShowWithoutActivation??false;
   void InitTray(bool visible=true){
-   var menu=new ContextMenuStrip{Renderer=new ToolStripProfessionalRenderer(new DarkColors()){RoundedEdges=false},ShowImageMargin=false,BackColor=Theme.Card,ForeColor=Theme.Text,Font=Theme.F(9.5f)};
-   var open=trayOpen=new ToolStripMenuItem(L.T("Открыть окно")){ForeColor=Theme.Text,Padding=new Padding(4,5,4,5)};open.Click+=(_,__)=>ShowWindow();
-   trayStatus=new ToolStripMenuItem(L.T("Мост: проверяю…")){Enabled=false,ForeColor=Theme.Muted};
-   trayToggle=new ToolStripMenuItem(L.T("Подключить мост")){ForeColor=Theme.Text,Padding=new Padding(4,5,4,5)};trayToggle.Click+=async(_,__)=>{try{if(!busy&&known){if(altHostsActive&&!needsRestore){await RollbackConflictsFromUiAsync();return;}if(HasPendingScopeChange){ShowWindow();await Mutate("enable");}else await Mutate(needsRestore?"restore":"enable");}}catch(Exception e){Log("Ошибка: "+e.Message);}};
-   trayFix=new ToolStripMenuItem(L.T("Починить мост")){ForeColor=Theme.Amber,Padding=new Padding(4,5,4,5),Visible=false};trayFix.Click+=async(_,__)=>{try{if(!busy&&known&&health!=null&&health.CanFix)await Mutate("enable",true);}catch(Exception e){Log("Ошибка: "+e.Message);}};
+   var menu=new ContextMenuStrip();
+   Theme.StyleContextMenu(menu);
+   var pad=new Padding(4,5,4,5);
+   var open=trayOpen=new ToolStripMenuItem(L.T("Открыть окно")){ForeColor=Theme.Text,Padding=pad};open.Click+=(_,__)=>ShowWindow();
+   trayStatus=new ToolStripMenuItem(L.T("Мост: проверяю…")){Enabled=false,ForeColor=Theme.Muted,Padding=pad};
+   trayToggle=new ToolStripMenuItem(L.T("Подключить мост")){ForeColor=Theme.Text,Padding=pad};trayToggle.Click+=async(_,__)=>{try{if(!busy&&known){if(altHostsActive&&!needsRestore){await RollbackConflictsFromUiAsync();return;}if(HasPendingScopeChange){ShowWindow();await Mutate("enable");}else await Mutate(needsRestore?"restore":"enable");}}catch(Exception e){Log("Ошибка: "+e.Message);}};
+   trayFix=new ToolStripMenuItem(L.T("Починить мост")){ForeColor=Theme.Amber,Padding=pad,Visible=false};trayFix.Click+=async(_,__)=>{try{if(!busy&&known&&health!=null&&health.CanFix)await Mutate("enable",true);}catch(Exception e){Log("Ошибка: "+e.Message);}};
+   var exit=trayExit=new ToolStripMenuItem(L.T("Выход")){ForeColor=Theme.Text,Padding=pad};exit.Click+=(_,__)=>{if(needsRestore)Log(L.T("Выход из программы: активные правила DNS сохраняются в Windows."));else if(altHostsActive)Log(L.T("Выход из программы: активные записи hosts (Альтернативный режим) сохраняются в Windows."));exiting=true;Close();};
+   menu.Items.AddRange(new ToolStripItem[]{open,trayStatus,new ToolStripSeparator(),trayFix,trayToggle});
    AddServiceTray(menu);
-   var exit=trayExit=new ToolStripMenuItem(L.T("Выход")){ForeColor=Theme.Text,Padding=new Padding(4,5,4,5)};exit.Click+=(_,__)=>{if(needsRestore)Log(L.T("Выход из программы: активные правила DNS сохраняются в Windows."));exiting=true;Close();};
-   menu.Items.AddRange(new ToolStripItem[]{open,trayStatus,new ToolStripSeparator(),trayFix,trayToggle,new ToolStripSeparator(),exit});
+   if(trayDoctor!=null)trayDoctor.Padding=pad;
+   menu.Items.Add(new ToolStripSeparator());
+   menu.Items.Add(exit);
    trayOn=new Icon(iconOn,SystemInformation.SmallIconSize);trayOff=new Icon(iconOff,SystemInformation.SmallIconSize);
    tray=new NotifyIcon{Icon=trayOff,Text="AGDNS",Visible=visible,ContextMenuStrip=menu};
-   tray.MouseClick+=(_,e)=>{if(e.Button==MouseButtons.Left)ToggleWindow();};
+   tray.MouseClick+=(_,e)=>{
+    if(e.Button!=MouseButtons.Left)return;
+    long now=Environment.TickCount64;
+    if(now-lastTrayClickTick<=SystemInformation.DoubleClickTime){ShowWindow();return;}
+    lastTrayClickTick=now;
+    ToggleWindow();
+   };
+   tray.MouseDoubleClick+=(_,e)=>{if(e.Button==MouseButtons.Left){lastTrayClickTick=Environment.TickCount64;ShowWindow();}};
+   tray.BalloonTipClicked+=(_,__)=>{if(updateBalloonPending){updateBalloonPending=false;ShowWindow();ShowUpdateDetailsDialog();}};
+   tray.BalloonTipClosed+=(_,__)=>{updateBalloonPending=false;};
   }
   void ToggleWindow(){if(Visible&&WindowState!=FormWindowState.Minimized)Hide();else ShowWindow();}
   public void ShowWindow(){
    if(IsDisposed||Disposing)return;
    if(WindowState==FormWindowState.Minimized)WindowState=FormWindowState.Normal;
-   if(!Visible)Show();
+   bool wasHidden=!Visible;
+   if(wasHidden){
+    if(Motion.Enabled&&windowSession.Interactive&&!ShowWithoutActivation)Opacity=0;
+    Show();
+   }
+   UpdateDetailsText();UpdateButtons();
    Activate();BringToFront();
+   try{SetForegroundWindow(Handle);}catch{}
+   if(wasHidden&&Opacity<1){
+    if(!Motion.Enabled){Opacity=1;return;}
+    long start=System.Diagnostics.Stopwatch.GetTimestamp();
+    Motion.Run(()=>{
+     if(IsDisposed||!Visible){if(!IsDisposed)Opacity=1;return false;}
+     if(!Motion.Enabled){Opacity=1;return false;}
+     float t=(float)((System.Diagnostics.Stopwatch.GetTimestamp()-start)*1000.0/System.Diagnostics.Stopwatch.Frequency/140.0);
+     if(t>=1f){Opacity=1;return false;}
+     Opacity=Motion.Ease(t);
+     return true;
+    });
+   }
   }
-  static void Flash(PillButton b,string text,int ms=1400){
+  internal static void Flash(PillButton b,string text,int ms=1400){
    var prev=b.Tag as Tuple<string,System.Windows.Forms.Timer>;string orig=prev?.Item1??b.Text;
    if(prev!=null){prev.Item2.Stop();prev.Item2.Dispose();}
    var t=new System.Windows.Forms.Timer{Interval=ms};b.Tag=Tuple.Create(orig,t);b.Text=text;
@@ -51,10 +80,10 @@ namespace AntigravityGeminiDns {
    _=Handle;
    showRegistration?.Unregister(null);
    showRegistration=ThreadPool.RegisterWaitForSingleObject(evt,(_,__)=>{
-    try{BeginInvoke(new Action(ShowWindow));}catch(InvalidOperationException){}
+    try{if(IsHandleCreated&&!IsDisposed)BeginInvoke(new Action(ShowWindow));}catch(Exception ex) when(ex is InvalidOperationException||ex is ObjectDisposedException){}
    },null,-1,false);
   }
-  void Notify(string text){if(tray!=null&&settings.Notify&&!Visible)try{tray.ShowBalloonTip(2500,"AGDNS",text,ToolTipIcon.Info);}catch{}}
+  void Notify(string text){if(tray!=null&&settings.Notify&&!Visible){updateBalloonPending=false;try{tray.ShowBalloonTip(2500,"AGDNS",text,ToolTipIcon.Info);}catch{}}}
   protected override void SetVisibleCore(bool value){
    if(value&&hideOnStart){hideOnStart=false;if(!IsHandleCreated)CreateHandle();value=false;}
    base.SetVisibleCore(value);
@@ -96,7 +125,8 @@ namespace AntigravityGeminiDns {
    SaveWindowPosition();
    if(PatchWriteBusy&&windowSession.Interactive&&e.CloseReason==CloseReason.UserClosing){
     e.Cancel=true;exiting=false;
-    MessageBox.Show(this,L.T("Идёт запись или восстановление файла патча. Дождитесь завершения операции, чтобы избежать повреждения файла."),Text,MessageBoxButtons.OK,MessageBoxIcon.Warning);
+    if(!Visible)ShowWindow();
+    CompactDialog.Alert(this,Text,L.T("Идёт запись или восстановление файла патча. Дождитесь завершения операции, чтобы избежать повреждения файла."),danger:true);
     return;
    }
    if(windowSession.Interactive&&!exiting&&e.CloseReason==CloseReason.UserClosing&&settings.CloseToTray&&tray!=null){
@@ -105,12 +135,20 @@ namespace AntigravityGeminiDns {
     return;
    }
    // Windows shutdown or log-off is never held by a dialog: the operation is cancelled and its journal is recovered on the next start.
-   if(busy||benchRunning){if(windowSession.Interactive&&e.CloseReason==CloseReason.UserClosing&&MessageBox.Show(this,L.T("Операция ещё идёт. Прервать её и закрыть программу?"),Text,MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes){e.Cancel=true;exiting=false;return;}if(busy)AbortedBusyOnClose=true;reportCts?.Cancel();currentCts?.Cancel();benchCts?.Cancel();}
+   if(busy||benchRunning||elevatedBusy){
+    if(windowSession.Interactive&&e.CloseReason==CloseReason.UserClosing){
+     if(!Visible)ShowWindow();
+     if(!CompactDialog.Confirm(this,Text,L.T("Операция ещё идёт. Прервать её и закрыть программу?"),L.En?"Yes":"Да",L.En?"No":"Нет",danger:true,defaultNo:true)){e.Cancel=true;exiting=false;return;}
+    }
+    if(busy||elevatedBusy)AbortedBusyOnClose=true;
+    reportCts?.Cancel();currentCts?.Cancel();benchCts?.Cancel();
+   }
+   else if(reportRunning||doctorRunning){reportCts?.Cancel();doctorCts?.Cancel();}
    if(PatchWriteBusy)AbortedBusyOnClose=true;
    if(PatchReadBusy)patchCts?.Cancel();
   }
   void OnUserPreferenceChanged(object s,Microsoft.Win32.UserPreferenceChangedEventArgs e){
-   Motion.RefreshFromSystem(windowSession.Interactive);
+   Motion.Configure(windowSession.Interactive,settings.AnimationsEnabled);
    try{if(IsHandleCreated&&!IsDisposed)BeginInvoke(new Action(()=>{if(!IsDisposed){UpdateButtons();Invalidate(true);}}));}catch{}
   }
   protected override void Dispose(bool disposing){
@@ -120,9 +158,11 @@ namespace AntigravityGeminiDns {
     try{benchCts?.Cancel();benchCts?.Dispose();}catch(ObjectDisposedException){}
     try{patchCts?.Cancel();patchCts?.Dispose();}catch(ObjectDisposedException){}
     try{updateCts?.Cancel();updateCts?.Dispose();}catch(ObjectDisposedException){}
+    try{reportCts?.Cancel();reportCts?.Dispose();}catch(ObjectDisposedException){}
+    try{doctorCts?.Cancel();doctorCts?.Dispose();}catch(ObjectDisposedException){}
     try{lifeCts.Cancel();lifeCts.Dispose();}catch(ObjectDisposedException){}
     showRegistration?.Unregister(null);showRegistration=null;StopHealth();assistedBackend?.Dispose();
-    currentCts=null;benchCts=null;patchCts=null;updateCts=null;startupTimer?.Stop();startupTimer?.Dispose();startupTimer=null;benchTimer.Dispose();pingTimer?.Dispose();if(tray!=null){tray.Visible=false;var tm=tray.ContextMenuStrip;tray.ContextMenuStrip=null;tm?.Font?.Dispose();tm?.Dispose();tray.Dispose();}
+    currentCts=null;benchCts=null;patchCts=null;updateCts=null;reportCts=null;doctorCts=null;startupTimer?.Stop();startupTimer?.Dispose();startupTimer=null;updateTimer?.Stop();updateTimer?.Dispose();updateTimer=null;benchCooldownTimer?.Stop();benchCooldownTimer?.Dispose();benchCooldownTimer=null;benchTimer.Dispose();pingTimer?.Dispose();if(tray!=null){tray.Visible=false;var tm=tray.ContextMenuStrip;tray.ContextMenuStrip=null;tm?.Font?.Dispose();tm?.Dispose();tray.Dispose();}
     serviceBrowserIcon?.Dispose();serviceBrowserIcon=null;scopeSel.BrowserIcon=null;
     Icon=null;iconOn?.Dispose();iconOff?.Dispose();iconOn=iconOff=null;trayOn?.Dispose();trayOff?.Dispose();foreach(var dot in trayDots.Values)dot.Dispose();trayDots.Clear();
    }
@@ -130,10 +170,10 @@ namespace AntigravityGeminiDns {
    if(disposing){serviceFonts?.Dispose();serviceFonts=null;}
   }
   Control overlayFocusOrigin;
-  bool AnyOverlayVisible=>(detailsPanel?.Visible==true)||(logsPanel?.Visible==true)||(diagnosticPanel?.Visible==true)||(browserPanel?.Visible==true);
+  bool AnyOverlayVisible=>(detailsPanel?.Visible==true)||(logsPanel?.Visible==true)||(changelogPanel?.Visible==true)||(diagnosticPanel?.Visible==true)||(browserPanel?.Visible==true);
   bool IsOverlayControl(Control c){
    for(var cur=c;cur!=null;cur=cur.Parent){
-    if(cur==detailsPanel||cur==logsPanel||cur==diagnosticPanel||cur==browserPanel)return true;
+    if(cur==detailsPanel||cur==logsPanel||cur==changelogPanel||cur==diagnosticPanel||cur==browserPanel)return true;
    }
    return false;
   }
@@ -149,14 +189,17 @@ namespace AntigravityGeminiDns {
    if(target!=null&&!target.IsDisposed&&target.Visible&&target.Enabled&&target.CanFocus)target.Focus();
   }
   protected override bool ProcessCmdKey(ref Message msg,Keys keyData){
-   if(keyData==Keys.Escape&&diagnosticPanel!=null&&diagnosticPanel.Visible){doctorCts?.Cancel();diagnosticPanel.Visible=false;LeaveOverlayFocus();return true;}
+   if(keyData==Keys.Escape&&diagnosticPanel!=null&&diagnosticPanel.Visible){CloseDiagnosticPanel(restoreTab:true);return true;}
    if(keyData==Keys.Escape&&logsPanel!=null&&logsPanel.Visible){logsPanel.Visible=false;LeaveOverlayFocus();return true;}
+   if(keyData==Keys.Escape&&changelogPanel!=null&&changelogPanel.Visible){CloseChangelogScreen();return true;}
    if(keyData==Keys.Escape&&browserPanel!=null&&browserPanel.Visible){CloseBrowserPanel(false);return true;}
    if(keyData==Keys.Escape&&detailsPanel!=null&&detailsPanel.Visible){detailsPanel.Visible=false;LeaveOverlayFocus();return true;}
    if(keyData==Keys.Escape&&doctorRunning){doctorCts?.Cancel();return true;}
+   if(keyData==Keys.Escape&&reportRunning){reportCts?.Cancel();return true;}
    if(keyData==Keys.Escape&&busy){reportCts?.Cancel();currentCts?.Cancel();return true;}
    if(keyData==Keys.Escape&&PatchReadBusy){patchCts?.Cancel();return true;}
    if(keyData==Keys.Escape&&PatchWriteBusy)return true;
+   if(keyData==Keys.Escape&&(updateChecking||updateInstalling)){updateCts?.Cancel();return true;}
    if(keyData==Keys.F6){var _=DoctorAsync();return true;}
    if(keyData==Keys.F5&&!busy){var _=RefreshStatus();return true;}
    if((keyData&Keys.Control)==Keys.Control){int n=(int)(keyData&Keys.KeyCode)-(int)Keys.D1;if(n>=0&&n<NavBar.Count&&(keyData&~Keys.KeyCode)==Keys.Control){nav.Selected=n;return true;}}

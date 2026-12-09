@@ -1,11 +1,8 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
-using System.IO;
 using System.Linq;
-using System.Text.Json;
 using System.Windows.Forms;
 
 namespace AntigravityGeminiDns {
@@ -15,18 +12,34 @@ namespace AntigravityGeminiDns {
  // The line under the title. With a DotSource it shows a small status dot before a single line of text (the pair centred as one group); otherwise it is a plain label.
  internal sealed class ContextLabel:Label {
   public Func<Color> DotSource;
+  bool hot;
   const TextFormatFlags Flags=TextFormatFlags.Left|TextFormatFlags.Top|TextFormatFlags.NoPadding|TextFormatFlags.SingleLine;
+  public ContextLabel(){SetStyle(ControlStyles.OptimizedDoubleBuffer|ControlStyles.ResizeRedraw,true);}
+  protected override void OnMouseEnter(EventArgs e){if(Cursor==Cursors.Hand){hot=true;Invalidate();}base.OnMouseEnter(e);}
+  protected override void OnMouseLeave(EventArgs e){if(hot){hot=false;Invalidate();}base.OnMouseLeave(e);}
   protected override void OnPaint(PaintEventArgs e){
    Color dot=DotSource?.Invoke()??Color.Empty;var g=e.Graphics;
-   if(dot==Color.Empty||string.IsNullOrEmpty(Text)||Text.Contains((char)10)){base.OnPaint(e);return;}
+   Color ink=hot&&Cursor==Cursors.Hand?Theme.Mix(ForeColor,Theme.Text,.45f):ForeColor;
+   if(dot==Color.Empty||string.IsNullOrEmpty(Text)){
+    if(hot&&Cursor==Cursors.Hand)TextRenderer.DrawText(g,Text,Font,ClientRectangle,ink,TextFormatFlags.HorizontalCenter|TextFormatFlags.Top|TextFormatFlags.WordBreak|TextFormatFlags.NoPadding);
+    else base.OnPaint(e);
+    return;
+   }
    float k=DeviceDpi/96f,dd=6*k,gap=7*k;
    int tw=TextRenderer.MeasureText(g,Text,Font,Size.Empty,Flags).Width,lh=TextRenderer.MeasureText(g,"Ag",Font,Size.Empty,Flags).Height;
-   if(tw+dd+gap>Width){base.OnPaint(e);return;}
+   if(Text.Contains((char)10)||tw+dd+gap>Width){
+    int indent=(int)Math.Ceiling(dd+gap);
+    var oldW=g.SmoothingMode;g.SmoothingMode=SmoothingMode.AntiAlias;
+    using(var b=new SolidBrush(dot))g.FillEllipse(b,0,(lh-dd)/2f+.5f*k,dd,dd);
+    g.SmoothingMode=oldW;
+    TextRenderer.DrawText(g,Text,Font,new Rectangle(indent,0,Math.Max(1,Width-indent),Height),ink,TextFormatFlags.Left|TextFormatFlags.Top|TextFormatFlags.WordBreak|TextFormatFlags.NoPadding);
+    return;
+   }
    float left=(Width-(dd+gap+tw))/2f;
    var old=g.SmoothingMode;g.SmoothingMode=SmoothingMode.AntiAlias;
    using(var b=new SolidBrush(dot))g.FillEllipse(b,left,(lh-dd)/2f+.5f*k,dd,dd);
    g.SmoothingMode=old;
-   TextRenderer.DrawText(g,Text,Font,new Rectangle((int)Math.Round(left+dd+gap),0,tw+2,lh),ForeColor,Flags);
+   TextRenderer.DrawText(g,Text,Font,new Rectangle((int)Math.Round(left+dd+gap),0,tw+2,lh),ink,Flags);
   }
  }
 
@@ -59,14 +72,19 @@ namespace AntigravityGeminiDns {
  internal sealed partial class ProfileTelemetry:Surface{
   public const int WindowMinutes=30;
   TelemetryData data=new TelemetryData();string summary="";long[] trend=new long[0];
-  public ProfileTelemetry(){SetStyle(ControlStyles.Selectable,false);TabStop=false;Cursor=Cursors.Default;AccessibleRole=AccessibleRole.StaticText;}
+  readonly Anim glideA;
+  public ProfileTelemetry(){SetStyle(ControlStyles.Selectable,false);TabStop=false;Cursor=Cursors.Default;AccessibleRole=AccessibleRole.StaticText;glideA=new Anim(this,1f,220);}
   
   
   
   
   public void Show(TelemetryData d,string summary,long[] trend){
-   data=d??new TelemetryData();this.summary=summary??"";this.trend=trend??new long[0];
-   AccessibleName=this.summary;Text=this.summary;Invalidate();
+   var next=d??new TelemetryData();
+   bool changed=next.HasMetrics&&next.MedianMs>=0&&(!data.HasMetrics||data.MedianMs!=next.MedianMs);
+   data=next;this.summary=summary??"";this.trend=trend??new long[0];
+   AccessibleName=this.summary;Text=this.summary;
+   if(changed){glideA.To(0f,true);glideA.To(1f);}
+   Invalidate();
   }
 
   // the scale: the smallest round number above the largest value
@@ -94,45 +112,56 @@ namespace AntigravityGeminiDns {
    var d=data;
    if(!d.HasMetrics){PaintEmpty(g,k);return;}
    float title=TitleH*k,grid=GridH*k,spread=SpreadH*k;
-   float gap=Math.Min(6*k,Math.Max(2*k,(Height-title-grid-spread)/3f));
-   float top=Math.Min(4*k,Math.Max(0,(Height-(title+grid+spread+2*gap))/2f));
+   float spare=Math.Max(0,Height-title-grid-spread);
+   float gap=Math.Min(12*k,Math.Max(2*k,spare*0.34f));
+   float top=Math.Min(8*k,Math.Max(0,(spare-2*gap)*0.42f));
    PaintStatus(g,new RectangleF(0,top,Width,title),k);
    PaintReadout(g,new RectangleF(0,top+title+gap,Width,grid),k);
    PaintSpread(g,new RectangleF(0,top+title+gap+grid+gap,Width,spread),k);
   }
-  // No numbers to show: a stopwatch tile, the verdict and what to do (the whole board is the link).
+  // No numbers to show: a vertically centred stopwatch tile, verdict and hint line so the card looks balanced and intentional.
   void PaintEmpty(Graphics g,float k){
-   var d=data;float tile=30*k,ty=Math.Max(0,(Math.Min(Height,58*k)-tile)/2f),ib=16*k;
-   using(var p=Theme.Round(new RectangleF(0,ty,tile,tile),Theme.RadiusMd*k))using(var b=new SolidBrush(Theme.Soft))g.FillPath(b,p);
-   Icons.Draw(g,IconKind.Stopwatch,new RectangleF((tile-ib)/2f,ty+(tile-ib)/2f,ib,ib),d.Dot!=Color.Empty?d.Dot:Theme.AccentHover);
-   int left=(int)(tile+12*k),right=(int)(Width-22*k);
-   using(var vf=Theme.PaintFont(9f,k,true))using(var hf=Theme.PaintFont(8f,k)){
-    int vh=TextRenderer.MeasureText(g,"Ag",vf,Size.Empty,One).Height;
-    var hint=new Rectangle(left,(int)(ty+tile/2f),Math.Max(1,right-left),(int)Math.Max(12*k,Height-ty-tile/2f));
-    TextRenderer.DrawText(g,d.Verdict,vf,new Rectangle(left,(int)(ty+tile/2f-vh-1*k),Math.Max(1,right-left),vh),Theme.Text,One|TextFormatFlags.EndEllipsis);
-    TextRenderer.DrawText(g,d.Hint,hf,hint,Theme.Muted,TextFormatFlags.Left|TextFormatFlags.Top|TextFormatFlags.WordBreak|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPadding);
+   var d=data;
+   float tile=32*k,ib=16*k;
+   int left=(int)Math.Round(tile+12*k),right=(int)Math.Round(Width-18*k),textW=Math.Max(1,right-left);
+   var vf=Theme.CachedPaintFont(9f,k,true);var hf=Theme.CachedPaintFont(8f,k);
+   int vh=TextRenderer.MeasureText(g,"Ag",vf,Size.Empty,One).Height;
+   const TextFormatFlags hintFlags=TextFormatFlags.Left|TextFormatFlags.Top|TextFormatFlags.WordBreak|TextFormatFlags.NoPadding;
+   int hintH=string.IsNullOrEmpty(d.Hint)?0:Math.Min((int)Math.Round(36*k),TextRenderer.MeasureText(g,d.Hint,hf,new Size(textW,int.MaxValue/4),hintFlags).Height);
+   int textBlockH=vh+(hintH>0?(int)Math.Round(3*k)+hintH:0);
+   float blockH=Math.Max(tile,textBlockH);
+   float top=Math.Max(2*k,(Height-blockH)*0.43f);
+   float ty=top+(blockH-tile)/2f;
+   Color tone=d.Dot!=Color.Empty?d.Dot:Theme.AccentHover;
+   using(var p=Theme.Round(new RectangleF(0,ty,tile,tile),Theme.RadiusMd*k))
+   using(var b=new SolidBrush(Theme.Mix(Theme.Soft,tone,.10f)))
+   using(var pen=new Pen(Theme.Mix(Theme.Divider,tone,.30f),1f)){g.FillPath(b,p);g.DrawPath(pen,p);}
+   Icons.Draw(g,IconKind.Stopwatch,new RectangleF((tile-ib)/2f,ty+(tile-ib)/2f,ib,ib),tone);
+   int textTop=(int)Math.Round(top+(blockH-textBlockH)/2f);
+   TextRenderer.DrawText(g,d.Verdict,vf,new Rectangle(left,textTop,textW,vh),Theme.Text,One|TextFormatFlags.EndEllipsis);
+   if(hintH>0){
+    TextRenderer.DrawText(g,d.Hint,hf,new Rectangle(left,textTop+vh+(int)Math.Round(3*k),textW,Math.Max(1,Height-textTop-vh-(int)Math.Round(3*k))),Theme.Muted,hintFlags|TextFormatFlags.EndEllipsis);
    }
   }
   void PaintStatus(Graphics g,RectangleF r,float k){
    var d=data;float x=r.X;
    if(d.Dot!=Color.Empty){float dd=7*k;using(var b=new SolidBrush(d.Stale?Theme.Mix(d.Dot,Theme.Field,.45f):d.Dot))g.FillEllipse(b,x,r.Y+(r.Height-dd)/2f,dd,dd);x+=dd+7*k;}
-   using(var vf=Theme.PaintFont(8.5f,k,true))using(var af=Theme.PaintFont(7.5f,k)){
-    string age=d.Age??"";   // a measurement of an earlier run is told by its muted figures; the age says how old it is
-    float edge=r.Right;
-    int aw=Math.Min((int)(r.Width*.55f),TextW(g,age,af));
-    TextRenderer.DrawText(g,age,af,new Rectangle((int)(edge-aw),(int)r.Y,aw,(int)r.Height),Theme.Muted,Mid|TextFormatFlags.Right);
-    int titleRoom=Math.Max(1,(int)(edge-aw-x-8*k));
-    string statusTitle=d.SampleCount>0?d.Verdict+" · n="+d.SampleCount:d.Verdict;
-    if(d.SampleCount>0&&d.SampleCount<20){
-     string suffix=L.En?" (small n)":" (малая выборка)";
-     statusTitle=TextW(g,statusTitle+suffix,vf)<=titleRoom?statusTitle+suffix:"DoH · n="+d.SampleCount+suffix;
-    }
-    int vw=TextW(g,statusTitle,vf);
-    TextRenderer.DrawText(g,statusTitle,vf,new Rectangle((int)x,(int)r.Y,Math.Min(vw+2,titleRoom),(int)r.Height),d.Stale?Theme.Muted:Theme.Text,Mid);
-    // the trend of the last half hour, when there is one to draw, between the verdict and the age
-    float sw=46*k,sx=edge-aw-10*k-sw;
-    if(sx>x+vw+12*k)PaintSparkline(g,new RectangleF(sx,r.Y+3*k,sw,r.Height-6*k),k);
+   var vf=Theme.CachedPaintFont(8.5f,k,true);var af=Theme.CachedPaintFont(7.5f,k);
+   string age=d.Age??"";   // a measurement of an earlier run is told by its muted figures; the age says how old it is
+   float edge=r.Right;
+   int aw=Math.Min((int)(r.Width*.55f),TextW(g,age,af));
+   TextRenderer.DrawText(g,age,af,new Rectangle((int)(edge-aw),(int)r.Y,aw,(int)r.Height),Theme.Muted,Mid|TextFormatFlags.Right);
+   int titleRoom=Math.Max(1,(int)(edge-aw-x-8*k));
+   string statusTitle=d.SampleCount>0?d.Verdict+" · n="+d.SampleCount:d.Verdict;
+   if(d.SampleCount>0&&d.SampleCount<20){
+    string suffix=L.En?" (small n)":" (малая выборка)";
+    statusTitle=TextW(g,statusTitle+suffix,vf)<=titleRoom?statusTitle+suffix:"DoH · n="+d.SampleCount+suffix;
    }
+   int vw=TextW(g,statusTitle,vf);
+   TextRenderer.DrawText(g,statusTitle,vf,new Rectangle((int)x,(int)r.Y,Math.Min(vw+2,titleRoom),(int)r.Height),d.Stale?Theme.Muted:Theme.Text,Mid);
+   // the trend of the last half hour, when there is one to draw, between the verdict and the age
+   float sw=46*k,sx=edge-aw-10*k-sw;
+   if(sx>x+vw+12*k)PaintSparkline(g,new RectangleF(sx,r.Y+3*k,sw,r.Height-6*k),k);
   }
   void PaintSparkline(Graphics g,RectangleF r,float k){
    var pts=data.Points.Where(p=>(data.NowUtc-p.Utc).TotalMinutes<=WindowMinutes&&(data.NowUtc-p.Utc).TotalMinutes>=-1).OrderBy(p=>p.Utc).ToArray();
@@ -157,7 +186,7 @@ namespace AntigravityGeminiDns {
     new Cell("TLS",d.Tls,d.TlsMs>=0?Latency.OfTls(d.TlsMs):Theme.Muted),
     new Cell(Cap(string.IsNullOrEmpty(d.ResponsesLabel)?(L.En?"responses":"ответов"):d.ResponsesLabel),d.ResponsesValue,d.Availability>=0?Latency.OfAvailability(d.Availability):Theme.Muted,d.Share,d.Availability>=0?Latency.OfAvailability(d.Availability):Theme.Muted)};
    float cw=r.Width/cells.Length,pad=12*k,labelH=10*k;
-   using(var lf=Theme.PaintFont(7f,k))using(var ef=Theme.PaintFont(7.5f,k))
+   var lf=Theme.CachedPaintFont(7f,k);var ef=Theme.CachedPaintFont(7.5f,k);
    for(int i=0;i<cells.Length;i++){
     float cx=r.X+i*cw,x=cx+(i==0?0:pad),w=cw-(i==0?0:pad)-3*k;
     if(i>0)using(var pen=new Pen(Theme.Divider,k))g.DrawLine(pen,cx,r.Y+1*k,cx,r.Bottom-1*k);
@@ -170,11 +199,9 @@ namespace AntigravityGeminiDns {
     using(fit){
      int fh=TextRenderer.MeasureText(g,"0",fit,Size.Empty,One).Height;
      float vy=r.Bottom-fh;
-     Font uf=un.Length>0?Theme.PaintFont(Math.Max(6.5f,fittedPt*.72f),k):null;
-     try{
-      float end=ValueUnitLayout.DrawLeft(g,n,un,fit,uf,x,vy,fh,Tinted(cells[i].Tone,d.Stale),Theme.Muted,k,(int)w);
-      if(ew>0){int eh=TextRenderer.MeasureText(g,"0",ef,Size.Empty,One).Height;Color tone=cells[i].ExtraTone;TextRenderer.DrawText(g,cells[i].Extra,ef,new Rectangle((int)(end+6*k),(int)(vy+fh-eh-fh*.1f),(int)Math.Max(1,x+w-end-6*k),eh),d.Stale?Theme.Mix(Theme.Muted,tone,.4f):Theme.Mix(Theme.Muted,tone,.85f),One);}
-     }finally{uf?.Dispose();}
+     Font uf=un.Length>0?Theme.CachedPaintFont(Math.Max(6.5f,fittedPt*.72f),k):null;
+     float end=ValueUnitLayout.DrawLeft(g,n,un,fit,uf,x,vy,fh,Tinted(cells[i].Tone,d.Stale),Theme.Muted,k,(int)w);
+     if(ew>0){int eh=TextRenderer.MeasureText(g,"0",ef,Size.Empty,One).Height;Color tone=cells[i].ExtraTone;TextRenderer.DrawText(g,cells[i].Extra,ef,new Rectangle((int)(end+6*k),(int)(vy+fh-eh-fh*.1f),(int)Math.Max(1,x+w-end-6*k),eh),d.Stale?Theme.Mix(Theme.Muted,tone,.4f):Theme.Mix(Theme.Muted,tone,.85f),One);}
     }
    }
   }
@@ -198,53 +225,52 @@ namespace AntigravityGeminiDns {
   // The three labels' rectangles (x relative to the band, width in px) inside a band of this width: the left one at the left edge, the middle one centred on the band,
   // the right one at the right edge. The first variant in which neighbours keep a gap is used; the painter uses the same code.
 
-  static RectangleF[] SpreadLabelRects(Graphics g,float width,float k,long lo,long med,long hi,bool stale,out int variant){
-   using(var sf=Theme.PaintFont(7f,k))using(var nf=Theme.PaintFont(7.5f,k,true)){
-    float gap=8*k;variant=3;RectangleF[] rects=null;
-    for(int v=0;v<=3;v++){
-     var p=SpreadLabels(sf,nf,lo,med,hi,stale,v);float w1=LabelW(g,p[0]),w2=LabelW(g,p[1]),w3=LabelW(g,p[2]);
-     rects=new[]{new RectangleF(0,0,w1,1),new RectangleF(width/2f-w2/2f,0,w2,1),new RectangleF(width-w3,0,w3,1)};
-     variant=v;
-     if(rects[0].Right+gap<=rects[1].Left&&rects[1].Right+gap<=rects[2].Left)break;
-    }
-    return rects;
+  static RectangleF[] SpreadLabelRects(Graphics g,Font sf,Font nf,float width,float k,long lo,long med,long hi,bool stale,out int variant){
+   float gap=8*k;variant=3;RectangleF[] rects=null;
+   for(int v=0;v<=3;v++){
+    var p=SpreadLabels(sf,nf,lo,med,hi,stale,v);float w1=LabelW(g,p[0]),w2=LabelW(g,p[1]),w3=LabelW(g,p[2]);
+    rects=new[]{new RectangleF(0,0,w1,1),new RectangleF(width/2f-w2/2f,0,w2,1),new RectangleF(width-w3,0,w3,1)};
+    variant=v;
+    if(rects[0].Right+gap<=rects[1].Left&&rects[1].Right+gap<=rects[2].Left)break;
    }
+   return rects;
   }
   void PaintSpread(Graphics g,RectangleF r,float k){
    var s=data.Samples;bool stale=data.Stale;
-   using(var sf=Theme.PaintFont(7f,k))using(var nf=Theme.PaintFont(7.5f,k,true)){
-    float rowH=11*k;
-    if(s.Length<2){   // nothing to draw a ruler of: the caption and what is known
-     string caption=L.En?"spread":"разброс";int capW=TextW(g,caption,sf);float ry=r.Y+(r.Height-rowH)/2f;
-     TextRenderer.DrawText(g,caption,sf,Rectangle.Round(new RectangleF(r.X,ry,capW+2,rowH)),Theme.Muted,Mid);
-     var legend=new Rectangle((int)(r.X+capW+12*k),(int)ry,(int)Math.Max(1,r.Width-capW-12*k),(int)rowH);
-     string single=s.Length==0?(L.En?"no answer times":"нет времён ответа"):(L.En?"one sample · ":"один ответ · ")+s[0]+(L.En?" ms":" мс");
-     TextRenderer.DrawText(g,single,sf,legend,Theme.Muted,Mid|TextFormatFlags.Right);
-     return;
-    }
-    var ordered=s.OrderBy(v=>v).ToArray();long lo=ordered[0],hi=ordered[ordered.Length-1],med=ordered[(ordered.Length-1)/2],max=NiceMax(hi);
-    // the numbers under the ruler
-    float labY=r.Bottom-rowH;
-    var rects=SpreadLabelRects(g,r.Width,k,lo,med,hi,stale,out int variant);
-    var parts=SpreadLabels(sf,nf,lo,med,hi,stale,variant);
-    for(int i=0;i<3;i++){float px=r.X+rects[i].X;foreach(var p in parts[i]){int pw=TextW(g,p.Text,p.Font);TextRenderer.DrawText(g,p.Text,p.Font,new Rectangle((int)Math.Round(px),(int)labY,pw+2,(int)rowH),p.Ink,One|TextFormatFlags.VerticalCenter);px+=pw;}}
-    // the ruler
-    float cy=r.Y+(r.Height-rowH)/2f;
-    var track=new RectangleF(r.X,cy-2.5f*k,r.Width,5*k);
-    float X(long v)=>track.X+track.Width*Math.Min(1f,v/(float)max);
-    var save=g.Save();
-    using(var clip=Theme.Round(track,track.Height/2f)){
-     g.SetClip(clip,CombineMode.Intersect);
-     FillZones(g,track,max,0,max,stale?.10f:.20f);
-     var bright=RectangleF.FromLTRB(track.X,track.Y,Math.Max(X(med),track.X+track.Height),track.Bottom);
-     using(var rp=Theme.Round(bright,track.Height/2f)){g.SetClip(rp,CombineMode.Intersect);FillZones(g,track,max,0,max,stale?.38f:.85f);}
-    }
-    g.Restore(save);
-    foreach(long v in s){float x=X(v);using(var pen=new Pen(Color.FromArgb(stale?120:200,stale?Theme.Muted:Theme.Mix(Latency.Of(v),Color.White,.35f)),1.2f*k){StartCap=LineCap.Round,EndCap=LineCap.Round})g.DrawLine(pen,x,cy-4f*k,x,cy+4f*k);}
-    float ad=9*k,ax=X(med);
-    using(var b=new SolidBrush(Theme.Field))g.FillEllipse(b,ax-ad/2-1.5f*k,cy-ad/2-1.5f*k,ad+3*k,ad+3*k);
-    using(var b=new SolidBrush(stale?Theme.Mix(Theme.Muted,Color.White,.65f):Color.White))g.FillEllipse(b,ax-ad/2,cy-ad/2,ad,ad);
+   var sf=Theme.CachedPaintFont(7f,k);var nf=Theme.CachedPaintFont(7.5f,k,true);
+   float rowH=11*k;
+   if(s.Length<2){   // nothing to draw a ruler of: the caption and what is known
+    string caption=L.En?"spread":"разброс";int capW=TextW(g,caption,sf);float ry=r.Y+(r.Height-rowH)/2f;
+    TextRenderer.DrawText(g,caption,sf,Rectangle.Round(new RectangleF(r.X,ry,capW+2,rowH)),Theme.Muted,Mid);
+    var legend=new Rectangle((int)(r.X+capW+12*k),(int)ry,(int)Math.Max(1,r.Width-capW-12*k),(int)rowH);
+    string single=s.Length==0?(L.En?"no answer times":"нет времён ответа"):(L.En?"one sample · ":"один ответ · ")+s[0]+(L.En?" ms":" мс");
+    TextRenderer.DrawText(g,single,sf,legend,Theme.Muted,Mid|TextFormatFlags.Right);
+    return;
    }
+   var ordered=s.OrderBy(v=>v).ToArray();long lo=ordered[0],hi=ordered[ordered.Length-1],med=ordered[(ordered.Length-1)/2],max=NiceMax(hi);
+   // the numbers under the ruler
+   float labY=r.Bottom-rowH;
+   var rects=SpreadLabelRects(g,sf,nf,r.Width,k,lo,med,hi,stale,out int variant);
+   var parts=SpreadLabels(sf,nf,lo,med,hi,stale,variant);
+   for(int i=0;i<3;i++){float px=r.X+rects[i].X;foreach(var p in parts[i]){int pw=TextW(g,p.Text,p.Font);TextRenderer.DrawText(g,p.Text,p.Font,new Rectangle((int)Math.Round(px),(int)labY,pw+2,(int)rowH),p.Ink,One|TextFormatFlags.VerticalCenter);px+=pw;}}
+   // the ruler
+   float cy=r.Y+(r.Height-rowH)/2f;
+   var track=new RectangleF(r.X,cy-2.5f*k,r.Width,5*k);
+   float X(long v)=>track.X+track.Width*Math.Min(1f,v/(float)max);
+   float medX=track.X+(X(med)-track.X)*glideA.Value;
+   var save=g.Save();
+   using(var clip=Theme.Round(track,track.Height/2f)){
+    g.SetClip(clip,CombineMode.Intersect);
+    FillZones(g,track,max,0,max,stale?.10f:.20f);
+    var bright=RectangleF.FromLTRB(track.X,track.Y,Math.Max(medX,track.X+track.Height),track.Bottom);
+    using(var rp=Theme.Round(bright,track.Height/2f)){g.SetClip(rp,CombineMode.Intersect);FillZones(g,track,max,0,max,stale?.38f:.85f);}
+   }
+   g.Restore(save);
+   foreach(long v in s){float x=X(v);using(var pen=new Pen(Color.FromArgb(stale?120:200,stale?Theme.Muted:Theme.Mix(Latency.Of(v),Color.White,.35f)),1.2f*k){StartCap=LineCap.Round,EndCap=LineCap.Round})g.DrawLine(pen,x,cy-4f*k,x,cy+4f*k);}
+   float ad=9*k,ax=medX;
+   Color halo=(Parent is PillSelect ps)?ps.CurrentFill:Theme.Field;
+   using(var b=new SolidBrush(halo))g.FillEllipse(b,ax-ad/2-1.5f*k,cy-ad/2-1.5f*k,ad+3*k,ad+3*k);
+   using(var b=new SolidBrush(stale?Theme.Mix(Theme.Muted,Color.White,.65f):Color.White))g.FillEllipse(b,ax-ad/2,cy-ad/2,ad,ad);
   }
  }
 }

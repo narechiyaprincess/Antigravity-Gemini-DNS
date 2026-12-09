@@ -28,7 +28,7 @@ namespace AntigravityGeminiDns {
   internal void SelectTab(int i){nav.Selected=i;}
   internal int TabCount=>NavBar.Count;
   internal void SmokeState(string mode){
-   known=true;detailsPanel.Visible=false;if(logsPanel!=null)logsPanel.Visible=false;if(diagnosticPanel!=null)diagnosticPanel.Visible=false;LeaveOverlayFocus();nav.Selected=TabBridge;health=null;offer=null;checking=false;refreshing=false;busy=false;partialBridge=false;altHostsActive=false;hasConflictBackup=false;trustRevokedWhileActive=false;evidenceUncertain=false;serviceReport=null;serviceContext=null;lastCode="";connectionOutcomeFn=null;activeBridgeScope=BridgeScope.None;scopePendingApply=false;
+   known=true;detailsPanel.Visible=false;if(logsPanel!=null)logsPanel.Visible=false;if(changelogPanel!=null)changelogPanel.Visible=false;if(diagnosticPanel!=null)diagnosticPanel.Visible=false;LeaveOverlayFocus();nav.Selected=TabBridge;health=null;lastCheck=null;healthRunning=false;offer=null;checking=false;refreshing=false;busy=false;partialBridge=false;altHostsActive=false;altHostsDrifted=false;hasConflictBackup=false;trustRevokedWhileActive=false;evidenceUncertain=false;networkEvidenceUtc=default;serviceReport=null;serviceContext=null;lastCode="";connectionOutcomeFn=null;activeBridgeScope=BridgeScope.None;scopePendingApply=false;
    switch(mode){
     case "search-provider":SmokeState("drift");Title(FindingProviderTitle);break;
     case "fallback-active":{
@@ -40,12 +40,13 @@ namespace AntigravityGeminiDns {
     case "allfailed":case "selection-timeout":{
      SmokeState("idle");ShowConnectionUnavailable(new AssistedResult(AssistedOutcome.Refused,mode=="allfailed"?"ALL_PROVIDERS_UNAVAILABLE":"CONNECTION_SELECTION_TIMEOUT",false,"NONE",null));break;
     }
-    case "active":needsRestore=true;isActive=true;recoveryNeeded=false;checksPassed=true;activeBridgeScope=ScopeNow;scopePendingApply=false;Title(()=>BridgeTitle);Detail(null);addrSource=L.T("Адреса: найдены сейчас, 12.10 15:30");activeTemplate=Current.Template;speed=new SpeedResult{Ms=42,Proxy="203.0.113.10",Utc=DateTime.UtcNow};break;
-    case "active-checked":needsRestore=true;isActive=true;recoveryNeeded=false;checksPassed=true;activeBridgeScope=ScopeNow;scopePendingApply=false;serviceRevision=Volatile.Read(ref evidenceSerial);serviceContext=HealthContext();serviceReport=new DoctorReport{Utc=DateTime.UtcNow.AddSeconds(-1),ContextRevision=serviceContext,Readiness=new ReadinessResult{State=ReadinessState.Ready,Completeness=EvidenceCompleteness.Complete,Required=5,Confirmed=5,Reason="SYNTHETIC_READY"}};Title(()=>BridgeTitle);Detail(null);addrSource=L.T("Адреса: найдены сейчас, 12.10 15:30");activeTemplate=Current.Template;speed=new SpeedResult{Ms=42,Proxy="203.0.113.10",Utc=DateTime.UtcNow};break;
+    case "active":needsRestore=true;isActive=true;recoveryNeeded=false;checksPassed=true;networkEvidenceUtc=DateTime.UtcNow;lastCheck=new HealthReport{Kind=HealthKind.Healthy,Code=HealthMonitor.Ok,Utc=DateTime.UtcNow,Trigger=HealthTrigger.Manual,Light=false};providerEvidenceRevision=Volatile.Read(ref evidenceSerial);providerEvidenceIdentity=ProviderHealthIdentity();activeBridgeScope=ScopeNow;scopePendingApply=false;Title(()=>BridgeTitle);Detail(null);addrSource=L.T("Адреса: найдены сейчас, 12.10 15:30");activeTemplate=Current.Template;speed=new SpeedResult{Ms=42,Proxy="203.0.113.10",Utc=DateTime.UtcNow};break;
+    case "active-checked":needsRestore=true;isActive=true;recoveryNeeded=false;checksPassed=true;networkEvidenceUtc=DateTime.UtcNow;lastCheck=new HealthReport{Kind=HealthKind.Healthy,Code=HealthMonitor.Ok,Utc=DateTime.UtcNow,Trigger=HealthTrigger.Manual,Light=false};providerEvidenceRevision=Volatile.Read(ref evidenceSerial);providerEvidenceIdentity=ProviderHealthIdentity();activeBridgeScope=ScopeNow;scopePendingApply=false;serviceRevision=Volatile.Read(ref evidenceSerial);serviceContext=HealthContext();serviceReport=new DoctorReport{Utc=DateTime.UtcNow.AddSeconds(-1),ContextRevision=serviceContext,Readiness=new ReadinessResult{State=ReadinessState.Ready,Completeness=EvidenceCompleteness.Complete,Required=5,Confirmed=5,Reason="SYNTHETIC_READY"}};Title(()=>BridgeTitle);Detail(null);addrSource=L.T("Адреса: найдены сейчас, 12.10 15:30");activeTemplate=Current.Template;speed=new SpeedResult{Ms=42,Proxy="203.0.113.10",Utc=DateTime.UtcNow};break;
     case "partial":needsRestore=true;isActive=true;recoveryNeeded=false;checksPassed=true;partialBridge=true;lastCode="PARTIAL_BRIDGE_ACTIVE";activeBridgeScope=ScopeNow;scopePendingApply=false;Title(()=>BridgeTitle);Detail(null);addrSource=L.T("Адреса: закреплённые");activeTemplate=Current.Template;speed=null;break;
     case "upgrade-available":needsRestore=true;isActive=true;recoveryNeeded=false;checksPassed=true;partialBridge=true;lastCode="PARTIAL_BRIDGE_ACTIVE";activeBridgeScope=ScopeNow;scopePendingApply=false;health=new HealthReport{Kind=HealthKind.Drift,Code=HealthMonitor.DriftRules,Detail="PARTIAL_UPGRADE_AVAILABLE",CanFix=true,Utc=DateTime.UtcNow};Title(()=>BridgeTitle);Detail(()=>L.T("Конфликт устранён — можно перевести мост в полный режим."));addrSource=L.T("Адреса: закреплённые");activeTemplate=Current.Template;speed=null;break;
     case "alt-hosts":needsRestore=false;isActive=false;recoveryNeeded=false;checksPassed=false;altHostsActive=true;hasConflictBackup=true;lastCode="ALT_HOSTS_ACTIVE";Title(()=>L.T("Запасной режим активен"));Detail(()=>L.T("Выбранные домены в hosts (без NRPT). Нажмите «Отключить запасной режим» для отката."));addrSource="";speed=null;break;
-    case "active-unchecked":needsRestore=true;isActive=true;recoveryNeeded=false;checksPassed=false;activeBridgeScope=ScopeNow;scopePendingApply=false;Title(()=>BridgeTitle);Detail(null);addrSource=L.T("Адреса: закреплённые");activeTemplate=Current.Template;speed=null;break;
+    case "active-unchecked":needsRestore=true;isActive=true;recoveryNeeded=false;checksPassed=false;networkEvidenceUtc=default;activeBridgeScope=ScopeNow;scopePendingApply=false;Title(()=>BridgeTitle);Detail(null);addrSource=L.T("Адреса: закреплённые");activeTemplate=Current.Template;speed=null;break;
+    case "active-uncertain":needsRestore=true;isActive=true;recoveryNeeded=false;checksPassed=false;evidenceUncertain=true;networkEvidenceUtc=default;activeBridgeScope=ScopeNow;scopePendingApply=false;Title(()=>BridgeTitle);Detail(null);addrSource=L.T("Адреса: закреплённые");activeTemplate=Current.Template;speed=null;break;
     case "recovery":{needsRestore=true;isActive=false;recoveryNeeded=true;checksPassed=false;addrSource="";var ri=StatusInfo("RECOVERY_REQUIRED");break;}
     case "conflict":{needsRestore=false;isActive=false;recoveryNeeded=false;checksPassed=false;addrSource="";var ci=StatusInfo("NRPT_CONFLICT");break;}
     case "conflict-hosts":{needsRestore=false;isActive=false;recoveryNeeded=false;checksPassed=false;addrSource="";var ci=StatusInfo("HOSTS_CONFLICT");break;}
@@ -62,7 +63,7 @@ namespace AntigravityGeminiDns {
    UpdateDetailsText();UpdateButtons();Application.DoEvents();
   }
   internal void OverlayDetails(Bitmap target){
-   foreach(var panel in new Panel[]{detailsPanel,browserPanel,logsPanel}){
+   foreach(var panel in new Panel[]{detailsPanel,browserPanel,logsPanel,changelogPanel}){
     if(panel==null||!panel.Visible)continue;
     using(var pb=new Bitmap(panel.Width,panel.Height)){
      panel.DrawToBitmap(pb,new Rectangle(Point.Empty,pb.Size));
@@ -90,7 +91,8 @@ namespace AntigravityGeminiDns {
     if(!midShot&&sw.ElapsedMilliseconds>=midRunMs){midShot=true;snapshot("running");}
    }
    Application.DoEvents();snapshot("done");
-   Console.WriteLine(logBox.Lines.LastOrDefault(line=>line.Contains("Benchmark firstMs=",StringComparison.Ordinal))??"UI_BENCHMARK_NO_TIMING");
+   var rawLines=(rawLogBuffer.Length>0?rawLogBuffer.ToString():logBox.Text).Split(new[]{"\r\n","\n"},StringSplitOptions.RemoveEmptyEntries);
+   Console.WriteLine(rawLines.LastOrDefault(line=>line.Contains("Benchmark firstMs=",StringComparison.Ordinal))??"UI_BENCHMARK_NO_TIMING");
   }
   internal LinkRow ResetSettingsRow=>resetSettingsRow;
   internal Func<bool,bool> ResetSettingsConfirmHook;
@@ -120,6 +122,7 @@ namespace AntigravityGeminiDns {
    var bad=new List<string>();if(infoTitle==null)return bad;
    FitServiceViewport();
    var page=pages[TabInfo];
+   int sy=page.AutoScrollPosition.Y;
    foreach(Label l in page.Controls.OfType<Label>()){
     if(!l.Visible)continue;
     int need=l.GetPreferredSize(new Size(Math.Max(1,l.Width),0)).Height;
@@ -127,14 +130,32 @@ namespace AntigravityGeminiDns {
     if(l.Right>page.ClientSize.Width)bad.Add("«"+l.Text.Substring(0,Math.Min(24,l.Text.Length))+"» leaves page width");
    }
    foreach(InfoLinkRow r in page.Controls.OfType<InfoLinkRow>())if(r.Right>page.ClientSize.Width)bad.Add("row «"+r.Text+"» leaves page width");
-   if(infoDiv1!=null&&infoDescDetail!=null&&infoDiv1.Top<infoDescDetail.Bottom)bad.Add("div1 overlaps description");
-   if(infoDiv2!=null&&updateStatusSub!=null&&infoDiv2.Top<updateStatusSub.Bottom)bad.Add("div2 overlaps update block");
+   var updRect=new Rectangle(infoCardUpdateRect.X,infoCardUpdateRect.Y+sy,infoCardUpdateRect.Width,infoCardUpdateRect.Height);
+   if(infoText.Bottom>updRect.Top)bad.Add("hero description overlaps update card");
+   if(updRect.Bottom>changelogSectionLabel.Top)bad.Add("update card overlaps changelog section");
+   if(changelogSectionLabel.Bottom>changelogSummaryLabel.Top)bad.Add("changelog section header overlaps summary");
+   if(changelogSummaryLabel.Bottom>changelogOpenRow.Top)bad.Add("changelog summary overlaps open row");
+   if(changelogOpenRow.Right>page.ClientSize.Width)bad.Add("changelogOpenRow leaves page width");
+   if(changelogOpenRow.Bottom>githubLinkRow.Top)bad.Add("changelog open row overlaps GitHub row");
    if(githubLinkRow!=null&&newsLinkRow!=null&&githubLinkRow.Bottom>newsLinkRow.Top)bad.Add("link rows overlap");
    if(infoAuthorLabel!=null&&newsLinkRow!=null&&infoAuthorLabel.Top<newsLinkRow.Bottom)bad.Add("author overlaps link rows");
+   if(HasNestedScrollOnInfoTabForTest)bad.Add("nested scroll control present on Info tab");
+   if(page.HorizontalScroll.Visible)bad.Add("unexpected horizontal scrollbar on Info tab");
+   return bad;
+  }
+  internal List<string> ChangelogScreenLayoutProblems(){
+   var bad=new List<string>();if(changelogPanel==null||!changelogPanel.Visible)return bad;
+   FitChangelogScreen();LayoutChangelogScreen();
+   var client=changelogPanel.ClientRectangle;
+   if(changelogPanel.Bottom>nav.Top)bad.Add("changelogPanel covers navigation bar");
+   if(changelogScreenTitle.Right>changelogBackBtn.Left)bad.Add("changelogScreenTitle overlaps back button");
+   if(changelogBackBtn.Right>client.Right)bad.Add("changelogBackBtn leaves panel width");
+   if(changelogHost.Top<changelogHeaderDividerY)bad.Add("changelogHost overlaps header");
+   if(changelogHost.Right>client.Right||changelogHost.Bottom>client.Bottom)bad.Add("changelogHost leaves panel bounds");
    return bad;
   }
   internal void LogProfileNotesForTest()=>LogProfileNotes(Current);
-  internal string LogTextForTest=>logBox.Text;
+  internal string LogTextForTest=>rawLogBuffer.Length>0?rawLogBuffer.ToString():logBox.Text;
   internal void SyncGeminiFromJournalForTest()=>SyncGeminiFromJournal();
   internal bool GeminiOn=>Program.Gemini&&scopeSel.IsOn(3);
   internal bool OffDesktopForTest=>Bounds.Right<0&&Bounds.Bottom<0;
@@ -257,7 +278,7 @@ namespace AntigravityGeminiDns {
     else if(c is Segmented sg){foreach(var i in sg.Items)yield return i;foreach(var tp in sg.Tips)yield return tp;}
     else if(c is VerdictLine vl){yield return vl.Headline;}
     else if(c is PathLabel pl&&!string.IsNullOrEmpty(pl.Text))yield return pl.Text;
-    else if(c is BridgeStatusStrip bs){foreach(var st in bs.VisibleTexts())if(!string.IsNullOrEmpty(st))yield return st;}
+    else if(c is PatchDetailPanel pdp&&!string.IsNullOrEmpty(pdp.Text))yield return pdp.Text;
     else if(c is BrowserList bl){foreach(var it in bl.Items)yield return it.Name;}
     else if(c is PillSelect ps&&ps.Items.Count>0){yield return ps.Items[Math.Max(0,Math.Min(ps.Items.Count-1,ps.SelectedIndex))];var pd=ps.Detail?.Invoke(ps.SelectedIndex);if(pd!=null&&!string.IsNullOrEmpty(pd.Value.text))yield return pd.Value.text;}
     foreach(Control ch in c.Controls)stack.Push(ch);
@@ -310,8 +331,8 @@ namespace AntigravityGeminiDns {
    CheckCtrl("settingsCardA",settingsCardA);CheckCtrl("settingsCardB",settingsCardB);
    CheckCtrl("langRow",langRow);CheckCtrl("langSel",langSel);
    CheckCtrl("tgAutostart",tgAutostart);CheckCtrl("tgElevated",tgElevated);CheckCtrl("tgQuiet",tgQuiet);
-   CheckCtrl("tgCloseTray",tgCloseTray);CheckCtrl("tgNotify",tgNotify);CheckCtrl("tgFailover",tgFailover);CheckCtrl("tgAutoUpdate",tgAutoUpdate);
-   CheckCtrl("browserRow",browserRow);
+   CheckCtrl("tgCloseTray",tgCloseTray);CheckCtrl("tgNotify",tgNotify);CheckCtrl("tgFailover",tgFailover);CheckCtrl("tgAnimations",tgAnimations);CheckCtrl("tgAutoUpdate",tgAutoUpdate);
+   CheckCtrl("browserRow",browserRow);CheckCtrl("customProfilesRow",customProfilesRow);
    CheckCtrl("resetSettingsRow",resetSettingsRow);
    void CheckOverlap(string aName,Control a,string bName,Control b){
     if(a==null||b==null||!a.Visible||!b.Visible)return;
@@ -345,22 +366,24 @@ namespace AntigravityGeminiDns {
   internal string[] VerifySettingsBindingsForTest(){
    SmokeState("idle");
    var errs=new System.Collections.Generic.List<string>();
-   bool origQuiet=settings.StartHidden,origTray=settings.CloseToTray,origNotify=settings.Notify,origFail=settings.AutoFailover,origUpd=settings.AutoCheckUpdates,origEn=L.En;
+   bool origQuiet=settings.StartHidden,origTray=settings.CloseToTray,origNotify=settings.Notify,origFail=settings.AutoFailover,origAnim=settings.AnimationsEnabled,origUpd=settings.AutoCheckUpdates,origEn=L.En;
    string origLang=settings.Language,origBrowser=settings.Browser;
    try{
     tgQuiet.Checked=!origQuiet;if(settings.StartHidden!=!origQuiet)errs.Add("StartHidden.Toggle");
     tgCloseTray.Checked=!origTray;if(settings.CloseToTray!=!origTray)errs.Add("CloseToTray.Toggle");
     tgNotify.Checked=!origNotify;if(settings.Notify!=!origNotify)errs.Add("Notify.Toggle");
     tgFailover.Checked=!origFail;if(settings.AutoFailover!=!origFail)errs.Add("AutoFailover.Toggle");
+    tgAnimations.Checked=!origAnim;if(settings.AnimationsEnabled!=!origAnim||Motion.UserEnabled!=!origAnim)errs.Add("Animations.Toggle");
     tgAutoUpdate.Checked=!origUpd;if(settings.AutoCheckUpdates!=!origUpd)errs.Add("AutoCheckUpdates.Toggle");
     langSel.ClickForTest(1);if(!L.En||settings.Language!="en")errs.Add("Lang.En");
     langSel.ClickForTest(0);if(L.En||settings.Language!="ru")errs.Add("Lang.Ru");
     settings.Browser="chrome";UpdateBrowserRow();
     if(string.IsNullOrWhiteSpace(browserRow.RightValue))errs.Add("Browser.Set");
    }finally{
-    settings.StartHidden=origQuiet;settings.CloseToTray=origTray;settings.Notify=origNotify;settings.AutoFailover=origFail;settings.AutoCheckUpdates=origUpd;
+    settings.StartHidden=origQuiet;settings.CloseToTray=origTray;settings.Notify=origNotify;settings.AutoFailover=origFail;settings.AnimationsEnabled=origAnim;settings.AutoCheckUpdates=origUpd;
     settings.Browser=origBrowser;settings.Language=origLang;
-    tgQuiet.Checked=origQuiet;tgCloseTray.Checked=origTray;tgNotify.Checked=origNotify;tgFailover.Checked=origFail;tgAutoUpdate.Checked=origUpd;
+    tgQuiet.Checked=origQuiet;tgCloseTray.Checked=origTray;tgNotify.Checked=origNotify;tgFailover.Checked=origFail;tgAnimations.Checked=origAnim;tgAutoUpdate.Checked=origUpd;
+    Motion.SetUserEnabled(origAnim);
     langSel.SelectedIndex=origLang=="en"?1:0;
     ApplyLanguage(origEn);UpdateBrowserRow();
    }

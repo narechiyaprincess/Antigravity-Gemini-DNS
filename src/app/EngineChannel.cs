@@ -9,19 +9,10 @@ using System.Threading;
 using System.Threading.Tasks;
 
 namespace AntigravityGeminiDns {
- // The engine used to start this exe for every read-only network question of an operation
- // (`& $script:Exe --network`, `--system-dns-batch`, `--system-dns`, `--route-context`): one more process,
- // one more JSON round trip and, for the batch, one worker process per queried host. The program that
- // starts the engine now answers those questions itself, in its own process, over the two pipes the engine
- // already owns:
- //
- //   engine -> program, one JSON line on stderr:  {"Svc":1,"Id":n,"Op":"...",...}
- //   program -> engine, one JSON line on stdin:   {"Id":n,"Ok":true,"Svc":1,"Result":...}
- //
- // The answers come from exactly the same code (Program.Network/CheckCandidate, Wire.SystemQuery,
- // EvidenceContext.RouteContext) and from the one network worker session of the operation, so a connect or
- // a diagnose returns the same verdict on the same inputs. stdout of the engine stays the result channel;
- // stderr carries requests and, between them, the engine's own error text, which is kept for the caller.
+ // Framed JSON service channel over the engine's stderr (requests) and stdin (responses):
+ //   engine -> program (stderr): {"Svc":1,"Id":n,"Op":"...",...}
+ //   program -> engine (stdin):  {"Id":n,"Ok":true,"Svc":1,"Result":...}
+ // stdout stays reserved for the engine's final JSON result; non-request stderr lines are kept as error text.
  internal static class EngineChannel {
   internal const int Version=1;
   // Both directions are bounded like the worker protocol: a request or an answer never exceeds 1 MiB.
@@ -30,19 +21,26 @@ namespace AntigravityGeminiDns {
   const string RequestPrefix="{\"Svc\":";
 
   internal sealed class Attached:IDisposable {
+   internal const int MaximumErrorChars=64*1024;
    readonly Process process; readonly Task pump; readonly StringBuilder errors=new StringBuilder(); readonly object writeGate=new object();
-   IDisposable session; bool closed; int disposed;
-   internal Attached(Process process) { this.process=process;pump=Task.Run(PumpAsync); }
+   readonly CancellationTokenSource channelCts;
+   readonly bool allowZapretMutation;
+   IDisposable session; bool closed,errorsTruncated; int disposed,activeMutations;
+   internal Attached(Process process,CancellationToken ct=default,bool allowZapretMutation=false) {
+    this.process=process;
+    this.allowZapretMutation=allowZapretMutation;
+    channelCts=CancellationTokenSource.CreateLinkedTokenSource(ct);
+    pump=Task.Run(PumpAsync);
+   }
    // Everything the engine wrote to stderr that was not a service request: the terminating error text.
    internal string Errors {
     get {if(!pump.IsCompleted){try{pump.Wait(2000);}catch{}}lock(errors)return errors.ToString();}
    }
    internal Task Completion=>pump;
-   // One read-only network worker for the whole engine run: every preflight query, TLS check and resolver
-   // question of the operation goes through the same session, so an operation keeps the process count S1 set.
+   // Reuse a single read-only network worker session for the entire engine run.
    void EnsureSession(JsonElement root) {
     lock(writeGate) {
-     if(closed||Volatile.Read(ref disposed)!=0)throw new IOException("ENGINE_SERVICE_CLOSED");
+     if(closed||Volatile.Read(ref disposed)!=0||channelCts.IsCancellationRequested)throw new IOException("ENGINE_SERVICE_CLOSED");
      if(session!=null&&!NetworkLifetime.IsCurrentSessionDead)return;
      if(session!=null){try{session.Dispose();}catch{}session=null;}
      var scope=RequestedScope(root);
@@ -53,11 +51,26 @@ namespace AntigravityGeminiDns {
    // starts like that, and a truncated request can never be mistaken for the engine's error output.
    internal static bool IsRequest(string line)=>line!=null&&line.StartsWith(RequestPrefix,StringComparison.Ordinal);
 
+   void AppendErrorLine(string line) {
+    lock(errors) {
+     if(errorsTruncated)return;
+     int remaining=MaximumErrorChars-errors.Length;
+     if(remaining<=0){errorsTruncated=true;errors.Append("\n[stderr truncated]");return;}
+     if(line.Length+2>remaining){
+      errors.Append(line,0,Math.Max(0,remaining));
+      errors.Append("\n[stderr truncated]");
+      errorsTruncated=true;
+      return;
+     }
+     errors.AppendLine(line);
+    }
+   }
+
    async Task PumpAsync() {
     try {
      string line;
-     while((line=await process.StandardError.ReadLineAsync().ConfigureAwait(false))!=null) {
-      if(!IsRequest(line)){lock(errors)errors.AppendLine(line);continue;}
+     while((line=await process.StandardError.ReadLineAsync(channelCts.Token).ConfigureAwait(false))!=null) {
+      if(!IsRequest(line)){AppendErrorLine(line);continue;}
       Answer(line);
      }
     }catch{}
@@ -71,8 +84,11 @@ namespace AntigravityGeminiDns {
      if(root.ValueKind!=JsonValueKind.Object)throw new InvalidDataException("ENGINE_SERVICE_FRAME");
      if(root.TryGetProperty("Id",out var idElement)&&idElement.ValueKind==JsonValueKind.Number)id=idElement.GetInt32();
      string operation=root.TryGetProperty("Op",out var opElement)&&opElement.ValueKind==JsonValueKind.String?opElement.GetString():null;
-     if(operation=="system"||operation=="system-batch"||operation=="network")EnsureSession(root);
-     result=Dispatch(operation,root);ok=true;
+     if(operation=="system"||operation=="system-batch"||operation=="system-hosts"||operation=="system-hosts-batch"||operation=="network")EnsureSession(root);
+     bool isMut=operation=="zapret-apply"||operation=="zapret-rollback";
+     if(isMut)Interlocked.Increment(ref activeMutations);
+     try{result=Dispatch(operation,root,channelCts.Token,allowZapretMutation);ok=true;}
+     finally{if(isMut)Interlocked.Decrement(ref activeMutations);}
     }catch(Exception ex){error=Describe(ex);}
     Write(new{Id=id,Ok=ok,Svc=Version,Result=result,Error=ok?null:error});
    }
@@ -88,11 +104,21 @@ namespace AntigravityGeminiDns {
      catch{closed=true;}
     }
    }
+   internal bool WaitForDrain(int timeoutMs) {
+    try{channelCts.Cancel();}catch{}
+    lock(writeGate){closed=true;try{process.StandardInput.Close();}catch{}}
+    bool done=pump.IsCompleted;
+    if(!done){try{done=pump.Wait(timeoutMs);}catch{done=pump.IsCompleted;}}
+    return done&&Volatile.Read(ref activeMutations)==0;
+   }
    public void Dispose() {
     if(Interlocked.Exchange(ref disposed,1)!=0)return;
+    try{channelCts.Cancel();}catch{}
     lock(writeGate){closed=true;try{process.StandardInput.Close();}catch{}}
-    if(!pump.IsCompleted){try{pump.Wait(500);}catch{}}
+    bool done=pump.IsCompleted;
+    if(!done){try{done=pump.Wait(500);}catch{done=pump.IsCompleted;}}
     var owned=Interlocked.Exchange(ref session,null);try{owned?.Dispose();}catch{}
+    if(done){try{channelCts.Dispose();}catch{}}
    }
   }
 
@@ -134,14 +160,39 @@ namespace AntigravityGeminiDns {
    return (core,gemini,google);
   }
 
-  // One read-only operation. Every answer is produced by the same code the CLI entry points use, with the
-  // same input limits, so the engine cannot ask for anything the command line could not ask for.
-  internal static object Dispatch(string operation,JsonElement root) {
+#if TESTS
+  internal static Func<string,bool> MachineRootValidatorOverride;
+  internal static Func<ZapretMachineVerification> MachineZapretVerifierOverride;
+#endif
+
+  static string ValidateMachineRoot(string machineRoot) {
+   if(string.IsNullOrWhiteSpace(machineRoot))throw Frame("MachineRoot");
+   string full=Path.GetFullPath(machineRoot);
+#if TESTS
+   if(MachineRootValidatorOverride!=null){
+    if(!MachineRootValidatorOverride(full))throw new UnauthorizedAccessException("ENGINE_ZAPRET_ROOT_REJECTED");
+    return full;
+   }
+#endif
+   string expected=Path.GetFullPath(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),AppIdentity.StorageName));
+   if(!string.Equals(full,expected,StringComparison.OrdinalIgnoreCase))throw new UnauthorizedAccessException("ENGINE_ZAPRET_ROOT_REJECTED");
+   return full;
+  }
+
+  // One channel operation. Every answer is produced by vetted C# code; read-only queries work for all callers,
+  // while privileged Zapret file/backup operations require explicit admission from the elevated caller.
+  internal static object Dispatch(string operation,JsonElement root,CancellationToken ct=default,bool allowZapretMutation=false) {
+   ct.ThrowIfCancellationRequested();
    switch(operation) {
     case "system": {
      var host=Text(root,"Host");int type=Integer(root,"Type");
      var (core,gemini,google)=RequestedScope(root);
-     return Program.InScope(core,gemini,google,()=>Wire.SystemQuery(host,type));
+     return Program.InScope(core,gemini,google,()=>Wire.SystemQueryAsync(host,type,ct).GetAwaiter().GetResult());
+    }
+    case "system-hosts": {
+     var host=Text(root,"Host");int type=Integer(root,"Type");
+     var (core,gemini,google)=RequestedScope(root);
+     return Program.InScope(core,gemini,google,()=>Wire.SystemHostsQueryAsync(host,type,ct).GetAwaiter().GetResult());
     }
     case "system-batch": {
      string[] hosts=Texts(root,"Hosts");int[] types=Integers(root,"Types");
@@ -149,7 +200,17 @@ namespace AntigravityGeminiDns {
      if(types.Length<1||types.Any(t=>t!=1&&t!=28))throw new ArgumentException("type");
      var (core,gemini,google)=RequestedScope(root);
      return Program.InScope(core,gemini,google,()=>{
-      var jobs=hosts.Distinct(StringComparer.OrdinalIgnoreCase).SelectMany(h=>types.Distinct().Select(t=>Task.Run(()=>Wire.SystemQuery(h,t)))).ToArray();
+      var jobs=hosts.Distinct(StringComparer.OrdinalIgnoreCase).SelectMany(h=>types.Distinct().Select(t=>Task.Run(()=>Wire.SystemQueryAsync(h,t,ct),ct))).ToArray();
+      return Task.WhenAll(jobs).GetAwaiter().GetResult();
+     });
+    }
+    case "system-hosts-batch": {
+     string[] hosts=Texts(root,"Hosts");int[] types=Integers(root,"Types");
+     if(hosts.Length<1||hosts.Length>8)throw new ArgumentException("--system-dns-batch <host,host...> <A|AAAA|A,AAAA>");
+     if(types.Length<1||types.Any(t=>t!=1&&t!=28))throw new ArgumentException("type");
+     var (core,gemini,google)=RequestedScope(root);
+     return Program.InScope(core,gemini,google,()=>{
+      var jobs=hosts.Distinct(StringComparer.OrdinalIgnoreCase).SelectMany(h=>types.Distinct().Select(t=>Task.Run(()=>Wire.SystemHostsQueryAsync(h,t,ct),ct))).ToArray();
       return Task.WhenAll(jobs).GetAwaiter().GetResult();
      });
     }
@@ -158,10 +219,33 @@ namespace AntigravityGeminiDns {
      var servers=Texts(root,"Servers");
      string template=Text(root,"Template");
      bool includePlain=root.TryGetProperty("IncludePlain",out var plain)&&plain.ValueKind==JsonValueKind.True;
-     return Program.InScope(core,gemini,google,()=>Program.Network(servers.Length>0?servers:null,string.IsNullOrWhiteSpace(template)?null:template,includePlain).GetAwaiter().GetResult());
+     return Program.InScope(core,gemini,google,()=>Program.Network(servers.Length>0?servers:null,string.IsNullOrWhiteSpace(template)?null:template,includePlain,ct).GetAwaiter().GetResult());
     }
     case "route":return new{RouteContext=EvidenceContext.RouteContext(Texts(root,"Servers"))};
-    default:throw new ArgumentException("Unknown read-only operation");
+    case "zapret-apply": {
+     if(!allowZapretMutation)throw new UnauthorizedAccessException("ENGINE_ZAPRET_NOT_ADMITTED");
+     string[] servers=Texts(root,"Servers");
+     string template=Text(root,"Template");
+     string[] targets=Texts(root,"Targets");
+     string policy=Text(root,"RestorePolicy");
+     string machineRoot=ValidateMachineRoot(Text(root,"MachineRoot"));
+#if TESTS
+     return ConflictResolver.ExecuteElevatedZapretApply(servers,template,targets,policy,machineRoot,MachineZapretVerifierOverride);
+#else
+     return ConflictResolver.ExecuteElevatedZapretApply(servers,template,targets,policy,machineRoot);
+#endif
+    }
+    case "zapret-rollback": {
+     if(!allowZapretMutation)throw new UnauthorizedAccessException("ENGINE_ZAPRET_NOT_ADMITTED");
+     bool onlyRestoreOnDisconnect=root.TryGetProperty("OnlyRestoreOnDisconnect",out var o)&&o.ValueKind==JsonValueKind.True;
+     string machineRoot=ValidateMachineRoot(Text(root,"MachineRoot"));
+#if TESTS
+     return ConflictResolver.ExecuteElevatedZapretRollback(onlyRestoreOnDisconnect,machineRoot,MachineZapretVerifierOverride);
+#else
+     return ConflictResolver.ExecuteElevatedZapretRollback(onlyRestoreOnDisconnect,machineRoot);
+#endif
+    }
+    default:throw new ArgumentException("Unknown operation");
    }
   }
 

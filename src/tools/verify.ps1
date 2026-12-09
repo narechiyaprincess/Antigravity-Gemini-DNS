@@ -53,7 +53,9 @@ if(-not $NoBuild){
  if($b -ne 0){exit 1}
 }
 # Lease the private fresh release immediately, before the potentially long test build.
-$leases.Add((Open-GateArtifactLease -Path $exeP))
+$relLease=Open-GateArtifactLease -Path $exeP
+$leases.Add($relLease)
+if($relLease.Bytes -gt 19800000){throw ('RELEASE_SIZE_EXCEEDED: '+$relLease.Bytes+' > 19800000')}
 # S5: the test stand lives in the test build. The shipped exe is proven to be free of it below (type scan + named refusal).
 $tb=RunP 'powershell.exe' "-NoProfile -File `"$root\tests\Build-Tests.ps1`" -Dotnet `"$dn`" -OutputDirectory `"$log\tests`"" (Join-Path $log 'build_tests.txt') 900
 "BUILD_TESTS exit=$tb"
@@ -95,6 +97,17 @@ try{
  $r2=RunP $lone '--self-test' (Join-Path $log 'empty_selftest_refusal.txt') 120
  $refusal=(Get-Content -LiteralPath (Join-Path $log 'empty_selftest_refusal.txt') -Raw)
  if($r2 -ne 3 -or $refusal -notmatch 'TEST_STAND_NOT_IN_RELEASE'){$emptyBad++}
+ foreach($extraRef in @(
+  @{ Arg='--conflict-resolution-test'; Log='empty_conflict_test_refusal.txt'; Marker='TEST_STAND_NOT_IN_RELEASE' },
+  @{ Arg='--patcher-self-test'; Log='empty_patcher_test_refusal.txt'; Marker='TEST_STAND_NOT_IN_RELEASE' },
+  @{ Arg='--policy-contract-test'; Log='empty_policy_test_refusal.txt'; Marker='TEST_STAND_NOT_IN_RELEASE' },
+  @{ Arg='--all-contract-tests'; Log='empty_all_contracts_refusal.txt'; Marker='TEST_STAND_NOT_IN_RELEASE' },
+  @{ Arg='--broker-status'; Log='empty_broker_refusal.txt'; Marker='BROKER_NOT_IN_RELEASE' }
+ )){
+  $rx=RunP $lone $extraRef.Arg (Join-Path $log $extraRef.Log) 60
+  $tx=(Get-Content -LiteralPath (Join-Path $log $extraRef.Log) -Raw)
+  if($rx -ne 3 -or $tx -notmatch $extraRef.Marker){$emptyBad++}
+ }
  $r3=RunP $lone '--verify-scripts' (Join-Path $log 'empty_verify_scripts.txt') 120
  if($r3 -ne 0 -or -not ((Get-Content -LiteralPath (Join-Path $log 'empty_verify_scripts.txt') -Raw) -match '"Verified": true')){$emptyBad++}
  # One full self-test also proves that the test stand needs no adjacent files.

@@ -17,17 +17,13 @@ $srcRoot = (Resolve-Path (Join-Path $toolsDir '..')).Path
 $repoRoot = (Resolve-Path (Join-Path $srcRoot '..')).Path
 if (-not $ExePath) { $ExePath = Join-Path $srcRoot '.work\build\AntigravityGeminiDns.exe' }
 
-$qemuDir = Join-Path $repoRoot '.work\v1.2.0\build\S8-QEMU-STABLE-20261114\runtime\ucrt64\bin\qemu-system-x86_64.exe'
-$ovmfCode = Join-Path $repoRoot '.work\v1.2.0\build\S8-QEMU-STABLE-20261114\runtime\ucrt64\share\qemu\edk2-x86_64-code.fd'
-$goldenCandidates = @(
-  (Join-Path $repoRoot '.work\v1.2.0\build\NATIVE-RC-20261125-r8\guest-overlay.qcow2'),
-  (Join-Path $repoRoot '.work\v1.2.0\build\S8-PROVISION-20261114c\guest-overlay.qcow2')
-) | Where-Object { Test-Path -LiteralPath $_ }
+$standReport = & (Join-Path $repoRoot 'tools\Test-Stand.ps1') doctor | ConvertFrom-Json
+. (Join-Path $repoRoot 'tools\TestStand.Paths.ps1')
 
 $exePresent = Test-Path -LiteralPath $ExePath
 $exeSha = if ($exePresent) { (Get-FileHash -LiteralPath $ExePath -Algorithm SHA256).Hash } else { $null }
 $versionProbeOk = $false
-if ($exePresent) {
+if ($exePresent -and $OwnerApprovedVmStand -and $standReport.Status -eq 'OFFLINE_CHAIN_VERIFIED') {
   . (Join-Path $toolsDir 'BoundedProcess.ps1')
   $vp = Invoke-BoundedProcess -FilePath $ExePath -Arguments '--version' -TimeoutMilliseconds 15000
   $vr = Invoke-BoundedProcess -FilePath $ExePath -Arguments '--self-test' -TimeoutMilliseconds 15000
@@ -37,10 +33,17 @@ if ($exePresent) {
 $blockers = New-Object 'System.Collections.Generic.List[string]'
 if (-not $OwnerApprovedVmStand) { $blockers.Add('OWNER_APPROVAL_REQUIRED_BY_AGENTS_MD') }
 if (-not $exePresent) { $blockers.Add("MISSING_RELEASE_EXE: $ExePath") }
-elseif (-not $versionProbeOk) { $blockers.Add('EXE_RELEASE_IDENTITY_OR_STAND_REFUSAL_FAILED') }
-if (-not (Test-Path -LiteralPath $qemuDir)) { $blockers.Add("QEMU_BINARY_NOT_FOUND: $qemuDir") }
-if (-not (Test-Path -LiteralPath $ovmfCode)) { $blockers.Add("OVMF_FIRMWARE_NOT_FOUND: $ovmfCode") }
-if (@($goldenCandidates).Count -eq 0) { $blockers.Add('NO_EXISTING_GOLDEN_QCOW2_FOUND') }
+elseif ($OwnerApprovedVmStand -and $standReport.Status -eq 'OFFLINE_CHAIN_VERIFIED' -and -not $versionProbeOk) {
+  $blockers.Add('EXE_RELEASE_IDENTITY_OR_STAND_REFUSAL_FAILED')
+}
+if ($standReport.Status -ne 'OFFLINE_CHAIN_VERIFIED') {
+  $reasons = @($standReport.Blockers | Where-Object { $_ })
+  if (-not $reasons.Count) { $reasons = @('TEST_STAND_DOCTOR_DID_NOT_VERIFY_CHAIN') }
+  foreach ($reason in $reasons) { $blockers.Add($reason) }
+}
+if ($standReport.RegistrationSchema -eq 2 -and -not $standReport.GuestInstalled) {
+  $blockers.Add('TEST_STAND_INSTALLED_GUEST_RECEIPT_REQUIRED')
+}
 
 $campaignPlan = @(
   [ordered]@{
@@ -86,18 +89,23 @@ $report = [ordered]@{
   CandidateExe = $ExePath
   CandidateSha256 = $exeSha
   ReleaseStandRefusalVerified = $versionProbeOk
-  QemuBinaryPresent = (Test-Path -LiteralPath $qemuDir)
-  OvmfPresent = (Test-Path -LiteralPath $ovmfCode)
-  ExistingGuestImages = @($goldenCandidates)
+  Stand = $standReport
   Blockers = @($blockers.ToArray())
   Consolidated3BootPlan = $campaignPlan
 }
 
 $json = $report | ConvertTo-Json -Depth 8
 if ($OutputJson) {
-  $outFull = [IO.Path]::GetFullPath($OutputJson)
+  $outFull = ConvertTo-TestStandPath ([IO.Path]::GetFullPath($OutputJson))
+  Assert-TestStandOutside $outFull (Read-TestStandRegistration)
+  Assert-TestStandNoReparse $outFull
   [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($outFull)) | Out-Null
-  [IO.File]::WriteAllText($outFull, $json, [Text.Encoding]::UTF8)
+  $stream = [IO.File]::Open($outFull, [IO.FileMode]::CreateNew)
+  try {
+    $bytes = [Text.Encoding]::UTF8.GetBytes($json)
+    $stream.Write($bytes, 0, $bytes.Length)
+  } finally { $stream.Dispose() }
 }
 Write-Output $json
+if ($blockers.Count) { exit 2 }
 exit 0

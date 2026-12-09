@@ -1,11 +1,10 @@
 using System;
-using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 
 namespace AntigravityGeminiDns {
- // v1.4 tray colour: one dot on the existing icon says the state at a glance. The text of the tooltip stays the source of detail; the colour is never the only signal.
+ // Tray icon status dot colour. The tooltip text always remains the primary source of detail.
  public enum TrayState { Gray, Green, Yellow, Red }
 
  public static class TrayColor {
@@ -16,7 +15,7 @@ namespace AntigravityGeminiDns {
    return isActive?TrayState.Green:TrayState.Gray;
   }
 
-  public static Color DotOf(TrayState s)=>s==TrayState.Green?Color.FromArgb(82,224,138):s==TrayState.Yellow?Color.FromArgb(240,190,70):s==TrayState.Red?Color.FromArgb(240,98,92):Color.FromArgb(138,141,152);
+  public static Color DotOf(TrayState s)=>s==TrayState.Green?Theme.Green:s==TrayState.Yellow?Theme.Amber:s==TrayState.Red?Theme.Red:Theme.Muted;
 
   // The brand's micro A stays legible at tray size; its status dot has a dark rim for either taskbar theme.
   public static Icon Compose(Icon baseIcon,TrayState state,int size) {

@@ -108,7 +108,9 @@ namespace AntigravityGeminiDns {
      "autostart product boundary: no four fields, partial interception or new stand entries");
     bool Calls(string method,string owner,string name)=>B003IL(form.GetMethod(method,flags)).Any(i=>i.Operand is MethodBase m&&m.DeclaringType.FullName==owner&&m.Name==name);
     Check(Calls("ChooseAutostartFile","System.Windows.Forms.OpenFileDialog",".ctor"),"autostart product boundary: live file dialog retained");
-    Check(Calls("ConfirmPreviousCopy","System.Windows.Forms.MessageBox","Show")&&Calls("Tell","System.Windows.Forms.MessageBox","Show"),"autostart product boundary: live confirmation and notification dialogs retained");
+    Check((Calls("ConfirmPreviousCopy","AntigravityGeminiDns.CompactDialog","Confirm")||Calls("ConfirmPreviousCopy","System.Windows.Forms.MessageBox","Show"))&&
+          (Calls("Tell","AntigravityGeminiDns.CompactDialog","Alert")||Calls("Tell","System.Windows.Forms.MessageBox","Show")),
+          "autostart product boundary: live confirmation and notification dialogs retained");
     var remove=B003IL(form.GetMethod("OnDeletePreviousCopy",flags));
     int confirm=Array.FindIndex(remove,i=>i.Operand is MethodBase m&&m.DeclaringType==form&&m.Name=="ConfirmPreviousCopy");
     int action=Array.FindIndex(remove,i=>i.Operand is MethodBase m&&m.DeclaringType.FullName=="AntigravityGeminiDns.AutostartHelper"&&m.Name=="RemovePreviousCopy");

@@ -134,21 +134,21 @@ namespace AntigravityGeminiDns {
   public void Dispose(){NetworkChange.NetworkAddressChanged-=Changed;NetworkChange.NetworkAvailabilityChanged-=Availability;}
  }
  public sealed class LiveScenarioTransport:IScenarioTransport {
-  readonly string endpoint;readonly IPAddress pin;readonly string profile;
+  readonly string endpoint;readonly IPAddress pin;readonly string profile;readonly int dohPort=443;
   public string ProviderRevision{get;}
   public LiveScenarioTransport(string profile=null) {
    this.profile=profile;
    if(profile==null){ProviderRevision="system-resolver:route-unobserved";return;}
    var p=ProfileCatalog.BuiltIn.Find(profile)??throw new ArgumentException("Unknown catalog provider");
-   var uri=new Uri(p.Template);if(uri.Scheme!="https"||uri.Port!=443||uri.UserInfo.Length!=0||uri.Fragment.Length!=0||p.Servers.Length==0)throw new ArgumentException("Unsafe provider endpoint");
+   var uri=new Uri(p.Template);if(uri.Scheme!="https"||(uri.Port!=443&&uri.Port!=8443&&uri.Port!=2053)||uri.UserInfo.Length!=0||uri.Fragment.Length!=0||p.Servers.Length==0)throw new ArgumentException("Unsafe provider endpoint");
    if(p.Servers.Any(s=>!IPAddress.TryParse(s,out var ip)||!ScenarioDestination.Public(ip)))throw new ArgumentException("Nonpublic provider pin");
-   endpoint=uri.AbsoluteUri;pin=IPAddress.Parse(p.Servers[0]);ProviderRevision=PolicyCompiler.RouteRevision(RouteKind.NativeDoh,endpoint,p.Servers);
+   endpoint=uri.AbsoluteUri;pin=IPAddress.Parse(p.Servers[0]);dohPort=uri.Port;ProviderRevision=PolicyCompiler.RouteRevision(RouteKind.NativeDoh,endpoint,p.Servers);
   }
   internal static SslClientAuthenticationOptions TlsPolicy(string host,bool doh=false)=>new SslClientAuthenticationOptions{TargetHost=host,
    ApplicationProtocols=new List<SslApplicationProtocol>{doh?SslApplicationProtocol.Http2:SslApplicationProtocol.Http11},
    CertificateChainPolicy=new X509ChainPolicy{DisableCertificateDownloads=true,RevocationMode=X509RevocationMode.NoCheck}};
-  static async Task<Socket> Connect(IPAddress ip,int port,CancellationToken token) {
-   if(port!=443||!ScenarioDestination.Public(ip))throw new FormatException("SSRF_DESTINATION_BLOCKED");
+  static async Task<Socket> Connect(IPAddress ip,int port,CancellationToken token,int allowedPort=443) {
+   if(port!=allowedPort||!ScenarioDestination.Public(ip))throw new FormatException("SSRF_DESTINATION_BLOCKED");
    var s=new Socket(ip.AddressFamily,SocketType.Stream,ProtocolType.Tcp);
    try {await s.ConnectAsync(ip,port,token);if(!Equals(((IPEndPoint)s.RemoteEndPoint).Address,ip))throw new FormatException("CONNECTED_ADDRESS_CHANGED");return s;}catch{s.Dispose();throw;}
   }
@@ -156,7 +156,7 @@ namespace AntigravityGeminiDns {
    ScenarioProbes.RequireHost(host);if(endpoint==null)throw new FormatException("MODERN_SYSTEM_NOT_MEASURED");
    byte[] query=ScenarioDns.Query(host,type);var uri=new Uri(endpoint);
    using var handler=new SocketsHttpHandler{AllowAutoRedirect=false,UseProxy=false,UseCookies=false,Credentials=null,MaxResponseHeadersLength=16,MaxResponseDrainSize=0,SslOptions=TlsPolicy(uri.IdnHost,true),
-    ConnectCallback=async (ctx,ct)=>{if(ctx.DnsEndPoint.Host!=uri.IdnHost||ctx.DnsEndPoint.Port!=443)throw new FormatException("DOH_ENDPOINT_CHANGED");return new NetworkStream(await Connect(pin,443,ct),true);}};
+    ConnectCallback=async (ctx,ct)=>{if(ctx.DnsEndPoint.Host!=uri.IdnHost||ctx.DnsEndPoint.Port!=dohPort)throw new FormatException("DOH_ENDPOINT_CHANGED");return new NetworkStream(await Connect(pin,dohPort,ct,dohPort),true);}};
    using var client=new HttpClient(handler){Timeout=Timeout.InfiniteTimeSpan};
    using var request=DohRequest(uri,query);
    using var response=await client.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,token);

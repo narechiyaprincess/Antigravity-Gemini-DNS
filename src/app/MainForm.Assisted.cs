@@ -4,7 +4,6 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Windows.Forms;
 
 namespace AntigravityGeminiDns {
  public sealed partial class MainForm {
@@ -202,7 +201,7 @@ namespace AntigravityGeminiDns {
     var req=new AssistedRequest(AssistedMode.Native,p.SelectionId,p.Template,p.Servers.ToImmutableArray(),Program.Targets.ToImmutableArray(),Program.Gemini,Program.Google,true,Program.EffectiveCore);
     if(!ConnectionTrust.Covers(req))return false; // Never pop a modal consent dialog from background auto-repair.
    }
-   autoRepairs.Add(now);Log("Автопочинка моста ("+r.Code+"): без запроса Windows.");
+   autoRepairs.Add(now);LogEvent(L.T("Автопочинка моста: без запроса Windows"),"Автопочинка моста ("+r.Code+"): без запроса Windows.","DNS");
    try{await MutateCore("enable",true,false);}catch(Exception e){Log("Автопочинка не удалась: "+e.Message);}
    return true;
   }
@@ -235,19 +234,25 @@ namespace AntigravityGeminiDns {
    assistedBackend.Progress=phase=>{
     if(IsDisposed)return;
     long elapsed=transition.ElapsedMilliseconds;
-    Log("Transition "+transitionPhase+" completed ms="+(elapsed-phaseStarted));
-    transitionPhase=phase;phaseStarted=elapsed;
-    Title(()=>phase=="apply"?L.T("Подключение…"):phase=="disable"?L.T("Отключение…"):L.T("Проверка DNS…"));
+    void ApplyProgress(){
+     if(IsDisposed)return;
+     LogRawOnly("Transition "+transitionPhase+" completed ms="+(elapsed-phaseStarted));
+     transitionPhase=phase;phaseStarted=elapsed;
+     Title(()=>phase=="apply"?L.T("Подключение…"):phase=="disable"?L.T("Отключение…"):L.T("Проверка DNS…"));
+    }
+    if(!OnUiThread){
+     try{if(IsHandleCreated&&!IsDisposed)BeginInvoke(new Action(ApplyProgress));}catch(Exception ex) when(ex is InvalidOperationException||ex is ObjectDisposedException){}
+    }else ApplyProgress();
    };
-   currentCts?.Cancel();currentCts?.Dispose();currentCts=new CancellationTokenSource();var token=currentCts.Token;
+   currentCts?.Cancel();currentCts?.Dispose();currentCts=CancellationTokenSource.CreateLinkedTokenSource(lifeCts.Token);var token=currentCts.Token;
    lastCode="";lastInstruction=null;
    if(action=="enable"&&!needsRestore)InvalidateNetworkEvidence();
-   // AG-P1-02: Capture evidenceAtStart AFTER InvalidateNetworkEvidence so Settle does not discard the fresh connect verification.
+   // Capture evidenceAtStart after InvalidateNetworkEvidence so Settle preserves fresh connect verification.
    long evidenceAtStart=Volatile.Read(ref evidenceSerial);string networkAtStart=NetworkRevisionForEvidence();
    SetBusy(true);offer=null;serviceReport=null;
    Title(()=>action=="restore"?L.T("Отключение…"):L.T("Подключение…"));
-   Log(action=="restore"?"Отключение моста…":repair?"Починка моста: "+p.Name:"Подготовка маршрута: "+p.Name);
-   if(action=="enable")Log(L.En?"Validating the selected endpoint for this network; the full benchmark is not repeated.":"Проверяю выбранный endpoint для текущей сети; общий замер не повторяется.");
+   Log(action=="restore"?L.T("Отключение моста…"):repair?L.T("Починка моста: ")+p.Name:L.T("Подключение: ")+p.Name);
+   if(action=="enable")LogRawOnly("Validating selected endpoint for current network (no full benchmark).");
    try {
     // The bridge button requests provider policy; a successful direct transport probe cannot satisfy it.
     var mode=BridgeActionMode(action);
@@ -264,7 +269,7 @@ namespace AntigravityGeminiDns {
      else outcome=await assisted.RunCandidates(requests,(preview,ct)=>Task.FromResult(!ct.IsCancellationRequested&&Permit(preview)&&AssistedTrust(preview,ct)),
       candidate=>Permit()&&ConnectionTrust.Covers(candidate),(candidate,index)=>{
        appliedProfile=candidate.Profile;
-       if(index>0){Log("Fallback: "+candidate.Profile);Title(()=>L.T("Профиль недоступен. Проверяю другой…"));}
+       if(index>0){LogEvent(L.F("Резервный профиль: {0}",candidate.Profile),"Fallback: "+candidate.Profile,"DNS");Title(()=>L.T("Профиль недоступен. Проверяю другой…"));}
       },token);
      if(outcome.Outcome==AssistedOutcome.NativeVerified&&appliedProfile!=p.SelectionId) {
       int selected=profiles.FindIndex(x=>x.SelectionId==appliedProfile);if(selected>=0){p=profiles[selected];profileSelect.SetSelectedSilently(selected);settings.Profile=p.SelectionId;SaveSettings();UpdateDetailsText();Log("Применён разрешённый альтернативный профиль: "+p.Name);}
@@ -281,7 +286,7 @@ namespace AntigravityGeminiDns {
       Title(()=>L.En?"Windows 10 fallback (hosts + DoH)...":"Режим Windows 10 (hosts + DoH)…");
       var altPlan=new ConflictResolutionPlan{EnableAltHosts=true};
       var altOutcome=await ConflictResolver.ExecuteAsync(altPlan,null,p.Servers,p.Template,token,p.Custom?null:p.Name);
-      Log("Windows 10 AltHosts fallback: "+(altOutcome.Code??"UNKNOWN"));
+      LogEvent(L.T("Запасной режим hosts (Windows 10): ")+(altOutcome.Ok?L.T("активирован"):L.T("не удалось")),"Windows 10 AltHosts fallback: "+(altOutcome.Code??"UNKNOWN"),altOutcome.Ok?"OK":"WARN");
       if(altOutcome.Ok&&altOutcome.AltHostsActive){
        transitionOutcome="ALT_HOSTS_ACTIVE";
        history.Append("win10-alt-hosts","ALT_HOSTS_ACTIVE",true,p.Custom?"custom":p.Name);
@@ -296,23 +301,31 @@ namespace AntigravityGeminiDns {
     }else outcome=await assisted.Run(request,null,token);
     transitionOutcome=outcome.Code;
     if(IsDisposed)return;
-    if(!outcome.Attempts.IsDefaultOrEmpty)foreach(var attempt in outcome.Attempts){Log("Connect candidate "+attempt.Profile+": "+attempt.Code);if(!string.IsNullOrWhiteSpace(attempt.Detail))LogBlock(attempt.Detail);}
+    if(!outcome.Attempts.IsDefaultOrEmpty)foreach(var attempt in outcome.Attempts){bool isCust=CustomProfileStore.IsCustomId(attempt.Profile)||attempt.Profile==AppSettings.CustomProfileId;string safeProf=isCust?"custom":attempt.Profile;LogRawOnly("Connect candidate "+safeProf+": "+attempt.Code);if(!string.IsNullOrWhiteSpace(attempt.Detail)&&!isCust)LogRawOnly(attempt.Detail);}
     bool verified=outcome.Outcome==AssistedOutcome.NativeVerified||outcome.Outcome==AssistedOutcome.DisabledVerified;
     if(verified&&assistedBackend.LastSnapshot!=null) {
      using var snapshot=JsonDocument.Parse(assistedBackend.LastSnapshot.Output);
      using var operation=JsonDocument.Parse(string.IsNullOrWhiteSpace(outcome.Output)?"{}":outcome.Output);
      var status=snapshot.RootElement.GetProperty("Status");checksPassed=outcome.Outcome==AssistedOutcome.NativeVerified;
      Settle(JsonSerializer.Serialize(new{State=status.GetProperty("State").GetString(),Status=status,Operation=operation.RootElement},Program.JsonOptions),evidenceAtStart,networkAtStart);
+     if(outcome.Outcome==AssistedOutcome.NativeVerified&&!evidenceUncertain&&isActive){
+      lastCheck=new HealthReport{Kind=HealthKind.Healthy,Code=HealthMonitor.Ok,Utc=DateTime.UtcNow,Trigger=HealthTrigger.Manual,Light=false};
+      providerEvidenceRevision=Volatile.Read(ref evidenceSerial);
+      providerEvidenceIdentity=ProviderHealthIdentity();
+      UpdateSummary();
+     }
      if(outcome.Outcome==AssistedOutcome.DisabledVerified||outcome.Outcome==AssistedOutcome.NativeVerified)trustRevokedWhileActive=false;
      if(outcome.Outcome==AssistedOutcome.DisabledVerified){try{await Task.Run(()=>ConflictResolver.RollbackUserBackup(onlyRestoreOnDisconnect:true));}catch{}}
-     ConnectionOutcome(()=>ConnectionReplacementNote(outcome,request.Profile,L.En)?.Replace(AppSettings.CustomProfileId,settings.CustomName));
+     ConnectionOutcome(()=>ConnectionReplacementNote(outcome,DisplayProfile(request.Profile),L.En)?.Replace(AppSettings.CustomProfileId,settings.CustomName));
      if(outcome.Outcome==AssistedOutcome.NativeVerified&&assistedBackend.AddressPlan!=null) {
       var plan=assistedBackend.AddressPlan;
       if(plan.Source=="found")SavedAddresses.Put(settings.SavedAddrs,p.Template,plan.Servers,plan.FoundUtc);
       settings.LastAddrSource=plan.Source;settings.LastAddrTime=plan.FoundUtc==default?DateTime.UtcNow.ToString("o"):plan.FoundUtc.ToString("o");
       settings.LastAddrServers=string.Join(",",plan.Servers);settings.LastAddrTemplate=p.Template;SaveSettings();
      }
-     lastCode="";lastInstruction=null;Log(outcome.Code);
+     lastCode="";lastInstruction=null;
+     string okTitle=CodeTable.Known(outcome.Code)?CodeTable.Lookup(outcome.Code).Title:outcome.Code;
+     LogEvent(okTitle,outcome.Code,"OK");
     }else if(outcome.Outcome==AssistedOutcome.RecoveryRequired) {
      ShowJournalHint();recoveryNeeded=true;needsRestore=true;checksPassed=false;InvalidateNetworkEvidence();
      string journal=Recovery.ReadJournal();
@@ -321,8 +334,13 @@ namespace AntigravityGeminiDns {
      LogBlock(unconfirmed);
     }else {
      PresentUnchangedOutcome(outcome,evidenceAtStart,networkAtStart);
-     Log(outcome.Code);
-     if(!string.IsNullOrWhiteSpace(outcome.Output)&&(outcome.Attempts.IsDefaultOrEmpty||outcome.Attempts[^1].Detail!=outcome.Output))LogBlock(outcome.Output);
+     string failTitle=CodeTable.Known(outcome.Code)?CodeTable.Lookup(outcome.Code).Title:outcome.Code;
+     string failTag=outcome.Outcome==AssistedOutcome.CancelledNoChange||outcome.Code=="EXPLICIT_TRUST_DECLINED"?"WARN":"ERR";
+     LogEvent(failTitle,outcome.Code,failTag);
+     if(!string.IsNullOrWhiteSpace(outcome.Output)&&(outcome.Attempts.IsDefaultOrEmpty||outcome.Attempts[^1].Detail!=outcome.Output)){
+      if(LogFormatting.SummarizeJsonForScreen(outcome.Output)!=null)LogRawOnly(outcome.Output);
+      else LogBlock(outcome.Output);
+     }
      if(outcome.Outcome==AssistedOutcome.CancelledNoChange||outcome.Code=="EXPLICIT_TRUST_DECLINED"){
       if(!recoveryNeeded){Title(()=>BridgeTitle);Detail(()=>L.T("Операция отменена"));UpdateDetailsText();}
      }
@@ -341,7 +359,7 @@ namespace AntigravityGeminiDns {
     // Windows may already have been changed: once busy is cleared, read the real state back instead of keeping the state from before the operation.
     Log("Операция прервана ошибкой: "+e.GetType().Name);BeginInvoke(new Action(()=>{_=RefreshStatus();}));throw;
    }finally {
-    PerfLog.Mark("mutate "+action+" end ("+transitionOutcome+", "+transition.ElapsedMilliseconds+" ms)");if(!IsDisposed)Log("Transition "+transitionPhase+" completed ms="+(transition.ElapsedMilliseconds-phaseStarted)+"; totalMs="+transition.ElapsedMilliseconds+" outcome="+transitionOutcome);
+    PerfLog.Mark("mutate "+action+" end ("+transitionOutcome+", "+transition.ElapsedMilliseconds+" ms)");if(!IsDisposed)LogRawOnly("Transition "+transitionPhase+" completed ms="+(transition.ElapsedMilliseconds-phaseStarted)+"; totalMs="+transition.ElapsedMilliseconds+" outcome="+transitionOutcome);
     if(!IsDisposed){SetBusy(false);if(action=="enable"&&healthSched!=null&&!assisted.ManualOff&&!assisted.RecoveryPending)healthSched.Trigger(HealthTrigger.Manual);}
    }
   }

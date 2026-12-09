@@ -12,32 +12,32 @@ namespace AntigravityGeminiDns {
    using var stream=typeof(ProfileCatalog).Assembly.GetManifestResourceStream("profiles.json");using var reader=new StreamReader(stream);
    string raw=reader.ReadToEnd();var root=JsonNode.Parse(raw);var cat=ProfileCatalog.Parse(raw);
    string[] expected={
-    "dns.malw.link","dns.bezmezhau.com","free.pereval.top","dns.dagami.ru","luma.dagami.ru",
-    "dns.dns-ai.ru","cf.dns-ai.ru","eu.geohide.ru","dns.zapret.moe","doh.dagami.ru-2053",
-    "sync.bezmezhau.com","d.webshiftvpn.ru","dns.magicdns.ru","ad.dagami.ru","dns.commonnet.work",
-    "doh.dagami.ru","geohide.ru","dns.geohide.ru","us.geohide.ru","dns.wlrus.cfd","dns.astracat.ru","dns.astracat.network"
+    "dns.malw.link","dns.bezmezhau.com","free.pereval.top","sync.bezmezhau.com",
+    "pereval.portbuddy.tech","dns.zapret.moe","dns.dagami.ru","luma.dagami.ru","dns.magicdns.ru","ad.dagami.ru",
+    "api.magicinfo.art","dns.magicdns.ru-8443","api.magicinfo.art-8443","api.magicinfo.art-rpc",
+    "5u35p8m9i7.cloudflare-gateway.com","doh.dagami.ru-2053","doh.dagami.ru"
    };
-   Check(cat.Schema==1&&cat.Profiles.Select(p=>p.Id).SequenceEqual(expected)&&cat.Default=="dns.malw.link"&&cat.Profiles.Count(p=>!p.Reserve)==10&&cat.Profiles.Count(p=>p.Reserve)==12&&cat.Pending.Length==7&&cat.Retired.Length==2,"catalog evidence: 10 primary + 12 reserve profiles, 7 pending and 2 retired entries");
+   Check(cat.Schema==1&&cat.Profiles.Select(p=>p.Id).SequenceEqual(expected)&&cat.Default=="dns.malw.link"&&cat.Profiles.Count(p=>!p.Reserve)==7&&cat.Profiles.Count(p=>p.Reserve)==10&&cat.Pending.Length==8&&cat.Retired.Length==13,"catalog evidence: 7 primary (5 Tier A + 2 Tier B) + 10 reserve (Tier B) profiles, 8 pending and 13 retired/quarantined entries");
    Check(cat.Profiles.All(p=>p.Evidence?.Level=="LIMITED_EVIDENCE"&&p.Evidence.Observations.Length==0),"catalog evidence: no invented live measurements or VERIFIED profiles");
    foreach(var profile in cat.Profiles) {
-    Check(profile.Evidence.Sources.All(s=>s.Method=="DOC_ONLY"&&(s.RetrievedOn=="2026-11-03"||s.RetrievedOn=="2026-11-26"||s.RetrievedOn=="2026-12-01")),"catalog evidence: primary documentary method/date recorded "+profile.Id);
+    Check(profile.Evidence.Sources.All(s=>s.Method=="DOC_ONLY"&&(s.RetrievedOn=="2026-11-03"||s.RetrievedOn=="2026-11-26"||s.RetrievedOn=="2026-12-01"||s.RetrievedOn=="2026-12-08")),"catalog evidence: primary documentary method/date recorded "+profile.Id);
     Check(cat.Find(profile.Id.ToUpperInvariant())==profile&&cat.Find(profile.Slot.ToLowerInvariant())==profile,"catalog evidence: identity/slot lookup remains case-insensitive "+profile.Id);
    }
-   Check(cat.Find("ZAPRET").Id=="dns.zapret.moe"&&cat.Find("DNS-AI").Id=="dns.dns-ai.ru"&&cat.Find("WEBSHIFT").Id=="d.webshiftvpn.ru"&&cat.Find("doh.dagami.ru:2053").Id=="doh.dagami.ru-2053"&&cat.FindRetired("COMSS").Id=="dns.comss.one"&&cat.FindRetired("p2").Id=="xbox-dns.ru","catalog evidence: live aliases and retired identity reservations remain case-insensitive");
+   Check(cat.Find("ZAPRET").Id=="dns.zapret.moe"&&cat.Find("PEREVAL-LEGACY").Id=="pereval.portbuddy.tech"&&cat.Find("MAGICINFO-RPC").Id=="api.magicinfo.art-rpc"&&cat.Find("MALW-CF").Id=="5u35p8m9i7.cloudflare-gateway.com"&&cat.Find("doh.dagami.ru:2053").Id=="doh.dagami.ru-2053"&&cat.FindRetired("COMSS").Id=="dns.comss.one"&&cat.FindRetired("p2").Id=="xbox-dns.ru"&&cat.FindRetired("DNS-AI").Id=="dns.dns-ai.ru"&&cat.FindRetired("DNS-AI-CF").Id=="cf.dns-ai.ru"&&cat.FindRetired("WLRUS").Id=="dns.wlrus.cfd"&&cat.FindRetired("WEBSHIFT").Id=="d.webshiftvpn.ru"&&cat.FindRetired("GEOHIDE-EU").Id=="eu.geohide.ru","catalog evidence: live aliases and retired/quarantined identity reservations remain case-insensitive");
    var zapret=cat.Find("dns.zapret.moe");
    Check(zapret.Servers.Length==2&&zapret.Experimental&&zapret.Evidence.PinPublication=="UNPUBLISHED"&&zapret.Evidence.Conflict.Contains(zapret.Servers[0])&&zapret.Evidence.Conflict.Contains("83.217.211.149"),"catalog evidence: updated pin conflict disclosure preserves current pins/experimental identity");
-   Check(zapret.Servers.SequenceEqual(new[]{"188.114.96.1","188.114.97.1"})&&cat.Find("dns.bezmezhau.com").Servers.SequenceEqual(new[]{"143.20.64.55","31.58.216.201"})&&cat.Find("eu.geohide.ru").Servers.SequenceEqual(new[]{"5.175.161.3","5.175.161.40","31.25.239.132","143.20.64.192"}),"catalog evidence: updated 2026-12-01 candidate addresses match catalog data");
+   Check(zapret.Servers.SequenceEqual(new[]{"188.114.96.1","188.114.97.1"})&&cat.Find("dns.bezmezhau.com").Servers.SequenceEqual(new[]{"143.20.64.55","31.58.216.201"})&&cat.Find("sync.bezmezhau.com").Servers.SequenceEqual(new[]{"185.236.10.189"})&&cat.Find("pereval.portbuddy.tech").Servers.SequenceEqual(new[]{"153.80.200.170"}),"catalog evidence: updated 2026-12-08 live-checked addresses match catalog data");
    Check(ProviderCatalogEvidence.Summary(zapret,true).Contains("not established by the catalog")&&ProviderCatalogEvidence.Summary(zapret,false).Contains("Каталог не подтверждает"),"catalog evidence: documentary summary disclosure is honest in RU/EN");
    Check(!ProviderCatalogEvidence.Summary(zapret,true).Any(c=>c>='А'&&c<='я'),"catalog evidence: English summary has no Russian-only status text");
    Check(ProviderCatalogEvidence.Summary(null,true).Contains("unknown"),"catalog evidence: absent/custom/retired qualification defaults to unknown");
-   Check(cat.Find("free.pereval.top").Evidence.Sources.Single().SourceDateKind=="UPDATED"&&zapret.Evidence.Sources[0].SourceDateKind=="PAGE_LABEL","catalog evidence: page update/header dates are not invented publication dates");
-   Check(cat.Find("dns.malw.link").Evidence.PinPublication=="PARTIAL"&&cat.Find("dns.malw.link").Evidence.Sources.Single().Pins.SequenceEqual(cat.Find("dns.malw.link").Servers.Take(1))&&cat.Find("dns.bezmezhau.com").Evidence.PinPublication=="UNPUBLISHED"&&cat.Find("dns.bezmezhau.com").Evidence.Sources.Single().Pins.Length==0,"catalog evidence: plain DNS publication is not inferred as explicit DoH pin association");
+   Check(cat.Find("free.pereval.top").Evidence.Sources.Any(s=>s.SourceDateKind=="UPDATED")&&zapret.Evidence.Sources.Any(s=>s.SourceDateKind=="PAGE_LABEL"),"catalog evidence: page update/header dates are not invented publication dates");
+   Check(cat.Find("dns.malw.link").Evidence.PinPublication=="PARTIAL"&&cat.Find("dns.malw.link").Evidence.Sources.SelectMany(s=>s.Pins).SequenceEqual(cat.Find("dns.malw.link").Servers.Take(1))&&cat.Find("dns.bezmezhau.com").Evidence.PinPublication=="UNPUBLISHED"&&cat.Find("dns.bezmezhau.com").Evidence.Sources.All(s=>s.Pins.Length==0),"catalog evidence: plain DNS publication is not inferred as explicit DoH pin association");
    JsonNode UpperKeys(JsonNode node) {
     if(node is JsonObject obj){var result=new JsonObject();foreach(var pair in obj)result[pair.Key.ToUpperInvariant()]=UpperKeys(pair.Value);return result;}
     if(node is JsonArray array)return new JsonArray(array.Select(UpperKeys).ToArray());return node?.DeepClone();
    }
    var mixed=ProfileCatalog.Parse(UpperKeys(root).ToJsonString());
-   Check(mixed.Find("P1").Evidence.Level=="LIMITED_EVIDENCE"&&mixed.Find("GEOHIDE-EU").Id=="eu.geohide.ru"&&mixed.FindRetired("p2").Id=="xbox-dns.ru","catalog evidence: all schema/evidence JSON keys remain case-insensitive");
+   Check(mixed.Find("P1").Evidence.Level=="LIMITED_EVIDENCE"&&mixed.Find("PEREVAL-LEGACY").Id=="pereval.portbuddy.tech"&&mixed.FindRetired("p2").Id=="xbox-dns.ru"&&mixed.FindRetired("GEOHIDE-EU").Id=="eu.geohide.ru","catalog evidence: all schema/evidence JSON keys remain case-insensitive");
    var legacy=root.DeepClone();foreach(var profile in legacy["profiles"].AsArray())profile.AsObject().Remove("evidence");
    var old=ProfileCatalog.Parse(legacy.ToJsonString());
    Check(old.Profiles.All(p=>p.Evidence==null)&&ProviderCatalogEvidence.Summary(old.DefaultProfile,true).Contains("unknown"),"catalog evidence: metadata-absent schema1 remains accepted as unknown");
@@ -63,8 +63,8 @@ namespace AntigravityGeminiDns {
    Refuse(n=>First(n)["evidence"]["sources"][0]["url"]="http://example.test/","plain HTTP source URL");
    Refuse(n=>First(n)["evidence"]["sources"][0]["url"]="https://user@example.test/","source userinfo");
    Refuse(n=>First(n)["evidence"]["reviewedOn"]="2026-99-99","invalid review date");
-   Refuse(n=>First(n)["evidence"]["sources"][0]["retrievedOn"]="2026-12-02","retrieval after review");
-   Refuse(n=>First(n)["evidence"]["sources"][0]["sourceDate"]="2026-12-02","future source date/type mismatch");
+   Refuse(n=>First(n)["evidence"]["sources"][0]["retrievedOn"]="2026-12-09","retrieval after review");
+   Refuse(n=>First(n)["evidence"]["sources"][0]["sourceDate"]="2026-12-09","future source date/type mismatch");
    Refuse(n=>First(n)["evidence"]["sources"][0]["endpoint"]="https://other.example/dns-query","source endpoint mismatch");
    Refuse(n=>First(n)["evidence"]["sources"][0]["pins"]=new JsonArray("8.8.8.8"),"published pins outside the bundled set");
    Refuse(n=>First(n)["evidence"]["sources"][0]["pins"]=new JsonArray(),"empty PARTIAL pin-publication coverage");
@@ -101,8 +101,8 @@ namespace AntigravityGeminiDns {
    using(var form=new MainForm(true)) {
     form.LogProfileNotesForTest();Check(form.LogTextForTest.Contains("Сведения каталога")||form.LogTextForTest.Contains("Catalog evidence"),"catalog evidence: existing profile notes expose documentary evidence without a new UI surface");
    }
-   // Phase 2 network & profile integrity regressions (Pass 01)
-   Check(cat.Find("dns.dns-ai.ru").Servers.SequenceEqual(new[]{"45.15.184.29","46.29.165.153"}),"catalog evidence: dns.dns-ai.ru pins match live 2026-12-01 DNS endpoints");
+   // Phase 2 network & profile integrity regressions (Pass 01 + Security Audit Rev3)
+   Check(cat.Find("dns.dns-ai.ru")==null&&cat.Find("cf.dns-ai.ru")==null&&cat.FindRetired("dns.dns-ai.ru")!=null&&cat.FindRetired("cf.dns-ai.ru")!=null&&cat.FindRetired("d.webshiftvpn.ru")!=null,"catalog evidence: DNS-AI (P5/P14) retired and WebShift (P17) blocked per Security Audit Rev3");
    Check(LegacyScenarioAdapter.LegacyScenarioId(new AppSettings{NoSave=true,Core=false,Ide=true,Cli=false,Gemini=true,Google=false})=="legacy.gemini"&&
          LegacyScenarioAdapter.LegacyScenarioId(new AppSettings{NoSave=true,Core=false,Ide=false,Cli=true,Gemini=false,Google=true})=="legacy.core-browser"&&
          LegacyScenarioAdapter.LegacyScenarioId(new AppSettings{NoSave=true,Core=false,Ide=false,Cli=false,Gemini=true,Google=false})=="legacy.gemini-only",

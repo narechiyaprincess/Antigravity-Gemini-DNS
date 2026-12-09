@@ -12,7 +12,6 @@ namespace AntigravityGeminiDns {
   public const int MinSupportedWin10Build = 17763;
   public const int Win10_2004Build = 19041;
   public const int Win11FirstBuild = 22000;
-  public const int Server2022Build = 20348;
 
   const int DwmwaUseImmersiveDarkModeOld = 19; // Win10 1809–1909 (17763–18363)
   const int DwmwaUseImmersiveDarkMode = 20;    // Win10 2004+ (19041+) & Win11
@@ -23,6 +22,15 @@ namespace AntigravityGeminiDns {
 
   [DllImport("dwmapi.dll")]
   static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+
+  // Runtime engine-reported capability cache (populated from status/prepare snapshots).
+  static int runtimeDohState = -1; // -1 unknown, 0 false, 1 true
+  static int runtimeNrptState = -1;
+
+  public static Version OsVersion => Environment.OSVersion.Version;
+  public static bool IsWindows11 => OsBuild >= Win11FirstBuild;
+  public static bool IsWindows10 => OsBuild >= 10240 && OsBuild < Win11FirstBuild;
+  public static bool IsSupportedOs => OsBuild >= MinSupportedWin10Build;
 
 #if TESTS
   static int? overrideBuild;
@@ -35,45 +43,17 @@ namespace AntigravityGeminiDns {
    overrideNrptSupported = nrptSupported;
   }
 
-  public static Version OsVersion => Environment.OSVersion.Version;
   public static int OsBuild => overrideBuild ?? OsVersion.Build;
-  public static bool IsWindows11 => OsBuild >= Win11FirstBuild;
-  public static bool IsWindows10 => OsBuild >= 10240 && OsBuild < Win11FirstBuild;
-  public static bool IsSupportedOs => OsBuild >= MinSupportedWin10Build;
-
-  // Static default before Engine.ps1 reports live Get-Command probing; Engine snapshot DohSupported always wins at runtime.
   public static bool DefaultNativeDohSupported => overrideDohSupported ?? (OsBuild >= Win11FirstBuild);
   public static bool DefaultNrptSupported => overrideNrptSupported ?? (OsBuild >= 10240);
-
-  // Runtime engine-reported capability cache (populated from status/prepare snapshots).
-  static int runtimeDohState = -1; // -1 unknown, 0 false, 1 true
-  static int runtimeNrptState = -1;
-
-  public static bool NativeDohSupported =>
-   overrideDohSupported ?? (runtimeDohState >= 0 ? runtimeDohState == 1 : DefaultNativeDohSupported);
-
-  public static bool NrptSupported =>
-   overrideNrptSupported ?? (runtimeNrptState >= 0 ? runtimeNrptState == 1 : DefaultNrptSupported);
+  public static bool NativeDohSupported => overrideDohSupported ?? (runtimeDohState >= 0 ? runtimeDohState == 1 : DefaultNativeDohSupported);
+  public static bool NrptSupported => overrideNrptSupported ?? (runtimeNrptState >= 0 ? runtimeNrptState == 1 : DefaultNrptSupported);
 #else
-  public static Version OsVersion => Environment.OSVersion.Version;
   public static int OsBuild => OsVersion.Build;
-  public static bool IsWindows11 => OsBuild >= Win11FirstBuild;
-  public static bool IsWindows10 => OsBuild >= 10240 && OsBuild < Win11FirstBuild;
-  public static bool IsSupportedOs => OsBuild >= MinSupportedWin10Build;
-
-  // Static default before Engine.ps1 reports live Get-Command probing; Engine snapshot DohSupported always wins at runtime.
   public static bool DefaultNativeDohSupported => OsBuild >= Win11FirstBuild;
   public static bool DefaultNrptSupported => OsBuild >= 10240;
-
-  // Runtime engine-reported capability cache (populated from status/prepare snapshots).
-  static int runtimeDohState = -1; // -1 unknown, 0 false, 1 true
-  static int runtimeNrptState = -1;
-
-  public static bool NativeDohSupported =>
-   runtimeDohState >= 0 ? runtimeDohState == 1 : DefaultNativeDohSupported;
-
-  public static bool NrptSupported =>
-   runtimeNrptState >= 0 ? runtimeNrptState == 1 : DefaultNrptSupported;
+  public static bool NativeDohSupported => runtimeDohState >= 0 ? runtimeDohState == 1 : DefaultNativeDohSupported;
+  public static bool NrptSupported => runtimeNrptState >= 0 ? runtimeNrptState == 1 : DefaultNrptSupported;
 #endif
 
   public static void UpdateFromEngineSnapshot(bool? dohSupported, bool? nrptSupported) {
@@ -88,10 +68,7 @@ namespace AntigravityGeminiDns {
    IsWindows11 ? System.Net.Http.HttpVersionPolicy.RequestVersionExact : System.Net.Http.HttpVersionPolicy.RequestVersionOrLower;
   public static int DarkModeDwmAttribute => OsBuild >= Win10_2004Build ? DwmwaUseImmersiveDarkMode : OsBuild >= MinSupportedWin10Build ? DwmwaUseImmersiveDarkModeOld : 0;
 
-  public static string OsDisplayLabel =>
-   (IsWindows11 ? "Windows 11" : IsWindows10 ? "Windows 10" : "Windows") + " (build " + OsBuild + ")";
-
-  public static void ApplyDarkChrome(IntPtr handle, Color? captionColor = null, Color? textColor = null) {
+  public static void ApplyDarkChrome(IntPtr handle, Color? captionColor = null, Color? textColor = null, Color? borderColor = null, bool roundCorners = true) {
    if (handle == IntPtr.Zero) return;
    try {
     int one = 1;
@@ -106,6 +83,14 @@ namespace AntigravityGeminiDns {
       int txt = ColorTranslator.ToWin32(textColor.Value);
       DwmSetWindowAttribute(handle, DwmwaTextColor, ref txt, 4);
      }
+    }
+    if (SupportsDwmRoundedCorners && roundCorners) {
+     int round = 2; // DWMWCP_ROUND
+     DwmSetWindowAttribute(handle, DwmwaWindowCornerPreference, ref round, 4);
+    }
+    if (SupportsDwmBorderColor && borderColor.HasValue) {
+     int border = ColorTranslator.ToWin32(borderColor.Value);
+     DwmSetWindowAttribute(handle, DwmwaBorderColor, ref border, 4);
     }
    } catch { }
   }

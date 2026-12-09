@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.IO;
 using System.Net;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -9,6 +10,48 @@ using System.Threading;
 using System.Threading.Tasks;
 
 namespace AntigravityGeminiDns {
+ // Windows kernel boot identifier (SystemBootEnvironmentInformation = 90): immutable per OS boot,
+ // immune to NTP / manual wall-clock jumps, accessible without admin privileges.
+ internal static class BootIdentity {
+  const int SystemBootEnvironmentInformation = 90;
+  [StructLayout(LayoutKind.Sequential)]
+  struct SYSTEM_BOOT_ENVIRONMENT_INFORMATION {
+   public Guid BootIdentifier;
+   public uint FirmwareType;
+   public ulong BootFlags;
+  }
+  [DllImport("ntdll.dll")]
+  static extern int NtQuerySystemInformation(int systemInformationClass, ref SYSTEM_BOOT_ENVIRONMENT_INFORMATION systemInformation, int systemInformationLength, out int returnLength);
+
+  static readonly Lazy<string> cachedBootId = new Lazy<string>(() => {
+   try {
+    var info = new SYSTEM_BOOT_ENVIRONMENT_INFORMATION();
+    int status = NtQuerySystemInformation(SystemBootEnvironmentInformation, ref info, Marshal.SizeOf<SYSTEM_BOOT_ENVIRONMENT_INFORMATION>(), out _);
+    if (status == 0 && info.BootIdentifier != Guid.Empty) return info.BootIdentifier.ToString("D");
+   } catch { }
+   return null;
+  });
+
+  internal static string CurrentBootId() => cachedBootId.Value;
+  internal static DateTimeOffset CurrentBootUtc() => DateTimeOffset.UtcNow - TimeSpan.FromMilliseconds(Environment.TickCount64);
+
+  internal static bool IsFromPreviousBoot(JsonElement root, DateTimeOffset at, string currentBootId = null) {
+   string curId = currentBootId ?? CurrentBootId();
+   if (!string.IsNullOrEmpty(curId) &&
+       root.TryGetProperty("BootId", out var idEl) &&
+       idEl.ValueKind == JsonValueKind.String) {
+    string markerBootId = idEl.GetString();
+    if (!string.IsNullOrWhiteSpace(markerBootId)) {
+     return !string.Equals(markerBootId, curId, StringComparison.OrdinalIgnoreCase);
+    }
+   }
+   // Backward-compatible fallback for legacy v1.2.0 markers that lack BootId.
+   if (!root.TryGetProperty("BootUtc", out var bootEl) || bootEl.ValueKind != JsonValueKind.String) return false;
+   if (!bootEl.TryGetDateTimeOffset(out var markerBoot)) return false;
+   var currentBoot = CurrentBootUtc();
+   return (currentBoot - markerBoot).TotalSeconds > 120 && at >= currentBoot;
+  }
+ }
  internal static class DurableOperationIO {
   internal static void WriteChecked(Stream stream,string text,Action flush) {
    byte[] bytes=Encoding.UTF8.GetBytes(text);stream.Write(bytes);flush();stream.Position=0;
@@ -63,6 +106,7 @@ namespace AntigravityGeminiDns {
   static readonly Regex OwnerId=new Regex("^[a-f0-9]{32}$",RegexOptions.Compiled);
 
   public static string StatePath=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),AppIdentity.StorageName,"state.json");
+  public static string ConflictBackupPath=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),AppIdentity.StorageName,"conflict-backup.json");
 
   // Attempts of the pre-check. A cold CIM provider (first query after boot or after an antivirus scan) can need more than ten seconds once and then answer in one:
   // one retry separates "slow once" from "hung", while a genuinely hung WMI costs two short deadlines instead of one.
@@ -102,44 +146,74 @@ namespace AntigravityGeminiDns {
 
   // Text for the user, generated only from the ownership journal: the exact registry keys the program created, whether they are safe to remove, and the reboot note.
   // Returns null when the journal is absent, unreadable or already Restored.
-  public static string BuildInstruction(string journalJson) {
-   if(string.IsNullOrWhiteSpace(journalJson))return null;
-   JsonElement root;
-   try{root=JsonDocument.Parse(journalJson).RootElement.Clone();}catch{return null;}
-   if(root.ValueKind!=JsonValueKind.Object)return null;
-   string phase=Str(root,"Phase"),owner=Str(root,"Owner");
-   if(phase==null||phase=="Restored"||owner==null||!OwnerId.IsMatch(owner))return null;
+  public static string BuildInstruction(string journalJson,string conflictBackupJson=null) {
+   string cbJson=conflictBackupJson??ReadConflictBackup();
+   var altLines=ExtractAltHostsInstructionLines(cbJson);
+   JsonElement root=default;bool hasJournal=false;string phase=null,owner=null;
+   if(!string.IsNullOrWhiteSpace(journalJson)){
+    try{root=JsonDocument.Parse(journalJson).RootElement.Clone();
+     if(root.ValueKind==JsonValueKind.Object){
+      phase=Str(root,"Phase");owner=Str(root,"Owner");
+      hasJournal=phase!=null&&phase!="Restored"&&owner!=null&&OwnerId.IsMatch(owner);
+     }
+    }catch{}
+   }
+   if(!hasJournal&&altLines.Count==0)return null;
    var sb=new StringBuilder();
-   sb.AppendLine(L.T("Автоматическое восстановление не подтверждено. Что осталось по журналу (фаза: ")+phase+"):");
-   sb.AppendLine();
-   var ruleLines=new List<string>();
-   if(root.TryGetProperty("Rules",out var rules)&&rules.ValueKind==JsonValueKind.Array)
-    foreach(var r in rules.EnumerateArray()) {
-     string name=Str(r,"Name"),ns=Str(r,"Namespace");
-     if(!string.IsNullOrEmpty(name)&&GuidName.IsMatch(name))ruleLines.Add("  "+PolicyKey+"{"+name.Trim('{','}').ToLowerInvariant()+L.T("}   (правило для ")+(ns??"?")+")");
-     else if(string.IsNullOrEmpty(name))ruleLines.Add(L.T("  правило для ")+(ns??"?")+L.T(": имя в журнале не записано. Найдите в том же разделе ")+PolicyKey+L.T(" ключ, у которого значение Comment = AgDns:")+owner+".");
-    }
-   sb.AppendLine(L.T("1. Правила NRPT. Маркеры служат только для поиска: Comment = AgDns:")+owner+L.T(" и DisplayName = AgDns ")+owner+L.T(" . Они не подтверждают право удаления. Сохраните записи до проверки полного fingerprint:"));
-   if(ruleLines.Count==0)sb.AppendLine(L.T("  (в журнале нет записанных правил)"));else foreach(string l in ruleLines)sb.AppendLine(l);
-   sb.AppendLine(L.T("Полная проверка NRPT: точные Name, Namespace и NameServers из журнала, Comment и DisplayName владельца, а также fingerprint всех security, encoding и auxiliary policy fields по Assert-OwnedRule / Rule-Fingerprint. Совпадения маркеров недостаточно. Если fingerprint отсутствует или проверка невозможна, не удаляйте; используйте «Восстановить» или передайте журнал специалисту."));
-   sb.AppendLine();
-   var owned=new List<string>();var uncertain=new List<string>();var retained=new List<string>();
-   if(root.TryGetProperty("Doh",out var doh)&&doh.ValueKind==JsonValueKind.Array)
-    foreach(var d in doh.EnumerateArray()) {
-     string ip=Str(d,"Server"),own=Str(d,"Ownership");bool created=d.TryGetProperty("Created",out var cr)&&cr.ValueKind==JsonValueKind.True;
-     if(ip==null||!IPAddress.TryParse(ip,out var parsed)||parsed.ToString()!=ip||!created)continue;
-     if(own=="Owned")owned.Add("  "+DohKey+ip);else if(own=="Pending")uncertain.Add("  "+DohKey+ip);else if(own=="Relinquished")retained.Add("  "+DohKey+ip);
-    }
-   sb.AppendLine(L.T("2. DoH-записи из журнала (Ownership=Owned). Это список для проверки, а не разрешение удаления:"));
-   if(owned.Count==0)sb.AppendLine(L.T("  (нет)"));else foreach(string l in owned)sb.AppendLine(l);
-   sb.AppendLine(L.T("Для DoH нужны Created=true и Ownership=Owned, ровно одна текущая регистрация, точный DohTemplate из журнала, AutoUpgrade=true и AllowFallbackToUdp=false. После удаления только подтверждённых своих NRPT проверьте все ссылки на IP: обычные и effective NRPT, DNS-серверы всех адаптеров. При любой ссылке, изменении flags/template, Pending, Relinquished или неизвестном результате сохраните регистрацию; не удаляйте её и не очищайте журнал вручную."));
-   if(retained.Count>0){sb.AppendLine(L.T("  Сохранённые общие записи (Ownership=Relinquished): не удаляйте, они используются или могли измениться:"));foreach(string l in retained)sb.AppendLine(l);}
-   if(uncertain.Count>0){sb.AppendLine(L.T("  Неоднозначные (Ownership=Pending: неизвестно, создала ли их программа). Без проверки не удаляйте:"));foreach(string l in uncertain)sb.AppendLine(l);}
-   sb.AppendLine();
+   if(hasJournal){
+    sb.AppendLine(L.T("Автоматическое восстановление не подтверждено. Что осталось по журналу (фаза: ")+phase+"):");
+    sb.AppendLine();
+    var ruleLines=new List<string>();
+    if(root.TryGetProperty("Rules",out var rules)&&rules.ValueKind==JsonValueKind.Array)
+     foreach(var r in rules.EnumerateArray()) {
+      string name=Str(r,"Name"),ns=Str(r,"Namespace");
+      if(!string.IsNullOrEmpty(name)&&GuidName.IsMatch(name))ruleLines.Add("  "+PolicyKey+"{"+name.Trim('{','}').ToLowerInvariant()+L.T("}   (правило для ")+(ns??"?")+")");
+      else if(string.IsNullOrEmpty(name))ruleLines.Add(L.T("  правило для ")+(ns??"?")+L.T(": имя в журнале не записано. Найдите в том же разделе ")+PolicyKey+L.T(" ключ, у которого значение Comment = AgDns:")+owner+".");
+     }
+    sb.AppendLine(L.T("1. Правила NRPT. Маркеры служат только для поиска: Comment = AgDns:")+owner+L.T(" и DisplayName = AgDns ")+owner+L.T(" . Они не подтверждают право удаления. Сохраните записи до проверки полного fingerprint:"));
+    if(ruleLines.Count==0)sb.AppendLine(L.T("  (в журнале нет записанных правил)"));else foreach(string l in ruleLines)sb.AppendLine(l);
+    sb.AppendLine(L.T("Полная проверка NRPT: точные Name, Namespace и NameServers из журнала, Comment и DisplayName владельца, а также fingerprint всех security, encoding и auxiliary policy fields по Assert-OwnedRule / Rule-Fingerprint. Совпадения маркеров недостаточно. Если fingerprint отсутствует или проверка невозможна, не удаляйте; используйте «Восстановить» или передайте журнал специалисту."));
+    sb.AppendLine();
+    var owned=new List<string>();var uncertain=new List<string>();var retained=new List<string>();
+    if(root.TryGetProperty("Doh",out var doh)&&doh.ValueKind==JsonValueKind.Array)
+     foreach(var d in doh.EnumerateArray()) {
+      string ip=Str(d,"Server"),own=Str(d,"Ownership");bool created=d.TryGetProperty("Created",out var cr)&&cr.ValueKind==JsonValueKind.True;
+      if(ip==null||!IPAddress.TryParse(ip,out var parsed)||parsed.ToString()!=ip||!created)continue;
+      if(own=="Owned")owned.Add("  "+DohKey+ip);else if(own=="Pending")uncertain.Add("  "+DohKey+ip);else if(own=="Relinquished")retained.Add("  "+DohKey+ip);
+     }
+    sb.AppendLine(L.T("2. DoH-записи из журнала (Ownership=Owned). Это список для проверки, а не разрешение удаления:"));
+    if(owned.Count==0)sb.AppendLine(L.T("  (нет)"));else foreach(string l in owned)sb.AppendLine(l);
+    sb.AppendLine(L.T("Для DoH нужны Created=true и Ownership=Owned, ровно одна текущая регистрация, точный DohTemplate из журнала, AutoUpgrade=true и AllowFallbackToUdp=false. После удаления только подтверждённых своих NRPT проверьте все ссылки на IP: обычные и effective NRPT, DNS-серверы всех адаптеров. При любой ссылке, изменении flags/template, Pending, Relinquished или неизвестном результате сохраните регистрацию; не удаляйте её и не очищайте журнал вручную."));
+    if(retained.Count>0){sb.AppendLine(L.T("  Сохранённые общие записи (Ownership=Relinquished): не удаляйте, они используются или могли измениться:"));foreach(string l in retained)sb.AppendLine(l);}
+    if(uncertain.Count>0){sb.AppendLine(L.T("  Неоднозначные (Ownership=Pending: неизвестно, создала ли их программа). Без проверки не удаляйте:"));foreach(string l in uncertain)sb.AppendLine(l);}
+    sb.AppendLine();
+   }
+   if(altLines.Count>0){
+    sb.AppendLine(L.T("Запасной режим hosts (%SystemRoot%\\System32\\drivers\\etc\\hosts):"));
+    sb.AppendLine(L.T("  Удалите только блок между '# AGDNS_ALT_HOSTS_BEGIN' и '# AGDNS_ALT_HOSTS_END' (строки с меткой '# AGDNS_ALT'):"));
+    foreach(string al in altLines)sb.AppendLine("  "+al);
+    sb.AppendLine();
+   }
    sb.AppendLine(L.T("3. При неизвестном или изменённом состоянии сохраните записи и журнал. Перезагрузка сама по себе не подтверждает восстановление."));
    sb.AppendLine(L.T("4. После перезагрузки нажмите «Восстановить»: программа сверит журнал и закроет его, когда её записей не останется."));
    sb.AppendLine(L.T("Записи, которых нет в списке (адаптеры, hosts, VPN, чужие правила и DoH), программа не создавала."));
    return sb.ToString();
+  }
+  static List<string> ExtractAltHostsInstructionLines(string cbJson){
+   var list=new List<string>();
+   if(string.IsNullOrWhiteSpace(cbJson))return list;
+   try{
+    using var doc=JsonDocument.Parse(cbJson);
+    if(doc.RootElement.TryGetProperty("AltHosts",out var ah)&&ah.ValueKind==JsonValueKind.Object&&
+       ah.TryGetProperty("Active",out var act)&&act.ValueKind==JsonValueKind.True&&
+       ah.TryGetProperty("Applied",out var arr)&&arr.ValueKind==JsonValueKind.Array){
+     foreach(var row in arr.EnumerateArray()){
+      string h=Str(row,"Host"),a=Str(row,"Address");
+      if(!string.IsNullOrWhiteSpace(h)&&!string.IsNullOrWhiteSpace(a))list.Add(a+" "+h+" # AGDNS_ALT");
+     }
+    }
+   }catch{}
+   return list;
   }
   // Non-actionable summary remains available after Restored; never reopens recovery or authorizes deletion.
   public static string RetentionSummary(string journalJson) {
@@ -156,6 +230,9 @@ namespace AntigravityGeminiDns {
 
   public static string ReadJournal(string path=null) {
    try{path=path??StatePath;if(!File.Exists(path))return null;using(var fs=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))using(var sr=new StreamReader(fs,Encoding.UTF8))return sr.ReadToEnd();}catch{return null;}
+  }
+  public static string ReadConflictBackup(string path=null) {
+   try{path=path??ConflictBackupPath;if(!File.Exists(path))return null;using(var fs=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))using(var sr=new StreamReader(fs,Encoding.UTF8))return sr.ReadToEnd();}catch{return null;}
   }
 
   // Unknown completion preserves recovery. A retry must first prove child completion and current authority.
@@ -176,9 +253,8 @@ namespace AntigravityGeminiDns {
   }
  }
 
- // An elevation whose end this window did not see must outlive the window (v1.2.0 S02-T04). The window marks it per user before the UAC prompt
- // (it cannot write the protected machine folder); the elevated child writes its receipt as Started first and keeps that file open while it
- // runs. Liveness is an exclusive open of the receipt: it fails while the child holds it; no process list or command line is read.
+ // An elevation whose completion this window did not see persists across restarts: marked per-user before UAC,
+ // while the elevated child opens and holds its machine receipt exclusively until exit.
  public static partial class PendingElevation {
   public enum State { None, Busy, Unresolved }
   static readonly string LiveRoot=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),AppIdentity.StorageName);
@@ -190,28 +266,29 @@ namespace AntigravityGeminiDns {
   internal static readonly TimeSpan StartGrace=TimeSpan.FromSeconds(30);
   static readonly Regex MarkerName=new(@"^pending-([a-f0-9]{32})\.json$",RegexOptions.CultureInvariant);
   static string MarkerPath(string id)=>Path.Combine(PendingRoot,"pending-"+id+".json");
-  static DateTimeOffset CurrentBootUtc()=>DateTimeOffset.UtcNow-TimeSpan.FromMilliseconds(Environment.TickCount64);
-  static bool IsFromPreviousBoot(JsonElement root,DateTimeOffset at) {
-   if(!root.TryGetProperty("BootUtc",out var bootEl)||bootEl.ValueKind!=JsonValueKind.String)return false;
-   if(!bootEl.TryGetDateTimeOffset(out var markerBoot))return false;
-   var currentBoot=CurrentBootUtc();
-   return (currentBoot-markerBoot).TotalSeconds>120&&at>=currentBoot;
-  }
+  static bool IsFromPreviousBoot(JsonElement root,DateTimeOffset at)=>BootIdentity.IsFromPreviousBoot(root,at);
   public static void Mark(string id,string action,DateTimeOffset notAfter) {
    if(!Regex.IsMatch(id??"","^[a-f0-9]{32}$")||!ValidAction(action))throw new ArgumentException("Invalid pending operation");
+   PatcherNativeIo.VerifyNoReparseInPath(PendingRoot,allowMissingTail:true);
    Directory.CreateDirectory(PendingRoot);
-   string text=JsonSerializer.Serialize(new{OperationId=id,Action=action,StartedUtc=DateTimeOffset.UtcNow,BootUtc=CurrentBootUtc(),NotAfterUtc=notAfter});
+   PatcherNativeIo.AssertLeafNotReparse(PendingRoot,expectDirectory:true);
+   string marker=MarkerPath(id);
+   PatcherNativeIo.VerifyNoReparseInPath(marker,allowMissingTail:true);
+   string text=JsonSerializer.Serialize(new{OperationId=id,Action=action,StartedUtc=DateTimeOffset.UtcNow,BootId=BootIdentity.CurrentBootId(),BootUtc=BootIdentity.CurrentBootUtc(),NotAfterUtc=notAfter});
    // CreateNew retains a failed/truncated admission as uncertainty; no child may start unless flush and readback succeed.
-   using var fs=new FileStream(MarkerPath(id),FileMode.CreateNew,FileAccess.ReadWrite,FileShare.Read,4096,FileOptions.WriteThrough);
+   using var fs=new FileStream(marker,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.Read,4096,FileOptions.WriteThrough);
    DurableOperationIO.WriteChecked(fs,text,()=>fs.Flush(true));
   }
   static bool ValidAction(string action)=>action=="enable"||action=="restore"||action=="integration"||action=="resolve-conflicts"||action=="rollback-conflicts";
-  internal static void EnsureMarked(string id,string action,DateTimeOffset notAfter) {
+  internal static bool EnsureMarked(string id,string action,DateTimeOffset notAfter) {
    string path=MarkerPath(id);
-   if(!File.Exists(path)){Mark(id,action,notAfter);return;}
+   if(!File.Exists(path)){Mark(id,action,notAfter);return true;}
+   PatcherNativeIo.AssertLeafNotReparse(PendingRoot,expectDirectory:true);
+   PatcherNativeIo.AssertLeafNotReparse(path,expectDirectory:false);
    using var doc=JsonDocument.Parse(File.ReadAllText(path));var root=doc.RootElement;
    if(root.GetProperty("OperationId").GetString()!=id||root.GetProperty("Action").GetString()!=action||!ValidAction(action))throw new IOException("Pending operation identity mismatch");
    root.GetProperty("NotAfterUtc").GetDateTimeOffset();
+   return false;
   }
   public static void Clear(string id){try{File.Delete(MarkerPath(id));}catch{}}
   // Busy: a child may still run (or a UAC prompt may still be answered). Unresolved: a child ended without its final receipt.
@@ -227,7 +304,10 @@ namespace AntigravityGeminiDns {
     var name=MarkerName.Match(Path.GetFileName(marker));if(!name.Success)continue;
     string id=name.Groups[1].Value;DateTimeOffset notAfter;
     string action;bool priorBoot=false;
-    try{using var doc=JsonDocument.Parse(File.ReadAllText(marker));var root=doc.RootElement;
+    try{
+     PatcherNativeIo.AssertLeafNotReparse(PendingRoot,expectDirectory:true);
+     PatcherNativeIo.AssertLeafNotReparse(marker,expectDirectory:false);
+     using var doc=JsonDocument.Parse(File.ReadAllText(marker));var root=doc.RootElement;
      if(root.GetProperty("OperationId").GetString()!=id)throw new JsonException("Marker identity mismatch");
      action=root.GetProperty("Action").GetString();if(!ValidAction(action))throw new JsonException("Marker action mismatch");
      notAfter=root.GetProperty("NotAfterUtc").GetDateTimeOffset();
@@ -240,6 +320,7 @@ namespace AntigravityGeminiDns {
      if(at<=notAfter+StartGrace)busy=true;else unresolved=true;continue;
     }
     try {
+     PatcherNativeIo.AssertLeafNotReparse(receipt,expectDirectory:false);
      string text;using(var fs=new FileStream(receipt,FileMode.Open,FileAccess.Read,FileShare.None))using(var sr=new StreamReader(fs,Encoding.UTF8))text=sr.ReadToEnd();
      using var doc=JsonDocument.Parse(text);
      if(Terminal(doc.RootElement,id,action)||priorBoot)Clear(id);else unresolved=true;

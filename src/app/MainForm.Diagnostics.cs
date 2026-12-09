@@ -10,17 +10,20 @@ namespace AntigravityGeminiDns {
    if(diagnosticPanel==null){
     diagnosticPanel=new Panel{BackColor=Theme.Bg,Visible=false};
     diagnosticView=new DoctorView{Dock=DockStyle.Fill};
-    diagnosticView.CloseRequested+=()=>{doctorCts?.Cancel();diagnosticPanel.Visible=false;LeaveOverlayFocus();};
+    diagnosticView.CloseRequested+=()=>CloseDiagnosticPanel(restoreTab:true);
     diagnosticView.RecheckRequested+=async()=>await DoctorAsync();
     diagnosticPanel.Controls.Add(diagnosticView);Controls.Add(diagnosticPanel);
    }
-   diagnosticView.ShowReport(report,message,busy||doctorRunning);
+   diagnosticView.ShowReport(report,message,busy||doctorRunning||reportRunning);
    diagnosticPanel.Visible=true;FitDiagnostic();diagnosticPanel.BringToFront();EnterOverlayFocus(diagnosticView.CloseButton);
   }
   void FitDiagnostic(){
    if(diagnosticPanel==null||!IsHandleCreated)return;
    int top=(int)Math.Round(ChromeH*LayoutScale);
    diagnosticPanel.SetBounds(0,top,nav.Width,Math.Max(1,nav.Top-top));
+  }
+  void RelabelDiagnosticView(){
+   if(diagnosticView!=null)diagnosticView.Relabel();
   }
   
   
@@ -42,14 +45,14 @@ namespace AntigravityGeminiDns {
    AutoScaleMode=AutoScaleMode.Dpi;AutoScaleDimensions=new SizeF(96,96);
    BackColor=Theme.Bg;ForeColor=Theme.Text;Font=Theme.F(9);
    title.Text=L.T("Диагностика");title.Font=Theme.FontPageTitle();
-   verdict.Font=Theme.FontBody(true);verdict.AutoEllipsis=true;verdict.BackColor=Color.Transparent;
-   stamp.Font=Theme.FontMeta();stamp.ForeColor=Theme.Muted;stamp.AutoEllipsis=true;stamp.BackColor=Color.Transparent;
+   verdict.Font=Theme.FontBody(true);verdict.AutoEllipsis=true;verdict.BackColor=Color.Transparent;verdict.UseMnemonic=false;
+   stamp.Font=Theme.FontMeta();stamp.ForeColor=Theme.Muted;stamp.AutoEllipsis=true;stamp.BackColor=Color.Transparent;stamp.UseMnemonic=false;
    summaryCard.Controls.AddRange(new Control[]{verdict,stamp});
    rows.AutoScroll=true;rows.BackColor=Theme.Card;
    rows.HandleCreated+=(_,__)=>{try{SetWindowTheme(rows.Handle,"DarkMode_Explorer",null);}catch{}};
    rowsCard.Controls.Add(rows);
    close.Text=L.T("Назад");close.Icon=IconKind.Back;close.Font=Theme.F(8.5f,true);close.SetFill(Theme.Raised);close.ForeColor=Theme.Text;close.Click+=(_,__)=>CloseRequested?.Invoke();
-   copy.Text=L.T("Копировать");copy.Icon=IconKind.Copy;copy.Font=Theme.F(9f,true);copy.SetFill(Theme.Raised);copy.ForeColor=Theme.Text;copy.Click+=(_,__)=>{if(report!=null)MainForm.TryCopyText(report.ToText());};
+   copy.Text=L.T("Копировать");copy.Icon=IconKind.Copy;copy.Font=Theme.F(9f,true);copy.SetFill(Theme.Raised);copy.ForeColor=Theme.Text;copy.Click+=(_,__)=>{if(report!=null&&MainForm.TryCopyText(report.ToText()))MainForm.Flash(copy,L.T("Скопировано"));};
    recheck.Text=L.T("Повторить");recheck.Icon=IconKind.Refresh;recheck.Font=Theme.F(9f,true);recheck.SetFill(Theme.Accent);recheck.ForeColor=Theme.ActionOn;recheck.Click+=(_,__)=>RecheckRequested?.Invoke();
    foreach(var button in new[]{close,copy,recheck}){button.AccessibleRole=AccessibleRole.PushButton;button.AccessibleName=button.Text;}
    close.TabIndex=0;rowsCard.TabIndex=1;copy.TabIndex=2;recheck.TabIndex=3;
@@ -62,21 +65,52 @@ namespace AntigravityGeminiDns {
    if(rows==null||rowsCard==null)return;
    int pad=R(Theme.ContentInset),width=Math.Max(1,ClientSize.Width-2*pad),btnH=R(32),footer=Math.Max(R(100),ClientSize.Height-btnH-R(12));
    title.SetBounds(pad,R(8),Math.Max(1,width-R(96)),R(26));close.SetBounds(ClientSize.Width-pad-R(88),R(6),R(88),R(28));
-   summaryCard.SetBounds(pad,R(38),width,R(54));
-   verdict.SetBounds(R(12),R(8),Math.Max(1,width-R(24)),R(22));stamp.SetBounds(R(12),R(32),Math.Max(1,width-R(24)),R(16));
-   rowsCard.SetBounds(pad,R(98),width,Math.Max(1,footer-R(106)));
+   int verdictW=Math.Max(40,width-R(24));
+   int verdictMeasured=TextRenderer.MeasureText(verdict.Text??"",verdict.Font,new Size(verdictW,int.MaxValue/4),TextFormatFlags.WordBreak|TextFormatFlags.NoPrefix).Height;
+   int verdictH=Math.Clamp(verdictMeasured+R(2),R(20),R(76));
+   int stampH=R(16);
+   int summaryH=R(8)+verdictH+R(4)+stampH+R(8);
+   summaryCard.SetBounds(pad,R(38),width,summaryH);
+   verdict.SetBounds(R(12),R(8),verdictW,verdictH);stamp.SetBounds(R(12),R(8)+verdictH+R(4),verdictW,stampH);
+   int rowsTop=R(38)+summaryH+R(8);
+   rowsCard.SetBounds(pad,rowsTop,width,Math.Max(1,footer-rowsTop-R(8)));
    rows.SetBounds(R(2),R(3),Math.Max(1,rowsCard.Width-R(4)),Math.Max(1,rowsCard.Height-R(6)));
    int half=(width-R(8))/2;copy.SetBounds(pad,footer,half,btnH);recheck.SetBounds(pad+half+R(8),footer,width-half-R(8),btnH);
-   int rowW=Math.Max(1,rows.ClientSize.Width-R(16));
-   foreach(Control row in rows.Controls){
-    row.Width=rowW;
-    if(row.Controls.Count>=5){
-     var detailHost=row.Controls[4];
-     detailHost.Width=rowW;
+   void LayoutRows() {
+    int rowW=Math.Max(1,rows.ClientSize.Width-R(16));
+    int y=R(2)+rows.AutoScrollPosition.Y;
+    foreach(Control row in rows.Controls){
+     if(row.Controls.Count>=5&&row.Controls[4] is RoundPanel detailCard){
+      var scroller=detailCard.Tag as DarkScrollTextBox;
+      string det=scroller?.Text??"";
+      int textW=Math.Max(40,rowW-R(28));
+      int measured=TextRenderer.MeasureText(det,layerMetaFont,new Size(textW,int.MaxValue/4),TextFormatFlags.WordBreak|TextFormatFlags.TextBoxControl).Height;
+      int boxH=Math.Clamp(measured+R(16),R(38),R(260));
+      detailCard.Padding=new Padding(R(8),R(6),R(6),R(6));
+      detailCard.SetBounds(0,R(46),rowW,boxH);
+      row.SetBounds(R(8),y,rowW,R(48)+boxH+R(6));
+      scroller?.ScrollBar?.SyncFromTarget();
+     }else{
+      row.SetBounds(R(8),y,rowW,R(48));
+     }
+     y+=row.Height+R(2);
     }
    }
+   int prevRowsW=rows.ClientSize.Width;
+   LayoutRows();
+   if(rows.ClientSize.Width!=prevRowsW)LayoutRows();
   }
   public void SetRunning(bool running){recheck.Enabled=!running;}
+  internal void Relabel(){
+   title.Text=L.T("Диагностика");close.Text=L.T("Назад");copy.Text=L.T("Копировать");recheck.Text=L.T("Повторить");
+   foreach(var button in new[]{close,copy,recheck})button.AccessibleName=button.Text;
+   if(report!=null)ShowReport(report,null,!recheck.Enabled);
+   else{
+    verdict.Text=L.En?"Checking layers…":"Проверяю слои…";
+    stamp.Text=L.En?"Read only · Esc to cancel":"Только чтение · Esc — отмена";
+    Arrange();
+   }
+  }
   static Color VerdictInk(DoctorReport value){
    if(value==null)return Theme.Text;
    switch(value.Readiness.State){
@@ -118,35 +152,32 @@ namespace AntigravityGeminiDns {
     var layer=layers[idx];bool hasNext=idx+1<layers.Length;
     var row=new Panel{BackColor=Theme.Card,Location=new Point(R(8),y),Size=new Size(rowW,R(48))};
     if(hasNext)row.Paint+=(s,e)=>{var p=(Control)s;using(var pen=new Pen(Theme.Divider))e.Graphics.DrawLine(pen,0,p.Height-1,p.Width,p.Height-1);};
-    var name=new Label{Text=DoctorPresentation.NameOf(layer.Id),Font=layerNameFont,ForeColor=Theme.Text,Bounds=new Rectangle(0,R(4),Math.Max(1,rowW-R(108)),R(18)),AutoEllipsis=true,Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right};
-    var level=new Label{Text=Doctor.Word(layer.Level),ForeColor=DoctorPresentation.LevelInk(layer.Level),Font=layerMetaFont,TextAlign=ContentAlignment.MiddleRight,Bounds=new Rectangle(rowW-R(108),R(4),R(86),R(18)),Anchor=AnchorStyles.Top|AnchorStyles.Right};
-    var summary=new LinkLabel{Text=layer.Summary??"",Font=layerMetaFont,LinkColor=Theme.Muted,ActiveLinkColor=Theme.Text,VisitedLinkColor=Theme.Muted,LinkBehavior=LinkBehavior.HoverUnderline,AutoEllipsis=true,Bounds=new Rectangle(0,R(23),Math.Max(1,rowW-R(24)),R(20)),Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right};
+    var name=new Label{Text=DoctorPresentation.NameOf(layer.Id),Font=layerNameFont,ForeColor=Theme.Text,Bounds=new Rectangle(0,R(4),Math.Max(1,rowW-R(108)),R(18)),AutoEllipsis=true,UseMnemonic=false,Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right};
+    var level=new Label{Text=Doctor.Word(layer.Level),ForeColor=DoctorPresentation.LevelInk(layer.Level),Font=layerMetaFont,TextAlign=ContentAlignment.MiddleRight,Bounds=new Rectangle(rowW-R(108),R(4),R(86),R(18)),UseMnemonic=false,Anchor=AnchorStyles.Top|AnchorStyles.Right};
+    var summary=new LinkLabel{Text=layer.Summary??"",Font=layerMetaFont,LinkColor=Theme.Muted,ActiveLinkColor=Theme.Text,VisitedLinkColor=Theme.Muted,LinkBehavior=LinkBehavior.HoverUnderline,AutoEllipsis=true,UseMnemonic=false,Bounds=new Rectangle(0,R(23),Math.Max(1,rowW-R(24)),R(20)),Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right};
     var chev=new ChevronToggle{Bounds=new Rectangle(rowW-R(20),0,R(20),R(48)),Anchor=AnchorStyles.Top|AnchorStyles.Right};
     var observation=layer.Observation;
-    string detail=((layer.Detail??layer.Summary??"")+(observation==null?"":"\r\n"+observation.Source+" · "+observation.ClientPath+" · "+observation.ObservedUtc.ToLocalTime().ToString("HH:mm:ss"))).Replace("\r\n","\n").Replace("\n","\r\n");
-    summary.AccessibleDescription=detail;
+    string detail=(layer.Detail??layer.Summary??"").Replace("\r\n","\n").Replace("\n","\r\n");
+    summary.AccessibleDescription=detail+(observation==null?"":"\r\n"+L.T("Источник: ")+observation.Source);
     void ToggleDetail(){
      bool opening=row.Controls.Count==4;
-     int delta;
      if(opening){
       chev.Expanded=true;chev.Invalidate();
       int textW=Math.Max(40,row.Width-R(28));
       int measured=TextRenderer.MeasureText(detail,layerMetaFont,new Size(textW,int.MaxValue/4),TextFormatFlags.WordBreak|TextFormatFlags.TextBoxControl).Height;
-      int boxH=Math.Clamp(measured+R(14),R(38),R(128));
+      int boxH=Math.Clamp(measured+R(16),R(38),R(260));
       var detailCard=new RoundPanel{Fill=Theme.Field,Border=Theme.Divider,Radius=Theme.RadiusSm,Padding=new Padding(R(8),R(6),R(6),R(6)),Bounds=new Rectangle(0,R(46),row.Width,boxH),Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right};
       var scroller=new DarkScrollTextBox{Dock=DockStyle.Fill,Font=layerMetaFont,ForeColor=Theme.LogText,BackColor=Theme.Field,ReadOnly=true,WordWrap=true,Text=detail};
-      scroller.Box.HandleCreated+=(_,__)=>scroller.ScrollBar.SyncFromTarget();
+      scroller.Box.HandleCreated+=(_,__)=>{Theme.AttachDarkEditMenu(scroller.Box,true);scroller.ScrollBar.SyncFromTarget();};
+      detailCard.Tag=scroller;
       detailCard.Controls.Add(scroller);
       row.Controls.Add(detailCard);
       scroller.ScrollBar.SyncFromTarget();
-      delta=detailCard.Height+R(6);
      }else{
       chev.Expanded=false;chev.Invalidate();
       var detailCard=row.Controls[4];
-      delta=-(detailCard.Height+R(6));
       row.Controls.Remove(detailCard);detailCard.Dispose();
      }
-     row.Height+=delta;foreach(Control next in rows.Controls)if(next!=row&&next.Top>row.Top)next.Top+=delta;
      row.Invalidate();Arrange();
     }
     summary.LinkClicked+=(_,__)=>ToggleDetail();
@@ -160,5 +191,10 @@ namespace AntigravityGeminiDns {
    if(disposing){layerNameFont.Dispose();layerMetaFont.Dispose();}
   }
   [System.Runtime.InteropServices.DllImport("uxtheme.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode)]static extern int SetWindowTheme(IntPtr hwnd,string app,string ids);
+ }
+
+ internal static class DoctorPresentation {
+  internal static Color LevelInk(DoctorLevel l)=>l==DoctorLevel.Ok?Theme.Green:l==DoctorLevel.Warning?Theme.Amber:l==DoctorLevel.Fail?Theme.Red:Theme.Muted;
+  internal static string NameOf(string id)=>id==Doctor.IdNetwork?L.T("Сеть"):id==Doctor.IdJournal?L.T("Журнал и прерванные изменения"):id==Doctor.IdRules?L.T("Свои правила NRPT"):id==Doctor.IdConflicts?L.T("Чужие правила NRPT"):id==Doctor.IdPort53?L.T("Порт 53"):id==Doctor.IdProvider?L.T("Провайдер (DoH)"):id==Doctor.IdAnswers?L.T("Ответы для защищённых доменов"):id==Doctor.IdTls?L.T("TLS"):id==Doctor.IdVpn?L.T("VPN и TUN-адаптеры"):id==Doctor.IdBrowser?L.T("Secure DNS браузера"):id;
  }
 }

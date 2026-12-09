@@ -33,6 +33,7 @@ namespace AntigravityGeminiDns {
   const uint FILE_SHARE_DELETE = 0x00000004;
   const uint CREATE_NEW = 1;
   const uint OPEN_EXISTING = 3;
+  const uint OPEN_ALWAYS = 4;
   const uint FILE_ATTRIBUTE_DIRECTORY = 0x00000010;
   const uint FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400;
   const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000;
@@ -88,7 +89,23 @@ namespace AntigravityGeminiDns {
    bool includeParentElectronApp = false,
    bool includeUpdater = false
   ) {
-   var hits = new List<(uint Pid, string Name, string Path)>();
+   return FindRunningProcessDetailsUsingPath(targetPath, includeParentElectronApp, includeUpdater)
+    .Select(x => (x.Pid, x.Name, x.Path))
+    .ToList();
+  }
+
+  internal static string FormatRunningProcessList(IEnumerable<(uint Pid, string Name, string Path, string ParentName)> hits) {
+   return string.Join(", ", hits.Select(r => string.IsNullOrWhiteSpace(r.ParentName)
+    ? $"{r.Name} (PID {r.Pid})"
+    : $"{r.Name} (PID {r.Pid} · {r.ParentName})"));
+  }
+
+  internal static List<(uint Pid, string Name, string Path, string ParentName)> FindRunningProcessDetailsUsingPath(
+   string targetPath,
+   bool includeParentElectronApp = false,
+   bool includeUpdater = false
+  ) {
+   var hits = new List<(uint Pid, string Name, string Path, string ParentName)>();
    if (string.IsNullOrWhiteSpace(targetPath)) return hits;
    string canonicalTarget;
    try { canonicalTarget = Path.GetFullPath(targetPath); } catch { return hits; }
@@ -114,6 +131,8 @@ namespace AntigravityGeminiDns {
    }
 
    uint currentPid = (uint)Environment.ProcessId;
+   var pidNames = new Dictionary<uint, string>();
+   var rawMatches = new List<(uint Pid, uint ParentPid, string Name, string Path)>();
    try {
     using var snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snap == null || snap.IsInvalid) return hits;
@@ -121,6 +140,9 @@ namespace AntigravityGeminiDns {
     if (!Process32FirstW(snap, ref entry)) return hits;
     var sb = new StringBuilder(1024);
     do {
+     if (entry.th32ProcessID != 0 && !string.IsNullOrWhiteSpace(entry.szExeFile)) {
+      pidNames[entry.th32ProcessID] = entry.szExeFile;
+     }
      if (entry.th32ProcessID == 0 || entry.th32ProcessID == currentPid) continue;
      string procPath = null;
      try {
@@ -146,10 +168,19 @@ namespace AntigravityGeminiDns {
       matched = true;
      }
      if (matched) {
-      hits.Add((entry.th32ProcessID, entry.szExeFile ?? Path.GetFileName(procPath), procPath));
+      rawMatches.Add((entry.th32ProcessID, entry.th32ParentProcessID, entry.szExeFile ?? Path.GetFileName(procPath), procPath));
      }
     } while (Process32NextW(snap, ref entry));
    } catch { }
+   foreach (var m in rawMatches) {
+    string parent = null;
+    if (pidNames.TryGetValue(m.ParentPid, out string pn) &&
+        !string.Equals(pn, m.Name, StringComparison.OrdinalIgnoreCase) &&
+        (pn.IndexOf("antigravity", StringComparison.OrdinalIgnoreCase) >= 0 || pn.IndexOf("agy", StringComparison.OrdinalIgnoreCase) >= 0)) {
+     parent = Path.GetFileNameWithoutExtension(pn);
+    }
+    hits.Add((m.Pid, m.Name, m.Path, parent));
+   }
    return hits;
   }
 
@@ -286,6 +317,40 @@ namespace AntigravityGeminiDns {
    }
   }
 
+  internal static string ComputeSha256Safe(string fullPath) {
+   string canonical = Path.GetFullPath(fullPath);
+   VerifyNoReparseInPath(canonical, allowMissingTail: false);
+
+   var h = CreateFileW(canonical, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
+   if (h.IsInvalid) {
+    int err = Marshal.GetLastWin32Error();
+    if (err == ERROR_SHARING_VIOLATION || err == ERROR_LOCK_VIOLATION) {
+     h.Dispose();
+     h = CreateFileW(canonical, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
+     if (h.IsInvalid) {
+      int err2 = Marshal.GetLastWin32Error();
+      h.Dispose();
+      if (err2 == ERROR_ACCESS_DENIED) throw new UnauthorizedAccessException("Access denied reading: " + canonical);
+      if (err2 == ERROR_SHARING_VIOLATION || err2 == ERROR_LOCK_VIOLATION) throw new PatcherException(PatcherCodes.TargetInUse, "Target file is exclusively locked by another process: " + canonical, new Win32Exception(err2));
+      throw new PatcherException(PatcherCodes.ReadFailed, $"Cannot open {canonical} (Win32={err2})", new Win32Exception(err2));
+     }
+    } else {
+     h.Dispose();
+     if (err == ERROR_ACCESS_DENIED) throw new UnauthorizedAccessException("Access denied reading: " + canonical);
+     throw new PatcherException(PatcherCodes.ReadFailed, $"Cannot open {canonical} (Win32={err})", new Win32Exception(err));
+    }
+   }
+
+   using (h) {
+    AssertHandleNotReparse(h, canonical, expectDirectory: false);
+    using var fs = new FileStream(h, FileAccess.Read, 65536, isAsync: false);
+    if (fs.Length > 512L * 1024 * 1024) {
+     throw new PatcherException(PatcherCodes.ReadFailed, "Target file exceeds 512 MiB safety limit: " + canonical);
+    }
+    return Convert.ToHexString(SHA256.HashData(fs));
+   }
+  }
+
   internal static string Sha256Hex(byte[] data) => Convert.ToHexString(SHA256.HashData(data));
 
   internal static (bool InUse, bool NeedsElevation) ProbeWriteAccess(string fullPath) {
@@ -321,6 +386,34 @@ namespace AntigravityGeminiDns {
    throw new PatcherException(PatcherCodes.ReadFailed, $"Write probe failed on {canonical} (Win32={err})", new Win32Exception(err));
   }
 
+  internal static bool CurrentUserCanWriteDirectory(string dirPath) {
+   try {
+    if (Program.IsAdmin()) return true;
+    using var identity = WindowsIdentity.GetCurrent();
+    if (identity == null) return false;
+    string full = Path.GetFullPath(dirPath);
+    return Directory.Exists(full) && HasAccess(new DirectoryInfo(full).GetAccessControl(), identity, FileSystemRights.CreateFiles | FileSystemRights.WriteData);
+   } catch (UnauthorizedAccessException) {
+    return false;
+   } catch {
+    return false;
+   }
+  }
+
+  internal static bool IsWritableByNonAdmin(string filePath) {
+   try {
+    if (string.IsNullOrWhiteSpace(filePath)) return false;
+    string full = Path.GetFullPath(filePath);
+    string dir = Path.GetDirectoryName(full);
+    if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return false;
+    bool dirProtected = ConflictResolver.AssertProtectedMachineAcl(dir, true, out _);
+    bool fileProtected = !File.Exists(full) || ConflictResolver.AssertProtectedMachineAcl(full, false, out _);
+    return !(dirProtected && fileProtected);
+   } catch {
+    return false;
+   }
+  }
+
   internal static bool CurrentUserCanWritePath(string filePath) {
    try {
     if (Program.IsAdmin()) return true;
@@ -353,6 +446,41 @@ namespace AntigravityGeminiDns {
     else if (rule.AccessControlType == AccessControlType.Allow) allowed |= rule.FileSystemRights;
    }
    return (denied & required) == 0 && (allowed & required) == required;
+  }
+
+  // Handle-verifies only the specified leaf file or directory (without walking ancestor OS profile junctions).
+  internal static void AssertLeafNotReparse(string fullPath, bool expectDirectory = false) {
+   string canonical = Path.GetFullPath(fullPath);
+   uint flags = FILE_FLAG_OPEN_REPARSE_POINT | (expectDirectory ? FILE_FLAG_BACKUP_SEMANTICS : 0);
+   using var h = CreateFileW(canonical, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, IntPtr.Zero, OPEN_EXISTING, flags, IntPtr.Zero);
+   if (h.IsInvalid) {
+    int err = Marshal.GetLastWin32Error();
+    if (err == ERROR_ACCESS_DENIED) throw new UnauthorizedAccessException("Access denied inspecting path: " + canonical);
+    throw new PatcherException(PatcherCodes.ReadFailed, $"Cannot inspect path {canonical} (Win32={err})", new Win32Exception(err));
+   }
+   AssertHandleNotReparse(h, canonical, expectDirectory: expectDirectory);
+  }
+
+  internal static FileStream OpenExclusiveLockSafe(string lockPath) {
+   string canonical = Path.GetFullPath(lockPath);
+   VerifyNoReparseInPath(canonical, allowMissingTail: true);
+   var h = CreateFileW(canonical, GENERIC_READ | GENERIC_WRITE, 0, IntPtr.Zero, OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
+   if (h.IsInvalid) {
+    int err = Marshal.GetLastWin32Error();
+    h.Dispose();
+    if (err == ERROR_SHARING_VIOLATION || err == ERROR_LOCK_VIOLATION) {
+     throw new IOException("Lock file is busy.", unchecked((int)(0x80070000 | (uint)err)));
+    }
+    if (err == ERROR_ACCESS_DENIED) throw new UnauthorizedAccessException("Access denied opening lock file: " + canonical);
+    throw new PatcherException(PatcherCodes.ReadFailed, $"Cannot open lock file {canonical} (Win32={err})", new Win32Exception(err));
+   }
+   try {
+    AssertHandleNotReparse(h, canonical, expectDirectory: false);
+    return new FileStream(h, FileAccess.ReadWrite);
+   } catch {
+    h.Dispose();
+    throw;
+   }
   }
 
   internal static void AtomicWriteNewOrReplace(string targetPath, byte[] data, string expectedSha256, Func<string, bool> beforeReplaceTestHook = null) {
@@ -410,19 +538,28 @@ namespace AntigravityGeminiDns {
 
     bool wasReadOnly = false;
     try {
-     if (File.Exists(canonical)) {
-      VerifyNoReparseInPath(canonical, allowMissingTail: false);
-      var attrs = File.GetAttributes(canonical);
-      if ((attrs & FileAttributes.ReadOnly) != 0) {
-       wasReadOnly = true;
-       File.SetAttributes(canonical, attrs & ~FileAttributes.ReadOnly);
+     for (int replaceAttempt = 0; ; replaceAttempt++) {
+      try {
+       if (File.Exists(canonical)) {
+        VerifyNoReparseInPath(canonical, allowMissingTail: false);
+        var attrs = File.GetAttributes(canonical);
+        if ((attrs & FileAttributes.ReadOnly) != 0) {
+         wasReadOnly = true;
+         File.SetAttributes(canonical, attrs & ~FileAttributes.ReadOnly);
+        }
+        File.Replace(tempPath, canonical, null, ignoreMetadataErrors: true);
+       } else {
+        VerifyNoReparseInPath(canonical, allowMissingTail: true);
+        File.Move(tempPath, canonical, overwrite: true);
+       }
+       break;
+      } catch (IOException ex) when ((ex.HResult & 0xffff) == ERROR_SHARING_VIOLATION || (ex.HResult & 0xffff) == ERROR_LOCK_VIOLATION || (ex.HResult & 0xffff) == 1175 || (ex.HResult & 0xffff) == 1176) {
+       if (replaceAttempt >= 2) {
+        throw new PatcherException(PatcherCodes.TargetInUse, "Target file became locked before atomic replace: " + canonical, ex);
+       }
+       System.Threading.Thread.Sleep(40);
       }
-      File.Replace(tempPath, canonical, null, ignoreMetadataErrors: true);
-     } else {
-      File.Move(tempPath, canonical, overwrite: true);
      }
-    } catch (IOException ex) when ((ex.HResult & 0xffff) == ERROR_SHARING_VIOLATION || (ex.HResult & 0xffff) == ERROR_LOCK_VIOLATION || (ex.HResult & 0xffff) == 1175 || (ex.HResult & 0xffff) == 1176) {
-     throw new PatcherException(PatcherCodes.TargetInUse, "Target file became locked before atomic replace: " + canonical, ex);
     } finally {
      if (wasReadOnly && File.Exists(canonical)) {
       try { File.SetAttributes(canonical, File.GetAttributes(canonical) | FileAttributes.ReadOnly); } catch { }
@@ -447,6 +584,8 @@ namespace AntigravityGeminiDns {
   public string CreatedUtc { get; set; }
   public string UpdatedUtc { get; set; }
   public string LastErrorCode { get; set; }
+  public string OrigSignatureState { get; set; }
+  public string OrigSigner { get; set; }
  }
 
  public sealed class PatchJournalDocument {
@@ -505,35 +644,69 @@ namespace AntigravityGeminiDns {
    }
   }
 
-  internal static string ResolveEffectiveVaultRoot(string explicitVaultRoot, string targetPath) {
+  internal static string ResolveCallerUserVaultRoot(string callerUserProfileOverride, string fallbackUserVaultRoot) {
+   if (!string.IsNullOrWhiteSpace(callerUserProfileOverride)) {
+    try {
+     string callerProfile = Path.GetFullPath(callerUserProfileOverride);
+     string candidate = Path.Combine(callerProfile, "AppData", "Local", AppIdentity.StorageName, "patcher");
+     if (Directory.Exists(candidate)) {
+      PatcherNativeIo.VerifyNoReparseInPath(candidate, allowMissingTail: false);
+      return candidate;
+     }
+    } catch { }
+   }
+   return fallbackUserVaultRoot;
+  }
+
+  internal static string ResolveEffectiveVaultRoot(string explicitVaultRoot, string targetPath, string callerUserProfileOverride = null) {
+   bool userWritableTarget = !string.IsNullOrWhiteSpace(targetPath) &&
+    (Program.IsAdmin() ? PatcherNativeIo.IsWritableByNonAdmin(targetPath) : PatcherNativeIo.CurrentUserCanWritePath(targetPath));
+   string effectiveUserVault = Program.IsAdmin()
+    ? ResolveCallerUserVaultRoot(callerUserProfileOverride, UserVaultRoot)
+    : UserVaultRoot;
+   return ResolveEffectiveVaultRootForRoots(explicitVaultRoot, targetPath, DefaultVaultRoot, effectiveUserVault, Program.IsAdmin(), userWritableTarget);
+  }
+
+  internal static string ResolveEffectiveVaultRootForRoots(
+   string explicitVaultRoot,
+   string targetPath,
+   string defaultVaultRoot,
+   string userVaultRoot,
+   bool isAdmin,
+   bool userWritableTarget
+  ) {
    if (!string.IsNullOrWhiteSpace(explicitVaultRoot)) return Path.GetFullPath(explicitVaultRoot);
 
-   bool userWritableTarget = !string.IsNullOrWhiteSpace(targetPath) && PatcherNativeIo.CurrentUserCanWritePath(targetPath);
-   if (Program.IsAdmin()) {
-    if (!string.IsNullOrWhiteSpace(targetPath) && Directory.Exists(UserVaultRoot)) {
+   if (isAdmin) {
+    if (userWritableTarget && !string.IsNullOrWhiteSpace(targetPath) && Directory.Exists(userVaultRoot)) {
      try {
-      bool inDefault = new PatchJournal(DefaultVaultRoot, enforceProtectedAcl: false).FindEntryReadOnly(targetPath) != null;
-      bool inUser = new PatchJournal(UserVaultRoot, enforceProtectedAcl: false).FindEntryReadOnly(targetPath) != null;
-      if (inUser && !inDefault) return UserVaultRoot;
+      var defaultEntry = Directory.Exists(defaultVaultRoot)
+       ? new PatchJournal(defaultVaultRoot, enforceProtectedAcl: false).FindEntryReadOnly(targetPath)
+       : null;
+      bool activeInDefault = defaultEntry != null && !string.Equals(defaultEntry.Phase, "Restored", StringComparison.OrdinalIgnoreCase);
+      var userEntry = new PatchJournal(userVaultRoot, enforceProtectedAcl: false).FindEntryReadOnly(targetPath);
+      bool activeInUser = userEntry != null && !string.Equals(userEntry.Phase, "Restored", StringComparison.OrdinalIgnoreCase);
+      if (activeInUser && !activeInDefault) return userVaultRoot;
+      if (userEntry != null && defaultEntry == null) return userVaultRoot;
      } catch { }
     }
-    return DefaultVaultRoot;
+    return defaultVaultRoot;
    }
 
    if (userWritableTarget) {
     try {
-     if (Directory.Exists(DefaultVaultRoot)) {
-      var defaultEntry = new PatchJournal(DefaultVaultRoot, enforceProtectedAcl: false).FindEntryReadOnly(targetPath);
+     if (Directory.Exists(defaultVaultRoot)) {
+      var defaultEntry = new PatchJournal(defaultVaultRoot, enforceProtectedAcl: false).FindEntryReadOnly(targetPath);
       if (defaultEntry != null && !string.Equals(defaultEntry.Phase, "Restored", StringComparison.OrdinalIgnoreCase)) {
-       return DefaultVaultRoot;
+       return defaultVaultRoot;
       }
      }
     } catch { }
-    if (CanWriteVaultWithoutElevation(DefaultVaultRoot)) return DefaultVaultRoot;
-    return UserVaultRoot;
+    if (CanWriteVaultWithoutElevation(defaultVaultRoot)) return defaultVaultRoot;
+    return userVaultRoot;
    }
 
-   return DefaultVaultRoot;
+   return defaultVaultRoot;
   }
 
   public string VaultRoot { get; }
@@ -601,11 +774,10 @@ namespace AntigravityGeminiDns {
 
   public IDisposable AcquireLock(TimeSpan? timeout = null) {
    EnsureInitialized();
-   PatcherNativeIo.VerifyNoReparseInPath(LockPath, allowMissingTail: true);
    var deadline = DateTime.UtcNow + (timeout ?? TimeSpan.Zero);
    while (true) {
     try {
-     return new FileStream(LockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+     return PatcherNativeIo.OpenExclusiveLockSafe(LockPath);
     } catch (IOException ex) when ((ex.HResult & 0xffff) == 32 || (ex.HResult & 0xffff) == 33) {
      if (DateTime.UtcNow >= deadline) {
       throw new PatcherException(PatcherCodes.PatcherLockContention, "Another patcher operation holds patcher.lock.", ex);
@@ -648,7 +820,7 @@ namespace AntigravityGeminiDns {
    string path = BackupPathFor(origHash.ToUpperInvariant());
    if (!File.Exists(path)) return false;
    try {
-    PatcherNativeIo.ReadAllBytesSafe(path, out string actualSha);
+    string actualSha = PatcherNativeIo.ComputeSha256Safe(path);
     return string.Equals(actualSha, origHash, StringComparison.OrdinalIgnoreCase);
    } catch {
     return false;
@@ -672,7 +844,7 @@ namespace AntigravityGeminiDns {
 
    string dest = BackupPathFor(upper);
    if (File.Exists(dest)) {
-    PatcherNativeIo.ReadAllBytesSafe(dest, out string existingSha);
+    string existingSha = PatcherNativeIo.ComputeSha256Safe(dest);
     if (!string.Equals(existingSha, upper, StringComparison.OrdinalIgnoreCase)) {
      throw new PatcherException(PatcherCodes.VaultCasMismatch, "Existing vault backup failed SHA-256 integrity verification: " + dest);
     }
@@ -735,7 +907,9 @@ namespace AntigravityGeminiDns {
    PatchedSize = e.PatchedSize,
    CreatedUtc = e.CreatedUtc,
    UpdatedUtc = e.UpdatedUtc,
-   LastErrorCode = e.LastErrorCode
+   LastErrorCode = e.LastErrorCode,
+   OrigSignatureState = e.OrigSignatureState,
+   OrigSigner = e.OrigSigner
   };
 
   internal static void UpsertEntry(PatchJournalDocument doc, PatchJournalEntry entry) {
@@ -778,8 +952,6 @@ namespace AntigravityGeminiDns {
    return Path.Combine(root, "patcher-receipt-" + id + ".json");
   }
 
-  static DateTimeOffset CurrentBootUtc() => DateTimeOffset.UtcNow - TimeSpan.FromMilliseconds(Environment.TickCount64);
-
   public static void Mark(string id, string action, DateTimeOffset notAfter, string pendingRoot = null, PatchTargetId? targetId = null) {
    if (!IdRegex.IsMatch(id ?? "") || !ValidAction(action)) {
     throw new ArgumentException("Invalid patcher pending operation identity or action.");
@@ -794,21 +966,25 @@ namespace AntigravityGeminiDns {
     Action = action,
     TargetId = targetId?.ToString(),
     StartedUtc = DateTimeOffset.UtcNow,
-    BootUtc = CurrentBootUtc(),
+    BootId = BootIdentity.CurrentBootId(),
+    BootUtc = BootIdentity.CurrentBootUtc(),
     NotAfterUtc = notAfter
    });
    using var fs = new FileStream(marker, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read, 4096, FileOptions.WriteThrough);
    DurableOperationIO.WriteChecked(fs, text, () => fs.Flush(true));
   }
 
-  public static void ClearForTarget(PatchTargetId targetId, string pendingRoot = null) {
+  public static void ClearForTarget(PatchTargetId targetId, string pendingRoot = null, string omitId = null) {
    string pRoot = string.IsNullOrWhiteSpace(pendingRoot) ? DefaultPendingRoot : Path.GetFullPath(pendingRoot);
    if (!Directory.Exists(pRoot)) return;
    try {
+    PatcherNativeIo.VerifyNoReparseInPath(pRoot, allowMissingTail: false);
     foreach (string marker in Directory.GetFiles(pRoot, "patcher-pending-*.json")) {
      var m = MarkerName.Match(Path.GetFileName(marker));
      if (!m.Success) continue;
+     if (!string.IsNullOrEmpty(omitId) && string.Equals(m.Groups[1].Value, omitId, StringComparison.Ordinal)) continue;
      try {
+      PatcherNativeIo.VerifyNoReparseInPath(marker, allowMissingTail: false);
       using var doc = JsonDocument.Parse(File.ReadAllText(marker));
       if (doc.RootElement.TryGetProperty("TargetId", out var tidEl) && tidEl.ValueKind == JsonValueKind.String &&
           string.Equals(tidEl.GetString(), targetId.ToString(), StringComparison.OrdinalIgnoreCase)) {
@@ -819,12 +995,7 @@ namespace AntigravityGeminiDns {
    } catch { }
   }
 
-  static bool IsFromPreviousBoot(JsonElement root, DateTimeOffset now) {
-   if (!root.TryGetProperty("BootUtc", out var bootEl) || bootEl.ValueKind != JsonValueKind.String) return false;
-   if (!bootEl.TryGetDateTimeOffset(out var markerBoot)) return false;
-   var currentBoot = CurrentBootUtc();
-   return (currentBoot - markerBoot).TotalSeconds > 120 && now >= currentBoot;
-  }
+  static bool IsFromPreviousBoot(JsonElement root, DateTimeOffset now) => BootIdentity.IsFromPreviousBoot(root, now);
 
   public static void Clear(string id, string pendingRoot = null) {
    try {
@@ -871,6 +1042,7 @@ namespace AntigravityGeminiDns {
     string markerTarget = null;
     bool priorBoot = false;
     try {
+     PatcherNativeIo.VerifyNoReparseInPath(marker, allowMissingTail: false);
      using var doc = JsonDocument.Parse(File.ReadAllText(marker));
      var root = doc.RootElement;
      if (root.GetProperty("OperationId").GetString() != id) throw new JsonException("Marker id mismatch");
@@ -902,6 +1074,7 @@ namespace AntigravityGeminiDns {
     }
 
     try {
+     PatcherNativeIo.VerifyNoReparseInPath(receipt, allowMissingTail: false);
      string text;
      using (var fs = new FileStream(receipt, FileMode.Open, FileAccess.Read, FileShare.None))
      using (var sr = new StreamReader(fs, Encoding.UTF8)) {
@@ -923,6 +1096,7 @@ namespace AntigravityGeminiDns {
   internal sealed class ReceiptSession : IDisposable {
    FileStream stream;
    readonly string id;
+   internal string OperationId => id;
    readonly string action;
    readonly string pendingRoot;
    bool finished;

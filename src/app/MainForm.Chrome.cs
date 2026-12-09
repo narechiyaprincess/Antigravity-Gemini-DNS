@@ -5,7 +5,10 @@ using System.Windows.Forms;
 
 namespace AntigravityGeminiDns {
  public sealed partial class MainForm {
-  readonly Panel windowBar=new Panel();
+  sealed class ChromeBarPanel:Panel{
+   public ChromeBarPanel(){SetStyle(ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.UserPaint|ControlStyles.ResizeRedraw,true);}
+  }
+  readonly ChromeBarPanel windowBar=new ChromeBarPanel();
   readonly CaptionButton windowMinimize=new CaptionButton(false),windowClose=new CaptionButton(true);
   readonly LogoBox windowMark=new LogoBox();
   readonly Label windowTitle=new Label(),windowVersion=new Label();
@@ -18,9 +21,11 @@ namespace AntigravityGeminiDns {
   void BuildChrome(){
    windowBar.BackColor=Theme.Bg;windowBar.TabStop=false;Controls.Add(windowBar);
    windowMark.TabStop=false;windowBar.Controls.Add(windowMark);
-   windowTitle.Text="AGDNS";windowTitle.Font=Theme.F(9f,true);windowTitle.ForeColor=Theme.Text;
+   windowTitle.Text="AGDNS";windowTitle.Font=Theme.F(8.75f,true);windowTitle.ForeColor=Theme.HeaderBrand;
+   windowTitle.Padding=Padding.Empty;windowTitle.Margin=Padding.Empty;
    windowTitle.TextAlign=ContentAlignment.MiddleLeft;windowTitle.BackColor=Theme.Bg;windowTitle.UseMnemonic=false;windowBar.Controls.Add(windowTitle);
-   windowVersion.Text="";windowVersion.Visible=false;windowVersion.Font=Theme.F(8.25f);windowVersion.ForeColor=Theme.Muted;
+   windowVersion.Text=AppInfo.Version;windowVersion.Visible=true;windowVersion.Font=Theme.F(7.75f);windowVersion.ForeColor=Theme.HeaderVersion;
+   windowVersion.Padding=Padding.Empty;windowVersion.Margin=Padding.Empty;
    windowVersion.TextAlign=ContentAlignment.MiddleLeft;windowVersion.BackColor=Theme.Bg;windowVersion.UseMnemonic=false;windowBar.Controls.Add(windowVersion);
    windowBar.Controls.Add(windowMinimize);windowBar.Controls.Add(windowClose);
    windowMinimize.TabIndex=100;windowClose.TabIndex=101;
@@ -28,18 +33,48 @@ namespace AntigravityGeminiDns {
    windowClose.Click+=(_,__)=>Close();
    void Drag(object sender,MouseEventArgs e){if(e.Button!=MouseButtons.Left)return;ReleaseCapture();SendMessage(Handle,0x00A1,(IntPtr)2,IntPtr.Zero);}
    windowBar.MouseDown+=Drag;windowTitle.MouseDown+=Drag;windowVersion.MouseDown+=Drag;windowMark.MouseDown+=Drag;
-   windowBar.Paint+=(_,e)=>{using(var pen=new Pen(Theme.Divider))e.Graphics.DrawLine(pen,0,windowBar.Height-1,windowBar.Width,windowBar.Height-1);};
+   windowBar.Paint+=(_,e)=>{
+    float s=Theme.ScaleOf(windowBar);
+    using(var pen=new Pen(Theme.Divider)){
+     e.Graphics.DrawLine(pen,0,windowBar.Height-1,windowBar.Width,windowBar.Height-1);
+     int sepX=(int)Math.Round(39*s),sepH=(int)Math.Round(14*s),sepY=(windowBar.Height-1-sepH)/2;
+     e.Graphics.DrawLine(pen,sepX,sepY,sepX,sepY+sepH);
+    }
+    if(!WindowsCapabilities.SupportsDwmBorderColor){
+     using(var bpen=new Pen(Theme.Line,1f)){
+      e.Graphics.DrawLine(bpen,0,0,windowBar.Width-1,0);
+      e.Graphics.DrawLine(bpen,0,0,0,windowBar.Height-1);
+      e.Graphics.DrawLine(bpen,windowBar.Width-1,0,windowBar.Width-1,windowBar.Height-1);
+     }
+    }
+   };
    LayoutChrome(1f,W);
   }
   void LayoutChrome(float scale,int width){
    if(windowBar==null||windowTitle==null)return;
    int R(int value)=>(int)Math.Round(value*scale);
-   windowBar.SetBounds(0,0,width,R(ChromeH));
+   int barH=R(ChromeH);
+   windowBar.SetBounds(0,0,width,barH);
    windowMark.SetBounds(R(14),R(8),R(18),R(18));
-   int titleX=R(40);
-   windowTitle.SetBounds(titleX,0,Math.Max(1,width-R(86)-titleX),R(ChromeH)-1);
-   windowVersion.SetBounds(0,0,0,0);
-   windowMinimize.SetBounds(width-R(80),0,R(40),R(ChromeH)-1);windowClose.SetBounds(width-R(40),0,R(40),R(ChromeH)-1);
+   int titleX=R(47),maxRight=width-R(86);
+   const TextFormatFlags measFlags=TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix;
+   var titlePref=windowTitle.GetPreferredSize(Size.Empty);
+   var titleGdi=TextRenderer.MeasureText(windowTitle.Text??"",windowTitle.Font,Size.Empty,measFlags);
+   int titleW=Math.Min(Math.Max(1,maxRight-titleX),Math.Max(titlePref.Width,titleGdi.Width));
+   int titleH=Math.Max(R(16),Math.Max(titlePref.Height,titleGdi.Height));
+   int titleY=Math.Max(0,(barH-1-titleH)/2);
+   windowTitle.AutoSize=false;
+   windowTitle.SetBounds(titleX,titleY,titleW,titleH);
+   int verX=windowTitle.Right,verAvail=Math.Max(0,maxRight-verX);
+   var verPref=windowVersion.GetPreferredSize(Size.Empty);
+   var verGdi=TextRenderer.MeasureText(windowVersion.Text??"",windowVersion.Font,Size.Empty,measFlags);
+   int verW=Math.Max(verPref.Width,verGdi.Width);
+   int verH=Math.Max(R(14),Math.Max(verPref.Height,verGdi.Height));
+   windowVersion.AutoSize=false;
+   windowVersion.Visible=verAvail>=verW&&verW>0;
+   int verY=Math.Max(0,(barH-1-verH)/2+R(1));
+   windowVersion.SetBounds(verX,verY,Math.Min(verAvail,verW),verH);
+   windowMinimize.SetBounds(width-R(80),0,R(40),barH-1);windowClose.SetBounds(width-R(40),0,R(40),barH-1);
    windowMinimize.AccessibleName=L.En?"Minimize":"Свернуть";windowClose.AccessibleName=L.En?"Close":"Закрыть";
    windowBar.BringToFront();
   }
@@ -68,17 +103,28 @@ namespace AntigravityGeminiDns {
  }
 
  internal sealed partial class CaptionButton:Surface {
-  readonly bool close;bool hot;
-  public CaptionButton(bool close){this.close=close;AccessibleRole=AccessibleRole.PushButton;Cursor=Cursors.Hand;}
-  protected override void OnMouseEnter(EventArgs e){hot=true;Invalidate();base.OnMouseEnter(e);}
-  protected override void OnMouseLeave(EventArgs e){hot=false;Invalidate();base.OnMouseLeave(e);}
+  readonly bool close;bool hot,down;readonly Anim hoverA,downA;
+  public CaptionButton(bool close){
+   this.close=close;AccessibleRole=AccessibleRole.PushButton;Cursor=Cursors.Hand;
+   hoverA=new Anim(this,0f,100);downA=new Anim(this,0f,70);
+  }
+  protected override void OnMouseEnter(EventArgs e){hot=true;hoverA.To(1f);base.OnMouseEnter(e);}
+  protected override void OnMouseLeave(EventArgs e){hot=false;down=false;hoverA.To(0f);downA.To(0f);base.OnMouseLeave(e);}
+  protected override void OnMouseDown(MouseEventArgs e){if(e.Button==MouseButtons.Left){down=true;downA.To(1f);}base.OnMouseDown(e);}
+  protected override void OnMouseUp(MouseEventArgs e){if(down){down=false;downA.To(0f);}base.OnMouseUp(e);}
+  protected override void OnEnabledChanged(EventArgs e){if(!Enabled){hot=false;down=false;hoverA.To(0f,true);downA.To(0f,true);}base.OnEnabledChanged(e);}
   protected override bool IsInputKey(Keys key)=>key==Keys.Space||key==Keys.Enter||base.IsInputKey(key);
   protected override void OnKeyUp(KeyEventArgs e){if(e.KeyCode==Keys.Space||e.KeyCode==Keys.Enter){OnClick(EventArgs.Empty);e.Handled=true;}base.OnKeyUp(e);}
   protected override void OnPaint(PaintEventArgs e){
-   var g=e.Graphics;g.Clear(hot?(close?Theme.Danger:Theme.Soft):Theme.Bg);
+   var g=e.Graphics;
+   Color bg=Theme.HighContrast
+    ?(hot?(close?SystemColors.Highlight:SystemColors.ControlLight):SystemColors.Window)
+    :Theme.Mix(Theme.Mix(Theme.Bg,close?Theme.Danger:Theme.Soft,hoverA.Value),close?Theme.DangerPressed:Theme.NeutralPressed,downA.Value);
+   g.Clear(bg);
    g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
    float k=Theme.ScaleOf(this),cx=Width/2f,cy=Height/2f;
-   using(var pen=new Pen(hot?Theme.Text:Theme.Muted,1.25f*k)){
+   Color ink=Theme.HighContrast?(hot?SystemColors.HighlightText:SystemColors.WindowText):Theme.Mix(Theme.Muted,Theme.Text,Math.Max(hoverA.Value,downA.Value));
+   using(var pen=new Pen(ink,1.25f*k)){
     if(close){g.DrawLine(pen,cx-4*k,cy-4*k,cx+4*k,cy+4*k);g.DrawLine(pen,cx+4*k,cy-4*k,cx-4*k,cy+4*k);}
     else g.DrawLine(pen,cx-5*k,cy,cx+5*k,cy);
    }

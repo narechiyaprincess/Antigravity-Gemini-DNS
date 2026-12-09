@@ -24,14 +24,23 @@ namespace AntigravityGeminiDns {
   [DllImport("dnsapi.dll",CharSet=CharSet.Unicode,EntryPoint="DnsQuery_W")]static extern int DnsQuery(string name,ushort type,uint options,IntPtr extra,out IntPtr records,IntPtr reserved);
   [DllImport("dnsapi.dll")]static extern void DnsRecordListFree(IntPtr records,int freeType);
   public static object SystemQuery(string host,int type)=>SystemQueryAsync(host,type).GetAwaiter().GetResult();
-  internal static async Task<object> SystemQueryAsync(string host,int type,CancellationToken ct=default) {
-   if(!Program.Hosts.Any(h=>string.Equals(h,host,StringComparison.OrdinalIgnoreCase))&&!string.Equals(host,"www.microsoft.com",StringComparison.OrdinalIgnoreCase))throw new ArgumentException("domain");
+  public static object SystemHostsQuery(string host,int type)=>SystemHostsQueryAsync(host,type).GetAwaiter().GetResult();
+  internal static bool IsAllowedSystemQueryHost(string host)=>!string.IsNullOrWhiteSpace(host)&&(
+   Program.Hosts.Any(h=>string.Equals(h,host,StringComparison.OrdinalIgnoreCase))||
+   string.Equals(host,"www.microsoft.com",StringComparison.OrdinalIgnoreCase)||
+   ConflictResolver.ExtraDiagnosticForeignHosts.Contains(host));
+  internal static Task<object> SystemQueryAsync(string host,int type,CancellationToken ct=default)=>SystemQueryCoreAsync(host,type,includeHostsFile:false,ct);
+  internal static Task<object> SystemHostsQueryAsync(string host,int type,CancellationToken ct=default)=>SystemQueryCoreAsync(host,type,includeHostsFile:true,ct);
+  static async Task<object> SystemQueryCoreAsync(string host,int type,bool includeHostsFile,CancellationToken ct) {
+   if(!IsAllowedSystemQueryHost(host))throw new ArgumentException("domain");
    if(type!=1&&type!=28)throw new ArgumentException("type");
-   if(!NetworkLifetime.IsWorker)return await NetworkLifetime.Run<System.Text.Json.JsonElement>("system",new{Host=host,Type=type},8000,ct);
-   IntPtr first;int status=DnsQuery(host,(ushort)type,0x8|0x40,IntPtr.Zero,out first,IntPtr.Zero);var addresses=new List<string>();
+   if(!NetworkLifetime.IsWorker)return await NetworkLifetime.Run<System.Text.Json.JsonElement>(includeHostsFile?"system-hosts":"system",new{Host=host,Type=type},8000,ct);
+   uint flags=includeHostsFile?0x8u:(0x8u|0x40u);
+   IntPtr first;int status=DnsQuery(host,(ushort)type,flags,IntPtr.Zero,out first,IntPtr.Zero);var addresses=new List<string>();
    try {for(IntPtr p=first;p!=IntPtr.Zero;) {var r=Marshal.PtrToStructure<NativeRecord>(p);if(r.Type==type&&(r.Flags&3)==1){int length=type==1?4:16;if(r.DataLength<length)throw new FormatException();var bytes=new byte[length];Marshal.Copy(IntPtr.Add(p,Marshal.SizeOf<NativeRecord>()),bytes,0,length);addresses.Add(new IPAddress(bytes).ToString());}p=r.Next;}}
    finally{if(first!=IntPtr.Zero)DnsRecordListFree(first,1);}
-   return new {Host=host,Type=type,Code=status==0?"DNS_OK":"WINDOWS_DNS_STATUS_"+status,Addresses=addresses.ToArray(),Path="Windows DnsQuery_W; BYPASS_CACHE + NO_HOSTS_FILE; no explicit server"};
+   string path=includeHostsFile?"Windows DnsQuery_W; BYPASS_CACHE (hosts-aware); no explicit server":"Windows DnsQuery_W; BYPASS_CACHE + NO_HOSTS_FILE; no explicit server";
+   return new {Host=host,Type=type,Code=status==0?"DNS_OK":"WINDOWS_DNS_STATUS_"+status,Addresses=addresses.ToArray(),Path=path};
   }
   static int U16(byte[] b,int p) { if(p<0 || p+2>b.Length) throw new FormatException(); return (b[p]<<8)|b[p+1]; }
   internal static string ReadName(byte[] b,ref int pos,int end,bool compressed=true) {
@@ -120,7 +129,7 @@ namespace AntigravityGeminiDns {
    try {
     var ip=IPAddress.Parse(server);byte[] b;
     if(tcp) {
-     using(var c=new TcpClient(ip.AddressFamily)){var a=c.BeginConnect(ip,53,null,null);if(!a.AsyncWaitHandle.WaitOne(timeout))throw new TimeoutException();c.EndConnect(a);c.ReceiveTimeout=timeout;c.SendTimeout=timeout;using(var s=c.GetStream()){s.WriteByte((byte)(q.Length>>8));s.WriteByte((byte)q.Length);s.Write(q,0,q.Length);byte[] h=ReadExact(s,2);int n=U16(h,0);if(n<12)throw new FormatException();b=ReadExact(s,n);}}
+     using(var c=new TcpClient(ip.AddressFamily)){var a=c.BeginConnect(ip,53,null,null);bool ok;using(var wh=a.AsyncWaitHandle)ok=wh.WaitOne(timeout);if(!ok)throw new TimeoutException();c.EndConnect(a);c.ReceiveTimeout=timeout;c.SendTimeout=timeout;using(var s=c.GetStream()){s.WriteByte((byte)(q.Length>>8));s.WriteByte((byte)q.Length);s.Write(q,0,q.Length);byte[] h=ReadExact(s,2);int n=U16(h,0);if(n<12)throw new FormatException();b=ReadExact(s,n);}}
     }else{using(var c=new UdpClient(ip.AddressFamily)){c.Client.ReceiveTimeout=timeout;c.Connect(ip,53);c.Send(q,q.Length);var peer=new IPEndPoint(ip,53);b=c.Receive(ref peer);}}
     r=Parse(b,host,type,id);
    }catch(FormatException){r=new Reply{Code="DNS_INVALID_RESPONSE",Addresses=new string[0],Cnames=new string[0]};}

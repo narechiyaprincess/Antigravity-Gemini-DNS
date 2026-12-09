@@ -317,24 +317,198 @@ namespace AntigravityGeminiDns {
     Check(deadPlan.ResolveNrpt&&deadPlan.PermanentCleanup,
      "hardening FH-02: dead AG Unlocker leftover without live process defaults to PermanentCleanup so Disconnect will not resurrect it");
 
-    // FH-03: UserConflictBackup RestorePolicy respected on Disconnect vs explicit Rollback
+    // FH-03: UserConflictBackup RestorePolicy respected on Disconnect vs explicit Rollback (confirmed WAL entry)
     {
      string uDir=Path.Combine(Path.GetTempPath(),"agdns-upol-"+Guid.NewGuid().ToString("N"));
      string uBp=Path.Combine(uDir,"user-backup.json");
-     string zFile=Path.Combine(uDir,"list-exclude-user.txt");
+     string listsDir=Path.Combine(uDir,"lists");
+     string zFile=Path.Combine(listsDir,"list-exclude-user.txt");
      try{
-      Directory.CreateDirectory(uDir);
-      File.WriteAllText(zFile,"custom.example\r\n");
+      Directory.CreateDirectory(listsDir);
+      File.WriteAllText(zFile,"orig.example\r\n");
       var bk=new UserConflictBackup();
-      bk.ZapretFiles.Add(new ZapretFileBackup{Path=zFile,Existed=true,OriginalContent="orig.example\r\n",RestorePolicy="PermanentCleanup"});
-      ConflictResolver.SaveUserBackup(bk,uBp);
+      int applied=ConflictResolver.ApplyZapretExclusions(uDir,new[]{"1.2.3.4"},"https://dns.google/dns-query",new[]{"daily-cloudcode-pa.googleapis.com"},bk,"PermanentCleanup",uBp);
+      Check(applied==2&&File.ReadAllText(zFile).Contains("dns.google")&&ConflictResolver.HasUserBackup(uBp),
+       "hardening FH-03: confirmed ApplyZapretExclusions persists PermanentCleanup backup");
       ConflictResolver.RollbackUserBackup(uBp,onlyRestoreOnDisconnect:true);
-      Check(File.ReadAllText(zFile).Contains("custom.example")&&ConflictResolver.HasUserBackup(uBp),
+      Check(File.ReadAllText(zFile).Contains("dns.google")&&ConflictResolver.HasUserBackup(uBp),
        "hardening FH-03: PermanentCleanup user backup is NOT reverted on Disconnect");
       ConflictResolver.RollbackUserBackup(uBp,onlyRestoreOnDisconnect:false);
-      Check(File.ReadAllText(zFile).Contains("orig.example")&&!ConflictResolver.HasUserBackup(uBp),
-       "hardening FH-03: explicit RollbackUserBackup restores PermanentCleanup entries");
+      Check(File.ReadAllText(zFile)=="orig.example\r\n"&&!ConflictResolver.HasUserBackup(uBp),
+       "hardening FH-03: explicit RollbackUserBackup restores PermanentCleanup entries verbatim");
      }finally{try{Directory.Delete(uDir,true);}catch{}}
+    }
+
+    // IMP-03 (F-002): Zapret WAL crash compensation, pending reconciliation, partial uncompensated block,
+    // surgical vs ambiguous external drift, unreadable preimage refusal, BOM roundtrip & legacy unverified preservation.
+    {
+     string uDir=Path.Combine(Path.GetTempPath(),"agdns-wal-"+Guid.NewGuid().ToString("N"));
+     string uBp=Path.Combine(uDir,"user-backup.json");
+     string listsDir=Path.Combine(uDir,"lists");
+     string hostsTxt=Path.Combine(listsDir,"list-exclude-user.txt");
+     string ipsTxt=Path.Combine(listsDir,"ipset-exclude-user.txt");
+     try{
+      Directory.CreateDirectory(listsDir);
+      byte[] bomOrig=new byte[]{0xEF,0xBB,0xBF}.Concat(System.Text.Encoding.UTF8.GetBytes("orig-bom.example\r\n")).ToArray();
+      File.WriteAllBytes(hostsTxt,bomOrig);
+
+      // 1) Failure on second file after first file write compensates first file cleanly back to exact BOM bytes.
+      var bk1=new UserConflictBackup();
+      ConflictResolver.ZapretWalFaultHook=stage=>{
+       if(stage=="before-file-write|ipset-exclude-user.txt")throw new IOException("SIMULATED_DISK_FULL");
+      };
+      var failRes=ConflictResolver.ApplyZapretExclusionsTransactional(uDir,new[]{"9.9.9.9"},"https://dns.google/dns-query",new[]{"daily-cloudcode-pa.googleapis.com"},bk1,"RestoreOnDisconnect",uBp);
+      ConflictResolver.ZapretWalFaultHook=null;
+      Check(!failRes.Ok&&failRes.Code=="ZAPRET_EXCLUSION_FAILED"&&failRes.Compensated&&
+            File.ReadAllBytes(hostsTxt).SequenceEqual(bomOrig)&&!File.Exists(ipsTxt)&&!ConflictResolver.HasUserBackup(uBp),
+       "IMP-03: failed second Zapret file write compensates first file back to exact preimage including UTF-8 BOM");
+
+      // 2) Simulated hard process crash right after first file write before journal commit -> pending transaction reconciles safely.
+      var bkCrash=new UserConflictBackup();
+      ConflictResolver.ZapretWalFaultHook=stage=>{
+       if(stage=="after-file-write-before-journal|list-exclude-user.txt")throw new InvalidOperationException("HARD_CRASH_SIM");
+      };
+      try{ConflictResolver.ApplyZapretExclusionsTransactional(uDir,new[]{"9.9.9.9"},"https://dns.google/dns-query",new[]{"daily-cloudcode-pa.googleapis.com"},bkCrash,"RestoreOnDisconnect",uBp);}catch{}
+      ConflictResolver.ZapretWalFaultHook=null;
+      // Persist an explicit Applying phase (as if crashed before C# catch block could compensate) to exercise pending WAL reconciliation on reload.
+      bkCrash.ZapretTransaction=new ZapretTransactionState{
+       TransactionId="crash-txn-1",Operation="Apply",Phase="Applying",ZapretDir=uDir,ListsDir=listsDir,
+       Files=new List<ZapretFileTxn>{
+        new ZapretFileTxn{
+         Path=hostsTxt,Existed=true,OriginalContent="orig-bom.example\r\n",OriginalHasBom=true,
+         PreimageSha256=PatcherNativeIo.Sha256Hex(bomOrig),
+         PostimageSha256=PatcherNativeIo.Sha256Hex(File.ReadAllBytes(hostsTxt)),
+         AddedLines=new[]{"dns.google","daily-cloudcode-pa.googleapis.com"},State="Planned"
+        }
+       }
+      };
+      // Write modified file to simulate pre-crash write then reconcile via Load + Apply.
+      byte[] crashedModified=new byte[]{0xEF,0xBB,0xBF}.Concat(System.Text.Encoding.UTF8.GetBytes("orig-bom.example\r\ndns.google\r\ndaily-cloudcode-pa.googleapis.com\r\n")).ToArray();
+      File.WriteAllBytes(hostsTxt,crashedModified);
+      bkCrash.ZapretTransaction.Files[0].PostimageSha256=PatcherNativeIo.Sha256Hex(crashedModified);
+      ConflictResolver.SaveUserBackup(bkCrash,uBp);
+      var loadedCrash=ConflictResolver.LoadUserBackup(uBp);
+      var recon=ConflictResolver.ReconcilePendingZapretTransaction(loadedCrash,uBp);
+      Check(recon.Ok&&recon.Compensated&&File.ReadAllBytes(hostsTxt).SequenceEqual(bomOrig)&&!ConflictResolver.HasUserBackup(uBp),
+       "IMP-03: pending Applying WAL journal from simulated mid-apply crash compensates cleanly back to BOM preimage");
+
+      // 3) Unreadable preimage refuses to treat file as nonexistent / does not overwrite.
+      var bkUnread=new UserConflictBackup();
+      ConflictResolver.ZapretWalFaultHook=stage=>{
+       if(stage=="read-file|list-exclude-user.txt")throw new UnauthorizedAccessException("SIMULATED_READ_LOCK");
+      };
+      var unreadRes=ConflictResolver.ApplyZapretExclusionsTransactional(uDir,new[]{"9.9.9.9"},"https://dns.google/dns-query",new[]{"daily-cloudcode-pa.googleapis.com"},bkUnread,"RestoreOnDisconnect",uBp);
+      ConflictResolver.ZapretWalFaultHook=null;
+      Check(!unreadRes.Ok&&unreadRes.Code=="ZAPRET_EXCLUSION_FAILED"&&File.ReadAllBytes(hostsTxt).SequenceEqual(bomOrig),
+       "IMP-03: unreadable Zapret preimage refuses apply rather than treating file as absent");
+
+      // 4) Unverified legacy ZapretFileBackup (without PostimageSha256 / ConfirmedApplied) must NEVER overwrite/delete target file.
+      var bkLegacy=new UserConflictBackup();
+      bkLegacy.ZapretFiles.Add(new ZapretFileBackup{Path=hostsTxt,Existed=true,OriginalContent="stale-legacy\r\n",RestorePolicy="RestoreOnDisconnect"});
+      ConflictResolver.SaveUserBackup(bkLegacy,uBp);
+      bool legOk=ConflictResolver.RollbackUserBackup(uBp,onlyRestoreOnDisconnect:false);
+      Check(!legOk&&File.ReadAllBytes(hostsTxt).SequenceEqual(bomOrig),
+       "IMP-03: unverified legacy ZapretFileBackup without PostimageSha256 never overwrites file");
+      try{File.Delete(uBp);}catch{}
+
+      // 5) Confirmed apply + clean surgical external append rollback vs ambiguous drift refusal.
+      var bkApply=new UserConflictBackup();
+      var okApply=ConflictResolver.ApplyZapretExclusionsTransactional(uDir,new[]{"9.9.9.9"},"https://dns.google/dns-query",new[]{"daily-cloudcode-pa.googleapis.com"},bkApply,"RestoreOnDisconnect",uBp);
+      Check(okApply.Ok&&okApply.AppliedCount==2,"IMP-03: clean transactional apply writes both exclusion files");
+      // External tool appends another host line while keeping our lines untouched -> surgical removal keeps external line and removes only ours.
+      File.AppendAllText(hostsTxt,"user-added-later.example\r\n");
+      bool surgOk=ConflictResolver.RollbackUserBackup(uBp,onlyRestoreOnDisconnect:false);
+      string afterSurg=File.ReadAllText(hostsTxt);
+      Check(surgOk&&afterSurg.Contains("orig-bom.example")&&afterSurg.Contains("user-added-later.example")&&!afterSurg.Contains("dns.google")&&!File.Exists(ipsTxt),
+       "IMP-03: surgical rollback on external append removes only AGDNS lines and keeps user-added-later.example");
+
+      // Re-apply and introduce ambiguous drift (comment appended onto AGDNS line) -> rollback refuses to overwrite and retains backup entry.
+      var bkAmb=new UserConflictBackup();
+      var okAmb=ConflictResolver.ApplyZapretExclusionsTransactional(uDir,new[]{"9.9.9.9"},"https://dns.google/dns-query",new[]{"daily-cloudcode-pa.googleapis.com"},bkAmb,"RestoreOnDisconnect",uBp);
+      Check(okAmb.Ok,"IMP-03: setup second apply for ambiguous drift test");
+      File.WriteAllText(hostsTxt,File.ReadAllText(hostsTxt).Replace("dns.google","dns.google # edited externally"));
+      bool ambOk=ConflictResolver.RollbackUserBackup(uBp,onlyRestoreOnDisconnect:false);
+      Check(!ambOk&&File.ReadAllText(hostsTxt).Contains("dns.google # edited externally")&&ConflictResolver.HasUserBackup(uBp)&&!File.Exists(ipsTxt),
+       "IMP-03: ambiguous external drift refuses blind overwrite on modified file while cleaning untouched second file");
+     }finally{
+      ConflictResolver.ZapretWalFaultHook=null;
+      try{Directory.Delete(uDir,true);}catch{}
+     }
+    }
+
+    // IMP-05 (F-008): Trusted elevated HKLM+SCM verification, ACL rejection, EngineChannel admission guard, and machine backup apply/rollback.
+    {
+     string rootDir=Path.Combine(Path.GetTempPath(),"agdns-imp05-"+Guid.NewGuid().ToString("N"));
+     string machRoot=Path.Combine(rootDir,"machine");
+     string zapDir=Path.Combine(rootDir,"zapret");
+     string binDir=Path.Combine(zapDir,"bin");
+     string listsDir=Path.Combine(zapDir,"lists");
+     string winwsExe=Path.Combine(binDir,"winws.exe");
+     try{
+      Directory.CreateDirectory(binDir);
+      Directory.CreateDirectory(listsDir);
+      File.WriteAllText(winwsExe,"stub");
+      File.WriteAllText(Path.Combine(listsDir,"list-exclude-user.txt"),"keep-machine.example\r\n");
+
+      // 1) HKLM/SCM mismatch or missing -> refused with ZAPRET_INSTALLATION_UNVERIFIED
+      var vMismatch=ConflictResolver.InspectVerifiedMachineZapret($"\"{winwsExe}\"","\"C:\\other\\bin\\winws.exe\"");
+      Check(!vMismatch.Ok&&vMismatch.Code=="ZAPRET_INSTALLATION_UNVERIFIED","IMP-05: HKLM/SCM ImagePath mismatch refused");
+      var vMissing=ConflictResolver.InspectVerifiedMachineZapret(null,$"\"{winwsExe}\"");
+      Check(!vMissing.Ok&&vMissing.Code=="ZAPRET_INSTALLATION_UNVERIFIED","IMP-05: missing HKLM ImagePath refused");
+
+      // 2) Writable non-admin ACL -> refused with ZAPRET_INSTALLATION_UNVERIFIED
+      var vBadAcl=ConflictResolver.InspectVerifiedMachineZapret($"\"{winwsExe}\"",$"\"{winwsExe}\" --wf-tcp=443",(p,isDir)=>isDir?"Writable ACL for Users":null);
+      Check(!vBadAcl.Ok&&vBadAcl.Code=="ZAPRET_INSTALLATION_UNVERIFIED"&&vBadAcl.Detail.Contains("ACL"),
+       "IMP-05: world-writable Zapret directory fails protected ACL verification");
+
+      // 3) Matching HKLM + SCM + trusted ACL check passes
+      var vTrusted=ConflictResolver.InspectVerifiedMachineZapret($"\"{winwsExe}\" --wf-tcp=443",$"\"{winwsExe}\" --wf-tcp=443",(p,isDir)=>null);
+      Check(vTrusted.Ok&&string.Equals(Path.GetFullPath(vTrusted.InstallDir),Path.GetFullPath(zapDir),StringComparison.OrdinalIgnoreCase),
+       "IMP-05: matching HKLM+SCM+ACL verifies Zapret install dir");
+
+      // 4) EngineChannel rejects zapret-apply/zapret-rollback without allowZapretMutation=true admission, AND rejects foreign MachineRoot
+      EngineChannel.MachineRootValidatorOverride=p=>string.Equals(Path.GetFullPath(p),Path.GetFullPath(machRoot),StringComparison.OrdinalIgnoreCase);
+      EngineChannel.MachineZapretVerifierOverride=()=>vTrusted;
+      using var reqDoc=JsonDocument.Parse("{\"Svc\":1,\"Id\":1,\"Op\":\"zapret-apply\",\"Servers\":[\"8.8.8.8\"],\"Template\":\"https://dns.google/dns-query\",\"Targets\":[\"daily-cloudcode-pa.googleapis.com\"],\"RestorePolicy\":\"RestoreOnDisconnect\",\"MachineRoot\":"+JsonSerializer.Serialize(machRoot)+"}");
+      bool unAdmittedThrew=false;
+      try{EngineChannel.Dispatch("zapret-apply",reqDoc.RootElement,default,allowZapretMutation:false);}
+      catch(UnauthorizedAccessException){unAdmittedThrew=true;}
+      Check(unAdmittedThrew,"IMP-05: EngineChannel refuses zapret-apply when allowZapretMutation=false");
+
+      using var badRootDoc=JsonDocument.Parse("{\"Svc\":1,\"Id\":2,\"Op\":\"zapret-apply\",\"Servers\":[\"8.8.8.8\"],\"Template\":\"https://dns.google/dns-query\",\"Targets\":[\"daily-cloudcode-pa.googleapis.com\"],\"RestorePolicy\":\"RestoreOnDisconnect\",\"MachineRoot\":\"C:\\\\evil-root\"}");
+      bool badRootThrew=false;
+      try{EngineChannel.Dispatch("zapret-apply",badRootDoc.RootElement,default,allowZapretMutation:true);}
+      catch(UnauthorizedAccessException){badRootThrew=true;}
+      Check(badRootThrew,"IMP-05: EngineChannel refuses untrusted MachineRoot override");
+
+      // 5) Admitted zapret-apply writes files + MachineZapretBackupPathIn(machRoot), and admitted zapret-rollback restores & deletes backup
+      Directory.CreateDirectory(machRoot);
+      EngineChannel.Dispatch("zapret-apply",reqDoc.RootElement,default,allowZapretMutation:true);
+      string machBk=ConflictResolver.MachineZapretBackupPathIn(machRoot);
+      Check(File.Exists(machBk)&&File.ReadAllText(Path.Combine(listsDir,"list-exclude-user.txt")).Contains("dns.google")&&
+            File.ReadAllText(Path.Combine(listsDir,"ipset-exclude-user.txt")).Contains("8.8.8.8"),
+       "IMP-05: admitted EngineChannel zapret-apply writes exclusion lists and machine zapret-backup.json");
+
+      using var rbDoc=JsonDocument.Parse("{\"Svc\":1,\"Id\":3,\"Op\":\"zapret-rollback\",\"OnlyRestoreOnDisconnect\":true,\"MachineRoot\":"+JsonSerializer.Serialize(machRoot)+"}");
+      EngineChannel.Dispatch("zapret-rollback",rbDoc.RootElement,default,allowZapretMutation:true);
+      Check(!File.Exists(machBk)&&File.ReadAllText(Path.Combine(listsDir,"list-exclude-user.txt"))=="keep-machine.example\r\n"&&
+            !File.Exists(Path.Combine(listsDir,"ipset-exclude-user.txt")),
+       "IMP-05: admitted EngineChannel zapret-rollback restores machine exclusion lists and removes zapret-backup.json");
+
+      // 6) Verify elevation routing decision for writable user install vs restricted/service install
+      ConflictResolver.CanWriteZapretWithoutElevationOverride=_=>true;
+      Check(!ConflictResolver.RequiresElevatedZapret(new ZapretState{InstallDir=zapDir,ServiceInstalled=false}),
+       "IMP-05: user-writable portable Zapret does not require elevation");
+      ConflictResolver.CanWriteZapretWithoutElevationOverride=_=>false;
+      Check(ConflictResolver.RequiresElevatedZapret(new ZapretState{InstallDir=zapDir,ServiceInstalled=false}),
+       "IMP-05: ACL-restricted Zapret directory routes through elevation");
+      ConflictResolver.CanWriteZapretWithoutElevationOverride=null;
+     }finally{
+      ConflictResolver.CanWriteZapretWithoutElevationOverride=null;
+      EngineChannel.MachineRootValidatorOverride=null;
+      EngineChannel.MachineZapretVerifierOverride=null;
+      try{Directory.Delete(rootDir,true);}catch{}
+     }
     }
 
     // FH-04: Program.SummarizeIpv6 eliminates DUAL_STACK_ACTIVE vs HTTPS_TCP_FAILURE contradiction
@@ -478,7 +652,10 @@ namespace AntigravityGeminiDns {
       });
      }
      tbl.CreateControl();
+     float collapsedRowH=tbl.RowHeightPx;
      tbl.ReserveExpanded=true;
+     float expandedRowH=tbl.RowHeightPx;
+     Check(Math.Abs(collapsedRowH-expandedRowH)<0.5f&&collapsedRowH>=36f&&collapsedRowH<=44f,"rc1-06b: BenchTable row height stays fixed and compact across collapsed/expanded reserve pool");
      using var bmpTop=new Bitmap(tbl.Width,tbl.Height);
      tbl.SetScrollForTest(0);
      tbl.DrawToBitmap(bmpTop,new Rectangle(0,0,tbl.Width,tbl.Height));
@@ -541,7 +718,253 @@ namespace AntigravityGeminiDns {
      Check(ConflictResolver.IsDnsClientServiceRunning()&&!ConflictResolver.IsServiceRunning("AgDnsNonExistentSvc9999"),
       "conv-03: Win32 SCM IsServiceRunning confirms live Dnscache without spawning sc.exe and returns false for unknown services");
     }
+
+    // 11. Hardening v1.2.1 Regressions (F-ENG-04, F-CONF-01..03, F-NET-01..02, F-CFG-01, F-BENCH-01, F-UI-01..02)
+    {
+     // F-ENG-04: ScopeFlagsCovering handles partial active target subsets and HealthMonitor activates full journal scope.
+     var cov=Program.ScopeFlagsCovering(new[]{"daily-cloudcode-pa.googleapis.com","gemini.google.com"});
+     Check(cov.Core&&cov.Gemini&&!cov.Google,"F-ENG-04: ScopeFlagsCovering activates Core+Gemini for partial target subset");
+     var partialProbe=new PartialScopeHealthProbe();
+     var partialMon=new HealthMonitor(partialProbe,new HealthOptions{Targets=new[]{"daily-cloudcode-pa.googleapis.com"}});
+     var partialRep=partialMon.CheckAsync(HealthTrigger.Manual,default).GetAwaiter().GetResult();
+     Check(partialRep.Kind==HealthKind.Healthy&&partialProbe.SawGeminiInScope&&partialProbe.QueriedHosts.SequenceEqual(new[]{"gemini.google.com"}),
+      "F-ENG-04: HealthMonitor in Partial active mode activates full journal scope while probing only unshadowed applied hosts");
+
+     // F-CONF-01: Wire.IsAllowedSystemQueryHost allows ExtraDiagnosticForeignHosts while rejecting arbitrary domains.
+     Check(Wire.IsAllowedSystemQueryHost("cloudcode-pa.googleapis.com")&&
+           Wire.IsAllowedSystemQueryHost("aicode.googleapis.com")&&
+           !Wire.IsAllowedSystemQueryHost("evil.example"),
+      "F-CONF-01: Wire.IsAllowedSystemQueryHost accepts bounded diagnostic foreign hosts and refuses arbitrary domains");
+
+     // F-CONF-02: ConflictScanReport.HasFirewallBlock catches explicit HardPolicy firewall blocks.
+     var fwHardInput=new ConflictScanInput{
+      FirewallBlockRules=new[]{new FirewallBlockRecord{Name="CorpBlock443",DisplayName="Corp Block 443",RemotePort="443",Protocol="6"}}
+     };
+     var fwHardScan=ConflictResolver.Scan(fwHardInput);
+     Check(fwHardScan.HasFirewallBlock&&!fwHardScan.CanResolveFirewall,
+      "F-CONF-02: HasFirewallBlock is true for HardPolicy explicit Firewall Block rules even though CanResolveFirewall is false");
+
+     // F-CONF-03: Zapret 2 (winws2.exe) directory extraction + IDE backup not mutated on write failure.
+     Check(ConflictResolver.ExtractZapretDirFromCommandLine(@"C:\Tools\zapret2\bin\winws2.exe --wf-tcp=443")==@"C:\Tools\zapret2",
+      "F-CONF-03: ExtractZapretDirFromCommandLine supports winws2.exe (Zapret 2)");
+     {
+      string ideDir=Path.Combine(Path.GetTempPath(),"agdns-ide-fail-"+Guid.NewGuid().ToString("N"));
+      Directory.CreateDirectory(ideDir);
+      string ideFile=Path.Combine(ideDir,"settings.json");
+      try{
+       File.WriteAllText(ideFile,"{\"http.proxy\":\"http://127.0.0.1:9999\"}\n");
+       var ub=new UserConflictBackup();
+       using(new FileStream(ideFile,FileMode.Open,FileAccess.ReadWrite,FileShare.None)){
+        bool cleaned=ConflictResolver.BackupAndCleanIdeOverrides(ub,out bool ideFailed,overrideItems:new[]{ideFile+"|http.proxy=http://127.0.0.1:9999"});
+        Check(!cleaned&&ideFailed&&ub.IdeEntries.Count==0,
+         "F-CONF-03: locked IDE settings.json reports failure and adds no phantom IdeBackupEntry");
+       }
+      }finally{try{Directory.Delete(ideDir,true);}catch{}}
+     }
+
+     // F-NET-01: ULA/Teredo/LinkLocal IPv6 rejected by IsGlobalUnicastIpv6; multi-IP AAAA TLS tries beyond Addresses[0].
+     Check(!Program.IsGlobalUnicastIpv6(System.Net.IPAddress.Parse("fd12:3456:789a::1"))&&
+           !Program.IsGlobalUnicastIpv6(System.Net.IPAddress.Parse("fe80::1"))&&
+           !Program.IsGlobalUnicastIpv6(System.Net.IPAddress.Parse("2001:0:4136:e378::1"))&&
+           !Program.IsGlobalUnicastIpv6(System.Net.IPAddress.Parse("::1"))&&
+           Program.IsGlobalUnicastIpv6(System.Net.IPAddress.Parse("2606:4700:4700::1111")),
+      "F-NET-01: IsGlobalUnicastIpv6 excludes ULA, link-local, Teredo, loopback and accepts global unicast");
+     {
+      var multiV6Transport=new MultiIpV6TestTransport();
+      bool sawSecondV6=false;
+      var cand=Program.CheckCandidate("193.233.112.67","https://v6multi.example.test/dns-query",includePlain:false,ct:default,transport:multiV6Transport,
+       tlsProbe:(addrs,host,ct)=>{
+        if(addrs.Length>=2&&addrs[0].Contains(':')){sawSecondV6=true;return System.Threading.Tasks.Task.FromResult("TLS_OK_HTTP_200");}
+        return System.Threading.Tasks.Task.FromResult("TLS_OK_HTTP_200");
+       },ipv6Active:()=>true).GetAwaiter().GetResult();
+      Check(cand.DohValidated&&sawSecondV6,
+       "F-NET-01: CheckCandidate passes full AAAA address list (not only Addresses[0]) to IPv6 TLS probe");
+     }
+
+     // F-NET-02: Addressless Teredo tunnel adapter excluded by EvidenceContext.Counts.
+     var emptyTeredo=new EvidenceContext.NicView("teredo-empty",System.Net.NetworkInformation.NetworkInterfaceType.Tunnel,true,77,Array.Empty<string>(),Array.Empty<string>(),Array.Empty<string>(),false,null,"Microsoft Teredo Tunneling Adapter");
+     Check(!EvidenceContext.Counts(emptyTeredo,5),
+      "F-NET-02: EvidenceContext.Counts ignores empty flapping Teredo adapter");
+
+     // F-CFG-01: AppSettings.LoadFrom retries transient lock cleanly and TryReadWithoutSideEffects never mutates LoadNote.
+     {
+      string cfgDir=Path.Combine(Path.GetTempPath(),"agdns-cfg-lock-"+Guid.NewGuid().ToString("N"));
+      Directory.CreateDirectory(cfgDir);
+      string cfgPath=Path.Combine(cfgDir,"settings.json");
+      try{
+       var saved=new AppSettings{Language="en",CloseToTray=false,AutoFailover=true};
+       saved.SaveTo(cfgPath);
+       var lockFs=new FileStream(cfgPath,FileMode.Open,FileAccess.ReadWrite,FileShare.None);
+       var releaseTask=System.Threading.Tasks.Task.Run(()=>{System.Threading.Thread.Sleep(60);lockFs.Dispose();});
+       var loaded=AppSettings.LoadFrom(cfgPath,updateLoadNote:false);
+       releaseTask.GetAwaiter().GetResult();
+       Check(loaded.Language=="en"&&!loaded.CloseToTray&&loaded.AutoFailover,
+        "F-CFG-01: AppSettings.LoadFrom retries transient sharing lock and preserves saved settings");
+
+       string badCfgPath=Path.Combine(cfgDir,"bad-settings.json");
+       File.WriteAllText(badCfgPath,"{corrupt");
+       string prevNote=AppSettings.LoadNote;
+       AppSettings.LoadNote="KEEP_NOTE";
+       try{
+        var roRead=AppSettings.TryReadWithoutSideEffects(badCfgPath);
+        Check(roRead!=null&&AppSettings.LoadNote=="KEEP_NOTE"&&File.Exists(badCfgPath),
+         "F-CFG-01/F-BENCH-01: TryReadWithoutSideEffects does not quarantine or clobber LoadNote");
+       }finally{AppSettings.LoadNote=prevNote;}
+      }finally{try{Directory.Delete(cfgDir,true);}catch{}}
+     }
+
+     // F-BENCH-01: LiveTransport.AnswerTlsAsync honours caller cancellation cleanly without breaking LiveTransport.Dispose.
+     {
+      using var lt=new LiveTransport();
+      using var cts=new System.Threading.CancellationTokenSource();
+      cts.Cancel();
+      bool cancelled=false;
+      try{lt.AnswerTlsAsync(new ProfileSpec{Id="t",Template="https://example.invalid/dns-query",Servers=new[]{"1.1.1.1"}},"1.1.1.1","daily-cloudcode-pa.googleapis.com",500,cts.Token).GetAwaiter().GetResult();}
+      catch(OperationCanceledException){cancelled=true;}
+      Check(cancelled,"F-BENCH-01: LiveTransport.AnswerTlsAsync respects caller CancellationToken cleanly");
+     }
+
+     // F-UI-01 & F-UI-02 & ADV-02: Background thread Log() marshals cleanly to UI thread and pre-handle background calls never create HWND off UI thread.
+     {
+      using var preForm=new MainForm(true);
+      var preLogMi=typeof(MainForm).GetMethod("Log",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic);
+      Exception preBgEx=null;
+      System.Threading.Tasks.Task.Run(()=>{try{preLogMi.Invoke(preForm,new object[]{"ADV-02 pre-handle background line"});}catch(Exception ex){preBgEx=ex;}}).GetAwaiter().GetResult();
+      Check(preBgEx==null&&!preForm.IsHandleCreated,"ADV-02: background Log before handle creation does not throw or create HWND off UI thread");
+      preForm.Close();
+
+      using var form=new MainForm(true);
+      form.Show();Application.DoEvents();
+      var logMi=typeof(MainForm).GetMethod("Log",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic);
+      Exception bgEx=null;
+      System.Threading.Tasks.Task.Run(()=>{try{logMi.Invoke(form,new object[]{"F-UI-02 background progress line"});}catch(Exception ex){bgEx=ex;}}).GetAwaiter().GetResult();
+      Application.DoEvents();
+      Check(bgEx==null,"F-UI-02: calling MainForm.Log from background ThreadPool thread marshals safely without cross-thread exception");
+      form.Close();
+     }
+
+     // 12. AGDNS-HF-002 regressions: firewall UDP/443 QUIC false-positive, Ethernet TAP/VPN EvidenceContext,
+     //     LoadUserBackup/SaveUserBackup delete-sharing, expanded VPN adapter names, ScriptStore hot-path LOH elimination.
+     {
+      // HF2-NET-02: UDP/443 (QUIC) outbound block must NOT raise FIREWALL_BLOCKED in DoH mode; TCP/443 & Any/443 MUST; UDP/53 only in Plain mode.
+      string[] srv=new[]{"94.140.14.14"};
+      Check(!ConflictResolver.MatchesFirewallBlockRule(17,"443","*","","c:\\agdns.exe",false,443,srv),
+       "HF2-NET-02: UDP/443 QUIC block does not falsely match DoH TCP/443");
+      Check(ConflictResolver.MatchesFirewallBlockRule(6,"443","*","","c:\\agdns.exe",false,443,srv),
+       "HF2-NET-02: TCP/443 outbound block matches DoH");
+      Check(ConflictResolver.MatchesFirewallBlockRule(256,"443","*","","c:\\agdns.exe",false,443,srv),
+       "HF2-NET-02: Any-protocol/443 outbound block matches DoH");
+      Check(!ConflictResolver.MatchesFirewallBlockRule(17,"53","*","","c:\\agdns.exe",false,443,srv),
+       "HF2-NET-02: UDP/53 block ignored in DoH mode");
+      Check(ConflictResolver.MatchesFirewallBlockRule(17,"53","*","","c:\\agdns.exe",true,443,srv),
+       "HF2-NET-02: UDP/53 block matches in Plain DNS mode");
+      Check(!ConflictResolver.MatchesFirewallBlockRule(17,"443","*","","c:\\agdns.exe",true,443,srv),
+       "HF2-NET-02: UDP/443 QUIC block does not falsely match in Plain DNS mode");
+
+      // HF2-NET-05: Ethernet-typed VPN/TAP adapter counts in EvidenceContext while Radmin & secondary physical Ethernet stay excluded.
+      var tapAdapter=new EvidenceContext.NicView("tap-1",System.Net.NetworkInformation.NetworkInterfaceType.Ethernet,true,14,new[]{"10.8.0.2"},new[]{"10.8.0.1"},Array.Empty<string>(),false,null,"OpenVPN TAP-Windows6 Adapter V9");
+      var radminAdapter=new EvidenceContext.NicView("rad-1",System.Net.NetworkInformation.NetworkInterfaceType.Ethernet,true,15,new[]{"26.1.2.3"},Array.Empty<string>(),Array.Empty<string>(),false,null,"Radmin VPN");
+      var secondPhys=new EvidenceContext.NicView("eth-2",System.Net.NetworkInformation.NetworkInterfaceType.Ethernet,true,16,new[]{"192.168.1.50"},new[]{"192.168.1.1"},Array.Empty<string>(),false,null,"Intel(R) Ethernet Controller");
+      Check(EvidenceContext.Counts(tapAdapter,5)&&!EvidenceContext.Counts(radminAdapter,5)&&!EvidenceContext.Counts(secondPhys,5),
+       "HF2-NET-05: Ethernet TAP VPN counts in NetworkRevision while Radmin and secondary physical Ethernet remain excluded");
+
+      // HF2-NET-07: UserConflictBackup Save/Load succeeds while a concurrent FileShare.ReadWrite|Delete reader holds the file.
+      string ubDir=Path.Combine(Path.GetTempPath(),"agdns-ub-"+Guid.NewGuid().ToString("N"));
+      try{
+       Directory.CreateDirectory(ubDir);
+       string ubPath=Path.Combine(ubDir,"user-conflict-backup.json");
+       ConflictResolver.SaveUserBackup(new UserConflictBackup{ProxySaved=true,ProxyEnable=1,ProxyServer="127.0.0.1:10808"},ubPath);
+       using(var hold=new FileStream(ubPath,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)){
+        var loaded=ConflictResolver.LoadUserBackup(ubPath,out bool unreadable);
+        Check(loaded!=null&&!unreadable&&loaded.ProxyServer=="127.0.0.1:10808","HF2-NET-07: LoadUserBackup reads cleanly under shared handle");
+        ConflictResolver.SaveUserBackup(new UserConflictBackup{ProxySaved=true,ProxyEnable=1,ProxyServer="127.0.0.1:10809"},ubPath);
+       }
+       var updated=ConflictResolver.LoadUserBackup(ubPath,out bool unreadable2);
+       Check(updated!=null&&!unreadable2&&updated.ProxyServer=="127.0.0.1:10809","HF2-NET-07: SaveUserBackup replaces cleanly with concurrent shared reader");
+      }finally{try{Directory.Delete(ubDir,true);}catch{}}
+
+      // HF2-COMPAT-02: Expanded VPN adapter patterns in Doctor.VpnNames detect modern clients without false positives.
+      var vpnSample=new[]{
+       ("FlClash","FlClash Meta Tunnel",false,true),
+       ("NordLynx","NordLynx Tunnel",false,true),
+       ("Cisco","Cisco AnyConnect Secure Mobility",false,true),
+       ("PANGP","PANGP Virtual Ethernet Adapter",false,true),
+       ("Forti","Fortinet Virtual Ethernet Adapter",false,true),
+       ("SoftEther","VPN Client Adapter - SoftEther",false,true),
+       ("Teredo","Teredo Tunneling Pseudo-Interface",true,true),
+       ("Ethernet","Realtek PCIe GbE Family Controller",false,true)
+      };
+      var detectedVpns=Doctor.VpnNames(vpnSample);
+      Check(detectedVpns.Length==6&&!detectedVpns.Contains("Teredo")&&!detectedVpns.Contains("Ethernet"),
+       "HF2-COMPAT-02: Doctor.VpnNames detects expanded VPN clients while excluding Teredo and physical Ethernet");
+
+      // HF2-PERF-02: ScriptStore.Prepare(elevated=true) avoids full-file LOH allocation on hot path and heals tampered staged copy.
+      string perfDir=Path.Combine(Path.GetTempPath(),"agdns-ss-perf-"+Guid.NewGuid().ToString("N"));
+      try{
+       Directory.CreateDirectory(perfDir);
+       string fakeExe=Path.Combine(perfDir,"FakeApp.exe");
+       byte[] payload=new byte[4*1024*1024];
+       new Random(42).NextBytes(payload);
+       File.WriteAllBytes(fakeExe,payload);
+       string stageRoot=Path.Combine(perfDir,"stage");
+       var p1=ScriptStore.Prepare(true,stageRoot,fakeExe);
+       Check(File.Exists(p1.ExePath)&&string.Equals(ScriptStore.Sha256File(p1.ExePath),p1.ExeSha256,StringComparison.OrdinalIgnoreCase),
+        "HF2-PERF-02: cold elevated ScriptStore.Prepare stages exact verified copy");
+       long allocBefore=GC.GetAllocatedBytesForCurrentThread();
+       var p2=ScriptStore.Prepare(true,stageRoot,fakeExe);
+       long allocDelta=GC.GetAllocatedBytesForCurrentThread()-allocBefore;
+       Check(p2.ExePath==p1.ExePath&&allocDelta<1024*1024,
+        "HF2-PERF-02: hot elevated ScriptStore.Prepare avoids full-file LOH allocation ("+allocDelta+" B for 4 MiB exe)");
+       File.WriteAllBytes(p1.ExePath,new byte[]{1,2,3});
+       var p3=ScriptStore.Prepare(true,stageRoot,fakeExe);
+       Check(string.Equals(ScriptStore.Sha256File(p3.ExePath),p1.ExeSha256,StringComparison.OrdinalIgnoreCase),
+        "HF2-PERF-02: tampered staged exe is detected and healed on next Prepare");
+      }finally{try{Directory.Delete(perfDir,true);}catch{}}
+     }
+    }
    }
+  }
+
+  sealed class PartialScopeHealthProbe:IHealthProbe {
+   public bool SawGeminiInScope;
+   public readonly List<string> QueriedHosts=new List<string>();
+   static readonly string JournalJson=JsonSerializer.Serialize(new{
+    Schema=2,Owner="0123456789abcdef0123456789abcdef",Phase="Active",Protocol="DoH",
+    Template="https://dns.example.test/dns-query",Servers=new[]{"193.233.112.67"},
+    Targets=Program.TargetsOf(true,true,false),
+    Rules=Program.TargetsOf(true,true,false).Select(t=>new{Namespace=t}).ToArray(),
+    Doh=new[]{new{Server="193.233.112.67",Template="https://dns.example.test/dns-query",Created=true,Ownership="Owned"}}
+   });
+   static readonly string StatusJson=JsonSerializer.Serialize(new{
+    State="Partial active",Code="PARTIAL_BRIDGE_ACTIVE",Active=true,JournalPhase="Active",Protocol="DoH",
+    Template="https://dns.example.test/dns-query",Servers=new[]{"193.233.112.67"},
+    Targets=Program.TargetsOf(true,true,false),
+    AppliedTargets=new[]{"gemini.google.com"},
+    SkippedTargets=Program.TargetsOf(true,false,false)
+   });
+   public string Journal()=>JournalJson;
+   public System.Threading.Tasks.Task<(int Code,string Output)> Status(TimeSpan deadline,System.Threading.CancellationToken ct)=>System.Threading.Tasks.Task.FromResult((0,StatusJson));
+   public System.Threading.Tasks.Task<ProviderProbe> Provider(string[] servers,string template,System.Threading.CancellationToken ct)=>Provider(servers,template,false,ct);
+   public System.Threading.Tasks.Task<ProviderProbe> Provider(string[] servers,string template,bool includePlain,System.Threading.CancellationToken ct){
+    SawGeminiInScope=Program.Gemini&&Program.Core;
+    return System.Threading.Tasks.Task.FromResult(new ProviderProbe{Validated=servers,Answers=new Dictionary<string,string[]>{{"gemini.google.com",new[]{"142.250.74.78"}}}});
+   }
+   public System.Threading.Tasks.Task<string[]> SystemAnswers(string host,System.Threading.CancellationToken ct){
+    SawGeminiInScope&=Program.Gemini&&Program.Core;
+    QueriedHosts.Add(host);
+    return System.Threading.Tasks.Task.FromResult(new[]{"142.250.74.78"});
+   }
+  }
+
+  sealed class MultiIpV6TestTransport:IBenchTransport {
+   public System.Threading.Tasks.Task<TlsInfo> HandshakeAsync(ProfileSpec p,string server,int timeoutMs,System.Threading.CancellationToken ct)=>
+    System.Threading.Tasks.Task.FromResult(new TlsInfo{Ok=true,ConnectMs=5,HandshakeMs=10});
+   public System.Threading.Tasks.Task<Reply> QueryAsync(ProfileSpec p,string server,string host,int type,int timeoutMs,System.Threading.CancellationToken ct){
+    if(type==28)return System.Threading.Tasks.Task.FromResult(new Reply{Code="DNS_OK",Milliseconds=10,Addresses=new[]{"2a00:1450:4001::1","2a00:1450:4001::2"},Host=host,Server=server,Type=28,Transport="DoH"});
+    return System.Threading.Tasks.Task.FromResult(new Reply{Code="DNS_OK",Milliseconds=10,Addresses=new[]{"142.250.74.78"},Host=host,Server=server,Type=1,Transport="DoH"});
+   }
+   public System.Threading.Tasks.Task<TlsInfo> AnswerTlsAsync(ProfileSpec p,string ip,string host,int timeoutMs,System.Threading.CancellationToken ct)=>
+    System.Threading.Tasks.Task.FromResult(new TlsInfo{Ok=true,ConnectMs=5,HandshakeMs=10});
   }
 
   sealed class ConvPlainHealthProbe:IHealthProbe {

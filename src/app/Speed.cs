@@ -27,46 +27,54 @@ namespace AntigravityGeminiDns {
   public static readonly TimeSpan Fresh=TimeSpan.FromMinutes(2);   // a newer result is shown as is; an older one is measured again on the next look
 
   public const int HedgeMs=500;   // a server that has not answered within this time is joined by the next one; the first answer wins
-  static async Task<string> AskAsync(ISpeedProbe probe,string template,string server,string host,CancellationToken ct) {
+  static async Task<string[]> AskAsync(ISpeedProbe probe,string template,string server,string host,CancellationToken ct) {
    Reply r;try{r=await probe.Doh(template,server,host,TimeoutMs,ct);}catch(OperationCanceledException){throw;}catch{return null;}
-   return r?.Addresses?.FirstOrDefault(a=>IPAddress.TryParse(a,out var ip)&&ip.AddressFamily==AddressFamily.InterNetwork&&AddressPolicy.ProtectedDestination(a));
+   var ips=r?.Addresses?.Where(a=>IPAddress.TryParse(a,out var ip)&&ip.AddressFamily==AddressFamily.InterNetwork&&AddressPolicy.ProtectedDestination(a)).Distinct().Take(2).ToArray();
+   return ips!=null&&ips.Length>0?ips:null;
   }
   // The servers are tried in order, as before; but one that is silent does not hold the next back for its whole timeout: after HedgeMs the next server is asked too
   // (a provider whose servers are all down then costs about one timeout, not one per server). A server that answers at once is the only one ever asked.
-  static async Task<string> FindProxyAsync(ISpeedProbe probe,string template,string[] servers,string host,CancellationToken ct) {
-   var running=new List<Task<string>>();int next=0;string proxy=null;
+  static async Task<string[]> FindProxiesAsync(ISpeedProbe probe,string template,string[] servers,string host,CancellationToken ct) {
+   var running=new List<Task<string[]>>();int next=0;string[] proxies=null;
    using(var race=CancellationTokenSource.CreateLinkedTokenSource(ct)) {
     try {
-     while(proxy==null) {
+     while(proxies==null) {
       ct.ThrowIfCancellationRequested();
       if(next<servers.Length)running.Add(AskAsync(probe,template,servers[next++],host,race.Token));
       if(running.Count==0)break;
       Task hedge=next<servers.Length?Task.Delay(HedgeMs,race.Token):null;
-      while(proxy==null&&running.Count>0) {
+      while(proxies==null&&running.Count>0) {
        var waits=new List<Task>(running);if(hedge!=null)waits.Add(hedge);
        var done=await Task.WhenAny(waits);
        if(done==hedge)break;
-       var finished=(Task<string>)done;running.Remove(finished);
-       proxy=await finished;
-       if(proxy==null&&next<servers.Length)break;   // this one gave nothing: the next starts at once
+       var finished=(Task<string[]>)done;running.Remove(finished);
+       proxies=await finished;
+       if(proxies==null&&next<servers.Length)break;   // this one gave nothing: the next starts at once
       }
       if(next>=servers.Length&&running.Count==0)break;
      }
     } finally { race.Cancel(); if(running.Count>0)_=Task.WhenAll(running).ContinueWith(_=>{},TaskContinuationOptions.OnlyOnFaulted); }
    }
-   return proxy;
+   return proxies;
   }
 
   public static async Task<SpeedResult> MeasureAsync(ISpeedProbe probe,string template,string[] servers,string host,CancellationToken ct) {
    var res=new SpeedResult{Utc=DateTime.UtcNow};
    if(string.IsNullOrWhiteSpace(template)||servers==null||servers.Length==0||string.IsNullOrWhiteSpace(host)){res.Error="NO_BRIDGE";return res;}
-   res.Proxy=await FindProxyAsync(probe,template,servers,host,ct);
-   if(res.Proxy==null){res.Error="NO_ANSWER";return res;}
+   var proxies=await FindProxiesAsync(probe,template,servers,host,ct);
+   if(proxies==null||proxies.Length==0){res.Error="NO_ANSWER";return res;}
+   res.Proxy=proxies[0];
    var times=new List<long>();
-   for(int i=0;i<Samples;i++) {
-    ct.ThrowIfCancellationRequested();
-    TlsInfo t;try{t=await probe.Tls(res.Proxy,host,TimeoutMs,ct);}catch(OperationCanceledException){throw;}catch{t=null;}
-    if(t!=null&&t.Ok)times.Add(t.ConnectMs);
+   for(int pIdx=0;pIdx<proxies.Length;pIdx++) {
+    string candidate=proxies[pIdx];
+    times.Clear();
+    for(int i=0;i<Samples;i++) {
+     ct.ThrowIfCancellationRequested();
+     TlsInfo t;try{t=await probe.Tls(candidate,host,TimeoutMs,ct);}catch(OperationCanceledException){throw;}catch{t=null;}
+     if(t!=null&&t.Ok)times.Add(t.ConnectMs);
+     else if(i==0&&pIdx+1<proxies.Length)break;   // dead pool IP: try the next returned IP before burning remaining retries
+    }
+    if(times.Count>0){res.Proxy=candidate;break;}
    }
    ct.ThrowIfCancellationRequested();
    if(times.Count==0){res.Error="TLS_FAILED";return res;}

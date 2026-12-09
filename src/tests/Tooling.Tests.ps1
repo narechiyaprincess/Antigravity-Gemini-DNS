@@ -125,4 +125,30 @@ $failSelf=Join-Path $devTestOut 'AntigravityGeminiDns.exe'
 Add-Type -TypeDefinition 'using System; class FailedSelfTestFixture { static int Main(){Console.WriteLine("SELFTEST FAILED");return 7;} }' -OutputAssembly $failSelf -OutputType ConsoleApplication
 $r=Invoke-BoundedProcess -FilePath $shell -Arguments ('-NoProfile -File "'+(Join-Path $devTools 'dev.ps1')+'"') -WindowsPowerShell
 Check ($r.ExitCode -eq 7 -and $r.Stdout.Contains('SELFTEST FAILED')) 'developer loop preserves nonzero self-test exit'
+# IMP-14 F-028: test.ps1 preflight refusal on preexisting empty HKCU:\Software\AgDnsTest must preserve it in finally.
+$regTestPath='HKCU:\Software\AgDnsTest'
+$regWasPresent=Test-Path -LiteralPath $regTestPath
+$guardTag='guard-'+([guid]::NewGuid().ToString('N').Substring(0,8))
+try{
+ if(-not $regWasPresent){New-Item -Path $regTestPath -Force|Out-Null}
+ $testRunner=(Resolve-Path (Join-Path $PSScriptRoot '..\tools\test.ps1')).Path
+ $r=Invoke-BoundedProcess -FilePath $shell -Arguments ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "'+$testRunner+'" -Mode FAST -Tag "'+$guardTag+'"') -TimeoutMilliseconds 60000 -WindowsPowerShell
+ Check ($r.ExitCode -ne 0 -and ($r.Stdout+$r.Stderr+$r.Error) -match 'PREEXISTING_TEST_REGISTRY' -and (Test-Path -LiteralPath $regTestPath)) 'test.ps1 preserves preexisting HKCU\Software\AgDnsTest on preflight refusal'
+}finally{
+ $guardLog=Join-Path (Resolve-Path (Join-Path $PSScriptRoot '..')).Path ('.work\logs\'+$guardTag)
+ if(Test-Path -LiteralPath $guardLog){Remove-Item -LiteralPath $guardLog -Recurse -Force -ErrorAction SilentlyContinue}
+ if(-not $regWasPresent -and (Test-Path -LiteralPath $regTestPath)){
+  $rk=Get-Item -LiteralPath $regTestPath -ErrorAction SilentlyContinue
+  if($rk -and $rk.SubKeyCount -eq 0 -and $rk.ValueCount -eq 0){Remove-Item -LiteralPath $regTestPath -Force -ErrorAction SilentlyContinue}
+ }
+}
+# IMP-15 (VS-24 / RB-06): Package.ps1 with -SourceZipPath produces canonical 2-line SHA256SUMS.txt covering both portable and source ZIPs.
+$dualOut=Join-Path $scratch 'dual package'
+[IO.Directory]::CreateDirectory($dualOut)|Out-Null
+$fakeSrcZip=Join-Path $dualOut "AntigravityGeminiDns-$productVersion-src.zip"
+[IO.File]::WriteAllBytes($fakeSrcZip,[byte[]](0x50,0x4B,0x05,0x06,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0))
+$r=Invoke-BoundedProcess -FilePath $shell -Arguments ('-NoProfile -File "'+$packTool+'" -ExePath "'+$fixture+'" -OutputDirectory "'+$dualOut+'" -SourceZipPath "'+$fakeSrcZip+'"') -WindowsPowerShell
+$dualPortZip=Join-Path $dualOut "AntigravityGeminiDns-$productVersion-win-x64.zip"
+$dualSums=@(Get-Content -LiteralPath (Join-Path $dualOut 'SHA256SUMS.txt'))
+Check ($r.ExitCode -eq 0 -and $dualSums.Count -eq 2 -and $dualSums[0] -eq ((Get-FileHash -LiteralPath $dualPortZip).Hash+'  '+[IO.Path]::GetFileName($dualPortZip)) -and $dualSums[1] -eq ((Get-FileHash -LiteralPath $fakeSrcZip).Hash+'  '+[IO.Path]::GetFileName($fakeSrcZip))) 'portable package with -SourceZipPath writes exact two-line SHA256SUMS.txt'
 Write-Output ('TOOLING_FIXTURES_PASS '+$count+' scratch='+$scratch)

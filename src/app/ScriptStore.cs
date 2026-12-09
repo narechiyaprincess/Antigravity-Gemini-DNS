@@ -26,8 +26,18 @@ namespace AntigravityGeminiDns {
   // running exe and put another file under the old name before the elevated copy is made: then the bytes read by name are not the program that was approved in the UAC prompt.
   [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]static extern bool QueryFullProcessImageNameW(IntPtr process,int flags,StringBuilder name,ref int size);
   public static string RunningImagePath(){
-   try{var sb=new StringBuilder(2048);int n=sb.Capacity;return QueryFullProcessImageNameW(System.Diagnostics.Process.GetCurrentProcess().Handle,0,sb,ref n)?sb.ToString(0,n):null;}
-   catch{return null;}
+   try{
+    IntPtr handle=System.Diagnostics.Process.GetCurrentProcess().Handle;
+    int cap=2048;
+    while(cap<=32768){
+     var sb=new StringBuilder(cap);
+     int n=sb.Capacity;
+     if(QueryFullProcessImageNameW(handle,0,sb,ref n))return sb.ToString(0,n);
+     if(Marshal.GetLastWin32Error()!=122)return null; // ERROR_INSUFFICIENT_BUFFER
+     cap*=2;
+    }
+    return null;
+   }catch{return null;}
   }
   static partial void OverrideImagePathForTests(ref bool handled,ref string path);
   static string ImagePath(){bool handled=false;string path=null;OverrideImagePathForTests(ref handled,ref path);return handled?path:RunningImagePath();}
@@ -56,10 +66,8 @@ namespace AntigravityGeminiDns {
   }
   public static string Sha256(byte[] data)=>Convert.ToHexString(SHA256.HashData(data));
   public static string Sha256File(string path){using(var fs=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))return Convert.ToHexString(SHA256.HashData(fs));}
-  // The staged exe is 52 MB and was hashed twice per engine start (staging + verify): ~100 MB of SHA-256 and a second full
-  // read for every status read or enable, each of which starts the engine several times. A file that keeps its size and write
-  // time cannot change without an administrator rewriting it through raw disk access, which is outside this threat model (that
-  // administrator can replace the exe outright). Scripts are never cached: only the staged copy of this exe.
+  // Cache SHA-256 of the staged exe keyed by (length, LastWriteTimeUtc) to avoid re-hashing ~20 MB on every engine start.
+  // Scripts are never cached; only the staged copy of this executable is.
   static readonly System.Collections.Concurrent.ConcurrentDictionary<string,(long Length,long Ticks,string Sha)> StableHashes
    =new System.Collections.Concurrent.ConcurrentDictionary<string,(long,long,string)>(StringComparer.OrdinalIgnoreCase);
   internal static string Sha256FileStable(string path) {
@@ -166,6 +174,23 @@ namespace AntigravityGeminiDns {
    try{return File.Exists(path)&&string.Equals(Sha256FileStable(path),expected,StringComparison.OrdinalIgnoreCase);}
    catch(IOException){return false;}
   }
+  // Exact-size single read from an open stream without MemoryStream geometric doubling (~180 MiB LOH -> ~50 MiB).
+  internal static byte[] ReadStreamExact(FileStream fs) {
+   long len=fs.Length;
+   if(len<0||len>int.MaxValue)throw new IOException("EXE_TOO_LARGE");
+   var buf=new byte[len];
+   int offset=0;
+   while(offset<buf.Length){
+    int n=fs.Read(buf,offset,buf.Length-offset);
+    if(n==0)break;
+    offset+=n;
+   }
+   if(offset==buf.Length&&fs.ReadByte()==-1)return buf;
+   fs.Position=0;
+   using var ms=new MemoryStream((int)Math.Min(Math.Max(len,4096),int.MaxValue));
+   fs.CopyTo(ms);
+   return ms.ToArray();
+  }
   public static Prepared Prepare(bool elevated,string rootOverride=null,string exeSource=null) {
    bool processElevated=ProcessElevated();
    RemoveElevatedTestEnvironment(processElevated);
@@ -184,28 +209,44 @@ namespace AntigravityGeminiDns {
    string exeSrc=exeSource??Environment.ProcessPath;
    string key=p.Fingerprint;
    byte[] exeBytes=null;
-   if(elevated){
-    if(string.IsNullOrEmpty(exeSrc)||!File.Exists(exeSrc))throw new FileNotFoundException("Cannot locate the running executable to stage it");
-    using(var fs=new FileStream(exeSrc,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))using(var ms=new MemoryStream()){fs.CopyTo(ms);exeBytes=ms.ToArray();}
-    p.ExeSha256=Sha256(exeBytes);key=p.ExeSha256;
-    if(exeSource==null)CheckRunningImage(exeBytes,ImagePath(),p.ExeSha256);
-   }
-   p.Directory=Path.Combine(root,key.Substring(0,16).ToLowerInvariant());
-   if(testOverride)RejectTestReparsePath(p.Directory);
-   if(protect)EnsureProtectedDirectory(p.Directory);else Directory.CreateDirectory(p.Directory);
-   foreach(string n in ScriptNames) {
-    string path=p.Script(n);
-    if(!ScriptIsCurrent(path,p.Hashes[n]))WriteVerified(path,Embedded(n),p.Hashes[n]);
-   }
-   if(elevated) {
-    // The engine names its program in the autostart entry and checks the scheduled task against it. An elevated
-    // PowerShell must not point autostart at a user-writable file, so the path it is given is a hash-verified copy
-    // inside the protected directory. (Its network questions are answered by the starting process, not by this copy.)
-    p.ExePath=Path.Combine(p.Directory,ExeName);
-    if(!StableIsCurrent(p.ExePath,p.ExeSha256)) {
-     try{WriteVerified(p.ExePath,exeBytes,p.ExeSha256);}catch(IOException e) when(e.Message.StartsWith("SCRIPT_WRITE_VERIFY_FAILED")){throw new IOException("EXE_COPY_VERIFY_FAILED");}
+   FileStream exeStream=null;
+   try {
+    if(elevated){
+     if(string.IsNullOrEmpty(exeSrc)||!File.Exists(exeSrc))throw new FileNotFoundException("Cannot locate the running executable to stage it");
+     exeStream=new FileStream(exeSrc,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
+     p.ExeSha256=Convert.ToHexString(SHA256.HashData(exeStream));key=p.ExeSha256;
+     if(exeSource==null){
+      string imgPath=ImagePath();
+      if(string.IsNullOrEmpty(imgPath))throw new IOException("SCRIPT_TAMPERED: cannot determine kernel image path of the running executable; nothing was staged.");
+      CheckRunningImage(exeBytes,imgPath,p.ExeSha256);
+     }
     }
-   } else p.ExePath=exeSrc;
+    p.Directory=Path.Combine(root,key.Substring(0,16).ToLowerInvariant());
+    if(testOverride)RejectTestReparsePath(p.Directory);
+    if(protect)EnsureProtectedDirectory(p.Directory);else Directory.CreateDirectory(p.Directory);
+    foreach(string n in ScriptNames) {
+     string path=p.Script(n);
+     if(!ScriptIsCurrent(path,p.Hashes[n]))WriteVerified(path,Embedded(n),p.Hashes[n]);
+    }
+    if(elevated) {
+     // The engine names its program in the autostart entry and checks the scheduled task against it. An elevated
+     // PowerShell must not point autostart at a user-writable file, so the path it is given is a hash-verified copy
+     // inside the protected directory. (Its network questions are answered by the starting process, not by this copy.)
+     p.ExePath=Path.Combine(p.Directory,ExeName);
+     if(!StableIsCurrent(p.ExePath,p.ExeSha256)) {
+      exeStream.Position=0;
+      exeBytes=ReadStreamExact(exeStream);
+      if(!string.Equals(Sha256(exeBytes),p.ExeSha256,StringComparison.OrdinalIgnoreCase))
+       throw new IOException("SCRIPT_TAMPERED: the program file changed while staging; nothing was staged. Start the program again.");
+      if(exeSource==null){
+      string imgPath=ImagePath();
+      if(string.IsNullOrEmpty(imgPath))throw new IOException("SCRIPT_TAMPERED: cannot determine kernel image path of the running executable; nothing was staged.");
+      CheckRunningImage(exeBytes,imgPath,p.ExeSha256);
+     }
+      try{WriteVerified(p.ExePath,exeBytes,p.ExeSha256);}catch(IOException e) when(e.Message.StartsWith("SCRIPT_WRITE_VERIFY_FAILED")){throw new IOException("EXE_COPY_VERIFY_FAILED");}
+     }
+    } else p.ExePath=exeSrc;
+   } finally { exeStream?.Dispose(); }
    Verify(p);
    if(protect)Cleanup(root,p.Directory,2);
    return p;

@@ -3,9 +3,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Drawing;
 using System.Drawing.Drawing2D;
-using System.IO;
 using System.Linq;
-using System.Text.Json;
 using System.Windows.Forms;
 
 namespace AntigravityGeminiDns {
@@ -17,14 +15,31 @@ namespace AntigravityGeminiDns {
  // Benchmark results: rank, profile + verdict, availability, median/p95 DoH latency, TLS time. Colour-coded; the best row is outlined.
  internal sealed partial class BenchTable:Surface{
   public readonly List<BenchRow> Rows=new List<BenchRow>();
-  public float Progress=-1;
+  float progress=-1;
+  readonly Anim progressA,rowHoverA;
+  [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+  public float Progress{
+   get=>progress;
+   set{
+    bool wasActive=progress>=0;
+    progress=value;
+    if(value<0)progressA.To(0f,true);
+    else if(!wasActive){progressA.To(0f,true);progressA.To(Math.Clamp(value,0f,1f));}
+    else progressA.To(Math.Clamp(value,0f,1f));
+    Invalidate();
+   }
+  }
   bool reserveExpanded;
-  [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public bool ReserveExpanded{get=>reserveExpanded;set{if(reserveExpanded!=value){reserveExpanded=value;if(reserveExpanded&&HasReserve){int primCount=Rows.Count(r=>!r.Reserve);scrollPx=(int)Math.Round(Math.Max(0,(primCount-2)*RowH));}else{scrollPx=0;}ClampScroll();Invalidate();ReserveExpandedChanged?.Invoke(this,EventArgs.Empty);}}}
+  [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public bool ReserveExpanded{get=>reserveExpanded;set{if(reserveExpanded!=value){reserveExpanded=value;if(reserveExpanded&&HasReserve){int primCount=Rows.Count(r=>!r.Reserve);scrollPx=(int)Math.Round(Math.Max(0,(primCount-2)*RowH));}else{scrollPx=0;int visCount=DisplayRows.Length;if(focusedRow>=visCount)focusedRow=Math.Max(0,visCount-1);}ClampScroll();Invalidate();ReserveExpandedChanged?.Invoke(this,EventArgs.Empty);}}}
   public event EventHandler ReserveExpandedChanged;
-  int tipRow=-2;   // the row under the cursor (-3 = reserve toggle row)
-  int sortColumn=-1;bool descending;int focusedRow;
+  int tipRow=-2,prevTipRow=-2;   // the row under the cursor (-3 = reserve toggle row)
+  int sortColumn=-1;bool descending;int focusedRow;bool focusedReserveToggle;
   int scrollPx;bool draggingThumb;int dragOffsetY;
-  public BenchTable(){Font=Theme.F(8.5f);AccessibleRole=AccessibleRole.Table;AccessibleName=L.T("Замер DNS");}
+  string ReserveToggleLabel(){int resCount=Rows.Count(r=>r.Reserve);return reserveExpanded?(L.T("Скрыть резервный пул")+" ("+resCount+")"):(L.T("Резервный пул")+" ("+resCount+")");}
+  public BenchTable(){
+   Font=Theme.F(8.5f);AccessibleRole=AccessibleRole.Table;AccessibleName=L.T("Замер DNS");
+   progressA=new Anim(this,0f,160);rowHoverA=new Anim(this,0f,90);
+  }
   BenchRow[] SortSubset(IEnumerable<BenchRow> subset){
    var list=subset.ToArray();
    if(sortColumn<0)return list;
@@ -48,17 +63,35 @@ namespace AntigravityGeminiDns {
   internal void SetScrollForTest(int px){scrollPx=px;ClampScroll();Invalidate();}
 #endif
   internal int HeaderHeightPx=>(int)Math.Floor(HeaderH);
+  internal float RowHeightPx=>RowH;
   internal BenchRow FocusedRow{get{var d=DisplayRows;return d.Length==0?null:d[Math.Clamp(focusedRow,0,d.Length-1)];}}
   protected override bool IsInputKey(Keys key)=>key==Keys.Up||key==Keys.Down||key==Keys.Home||key==Keys.End||key==Keys.Enter||key==Keys.Space||base.IsInputKey(key);
   protected override void OnKeyDown(KeyEventArgs e){
    var displayed=DisplayRows;
+   if(e.KeyCode==Keys.Down&&!focusedReserveToggle&&HasReserve&&(displayed.Length==0||focusedRow>=displayed.Length-1)){
+    focusedReserveToggle=true;AccessibleDescription=ReserveToggleLabel();Invalidate();e.Handled=true;base.OnKeyDown(e);return;
+   }
+   if(e.KeyCode==Keys.Up&&focusedReserveToggle){
+    focusedReserveToggle=false;
+    if(displayed.Length>0){focusedRow=displayed.Length-1;EnsureRowVisible(focusedRow);var cur=displayed[focusedRow];AccessibleDescription=Describe(cur);Invalidate();RowClicked?.Invoke(cur);}
+    else Invalidate();
+    e.Handled=true;base.OnKeyDown(e);return;
+   }
+   if(e.KeyCode==Keys.End&&HasReserve&&!focusedReserveToggle){
+    focusedReserveToggle=true;AccessibleDescription=ReserveToggleLabel();Invalidate();e.Handled=true;base.OnKeyDown(e);return;
+   }
+   if((e.KeyCode==Keys.Enter||e.KeyCode==Keys.Space)&&focusedReserveToggle&&HasReserve){
+    ReserveExpanded=!ReserveExpanded;AccessibleDescription=ReserveToggleLabel();Invalidate();e.Handled=true;base.OnKeyDown(e);return;
+   }
    if(displayed.Length>0&&(e.KeyCode==Keys.Up||e.KeyCode==Keys.Down||e.KeyCode==Keys.Home||e.KeyCode==Keys.End)){
+    focusedReserveToggle=false;
     focusedRow=e.KeyCode==Keys.Home?0:e.KeyCode==Keys.End?displayed.Length-1:Math.Clamp(focusedRow+(e.KeyCode==Keys.Down?1:-1),0,displayed.Length-1);
     EnsureRowVisible(focusedRow);
     var cur=displayed[focusedRow];AccessibleDescription=Describe(cur);Invalidate();RowClicked?.Invoke(cur);e.Handled=true;
    }else if((e.Modifiers&(Keys.Control|Keys.Alt))==0&&e.KeyCode>=Keys.D1&&e.KeyCode<=Keys.D4){
     SortColumn((int)(e.KeyCode-Keys.D1));e.Handled=true;
    }else if((e.KeyCode==Keys.Enter||e.KeyCode==Keys.Space)&&displayed.Length>0){
+    focusedReserveToggle=false;
     var cur=displayed[Math.Clamp(focusedRow,0,displayed.Length-1)];AccessibleDescription=Describe(cur);Invalidate();RowClicked?.Invoke(cur);e.Handled=true;
    }
    base.OnKeyDown(e);
@@ -72,14 +105,7 @@ namespace AntigravityGeminiDns {
   float SectionHeaderH=>HasReserve&&reserveExpanded?22*K:0f;
   float ViewportBottom=>Math.Max(HeaderH+1f,Height-ToggleRowH-ProgressReserve-2*K);
   float ViewportH=>Math.Max(1f,ViewportBottom-HeaderH);
-  float RowH{
-   get{
-    int count=DisplayRows.Length;
-    if(count==0)return 36*K;
-    float fit=Math.Min(60*K,ViewportH/count);
-    return Math.Max(31*K,fit);
-   }
-  }
+  float RowH=>40*K;
   float TotalContentH{
    get{
     int primCount=Rows.Count(r=>!r.Reserve);
@@ -127,12 +153,12 @@ namespace AntigravityGeminiDns {
    }
    return -1;
   }
-  public static string VerdictText(string v)=>L.T(v=="Good"?"Работает":v=="Slow"?"Медленно":v=="Flaky"?"Нестабильно":v=="Partial"?"Частично":v=="Incompatible"?"Нет подтверждения":v=="Dead"?"Недоступен":v=="NotMeasured"?"Не измерен":"Измеряю…");
-  public static Color VerdictColor(string v)=>v=="Good"?Theme.Green:v=="Slow"||v=="Flaky"||v=="Partial"?Theme.Amber:v=="Dead"||v=="Incompatible"?Theme.Red:v=="NotMeasured"?Theme.Muted:Theme.Accent;
+  public static string VerdictText(string v)=>L.T(v=="Good"?"Работает":v=="Slow"?"Медленно":v=="Flaky"?"Нестабильно":v=="AntiBot"?"Антибот Google":v=="RateLimited"?"Лимит HTTP 429":v=="Partial"?"Частично":v=="Incompatible"?"Нет подтверждения":v=="Dead"?"Недоступен":v=="NotMeasured"?"Не измерен":"Измеряю…");
+  public static Color VerdictColor(string v)=>v=="Good"?Theme.Green:v=="Slow"||v=="Flaky"||v=="Partial"||v=="AntiBot"||v=="RateLimited"?Theme.Amber:v=="Dead"||v=="Incompatible"?Theme.Red:v=="NotMeasured"?Theme.Muted:Theme.Accent;
   static Color AvailColor(double a)=>Latency.OfAvailability(a);
   static Color AvailCellColor(ProfileResult r){
    Color baseTone=AvailColor(r.Availability);
-   if(baseTone==Theme.Green&&r.Final&&(!r.DomainsOk||r.Verdict=="Partial"||r.Verdict=="Flaky"||r.Verdict=="Incompatible"))return Theme.Amber;
+   if(baseTone==Theme.Green&&r.Final&&(!r.DomainsOk||r.AntiBotDetected||r.RateLimited||r.HttpWarning||r.Verdict=="Partial"||r.Verdict=="Flaky"||r.Verdict=="Incompatible"||r.Verdict=="AntiBot"||r.Verdict=="RateLimited"))return Theme.Amber;
    return baseTone;
   }
   static Color LatColor(long ms)=>Latency.Of(ms);
@@ -145,7 +171,12 @@ namespace AntigravityGeminiDns {
   internal static Color RowTint(bool selected,bool inspected,bool hover,bool running)=>selected?RowTint(true,hover,running):inspected?(hover?Theme.Mix(Theme.Card,Theme.Accent,.22f):Theme.Mix(Theme.Card,Theme.Accent,.15f)):RowTint(false,hover,running);
   static string Ms(long ms)=>ms<0?"—":ms.ToString();
   static string DescribeDomainFailure(DomainResult d){
-   if(d.Resolved&&d.TlsOk)return L.T("резолв + TLS ок (")+d.Reachable+"/"+d.Answers+")";
+   if(d.Resolved&&d.TlsOk){
+    if(d.AntiBot)return L.T("TLS ок, но антибот Google (/sorry)");
+    if(d.RateLimited)return L.T("TLS ок, но HTTP 429 (лимит запросов)");
+    if(d.HttpRefusal)return L.T("TLS ок, но отказ HTTP")+(string.IsNullOrEmpty(d.HttpStatus)?"":" ("+d.HttpStatus+")");
+    return L.T("резолв + TLS ок (")+d.Reachable+"/"+d.Answers+")"+(d.HttpCode>0?" · HTTP "+d.HttpCode:"");
+   }
    if(d.Resolved)return L.T("резолв ок, ошибка TLS")+(string.IsNullOrEmpty(d.Error)?"":" ("+d.Error+")");
    if(d.Error==AnswerSanity.Code)return L.T("непубличный ответ DNS (BOGUS_ANSWER)");
    if(d.Error=="DOH_TLS_FAILURE"||d.Error=="DOH_TLS_FAILURE_OR_UNREACHABLE")return L.T("ошибка TLS DoH-провайдера");
@@ -158,6 +189,7 @@ namespace AntigravityGeminiDns {
    s.Append("\n"+L.T("Ответы DoH: ")+(int)Math.Round(x.Availability*100)+"% ("+x.Successes+L.T(" из ")+x.Attempts+L.T(" раундов)"));
    s.Append("\n"+Benchmark.LatencyDescription(x,L.En)+"  ·  TLS "+Ms(x.TlsMs)+L.T(" мс"));
    s.Append("\n"+L.T("Стабильность ответов: ")+(int)Math.Round(x.Stability*100)+"%  ·  "+L.T("достижимость адресов: ")+(int)Math.Round(x.Reach*100)+"%");
+   if(!string.IsNullOrEmpty(x.LayerHealth))s.Append("\n"+L.T("Слои: ")+x.LayerHealth);
    foreach(var d in x.Domains)s.Append("\n"+d.Host.Split('.')[0]+": "+DescribeDomainFailure(d));
    if(!string.IsNullOrEmpty(x.Detail))s.Append("\n"+x.Detail);
    if(r.Note!=null)s.Append("\n"+r.Note);
@@ -175,7 +207,15 @@ namespace AntigravityGeminiDns {
    Invalidate();
   }
   protected override void OnSizeChanged(EventArgs e){base.OnSizeChanged(e);ClampScroll();}
-  protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);if(tipRow!=-2){tipRow=-2;Invalidate();}}
+  void SetTipRow(int row){
+   if(row==tipRow)return;
+   if(tipRow>=0||tipRow==-3)prevTipRow=tipRow;
+   tipRow=row;
+   rowHoverA.To(0f,true);
+   if(row>=0||row==-3)rowHoverA.To(1f);
+   Invalidate();
+  }
+  protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);SetTipRow(-2);}
   protected override void OnMouseDown(MouseEventArgs e){
    base.OnMouseDown(e);
    if(e.Button==MouseButtons.Left&&NeedsScroll&&e.X>=Width-(int)(12*K)&&e.Y>=HeaderH&&e.Y<ViewportBottom){
@@ -194,14 +234,14 @@ namespace AntigravityGeminiDns {
    if(NeedsScroll&&e.X>=Width-(int)(12*K)&&e.Y>=HeaderH&&e.Y<ViewportBottom)return;
    if(e.Y<HeaderH){var cols=ActiveCols;int column=0;while(column<cols.Length-1&&e.X>=cols[column+1]*K)column++;SortColumn(column);return;}
    int i=HitTestSlot(e.Y);
-   if(i==-3){ReserveExpanded=!ReserveExpanded;return;}
+   if(i==-3){focusedReserveToggle=true;ReserveExpanded=!ReserveExpanded;AccessibleDescription=ReserveToggleLabel();return;}
    var displayed=DisplayRows;
-   if(i>=0&&i<displayed.Length){focusedRow=i;AccessibleDescription=Describe(displayed[i]);Invalidate();RowClicked?.Invoke(displayed[i]);}
+   if(i>=0&&i<displayed.Length){focusedReserveToggle=false;focusedRow=i;AccessibleDescription=Describe(displayed[i]);Invalidate();RowClicked?.Invoke(displayed[i]);}
   }
   protected override void OnMouseMove(MouseEventArgs e){
    base.OnMouseMove(e);
    if(draggingThumb&&NeedsScroll){
-    float k=K,pad=3*k,trackTop=HeaderH+pad,trackH=Math.Max(1f,ViewportH-2*pad);
+    float k=K,pad=4*k,trackTop=(float)Math.Ceiling(HeaderH)+pad,trackH=Math.Max(1f,(float)Math.Floor(ViewportBottom)-trackTop-pad);
     var thumb=ScrollThumbRect();
     float travel=Math.Max(1f,trackH-thumb.Height);
     float t=Math.Clamp((e.Y-dragOffsetY-trackTop)/travel,0f,1f);
@@ -210,7 +250,7 @@ namespace AntigravityGeminiDns {
     return;
    }
    int i=NeedsScroll&&e.X>=Width-(int)(12*K)&&e.Y>=HeaderH&&e.Y<ViewportBottom?-1:HitTestSlot(e.Y);
-   if(i!=tipRow){tipRow=i;Invalidate();}Cursor=e.Y<HeaderH||i>=0||i==-3?Cursors.Hand:Cursors.Default;
+   SetTipRow(i);Cursor=e.Y<HeaderH||i>=0||i==-3?Cursors.Hand:Cursors.Default;
   }
   // One table on one card: rows divided by hairlines (no box per row, no box per value). The profile in use carries the accent bar and a tint,
   // the winner of a fresh measurement a green rank and the «лучший» badge. A measurement from an earlier run keeps its verdicts and muted figures.
@@ -219,20 +259,23 @@ namespace AntigravityGeminiDns {
    ClampScroll();
    bool showScroll=NeedsScroll;
    float scrollReserve=showScroll?12*k:0f;
-   using(var p=Theme.Round(new RectangleF(0,0,Width-1,Height-1),Theme.RadiusCtrl*k))using(var b=new SolidBrush(Theme.Card))using(var pen=new Pen(Theme.Divider)){g.FillPath(b,p);g.DrawPath(pen,p);}
+   using(var p=Theme.Round(new RectangleF(0,0,Width-1,Height-1),Theme.SurfaceRadius*k)){
+    using(var b=new SolidBrush(Theme.Card))g.FillPath(b,p);
+    using(var sheen=new Pen(Color.FromArgb(14,Color.White),1f))g.DrawLine(sheen,Theme.SurfaceRadius*k,1,Width-1-Theme.SurfaceRadius*k,1);
+    using(var pen=new Pen(Theme.Divider))g.DrawPath(pen,p);
+   }
    var flags=TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.NoPadding|TextFormatFlags.EndEllipsis;
    var clipFlags=flags|TextFormatFlags.PreserveGraphicsClipping;
    var cols=showScroll?ColXScroll:ColX;
    float tableRight=(Width-scrollReserve)/k-8;   // the last column ends here (layout units)
    float ColEnd(int c)=>c<cols.Length-1?cols[c+1]:tableRight;
-   using(var hf=Theme.PaintFont(8.25f,k,true)) {
-    string[] heads={L.T("ПРОФИЛЬ"),"DoH",(L.En?"MEDIAN":"МЕДИАНА"),"TLS"};
-    for(int c=0;c<heads.Length;c++){
-     float x=cols[c]*k,w=(ColEnd(c)-cols[c])*k;
-     var cell=new Rectangle((int)x,0,(int)(c>=1?w-8*k:w),(int)HeaderH);
-     Color ink=c==sortColumn?Theme.Text:Theme.TextSub;
-     TextRenderer.DrawText(g,heads[c]+(c==sortColumn?(descending?" ↓":" ↑"):""),hf,cell,ink,flags|(c>=1?TextFormatFlags.Right:TextFormatFlags.Left));
-    }
+   var hf=Theme.CachedPaintFont(8.25f,k,true);
+   string[] heads={L.T("ПРОФИЛЬ"),"DoH",(L.En?"MEDIAN":"МЕДИАНА"),"TLS"};
+   for(int c=0;c<heads.Length;c++){
+    float x=cols[c]*k,w=(ColEnd(c)-cols[c])*k;
+    var cell=new Rectangle((int)x,0,(int)(c>=1?w-8*k:w),(int)HeaderH);
+    Color ink=c==sortColumn?Theme.Text:Theme.TextSub;
+    TextRenderer.DrawText(g,heads[c]+(c==sortColumn?(descending?" ↓":" ↑"):""),hf,cell,ink,flags|(c>=1?TextFormatFlags.Right:TextFormatFlags.Left));
    }
    int clipTop=(int)Math.Ceiling(HeaderH);
    int clipBot=(int)Math.Floor(ViewportBottom);
@@ -242,28 +285,34 @@ namespace AntigravityGeminiDns {
    int primCount=Rows.Count(r=>!r.Reserve);
    var clipState=g.Save();
    g.SetClip(new Rectangle(1,clipTop,Math.Max(1,Width-2),Math.Max(1,clipBot-clipTop)));
-   using(var vf=Theme.PaintFont(9.5f,k,true))using(var uf=Theme.PaintFont(8.25f,k))
+   var vf=Theme.CachedPaintFont(9.5f,k,true);var uf=Theme.CachedPaintFont(8.25f,k);
+   float shimmer=Motion.Enabled?.5f+.5f*(float)Math.Sin(System.Diagnostics.Stopwatch.GetTimestamp()*Math.PI*2/System.Diagnostics.Stopwatch.Frequency/1.1):0.5f;
    for(int i=0;i<displayed.Length;i++) {
     float rowTop=clipTop+RowTopInContent(i)-scrollPx;
     if(rowTop+rh<=clipTop||rowTop>=clipBot)continue;
-    var row=displayed[i];var r=row.Result;bool best=r!=null&&r.Final&&!row.Stale&&(r.Best||(r.Rank==1&&r.DomainsOk&&Benchmark.CanSelect(r)));
+    var row=displayed[i];var r=row.Result;bool best=r!=null&&r.Final&&!row.Stale&&(r.Best||(r.Rank==1&&r.DomainsOk&&Benchmark.CanSelect(r)&&!r.Custom&&!r.AntiBotDetected&&!r.RateLimited&&!r.HttpWarning));
     bool isHover=i==tipRow;
+    float hoverAmt=isHover?rowHoverA.Value:(i==prevTipRow?(1f-rowHoverA.Value):0f);
     bool isInspected=row.Inspected&&!row.Selected;
     var rect=new RectangleF(5*k,rowTop+1*k,Width-10*k-scrollReserve,rh-2*k);
-    if(row.Selected||isInspected||isHover||row.Running){
-     using(var path=Theme.Round(rect,Theme.RadiusSm*k))using(var b=new SolidBrush(RowTint(row.Selected,isInspected,isHover,row.Running))){
+    if(row.Selected||isInspected||hoverAmt>0.01f||row.Running){
+     Color baseFill=RowTint(row.Selected,isInspected,false,row.Running);
+     if(row.Running&&!row.Selected&&!isInspected)baseFill=Theme.Mix(Theme.Card,Theme.Accent,.04f+.05f*shimmer);
+     Color hoverFill=RowTint(row.Selected,isInspected,true,row.Running);
+     Color rowFill=hoverAmt>0.01f?Theme.Mix(baseFill,hoverFill,hoverAmt):baseFill;
+     using(var path=Theme.Round(rect,Theme.RadiusSm*k))using(var b=new SolidBrush(rowFill)){
       g.FillPath(b,path);
       if(row.Selected){
-       Color activeBorder=row.ActiveOnBridge?Theme.GreenSolid:Theme.Mix(Theme.Green,Theme.Accent,.35f);
+       Color activeBorder=row.ActiveOnBridge?Theme.Green:Theme.Mix(Theme.Green,Theme.Accent,.35f);
        using(var pen=new Pen(activeBorder,row.ActiveOnBridge?1.5f:1.25f))g.DrawPath(pen,path);
       }else if(isInspected){
        using(var pen=new Pen(Theme.Accent,1.5f))g.DrawPath(pen,path);
-      }else if(isHover){
-       using(var pen=new Pen(Theme.Line,1f))g.DrawPath(pen,path);
+      }else if(hoverAmt>0.01f){
+       using(var pen=new Pen(Color.FromArgb((int)(255*hoverAmt),Theme.Line),1f))g.DrawPath(pen,path);
       }
      }
     }
-    if(Focused&&ShowFocusCues&&i==focusedRow)using(var path=Theme.Round(rect,Theme.RadiusSm*k))using(var pen=new Pen(Theme.Focus,1.5f*k))g.DrawPath(pen,path);
+    if(Focused&&ShowFocusCues&&!focusedReserveToggle&&i==focusedRow)using(var path=Theme.Round(rect,Theme.RadiusSm*k))using(var pen=new Pen(Theme.Focus,1.5f*k))g.DrawPath(pen,path);
     bool isLastInSection=HasReserve&&i==primCount-1;
     bool nextFramed=i+1<displayed.Length&&(displayed[i+1].Selected||displayed[i+1].Inspected);
     if(i<displayed.Length-1&&!isLastInSection&&!row.Selected&&!isInspected&&!nextFramed)using(var pen=new Pen(Theme.Divider,k))g.DrawLine(pen,ColX[0]*k,rowTop+rh,Width-12*k-scrollReserve,rowTop+rh);
@@ -287,7 +336,8 @@ namespace AntigravityGeminiDns {
     int off=showDot?(int)(dot+4.5f*k):0;
     int sy=ry+(int)(rhh*.51f),sh=(int)(rhh*.43f);
     int badgeW=0,badgeGap=(int)(5*k);
-    if(rowTag!=null)using(var tf=Theme.PaintFont(6.75f,k,true))badgeW=TextRenderer.MeasureText(g,rowTag,tf,Size.Empty,TextFormatFlags.NoPadding|TextFormatFlags.SingleLine).Width+(int)(10*k);
+    var tf=Theme.CachedPaintFont(6.75f,k,true);
+    if(rowTag!=null)badgeW=TextRenderer.MeasureText(g,rowTag,tf,Size.Empty,TextFormatFlags.NoPadding|TextFormatFlags.SingleLine).Width+(int)(10*k);
     int statusRoom=Math.Max(1,nameW-off-(badgeW>0?badgeW+badgeGap:0));
     using(var sf=Theme.Fit(g,status,8.25f,7.25f,statusRoom,scale:k)){
      if(showDot)using(var b=new SolidBrush(statusInk))g.FillEllipse(b,nameX,sy+(sh-dot)/2f,dot,dot);
@@ -300,8 +350,7 @@ namespace AntigravityGeminiDns {
       using(var bp=Theme.Round(br,bh/2f))using(var bb=new SolidBrush(Theme.Mix(Theme.Card,rowTagColor,.18f)))using(var pen=new Pen(Theme.Mix(Theme.Card,rowTagColor,.42f),1f)){
        g.FillPath(bb,bp);g.DrawPath(pen,bp);
       }
-      using(var tf=Theme.PaintFont(6.75f,k,true))
-       TextRenderer.DrawText(g,rowTag,tf,Rectangle.Round(br),Theme.Mix(rowTagColor,Color.White,.18f),clipFlags|TextFormatFlags.HorizontalCenter);
+      TextRenderer.DrawText(g,rowTag,tf,Rectangle.Round(br),Theme.Mix(rowTagColor,Color.White,.18f),clipFlags|TextFormatFlags.HorizontalCenter);
      }
     }
     // the figures
@@ -320,8 +369,8 @@ namespace AntigravityGeminiDns {
     float secY=clipTop+SectionTopInContent-scrollPx,secH=SectionHeaderH;
     if(secY+secH>clipTop&&secY<clipBot){
      using(var pen=new Pen(Theme.Divider,k))g.DrawLine(pen,12*k,secY+1*k,Width-12*k-scrollReserve,secY+1*k);
-     using(var sf=Theme.PaintFont(7.5f,k,true))
-      TextRenderer.DrawText(g,L.T("РЕЗЕРВНЫЙ ПУЛ"),sf,new Rectangle((int)(ColX[0]*k),(int)(secY+2*k),(int)(Width-24*k-scrollReserve),(int)(secH-2*k)),Theme.Muted,clipFlags);
+     var sf=Theme.CachedPaintFont(7.5f,k,true);
+     TextRenderer.DrawText(g,L.T("РЕЗЕРВНЫЙ ПУЛ"),sf,new Rectangle((int)(ColX[0]*k),(int)(secY+2*k),(int)(Width-24*k-scrollReserve),(int)(secH-2*k)),Theme.Muted,clipFlags);
     }
    }
    g.Restore(clipState);
@@ -334,16 +383,21 @@ namespace AntigravityGeminiDns {
     using(var pen=new Pen(Theme.Divider,k))g.DrawLine(pen,12*k,togY,Width-12*k,togY);
     var tr=new RectangleF(5*k,togY+2*k,Width-10*k,togH-2*k);
     if(tipRow==-3)using(var path=Theme.Round(tr,Theme.RadiusSm*k))using(var b=new SolidBrush(Theme.RowHover))g.FillPath(b,path);
+    if(Focused&&ShowFocusCues&&focusedReserveToggle)using(var path=Theme.Round(tr,Theme.RadiusSm*k))using(var pen=new Pen(Theme.Focus,1.5f*k))g.DrawPath(pen,path);
     int resCount=Rows.Count(r=>r.Reserve);
-    string label=reserveExpanded?("▾  "+L.T("Скрыть резервный пул")+" ("+resCount+")"):("▸  "+L.T("Резервный пул")+" ("+resCount+")");
-    using(var tf=Theme.PaintFont(8.25f,k,true)){
-     TextRenderer.DrawText(g,label,tf,Rectangle.Round(tr),tipRow==-3?Theme.StatusInfo:Theme.Muted,flags|TextFormatFlags.HorizontalCenter);
-    }
+    string label=(reserveExpanded?L.T("Скрыть резервный пул"):L.T("Резервный пул"))+" ("+resCount+")";
+    var tf=Theme.CachedPaintFont(8.25f,k,true);
+    Color togInk=tipRow==-3?Theme.StatusInfo:Theme.Muted;
+    int tw=TextRenderer.MeasureText(g,label,tf,Size.Empty,TextFormatFlags.SingleLine|TextFormatFlags.NoPadding).Width;
+    float chevGap=6*k,chevR=3.5f*k,groupW=chevR*2+chevGap+tw;
+    float gx=tr.X+(tr.Width-groupW)/2f,cy=tr.Y+tr.Height/2f;
+    Icons.DrawChevron(g,gx+chevR,cy,chevR,togInk,reserveExpanded?ChevronDirection.Down:ChevronDirection.Right,1.5f*k);
+    TextRenderer.DrawText(g,label,tf,new Rectangle((int)Math.Round(gx+chevR*2+chevGap),(int)Math.Round(tr.Y),tw+(int)Math.Ceiling(8*k),(int)Math.Round(tr.Height)),togInk,TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.NoPadding);
    }
    if(Progress>=0){
     var track=new RectangleF(12*k,Height-4.5f*k,Width-24*k,2.5f*k);
     using(var b=new SolidBrush(Theme.Mix(Theme.Card,Theme.Line,.6f)))g.FillRectangle(b,track);
-    using(var b=new SolidBrush(Theme.Accent))g.FillRectangle(b,track.X,track.Y,track.Width*Math.Min(1f,Progress),track.Height);
+    using(var b=new SolidBrush(Theme.Accent))g.FillRectangle(b,track.X,track.Y,track.Width*Math.Clamp(progressA.Value,0f,1f),track.Height);
    }
   }
  }

@@ -9,11 +9,11 @@
   <Nullable>disable</Nullable>
   <AssemblyName>AntigravityGeminiDns</AssemblyName>
   <RootNamespace>AntigravityGeminiDns</RootNamespace>
-  <Version>1.2.0</Version>
+  <Version>1.2.2</Version>
   <Product>Antigravity-Gemini DNS</Product>
   <AssemblyTitle>Antigravity-Gemini DNS</AssemblyTitle>
   <Description>DNS bridge for Antigravity, Gemini and Google services on Windows (test build)</Description>
-  <Copyright>MIT License</Copyright>
+  <Copyright>Copyright (c) 2026 narechiyaprincess (MIT License)</Copyright>
   <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
   <DefineConstants>$(DefineConstants);TESTS</DefineConstants>
@@ -21,17 +21,36 @@
   <SelfContained>true</SelfContained>
   <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
   <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
-  <PublishTrimmed>false</PublishTrimmed>
-  <PublishReadyToRun>false</PublishReadyToRun>
+  <PublishTrimmed>true</PublishTrimmed>
+  <TrimMode>full</TrimMode>
+  <_SuppressWinFormsTrimError>true</_SuppressWinFormsTrimError>
+  <SuppressTrimAnalysisWarnings>true</SuppressTrimAnalysisWarnings>
+  <NoWarn>$(NoWarn);IL2026;IL2072;IL2075;IL2091;IL2104;IL3002</NoWarn>
+  <PublishReadyToRun>true</PublishReadyToRun>
+  <PublishReadyToRunComposite>false</PublishReadyToRunComposite>
+  <SatelliteResourceLanguages>en;ru</SatelliteResourceLanguages>
   <TieredPGO>true</TieredPGO>
   <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
   <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+  <DebuggerSupport>false</DebuggerSupport>
+  <EventSourceSupport>false</EventSourceSupport>
+  <HttpActivityPropagationSupport>false</HttpActivityPropagationSupport>
+  <Http3Support>false</Http3Support>
+  <MetricsSupport>false</MetricsSupport>
+  <MetadataUpdaterSupport>false</MetadataUpdaterSupport>
+  <NullabilityInfoContextSupport>false</NullabilityInfoContextSupport>
+  <XmlResolverIsNetworkingEnabledByDefault>false</XmlResolverIsNetworkingEnabledByDefault>
+  <EnableUnsafeBinaryFormatterSerialization>false</EnableUnsafeBinaryFormatterSerialization>
+  <UseSizeOptimizedLinq>true</UseSizeOptimizedLinq>
   <DebugType>none</DebugType>
   <DebugSymbols>false</DebugSymbols>
   <ApplicationManifest>..\app\app.manifest</ApplicationManifest>
   <ApplicationIcon Condition="Exists('..\app\app.ico')">..\app\app.ico</ApplicationIcon>
   <DefaultItemExcludes>$(DefaultItemExcludes);bin\**;obj\**</DefaultItemExcludes>
  </PropertyGroup>
+ <ItemGroup Condition="'$(PublishTrimmed)' == 'true'">
+  <TrimmerRootAssembly Include="AntigravityGeminiDns" />
+ </ItemGroup>
  <ItemGroup>
   <!-- Every product source file of src\app (the directory is flat), including the stand. Generated trees that other
        tooling may have left below it (.work*, obj, bin) are never inputs. -->
@@ -48,4 +67,21 @@
   <EmbeddedResource Include="..\app\Assets\AntigravityIDE.png" LogicalName="Service.AntigravityIDE.png" />
   <EmbeddedResource Include="..\app\Assets\Gemini.png" LogicalName="Service.Gemini.png" />
  </ItemGroup>
+ <Target Name="_SelectHotReadyToRunAssemblies" AfterTargets="_ComputeAssembliesToPostprocessOnPublish" BeforeTargets="_PrepareForReadyToRunCompilation" Condition="'$(PublishReadyToRun)' == 'true'">
+  <ItemGroup>
+   <PublishReadyToRunExclude Include="@(ResolvedFileToPublish->'%(Filename)%(Extension)')"
+                             Condition="'%(ResolvedFileToPublish.PostprocessAssembly)' == 'true' and '%(Filename)' != 'System.Private.CoreLib' and '%(Filename)' != 'AntigravityGeminiDns' and '%(Filename)' != 'System.Text.Json' and '%(Filename)' != 'System.Console'" />
+  </ItemGroup>
+ </Target>
+ <Target Name="PruneOrphanedBundleSatellites" AfterTargets="PrepareForBundle" Condition="'$(PublishSingleFile)' == 'true' and '$(PublishTrimmed)' == 'true'">
+  <ItemGroup>
+   <_LiveBundleSatellites Include="@(FilesToBundle->'%(Filename).resources')"
+                          Condition="'%(Extension)' == '.dll' and !$([System.String]::Copy('%(Filename)').EndsWith('.resources'))" />
+   <_BundledSatelliteKeys Include="@(FilesToBundle->'%(Filename)')"
+                          Condition="'%(Extension)' == '.dll' and $([System.String]::Copy('%(Filename)').EndsWith('.resources'))"
+                          OriginalIdentity="%(Identity)" />
+   <_OrphanSatelliteKeys Include="@(_BundledSatelliteKeys)" Exclude="@(_LiveBundleSatellites)" />
+   <FilesToBundle Remove="@(_OrphanSatelliteKeys->'%(OriginalIdentity)')" />
+  </ItemGroup>
+ </Target>
 </Project>

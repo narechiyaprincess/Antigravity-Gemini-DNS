@@ -97,7 +97,7 @@ namespace AntigravityGeminiDns {
       // the profile's notes are in the log when the profile is chosen
       form.SmokeState("idle");var note=ProfileCatalog.BuiltIn.Find("dns.zapret.moe");
       form.ChooseProfile(note.Id);Application.DoEvents();
-      Check(form.LogTextForTest.Contains(note.Note.Substring(0,24))&&form.LogTextForTest.Contains(note.Template),"choosing a profile writes its notes and DoH address to the log "+en);
+      Check(form.LogTextForTest.Contains(note.NoteFor(en).Substring(0,24))&&form.LogTextForTest.Contains(note.Template),"choosing a profile writes its notes and DoH address to the log "+en);
       // the board of the card lets the mouse through: hover and click belong to the card
       var card=form.ProfileSelectForTest;
       Check((long)SendMessage(form.TelemetryHandleForTest,0x84,IntPtr.Zero,IntPtr.Zero)==-1,"the board is transparent to hit tests, so the card keeps hover while the mouse is over the numbers "+en);
@@ -122,6 +122,7 @@ namespace AntigravityGeminiDns {
     foreach(bool en in new[]{false,true})foreach(int dpi in new[]{96,120,144,192}){
      L.En=en;
      using(var form=new MainForm(true)){
+      form.WorkAreaForTest=()=>new Rectangle(0,0,2560,1440);
       form.Show();Application.DoEvents();UiSurfaceCheck.ChangeDpi(form,dpi);form.ApplyLanguage(en);form.SelectTab(4);Application.DoEvents();
       var bad=form.InfoLayoutProblems();
       Check(bad.Count==0,"Info page: every paragraph shows all its text, cards do not overlap or leave the page "+en+" @"+dpi+(bad.Count==0?"":" — "+string.Join("; ",bad)));

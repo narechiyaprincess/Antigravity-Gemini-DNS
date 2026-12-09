@@ -2,10 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
-using System.IO;
 using System.Linq;
-using System.Net;
-using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -34,7 +31,7 @@ namespace AntigravityGeminiDns {
   }
   void BuildBench(Panel pg){
    int pageH=PageBottom-HeaderH;
-   bench.Bounds=new Rectangle(14,2,W-28,0);pg.Controls.Add(bench);
+   bench.Bounds=new Rectangle(14,4,W-28,0);pg.Controls.Add(bench);
    // height is fixed after profiles are known (RebuildBenchRows)
    // Under the table: the one line about the measurement, explicit profile apply button, then «Замер» and «Логи» side by side.
    Btn(pg,benchApply,L.T("Выбрать профиль"),new Rectangle(14,pageH-82,W-28,32),Theme.Soft,ApplyInspectedBenchProfile);
@@ -59,7 +56,8 @@ namespace AntigravityGeminiDns {
    int statusH=hasStatus?Math.Max(R(22),benchStatus.GetPreferredSize(new Size(Math.Max(1,cw-R(8)),0)).Height+R(2)):0;
    int statusGap=hasStatus?R(6):0;
    int applyH=R(34),btnH=R(36),below=R(4)+statusH+statusGap+R(6)+applyH+R(6)+btnH+R(8);
-   bench.SetBounds(R(14),R(4),cw,Math.Max(R(120),pageH-below));
+   int tableTop=R(4);
+   bench.SetBounds(R(14),tableTop,cw,Math.Max(R(120),pageH-tableTop-below+R(4)));
    benchStatus.SetBounds(R(18),bench.Bottom+R(4),Math.Max(1,cw-R(8)),Math.Max(1,statusH));
    benchApply.SetBounds(R(14),(hasStatus?benchStatus.Bottom:bench.Bottom)+R(6),cw,applyH);
    int halfW=Math.Max(1,(cw-R(8))/2),rightW=Math.Max(1,cw-halfW-R(8));
@@ -67,12 +65,19 @@ namespace AntigravityGeminiDns {
    if(benchLogs!=null)benchLogs.SetBounds(benchRun.Right+R(8),benchRun.Top,rightW,btnH);
   }
   void RebuildBenchRows(){
-   var old=benchRows.ToDictionary(r=>r.Id,r=>r.Result);
+   var old=new Dictionary<string,ProfileResult>(StringComparer.OrdinalIgnoreCase);
+   foreach(var r in benchRows)if(!string.IsNullOrEmpty(r.Id))old[r.Id]=r.Result;
    benchRows.Clear();
    foreach(var p in profiles){
     var spec=ProfileCatalog.BuiltIn.Find(p.Name);
-    string note=spec==null||p.Custom?null:string.Join("\n",new[]{spec.Reserve?L.T("Резервный профиль: используйте, если основной пул недоступен в вашей сети."):null,spec.Experimental?L.T("Экспериментальный профиль: не рекомендуется, пока замер не покажет «Работает»."):null,spec.KnownIssue,spec.Note}.Where(x=>!string.IsNullOrWhiteSpace(x)));
-    benchRows.Add(new BenchRow{Id=p.SelectionId,Name=p.Name,Slot=p.Slot,Reserve=p.Reserve,CatalogNote=string.IsNullOrEmpty(note)?null:note,Result=old.TryGetValue(p.SelectionId,out var r)?r:null});
+    string note=spec==null||p.Custom?null:string.Join("\n",new[]{spec.Reserve?L.T("Резервный профиль: используйте, если основной пул недоступен в вашей сети."):null,spec.Experimental?L.T("Экспериментальный профиль: не рекомендуется, пока замер не покажет «Работает»."):null,spec.KnownIssueFor(L.En),spec.NoteFor(L.En)}.Where(x=>!string.IsNullOrWhiteSpace(x)));
+    ProfileResult kept=null;
+    if(old.TryGetValue(p.SelectionId,out var prev)&&prev!=null
+     &&string.Equals(prev.Template??"",p.Template??"",StringComparison.OrdinalIgnoreCase)
+     &&(prev.Servers??Array.Empty<string>()).SequenceEqual(p.Servers??Array.Empty<string>(),StringComparer.OrdinalIgnoreCase)){
+     kept=prev;
+    }
+    benchRows.Add(new BenchRow{Id=p.SelectionId,Name=p.Name,Slot=p.Slot,Reserve=p.Reserve,CatalogNote=string.IsNullOrEmpty(note)?null:note,Result=kept});
    }
    bench.Rows.Clear();bench.Rows.AddRange(benchRows);MarkSelectedRow();
    LayoutBench();
@@ -102,12 +107,14 @@ namespace AntigravityGeminiDns {
   void ApplyBenchResults(BenchRun run){
    foreach(var row in benchRows){var r=run.Results.FirstOrDefault(x=>x.Id==row.Id);row.Result=r;row.Running=false;row.Stale=lastBenchStale;row.Note=r==null?L.T("не измерялся"):null;}
    var ordered=benchRows.OrderBy(r=>r.Result==null?int.MaxValue:(r.Result.Rank==0?int.MaxValue-1:r.Result.Rank)).ToList();
-   bench.Rows.Clear();bench.Rows.AddRange(ordered);bench.Invalidate();UpdatePrecisionProfile();profileSelect.Invalidate();
+   bench.Rows.Clear();bench.Rows.AddRange(ordered);MarkSelectedRow();UpdatePrecisionProfile();profileSelect.Invalidate();
   }
+  int benchRunSerial;
   async Task ToggleBenchmark(){
    if(benchRunning){benchCts?.Cancel();BenchStatus(()=>L.T("Отменяю…"));return;}
    if(DateTime.UtcNow<benchCooldownUntil){int wait=Math.Max(1,(int)(benchCooldownUntil-DateTime.UtcNow).TotalSeconds+1);BenchStatus(()=>L.T("Повторный замер через ")+wait+L.T(" с."));return;}
-   PerfLog.Mark("bench begin");var uiClock=Stopwatch.StartNew();benchRunning=true;benchNetwork=BenchmarkContext();benchCts?.Dispose();benchCts=new CancellationTokenSource();benchStarted=DateTime.UtcNow;benchDone=0;var benchmarkToken=benchCts.Token;
+   int runSerial=++benchRunSerial;
+   PerfLog.Mark("bench begin");var uiClock=Stopwatch.StartNew();benchRunning=true;benchNetwork=BenchmarkContext();benchCts?.Dispose();benchCts=CancellationTokenSource.CreateLinkedTokenSource(lifeCts.Token);benchStarted=DateTime.UtcNow;benchDone=0;var benchmarkToken=benchCts.Token;
    bool includeReserve=bench.ReserveExpanded||(profiles.Count>0&&Current.Reserve);
    var specs=profiles.Where(p=>!p.Retired&&(includeReserve||!p.Reserve)).Select(p=>p.ToSpec()).ToList();
    var specIds=new HashSet<string>(specs.Select(s=>s.Id),StringComparer.OrdinalIgnoreCase);
@@ -121,16 +128,21 @@ namespace AntigravityGeminiDns {
    bench.Rows.Clear();bench.Rows.AddRange(benchRows);bench.Progress=0;bench.Invalidate();
    benchTimer.Start();UpdateBenchButtons();UpdateBenchStatus();
    Log("Замер профилей: старт ("+specs.Count+" профилей)");
-   var progress=new Progress<BenchProgress>(OnBenchProgress);
+   var progress=new Progress<BenchProgress>(p=>OnBenchProgress(p,runSerial));
    BenchRun run=null;
    try{
     using(var live=new LiveTransport())run=await Task.Run(()=>Benchmark.RunAsync(specs,options,live,progress,benchmarkToken));
-   }catch(Exception e){if(!IsDisposed)Log("Замер не удался: "+e.Message);}
-   finally{benchRunning=false;if(!IsDisposed){benchTimer.Stop();bench.Progress=-1;}benchCts?.Dispose();benchCts=null;benchCooldownUntil=DateTime.UtcNow.AddSeconds(4);}
+   }catch(Exception e){if(!IsDisposed){Log("Замер не удался: "+e.Message);BenchStatus(()=>L.T("Замер не завершён из-за ошибки. Попробуйте снова."));}}
+   finally{
+    benchRunning=false;
+    foreach(var row in benchRows)row.Running=false;
+    if(!IsDisposed){benchTimer.Stop();bench.Progress=-1;bench.Invalidate();}
+    benchCts?.Dispose();benchCts=null;benchCooldownUntil=DateTime.UtcNow.AddSeconds(4);
+   }
    if(IsDisposed)return;
    if(run!=null){
     lastBench=run;lastBenchStale=benchNetwork==null||benchNetwork!=BenchmarkContext();ApplyBenchResults(run);
-    if(run.Results.Any(r=>r.Attempts>0)){if(windowSession.Interactive)Benchmark.AppendHistory(run);benchHistory.Add(run);UpdatePrecisionProfile();}
+    if(run.Results.Any(r=>r.Attempts>0)){if(windowSession.Interactive)Benchmark.AppendHistory(run);benchHistory.Add(run);while(benchHistory.Count>Benchmark.HistoryLimit)benchHistory.RemoveAt(0);UpdatePrecisionProfile();}
     // the Top-3 working profiles of this measurement: the first ones a switch checks (a synthetic or cancelled run leaves the pool as it was)
     var pool=ProviderPool.From(run,DateTime.UtcNow);if(pool.Count>0){settings.Pool=pool;SaveSettings();}
     var best=run.Results.FirstOrDefault(r=>r.Best);
@@ -142,12 +154,15 @@ namespace AntigravityGeminiDns {
     Log(benchStatus.Text);
    }
    UpdateBenchButtons();UpdateButtons();
-   PerfLog.Mark("bench end (caller wall "+(run==null?-1:run.DurationMs)+" ms, first "+(run==null?-1:run.FirstResultMs)+" ms)");if(run!=null)Log("Benchmark firstMs="+run.FirstResultMs+" lastMs="+run.LastResultMs+" callerWallMs="+run.DurationMs+" uiFinishedMs="+uiClock.ElapsedMilliseconds);
+   PerfLog.Mark("bench end (caller wall "+(run==null?-1:run.DurationMs)+" ms, first "+(run==null?-1:run.FirstResultMs)+" ms)");if(run!=null)LogRawOnly("Benchmark firstMs="+run.FirstResultMs+" lastMs="+run.LastResultMs+" callerWallMs="+run.DurationMs+" uiFinishedMs="+uiClock.ElapsedMilliseconds);
    // brief cooldown so a double click cannot hammer the providers
-   var cool=new System.Windows.Forms.Timer{Interval=4000};cool.Tick+=(_,__)=>{cool.Stop();cool.Dispose();if(!IsDisposed)UpdateBenchButtons();};cool.Start();
+   benchCooldownTimer?.Stop();benchCooldownTimer?.Dispose();
+   var cool=benchCooldownTimer=new System.Windows.Forms.Timer{Interval=4000};
+   cool.Tick+=(_,__)=>{cool.Stop();cool.Dispose();if(ReferenceEquals(benchCooldownTimer,cool))benchCooldownTimer=null;if(!IsDisposed)UpdateBenchButtons();};
+   cool.Start();
   }
-  void OnBenchProgress(BenchProgress p){
-   if(IsDisposed)return;
+  void OnBenchProgress(BenchProgress p,int runSerial){
+   if(IsDisposed||!benchRunning||runSerial!=benchRunSerial)return;
    var row=benchRows.FirstOrDefault(r=>r.Id==p.ProfileId);if(row==null)return;
    row.Result=p.Partial;row.Running=!p.ProfileFinished;if(p.ProfileFinished)PerfLog.Mark("bench profile done: "+p.ProfileId+" ("+(p.Partial?.Attempts)+" attempts, "+p.Partial?.Verdict+")");
    if(p.ProfileFinished){benchDone=p.Done;bench.Progress=benchRunTotal<=0?0:(float)benchDone/benchRunTotal;}
@@ -158,7 +173,7 @@ namespace AntigravityGeminiDns {
    BenchStatus(()=>L.T("Идёт замер: ")+benchDone+L.T(" из ")+(benchRunTotal>0?benchRunTotal:profiles.Count)+L.T(" профилей, ")+(int)(DateTime.UtcNow-benchStarted).TotalSeconds+L.T(" с (лимит ")+benchRunBudgetSec+L.T(" с). «Отмена» остановит замер."));
   }
   void UpdateBenchButtons(){
-   benchRun.Text=benchRunning?L.T("Отмена"):L.T("Замер");benchRun.Icon=benchRunning?IconKind.None:IconKind.Stopwatch;benchRun.Glyph=benchRunning?"\uE711":null;benchRun.SetFill(benchRunning?Theme.Raised:Theme.Accent);
+   benchRun.Text=benchRunning?L.T("Отмена"):L.T("Замер");benchRun.Icon=benchRunning?IconKind.Close:IconKind.Stopwatch;benchRun.Glyph=null;benchRun.SetFill(benchRunning?Theme.Raised:Theme.Accent);
    benchRun.Enabled=benchRunning||DateTime.UtcNow>=benchCooldownUntil;
    string targetId=(inspectedBenchId!=null&&profiles.Any(p=>p.SelectionId==inspectedBenchId))?inspectedBenchId:bench.FocusedRow?.Id;
    bool isCurrent=string.IsNullOrEmpty(targetId)||profiles.Count==0||targetId==Current.SelectionId;
@@ -254,27 +269,31 @@ namespace AntigravityGeminiDns {
   async Task MeasureProfilesAsync(bool force){
    if(busy||benchRunning||pingsRunning||exiting||IsDisposed)return;
    if(!readUi.CanMeasure)return;
-   var jobs=profiles.Where(p=>!(isActive&&string.Equals(p.Template,activeTemplate,StringComparison.OrdinalIgnoreCase))).OrderBy(p=>p.Reserve?1:0).Select(p=>(Template:p.Template,Servers:ServersFor(p))).Where(j=>j.Servers.Length>0).ToList();
+   string curSel=Current?.SelectionId;
+   bool includeReserve=force||!windowSession.Interactive||profileSelect.ReserveExpanded;
+   var jobs=profiles.Where(p=>!(isActive&&string.Equals(p.Template,activeTemplate,StringComparison.OrdinalIgnoreCase))&&(includeReserve||!p.Reserve||string.Equals(p.SelectionId,curSel,StringComparison.OrdinalIgnoreCase))).OrderBy(p=>p.Reserve?1:0).Select(p=>(Template:p.Template,Servers:ServersFor(p))).Where(j=>j.Servers.Length>0).ToList();
    lock(pings)jobs=jobs.Where(j=>force||!pings.TryGetValue(j.Template,out var old)||DateTime.UtcNow-old.Utc>=BridgeSpeed.Fresh).ToList();
    if(jobs.Count==0)return;
    pingsRunning=true;PerfLog.Mark("pings begin ("+jobs.Count+")");string host=Program.Target;long revision=Volatile.Read(ref evidenceSerial);var gate=new SemaphoreSlim(3);
    lock(pings)foreach(var j in jobs)pingPending.Add(j.Template);
    UpdateSummary();
    try{
-    using var session=readUi.OpenProfileMeasurementSession();
-    await Task.WhenAll(jobs.Select(async j=>{
-     await gate.WaitAsync(lifeCts.Token);
-     try{
-      if(revision!=Volatile.Read(ref evidenceSerial)||host!=Program.Target)return;
-      SpeedResult r;
-      try{r=await readUi.MeasureProfileAsync(j.Template,j.Servers,host,lifeCts.Token);}
-      catch(OperationCanceledException){return;}
-      catch{return;}
-      if(IsDisposed||revision!=Volatile.Read(ref evidenceSerial)||host!=Program.Target)return;
-      lock(pings){pings[j.Template]=r;pingPending.Remove(j.Template);}
-      try{if(IsHandleCreated&&!IsDisposed)BeginInvoke(new Action(()=>{if(!IsDisposed)UpdateSummary();}));}catch{}
-     }finally{gate.Release();}
-    }));
+    await Task.Run(async()=>{
+     using var session=readUi.OpenProfileMeasurementSession();
+     await Task.WhenAll(jobs.Select(async j=>{
+      await gate.WaitAsync(lifeCts.Token);
+      try{
+       if(revision!=Volatile.Read(ref evidenceSerial)||host!=Program.Target)return;
+       SpeedResult r;
+       try{r=await readUi.MeasureProfileAsync(j.Template,j.Servers,host,lifeCts.Token);}
+       catch(OperationCanceledException){return;}
+       catch{return;}
+       if(IsDisposed||revision!=Volatile.Read(ref evidenceSerial)||host!=Program.Target)return;
+       lock(pings){pings[j.Template]=r;pingPending.Remove(j.Template);}
+       try{if(IsHandleCreated&&!IsDisposed)BeginInvoke(new Action(()=>{if(!IsDisposed)UpdateSummary();}));}catch{}
+      }finally{gate.Release();}
+     }));
+    },lifeCts.Token);
    }catch(Exception){}   // cancelled, or the window went away while a measurement ran
    finally{pingsRunning=false;PerfLog.Mark("pings end");gate.Dispose();lock(pings)pingPending.Clear();if(!IsDisposed)UpdateSummary();}
   }

@@ -6,9 +6,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
-using System.Linq;
 using System.Runtime.InteropServices;
-using System.Text.Json;
 using System.Windows.Forms;
 
 namespace AntigravityGeminiDns {
@@ -121,14 +119,24 @@ namespace AntigravityGeminiDns {
  internal enum LogoBadge{None,Off,Applied,Verified,Warning,Error}
 
  internal sealed partial class LogoBox:Surface{
-  readonly Anim act;bool spinning;float angle;long last;LogoBadge badge=LogoBadge.None;
-  [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public LogoBadge Badge{get=>badge;set{if(badge!=value){badge=value;Invalidate();}}}
+  readonly Anim act;readonly ColorAnim badgeFillA;bool spinning;float angle;long last;LogoBadge badge=LogoBadge.None;
+  Bitmap cachedBmp;int cachedSz=-1;float cachedAct=-1f;
+  [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public Color BadgeCutout{get;set;}=Color.Empty;
+  static Color BadgeFillOf(LogoBadge b)=>b switch{
+   LogoBadge.Verified=>Theme.GreenSolid,
+   LogoBadge.Applied=>Theme.Accent,
+   LogoBadge.Warning=>Theme.AmberSolid,
+   LogoBadge.Error=>Theme.Danger,
+   _=>Theme.Raised
+  };
+  [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public LogoBadge Badge{get=>badge;set{if(badge!=value){bool fromNone=badge==LogoBadge.None;badge=value;if(value!=LogoBadge.None)badgeFillA.To(BadgeFillOf(value),fromNone);Invalidate();}}}
 
-  public LogoBox(){act=new Anim(this,0f,Theme.StatusMs);}
+  public LogoBox(){act=new Anim(this,0f,Theme.StatusMs);badgeFillA=new ColorAnim(this,Theme.Raised,Theme.StatusMs);}
+  protected override void Dispose(bool disposing){if(disposing){cachedBmp?.Dispose();cachedBmp=null;}base.Dispose(disposing);}
   [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public bool Active{get=>act.Target>0.5f;set=>act.To(value?1f:0f);}
   [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public bool Spinning{get=>spinning;set{if(spinning==value)return;spinning=value;if(value&&Motion.Enabled){last=Stopwatch.GetTimestamp();Motion.Run(Spin);}Invalidate();}}
   bool Spin(){
-   if(IsDisposed||!spinning||!Visible||FindForm()?.WindowState==FormWindowState.Minimized){Invalidate();return false;}
+   if(IsDisposed||!spinning||!Motion.Enabled||!Visible||FindForm()?.WindowState==FormWindowState.Minimized){Invalidate();return false;}
    long now=Stopwatch.GetTimestamp();angle+=(float)((now-last)*Math.PI*2/1.5/Stopwatch.Frequency);last=now;
    if(angle>Math.PI*2)angle-=(float)(Math.PI*2);
    Invalidate();return true;
@@ -141,23 +149,25 @@ namespace AntigravityGeminiDns {
    int markSz=Math.Max(1,sz-pad);
    int ox=(Width-sz)/2,oy=(Height-sz)/2;
    if(markSz>=80){Branding.DrawLogo(e.Graphics,ox,oy,markSz,act.Value,o);}
-   else{
-    // small marks (header, info card, compact hero) go through the supersampled render, drawn 1:1
+   else if(!spinning){
+    if(cachedBmp==null||cachedSz!=markSz||Math.Abs(cachedAct-act.Value)>0.005f){
+     cachedBmp?.Dispose();
+     cachedBmp=Branding.Render(markSz,act.Value,-1f);
+     cachedSz=markSz;cachedAct=act.Value;
+    }
+    var g=e.Graphics;g.InterpolationMode=InterpolationMode.NearestNeighbor;g.PixelOffsetMode=PixelOffsetMode.Half;g.DrawImage(cachedBmp,new Rectangle(ox,oy,markSz,markSz));
+   }else{
+    // spinning small marks go through the supersampled render, drawn 1:1
     using(var b=Branding.Render(markSz,act.Value,o)){var g=e.Graphics;g.InterpolationMode=InterpolationMode.NearestNeighbor;g.PixelOffsetMode=PixelOffsetMode.Half;g.DrawImage(b,new Rectangle(ox,oy,markSz,markSz));}
    }
    if(badge!=LogoBadge.None){
     var g=e.Graphics;var sm=g.SmoothingMode;g.SmoothingMode=SmoothingMode.AntiAlias;
     float d=Math.Max(14f,sz*0.30f);
     float bx=ox+sz-d-1f,by=oy+sz-d-1f;
-    Color fill=badge switch{
-     LogoBadge.Verified=>Theme.GreenSolid,
-     LogoBadge.Applied=>Theme.Accent,
-     LogoBadge.Warning=>Theme.AmberSolid,
-     LogoBadge.Error=>Theme.Danger,
-     _=>Theme.Raised
-    };
+    Color fill=badgeFillA.Value;
     Color rim=badge==LogoBadge.Off?Theme.BorderStrong:Theme.Mix(fill,Color.White,.25f);
-    using(var cut=new SolidBrush(Theme.Card))g.FillEllipse(cut,bx-2f,by-2f,d+4f,d+4f);
+    Color cutColor=BadgeCutout!=Color.Empty?BadgeCutout:Color.FromArgb(140,Theme.Bg);
+    using(var cut=new SolidBrush(cutColor))g.FillEllipse(cut,bx-2f,by-2f,d+4f,d+4f);
     using(var br=new SolidBrush(fill))g.FillEllipse(br,bx,by,d,d);
     using(var pen=new Pen(rim,1f))g.DrawEllipse(pen,bx,by,d,d);
     float cx=bx+d/2f,cy=by+d/2f,u=d/16f;

@@ -268,9 +268,9 @@ Assert-Condition $readmeDocumentsWorkPortable 'T1_F09_02' 'README.md documents t
 $buildMentionsWorkPortable = ($buildContent -match '\.work\\build')
 Assert-Condition $buildMentionsWorkPortable 'T1_F09_03' 'Build.ps1 default path specifies .work\build' 'F09'
 
-# T1_F09_04: README.md documents the supported untrimmed build recipe and the build output name
-$readmeHasBaselineSection = ($readmeContent -match 'AntigravityGeminiDns\.exe' -and $readmeContent -match 'PublishTrimmed=false')
-Assert-Condition $readmeHasBaselineSection 'T1_F09_04' 'README.md names the executable and the supported untrimmed build recipe' 'F09'
+# T1_F09_04: README.md documents the supported trimmed build recipe and the build output name
+$readmeHasBaselineSection = ($readmeContent -match 'AntigravityGeminiDns\.exe' -and $readmeContent -match 'PublishTrimmed=true' -and $readmeContent -match 'TrimMode=full')
+Assert-Condition $readmeHasBaselineSection 'T1_F09_04' 'README.md names the executable and the supported trimmed build recipe' 'F09'
 
 # T1_F09_05: a local launcher shortcut at the project root is optional (it is not part of the repository); when present it must open an existing exe with its own folder as working directory
 $launcher = @(Get-ChildItem -LiteralPath $repoRoot -Filter '*.lnk') | Select-Object -First 1

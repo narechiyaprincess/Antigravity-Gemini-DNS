@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace AntigravityGeminiDns {
@@ -15,14 +16,20 @@ namespace AntigravityGeminiDns {
   internal readonly TextBox SummaryBox=new();
   internal readonly PillButton ResolveBtn=new(),CancelBtn=new();
   internal readonly LinkLabel AdvancedToggle=new(),RollbackLink=new();
-  readonly Panel advPanel=new();
-  readonly CheckBox chkNrpt=new(),chkHosts=new(),chkDoh=new(),chkFirewall=new(),chkZapret=new(),chkProxy=new(),chkAltHosts=new(),chkPermanent=new();
+  readonly Panel advPanel=new(),subLinks=new();
+  readonly Label headline=new();
+  [DllImport("uxtheme.dll",CharSet=CharSet.Unicode)]static extern int SetWindowTheme(IntPtr hwnd,string app,string ids);
+  TableLayoutPanel actions;
+  FlowLayoutPanel advFlow;
+  readonly DarkCheckBox chkNrpt=new(),chkHosts=new(),chkDoh=new(),chkFirewall=new(),chkZapret=new(),chkProxy=new(),chkAltHosts=new(),chkPermanent=new();
+  readonly ToolTip advTip=Theme.CreateToolTip(8000);
   internal bool AltHostsOptionEnabled=>chkAltHosts.Enabled;
   internal string VisiblePlanText=>SummaryBox.Text;
   internal ConflictResolutionPlan PreviewPlan()=>CollectPlan();
   readonly ConflictScanReport scan;
   readonly bool willAutoConnect;
   bool advExpanded;
+  int lastExpandedDelta;
 
   public ConflictFormAction Action{get;private set;}=ConflictFormAction.Cancel;
   public ConflictResolutionPlan SelectedPlan{get;private set;}
@@ -44,17 +51,15 @@ namespace AntigravityGeminiDns {
    ForeColor=Theme.Text;
    Font=Theme.F(9.5f);
 
-   var headline=new Label{
-    Text=L.En
-     ?"Changes to other apps or Windows rules require your permission. A backup is saved before any edit."
-     :"Изменение чужих правил и настроек Windows выполняется только с вашего согласия. Перед правками создаётся резервная копия.",
-    Dock=DockStyle.Top,
-    Height=46,
-    Padding=new Padding(14,8,14,4),
-    Font=Theme.F(8.8f),
-    ForeColor=Theme.Muted,
-    UseMnemonic=false
-   };
+   headline.Text=L.En
+    ?"Changes to other apps or Windows rules require your permission. A backup is saved before any edit."
+    :"Изменение чужих правил и настроек Windows выполняется только с вашего согласия. Перед правками создаётся резервная копия.";
+   headline.Dock=DockStyle.Top;
+   headline.Height=46;
+   headline.Padding=new Padding(14,8,14,4);
+   headline.Font=Theme.F(8.8f);
+   headline.ForeColor=Theme.Muted;
+   headline.UseMnemonic=false;
    Controls.Add(headline);
 
    var content=new Panel{Dock=DockStyle.Fill,Padding=new Padding(14,4,14,0),BackColor=Theme.Bg};
@@ -71,14 +76,18 @@ namespace AntigravityGeminiDns {
 
    var scroll=DarkVScrollBar.Attach(SummaryBox);
    scroll.Dock=DockStyle.Right;
-   SummaryBox.HandleCreated+=(_,__)=>scroll.SyncFromTarget();
+   SummaryBox.HandleCreated+=(_,__)=>{Theme.AttachDarkEditMenu(SummaryBox,true);scroll.SyncFromTarget();};
 
    var summaryCard=new RoundPanel{Dock=DockStyle.Fill,Padding=new Padding(12,10,8,10),Fill=Theme.Card,Border=Theme.Divider,Radius=Theme.RadiusCtrl};
+   var sbGap=new Panel{Dock=DockStyle.Right,Width=4,BackColor=Theme.Card};
    summaryCard.Controls.Add(SummaryBox);
+   summaryCard.Controls.Add(sbGap);
    summaryCard.Controls.Add(scroll);
    SummaryBox.BringToFront();
 
-   var subLinks=new Panel{Dock=DockStyle.Bottom,Height=26,BackColor=Theme.Bg};
+   subLinks.Dock=DockStyle.Bottom;
+   subLinks.Height=26;
+   subLinks.BackColor=Theme.Bg;
    AdvancedToggle.Text=L.En?"Advanced options ▸":"Расширенные параметры ▸";
    AdvancedToggle.AutoSize=true;
    AdvancedToggle.Location=new Point(2,4);
@@ -93,7 +102,6 @@ namespace AntigravityGeminiDns {
    if(scan.HasAnyBackup){
     RollbackLink.Text=L.En?"Roll back previous edits":"Откатить прошлые правки";
     RollbackLink.AutoSize=true;
-    RollbackLink.Anchor=AnchorStyles.Top|AnchorStyles.Right;
     RollbackLink.Font=Theme.F(8.5f);
     RollbackLink.LinkColor=Theme.Amber;
     RollbackLink.ActiveLinkColor=Theme.Text;
@@ -102,8 +110,10 @@ namespace AntigravityGeminiDns {
     RollbackLink.Location=new Point(220,4);
     RollbackLink.LinkClicked+=(_,__)=>{Action=ConflictFormAction.Rollback;DialogResult=DialogResult.OK;Close();};
     subLinks.Controls.Add(RollbackLink);
-    subLinks.Resize+=(_,__)=>{RollbackLink.Left=Math.Max(AdvancedToggle.Right+12,subLinks.ClientSize.Width-RollbackLink.Width-2);};
+   }else{
+    RollbackLink.Visible=false;
    }
+   subLinks.Resize+=(_,__)=>LayoutSubLinks();
 
    advPanel.Dock=DockStyle.Bottom;
    advPanel.BackColor=Theme.Bg;
@@ -116,7 +126,7 @@ namespace AntigravityGeminiDns {
    content.Controls.Add(subLinks);
    Controls.Add(content);
 
-   var actions=new TableLayoutPanel{Dock=DockStyle.Bottom,Height=58,Padding=new Padding(10,10,10,14),ColumnCount=2,RowCount=1,BackColor=Theme.Bg};
+   actions=new TableLayoutPanel{Dock=DockStyle.Bottom,Height=58,Padding=new Padding(10,10,10,14),ColumnCount=2,RowCount=1,BackColor=Theme.Bg};
    actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,50));
    actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,50));
    actions.RowStyles.Add(new RowStyle(SizeType.Percent,100));
@@ -147,26 +157,66 @@ namespace AntigravityGeminiDns {
    headline.BringToFront();
    content.BringToFront();
    ResumeLayout(true);
+   LayoutMetrics();
    scroll.SyncFromTarget();
    SummaryBox.SelectionStart=0;
    SummaryBox.SelectionLength=0;
    UpdateResolveButtonState();
   }
 
+  void LayoutMetrics() {
+   float k=Theme.ScaleOf(this);
+   int R(int v)=>(int)Math.Round(v*k);
+   headline.Padding=new Padding(R(14),R(8),R(14),R(4));
+   int headlineW=Math.Max(100,ClientSize.Width-headline.Padding.Horizontal);
+   int headlineTextH=TextRenderer.MeasureText(headline.Text,headline.Font,new Size(headlineW,int.MaxValue/4),TextFormatFlags.WordBreak).Height;
+   headline.Height=Math.Max(R(42),headlineTextH+headline.Padding.Vertical+R(2));
+   if(actions!=null){actions.Height=R(56);actions.Padding=new Padding(R(10),R(10),R(10),R(12));}
+   if(advFlow!=null){
+    int checkMaxW=Math.Max(120,(subLinks.ClientSize.Width>0?subLinks.ClientSize.Width:ClientSize.Width-R(28))-R(26));
+    int checkH=R(24);
+    foreach(Control c in advFlow.Controls)if(c is DarkCheckBox cb){cb.Width=checkMaxW;cb.Height=checkH;}
+   }
+   LayoutSubLinks();
+  }
+
+  void LayoutSubLinks() {
+   float k=Theme.ScaleOf(this);
+   int R(int v)=>(int)Math.Round(v*k);
+   int top=R(4);
+   AdvancedToggle.Location=new Point(R(2),top);
+   int needH=AdvancedToggle.Height+top+R(4);
+   if(scan.HasAnyBackup&&RollbackLink.Visible){
+    int availW=Math.Max(100,subLinks.ClientSize.Width);
+    int gap=R(12);
+    if(AdvancedToggle.Right+gap+RollbackLink.Width<=availW-R(2)){
+     RollbackLink.Location=new Point(availW-RollbackLink.Width-R(2),top);
+    }else{
+     RollbackLink.Location=new Point(R(2),AdvancedToggle.Bottom+R(4));
+     needH=RollbackLink.Bottom+R(4);
+    }
+   }
+   int targetH=Math.Max(R(26),needH);
+   if(subLinks.Height!=targetH)subLinks.Height=targetH;
+  }
+
   void BuildAdvancedChecks() {
-   var card=new RoundPanel{Dock=DockStyle.Fill,Fill=Theme.Card,Border=Theme.Line,Radius=Theme.RadiusCtrl,Padding=new Padding(10,6,10,6)};
-   var flow=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true,BackColor=Theme.Card};
+   var card=new RoundPanel{Dock=DockStyle.Fill,Fill=Theme.Card,Border=Theme.Divider,Radius=Theme.RadiusCtrl,Padding=new Padding(10,6,10,6)};
+   advFlow=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true,BackColor=Theme.Card};
+   advFlow.HandleCreated+=(_,__)=>{try{SetWindowTheme(advFlow.Handle,"DarkMode_Explorer",null);}catch{}};
+   var flow=advFlow;
    var def=ConflictResolver.DefaultPlan(scan);
 
-   void AddOpt(CheckBox box,string text,bool isChecked,bool enabled) {
+   void AddOpt(DarkCheckBox box,string text,bool isChecked,bool enabled) {
     box.Text=text;
     box.Checked=isChecked;
     box.Enabled=enabled;
-    box.AutoSize=true;
-    box.ForeColor=enabled?Theme.Text:Theme.Muted;
     box.Font=Theme.F(8.3f);
-    box.Margin=new Padding(2,2,2,2);
+    box.Height=24;
+    box.Width=360;
+    box.Margin=new Padding(2,1,2,1);
     box.CheckedChanged+=(_,__)=>UpdateResolveButtonState();
+    advTip.SetToolTip(box,text);
     flow.Controls.Add(box);
    }
 
@@ -178,7 +228,7 @@ namespace AntigravityGeminiDns {
    AddOpt(chkProxy,L.En?"Disable unreachable local system/IDE proxy":"Отключить неработающий локальный прокси",def.CleanDeadProxy||def.CleanIdeProxy,scan.CanResolveProxy);
    bool hasExactTargets=scan.Input?.Targets==null||scan.Input.Targets.Any(t=>!string.IsNullOrWhiteSpace(t)&&!t.StartsWith(".",StringComparison.Ordinal));
    bool altAllowed=hasExactTargets&&!(scan.Input?.BridgeActive??false);
-   AddOpt(chkAltHosts,L.En?"Use Scoped Alternative hosts mode (bypass GPO/VPN NRPT)":"Запасной режим hosts для выбранных доменов (обход GPO/VPN NRPT)",def.EnableAltHosts&&altAllowed,altAllowed);
+   AddOpt(chkAltHosts,L.En?"Use Scoped Alternative hosts mode (bypass GPO/VPN NRPT)":"Запасной режим hosts для доменов (обход GPO/VPN NRPT)",def.EnableAltHosts&&altAllowed,altAllowed);
    AddOpt(chkPermanent,L.En?"Do not restore foreign rules on Disconnect":"Не возвращать сторонние правила при отключении моста",def.PermanentCleanup,true);
 
    card.Controls.Add(flow);
@@ -191,8 +241,16 @@ namespace AntigravityGeminiDns {
    advPanel.Visible=advExpanded;
    AdvancedToggle.Text=advExpanded?(L.En?"Advanced options ▾":"Расширенные параметры ▾"):(L.En?"Advanced options ▸":"Расширенные параметры ▸");
    float k=Theme.ScaleOf(this);
-   int delta=(int)Math.Round(150*k);
+   LayoutMetrics();
+   if(advExpanded&&advFlow!=null){
+    int contentH=advFlow.Controls.Cast<Control>().Sum(c=>c.Height+c.Margin.Vertical)+(int)Math.Round(24*k);
+    advPanel.Height=Math.Clamp(contentH,(int)Math.Round(150*k),(int)Math.Round(250*k));
+   }
+   int beforeH=Height;
+   int delta=advExpanded?advPanel.Height:(lastExpandedDelta>0?lastExpandedDelta:(int)Math.Round(150*k));
    Height=advExpanded?Math.Min(Screen.FromControl(this).WorkingArea.Height,Height+delta):Math.Max((int)Math.Round(420*k),Height-delta);
+   if(advExpanded)lastExpandedDelta=Math.Max(0,Height-beforeH);else lastExpandedDelta=0;
+   LayoutMetrics();
    FitToWorkArea();
   }
 
@@ -271,7 +329,9 @@ namespace AntigravityGeminiDns {
    Close();
   }
 
-  protected override void OnShown(EventArgs e){base.OnShown(e);CancelBtn.Focus();}
+  protected override void Dispose(bool disposing){if(disposing)advTip.Dispose();base.Dispose(disposing);}
+  protected override void OnShown(EventArgs e){base.OnShown(e);LayoutMetrics();CancelBtn.Focus();}
+  protected override void OnDpiChanged(DpiChangedEventArgs e){base.OnDpiChanged(e);LayoutMetrics();}
   protected override bool ProcessCmdKey(ref Message msg,Keys keyData) {
    if(keyData==Keys.Escape){Finish(false);return true;}
    if(keyData==Keys.Enter){

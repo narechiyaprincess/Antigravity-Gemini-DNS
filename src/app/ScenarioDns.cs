@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
-using System.Text;
 
 namespace AntigravityGeminiDns {
  public sealed record ScenarioSvcb(string Owner,int Priority,string Target,string Meaning,bool Compatible,

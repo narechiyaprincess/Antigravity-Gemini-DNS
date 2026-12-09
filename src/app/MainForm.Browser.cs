@@ -12,6 +12,12 @@ namespace AntigravityGeminiDns {
  internal sealed partial class BrowserList:Surface {
   public sealed class Item{public string Id,Name;public Bitmap Icon;}
   public readonly List<Item> Items=new List<Item>();int sel=-1,hot=-1;
+  readonly List<Anim> hoverAnims=new List<Anim>();
+  void EnsureHoverAnims(){while(hoverAnims.Count<Items.Count)hoverAnims.Add(new Anim(this,0f,Theme.HoverMs));}
+  void UpdateHoverAnims(){
+   EnsureHoverAnims();
+   for(int i=0;i<hoverAnims.Count;i++)hoverAnims[i].To(i==hot?1f:0f,!Motion.Enabled);
+  }
   public event EventHandler SelectedChanged;   // raised by the user's click only
   [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public int SelectedIndex{get=>sel;set{if(value<-1||value>=Items.Count)return;sel=value;Invalidate();}}
   public string SelectedId=>sel>=0&&sel<Items.Count?Items[sel].Id:null;
@@ -43,15 +49,18 @@ namespace AntigravityGeminiDns {
   protected override void Dispose(bool disposing){if(disposing){foreach(var it in Items)it.Icon?.Dispose();Items.Clear();}base.Dispose(disposing);}
   float RowH=>Items.Count==0?Height:Height/(float)Items.Count;
   int At(int y)=>Items.Count==0?-1:Math.Max(0,Math.Min(Items.Count-1,(int)(y/RowH)));
-  protected override void OnMouseMove(MouseEventArgs e){base.OnMouseMove(e);int i=At(e.Y);if(i!=hot){hot=i;Invalidate();}}
-  protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);hot=-1;Invalidate();}
+  protected override void OnMouseMove(MouseEventArgs e){base.OnMouseMove(e);int i=At(e.Y);if(i!=hot){hot=i;UpdateHoverAnims();Invalidate();}}
+  protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);if(hot!=-1){hot=-1;UpdateHoverAnims();Invalidate();}}
   protected override void OnMouseClick(MouseEventArgs e){base.OnMouseClick(e);if(!Enabled)return;int i=At(e.Y);if(i>=0&&i!=sel){sel=i;Invalidate();SelectedChanged?.Invoke(this,EventArgs.Empty);}}
   protected override void OnPaint(PaintEventArgs e){
    var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;float k=K,rh=RowH;
+   EnsureHoverAnims();
    for(int i=0;i<Items.Count;i++){
     var row=new RectangleF(0,i*rh+1,Width-1,rh-2);bool on=i==sel;
+    float hv=i<hoverAnims.Count?hoverAnims[i].Value:(i==hot?1f:0f);
+    Color fill=on?Theme.NavSel:Theme.Mix(Theme.Field,Theme.RowHover,hv);
     using(var p=Theme.Round(row,Theme.RadiusCtrl*k)){
-     using(var b=new SolidBrush(on?Theme.NavSel:i==hot?Theme.RowHover:Theme.Field))g.FillPath(b,p);
+     using(var b=new SolidBrush(fill))g.FillPath(b,p);
      using(var pen=new Pen(on?Theme.SegmentRim:Theme.Line))g.DrawPath(pen,p);
     }
     float icon=20*k,ix=12*k,iy=row.Y+(row.Height-icon)/2;
@@ -97,8 +106,8 @@ namespace AntigravityGeminiDns {
    int pw=W-28,iw=pw-36;
    browserPanel=new RoundPanel{Visible=false,Fill=Theme.Card,Border=Theme.Divider,Radius=Theme.SurfaceRadius};browserPanel.Bounds=new Rectangle(14,10,pw,PageBottom-20);Controls.Add(browserPanel);
    browserPanel.HandleCreated+=(_,__)=>{try{SetWindowTheme(browserPanel.Handle,"DarkMode_Explorer",null);}catch{}};
-   browserBack.Icon=IconKind.Back;browserBack.Font=Theme.F(9f,true);
-   Btn(browserPanel,browserBack,L.T("Назад"),new Rectangle(18,BackY,94,BackH),Theme.Raised,()=>CloseBrowserPanel(false));
+   browserBack.Icon=IconKind.Back;browserBack.Font=Theme.F(8.5f,true);
+   Btn(browserPanel,browserBack,L.T("Назад"),new Rectangle(pw-18-88,BackY,88,BackH),Theme.Raised,()=>CloseBrowserPanel(false));
    browserTitle=MakeLabel(L.T("Какой браузер для Gemini и Google?"),Theme.Text,Theme.F(11.5f,true),new Rectangle(18,TitleY,iw,22));browserPanel.Controls.Add(browserTitle);
    verdictLine=new VerdictLine{Bounds=new Rectangle(18,VerdictY,iw,VerdictH)};browserPanel.Controls.Add(verdictLine);
    browserList=new BrowserList{Bounds=new Rectangle(18,ListY,iw,BrowserRowH*2)};browserPanel.Controls.Add(browserList);
@@ -117,6 +126,10 @@ namespace AntigravityGeminiDns {
    float s=LayoutScale;int R(int v)=>(int)Math.Round(v*s);
    var scroll=browserPanel.AutoScrollPosition;
    int contentWidth=Math.Max(1,browserPanel.ClientSize.Width-R(36));
+   int backW=R(88);
+   browserBack.Bounds=new Rectangle(R(18)+contentWidth-backW+scroll.X,R(BackY)+scroll.Y,backW,R(BackH));
+   browserTitle.Bounds=new Rectangle(R(18)+scroll.X,R(TitleY)+scroll.Y,contentWidth,R(22));
+   verdictLine.Bounds=new Rectangle(R(18)+scroll.X,R(VerdictY)+scroll.Y,contentWidth,R(VerdictH));
    browserList.Bounds=new Rectangle(R(18)+scroll.X,R(ListY)+scroll.Y,contentWidth,(int)Math.Round(browserList.Items.Count*BrowserRowH*s));
    browserOpen.Bounds=new Rectangle(R(18)+scroll.X,browserList.Bottom+R(8),contentWidth,R(26));
    int afterOpen=browserOpen.Visible?browserOpen.Bottom:browserList.Bottom;
@@ -164,9 +177,11 @@ namespace AntigravityGeminiDns {
      ?BrowserText("Внимание: при включённом «Безопасном DNS» браузер обходит правила Windows (NRPT) — профиль «Браузер» не сработает, пока он не отключён или не переключён на DNS системы. Нажимая «Продолжить», вы сохраняете текущий обход.","Warning: while Secure DNS is active, the browser bypasses Windows NRPT rules — the Browser profile will not take effect until it is disabled or switched to OS DNS. Clicking Continue keeps this bypass as-is.")
      :BrowserText("Внимание: при включённом «Безопасном DNS» браузер обходит правила Windows (NRPT). Отключите его или выберите DNS системы в настройках браузера.","Warning: while Secure DNS is active, the browser bypasses Windows NRPT rules. Disable it or switch to OS DNS in browser settings.");
     browserNote.ForeColor=Theme.Amber;
+    browserNote.BackColor=Theme.StatusWarnBg;
     browserNote.Text=browserWarned?warn+" "+L.T("Мост подключится заново: один запрос Windows. Если не получится, прежний мост останется."):warn;
    }else{
     browserNote.ForeColor=Theme.Muted;
+    browserNote.BackColor=Color.Transparent;
     browserNote.Text=browserWarned?L.T("Мост подключится заново: один запрос Windows. Если не получится, прежний мост останется."):"";
    }
    browserNote.Visible=!string.IsNullOrEmpty(browserNote.Text);
@@ -237,7 +252,8 @@ namespace AntigravityGeminiDns {
    var v=info==null?new BrowserVerdict{Status=BypassStatus.Unknown,Code="OTHER"}:await OffUi(()=>BrowserCatalog.Evaluate(info,env));
    if(serial!=browserSerial||IsDisposed||!browserPanel.Visible)return;
    browserInfo=info;
-   Log("Браузер для Google: "+item.Name+" — "+v.Status+" ("+v.Code+")");
+   string bState=v.Status==BypassStatus.Bypasses?L.T("обходит DNS Windows"):v.Status==BypassStatus.Follows?L.T("использует DNS Windows"):L.T("не проверен");
+   LogEvent(L.T("Браузер: ")+item.Name+" — "+bState,"Браузер для Google: "+item.Name+" — "+v.Status+" ("+v.Code+")");
    if(v.Status==BypassStatus.Bypasses)Log("ВНИМАНИЕ: "+item.Name+" использует свой «Безопасный DNS» и обходит правила Windows (NRPT).");
    ShowBrowserVerdict(info,v);UpdateBrowserButtons();
   }

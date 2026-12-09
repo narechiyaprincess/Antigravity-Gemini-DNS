@@ -1,0 +1,15 @@
+# EditorConfig for Antigravity-Gemini DNS
+# Intentionally keeps formatting rules minimal: several contract/source tests
+# (src/tests/helpers/UiSource.ps1, t1..t15) assert exact method indentation and spacing.
+root = true
+
+[*]
+charset = utf-8
+trim_trailing_whitespace = true
+insert_final_newline = false
+
+[*.{cs,csproj,json,yml,md}]
+indent_style = space
+
+[*.ps1]
+indent_style = space

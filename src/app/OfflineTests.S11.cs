@@ -16,10 +16,12 @@ namespace AntigravityGeminiDns {
      L.En=en;
      using(var f=new MainForm(true)){
       f.Show();Application.DoEvents();
-      foreach(string state in new[]{"idle","active","active-unchecked","recovery","conflict","drift","wmi"}){
+      foreach(string state in new[]{"idle","active-unchecked","active-uncertain","recovery","conflict","drift","wmi"}){
        f.SmokeState(state);
-       Check(!f.ServiceReadyForTest&&f.StatusInkForTest!=Theme.Green,en+" "+state+" has no app readiness from policy alone");
+       Check(!f.ServiceReadyForTest&&f.StatusInkForTest!=Theme.Green,en+" "+state+" has no verified readiness from policy alone");
       }
+      f.SmokeState("active");
+      Check(!f.ServiceReadyForTest&&f.StatusInkForTest==Theme.Green,en+" active with fresh native check is verified Green without claiming full Doctor readiness");
       var replacement=new AssistedResult(AssistedOutcome.NativeVerified,"DNS_CONFIGURED_APPLICATION_NOT_TESTED",true,"NATIVE",null,Attempts:ImmutableArray.Create(new AssistedAttempt("selected.example","BOOTSTRAP_TIMEOUT","fixture"),new AssistedAttempt("applied.example","DNS_CONFIGURED_APPLICATION_NOT_TESTED","fixture")));
       f.SmokeState("active");
       f.ConnectionOutcome(()=>MainForm.ConnectionReplacementNote(replacement,"selected.example",L.En));
@@ -116,16 +118,15 @@ namespace AntigravityGeminiDns {
     foreach(string scenario in new[]{"preview","cancel","search"}){
      bool cancel=scenario!="preview";
      f.SmokeState(scenario=="search"?"drift":cancel?"recovery":"idle");
-     string previousTitle=f.StatusText,previousTray=f.TrayTexts[1];
      if(scenario=="search")f.SmokeState("search-provider");
+     string previousTitle=f.StatusText,previousTray=f.TrayTexts[1];
      var completion=new TaskCompletionSource<DoctorReport>();f.DoctorSource=ct=>completion.Task;
      var report=f.SupportReportForTest();
-     string working=en?"Working…":"Выполняю…";
-     Check(f.StatusText==working&&f.TrayTexts[1].Contains(working),"support preparation shows busy on window and tray "+en);
+     Check(!f.Busy&&f.ReportRunningForTest&&f.StatusText==previousTitle&&f.TrayTexts[1]==previousTray,"support preparation keeps main window and tray responsive "+en);
      if(cancel)Check(f.KeyForTest(Keys.Escape),"Esc cancels support preparation "+en);
      else completion.SetResult(new DoctorReport{Verdict="fixture",Utc=DateTime.UtcNow});
-     Check(PumpUntil(()=>report.IsCompleted)&&!f.Busy&&f.StatusText==previousTitle&&f.TrayTexts[1]==previousTray&&previews==1,
-      "support report restores settled window and tray status, scenario="+scenario+" English="+en);
+     Check(PumpUntil(()=>report.IsCompleted)&&!f.Busy&&!f.ReportRunningForTest&&f.StatusText==previousTitle&&f.TrayTexts[1]==previousTray&&previews==1,
+      "support report restores settled state without mutating window or tray status, scenario="+scenario+" English="+en);
     }
     f.Close();
    }}finally{L.En=previous;}

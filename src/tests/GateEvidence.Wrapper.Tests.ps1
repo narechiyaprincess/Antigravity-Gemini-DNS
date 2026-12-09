@@ -40,6 +40,8 @@ function Invoke-BoundedProcess {
   }elseif($FilePath -match '[\\/]tests[\\/]'){throw 'DUPLICATE_SELFTEST_OUTSIDE_EMPTY_FOLDER'}
   else{$code=3;$stdout='TEST_STAND_NOT_IN_RELEASE'}
  }
+ if($Arguments -in @('--conflict-resolution-test','--patcher-self-test','--policy-contract-test','--all-contract-tests')){$code=3;$stdout='TEST_STAND_NOT_IN_RELEASE'}
+ if($Arguments -eq '--broker-status'){$code=3;$stdout='BROKER_NOT_IN_RELEASE'}
  if($Arguments -eq '--verify-scripts'){$stdout='{"Verified": true}'}
  if($Arguments -eq '--ui-stress' -and $mode -eq 'source-drift'){[IO.File]::WriteAllText((Join-Path $repo 'source.txt'),'changed')}
  [pscustomobject]@{ExitCode=$code;Stdout=$stdout;Stderr='';Error=''}

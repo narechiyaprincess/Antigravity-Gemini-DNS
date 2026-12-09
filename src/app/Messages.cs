@@ -26,12 +26,12 @@ namespace AntigravityGeminiDns {
     I("ROLLED_BACK_SHARED_DOH_RETAINED","Мост отключён","Записи программы удалены. Общую DoH-запись, нужную другим правилам, оставили.","Действий не требуется.",ActionKind.None),
     I("LIVE_INTEGRATION_PASS","Проверка пройдена","Проверка на этом компьютере пройдена.","Действий не требуется.",ActionKind.None),
     // journal and recovery
-    I("ASSISTED_SNAPSHOT_LIMIT","Маршрут не подготовлен","Проверка маршрута не завершена. Изменения не запускались.","Откройте «Подробнее» и вкладку «Логи».",ActionKind.Details),
+    I("ASSISTED_SNAPSHOT_LIMIT","Маршрут не подготовлен","Проверка маршрута не завершена. Изменения не запускались.","Откройте «Подробнее» и «Замер» → «Логи».",ActionKind.Details),
     I("ASSISTED_PROVIDER_CHANGED","Проверка устарела","Сеть или настройки изменились. Маршрут не применялся.","Повторите подключение.",ActionKind.Retry),
     I("ASSISTED_PREVIEW_STALE","Проверка устарела","Сеть или настройки изменились. Маршрут не применялся.","Повторите подключение.",ActionKind.Retry),
-    I("ASSISTED_PREVIEW_INVALID","Маршрут не подготовлен","Проверка маршрута не завершена. Изменения не запускались.","Откройте «Подробнее» и вкладку «Логи».",ActionKind.Details),
+    I("ASSISTED_PREVIEW_INVALID","Маршрут не подготовлен","Проверка маршрута не завершена. Изменения не запускались.","Откройте «Подробнее» и «Замер» → «Логи».",ActionKind.Details),
     I("ASSISTED_PREVIEW_EXPIRED","Проверка устарела","Сеть или настройки изменились. Маршрут не применялся.","Повторите подключение.",ActionKind.Retry),
-    I("ASSISTED_PREPARE_REFUSED","Маршрут не подготовлен","Проверка маршрута не завершена. Изменения не запускались.","Откройте «Подробнее» и вкладку «Логи».",ActionKind.Details),
+    I("ASSISTED_PREPARE_REFUSED","Маршрут не подготовлен","Проверка маршрута не завершена. Изменения не запускались.","Откройте «Подробнее» и «Замер» → «Логи».",ActionKind.Details),
     I("ALL_PROVIDERS_UNAVAILABLE","Не удалось подключиться","Разрешённые профили не ответили. Мост не менялся.","Повторите подключение или откройте диагностику.",ActionKind.Retry),
     I("CONNECTION_SELECTION_TIMEOUT","Не удалось подключиться","Проверка провайдера заняла слишком много времени. Мост не менялся.","Повторите подключение или откройте диагностику.",ActionKind.Retry),
     I("ASSISTED_BASELINE_RESTORED","Настройки восстановлены","Маршрут не подтверждён. Настройки до операции восстановлены и проверены.","Проверьте сеть или выберите другого провайдера.",ActionKind.Retry),
@@ -51,7 +51,7 @@ namespace AntigravityGeminiDns {
     I("WMI_NOT_RESPONDING","Служба WMI не отвечает","Служба WMI не отвечает, изменения не начаты.","Перезапустите службу WMI или компьютер и повторите.",ActionKind.Retry),
     I("STATE_INVALID","Журнал нечитаем","Журнал программы не читается, настройки не менялись.","Сохраните state.json и откройте «Подробнее».",ActionKind.Details),
     I("STATE_VERSION_UNSUPPORTED","Журнал другой версии","Эта версия программы не может обработать журнал; журнал и настройки сохранены.","Откройте журнал совместимой версией программы.",ActionKind.Details),
-    I("DNS_CACHE_FLUSH_UNCONFIRMED","Восстановление не завершено","Правила удалены, но очистка кэша DNS не подтверждена; журнал сохранён для повторного восстановления.","Повторите восстановление через broker.",ActionKind.Details),
+    I("DNS_CACHE_FLUSH_UNCONFIRMED","Восстановление не завершено","Правила удалены, но очистка кэша DNS не подтверждена; журнал сохранён для повторного восстановления.","Нажмите «Восстановить» ещё раз.",ActionKind.Details),
     I("LEASE_STATUS","Состояние аренды","Получено состояние ссылок владения настройками; изменений не выполнено.","Проверьте список действующих аренд.",ActionKind.None),
     I("LEASE_CONFIGURATION_CONFLICT","Настройки заняты","Настройки заняты другой конфигурацией или включены вручную.","Отключите настройки через их владельца.",ActionKind.Details),
     I("LEASE_EXPIRY_INVALID","Недопустимый срок аренды","Срок аренды должен быть в будущем и не превышать 24 часа.","Запросите аренду с допустимым сроком.",ActionKind.Details),
@@ -63,7 +63,7 @@ namespace AntigravityGeminiDns {
     I("STATE_PATH_REPARSE_POINT","Папка журнала небезопасна","Папка журнала заменена ссылкой, программа её не использует.","Удалите ссылку вручную, см. «Подробнее».",ActionKind.Details),
     I("STATE_DIR_UNTRUSTED","Папка журнала небезопасна","Папка журнала принадлежит не администратору.","Удалите папку вручную, см. «Подробнее».",ActionKind.Details),
     // conflicts and foreign settings
-    I("NRPT_OR_HOSTS_CONFLICT","Конфликт правил DNS","Другие правила DNS мешают подключению моста.","Откройте «Подробнее о конфликте» и повторите.",ActionKind.Details),
+    I("NRPT_OR_HOSTS_CONFLICT","Конфликт правил DNS","Другие правила DNS мешают подключению моста.","Откройте «Подробнее» и повторите.",ActionKind.Details),
     I("NRPT_CONFLICT","Конфликт правил DNS","Другие правила DNS мешают подключению моста. Ничего не изменено.","Откройте «Подробнее».",ActionKind.Details),
     I("HOSTS_CONFLICT","Конфликт файла hosts","Запись в файле hosts мешает подключению моста. Ничего не изменено.","Уберите конфликтующую запись из hosts и повторите.",ActionKind.Details),
     I("NRPT_GPO_CONFLICT","Политика Windows","Политика Windows задаёт другие правила DNS. Ничего не изменено.","Измените политику Windows и повторите.",ActionKind.Details),
@@ -73,7 +73,7 @@ namespace AntigravityGeminiDns {
     I("DOH_CHANGED_INDEPENDENTLY","Запись DoH изменена","DoH-запись программы изменили без неё, она оставлена.","Проверьте запись, см. «Подробнее».",ActionKind.Details),
     I("DOH_OWNERSHIP_UNCERTAIN","Запись DoH неясна","Неясно, создала ли DoH-запись программа, она оставлена.","Проверьте запись, см. «Подробнее».",ActionKind.Details),
     I("OWNED_RULE_CHANGED","Правило изменено","Правило программы изменили вручную, оно оставлено.","Проверьте правило, см. «Подробнее».",ActionKind.Details),
-    I("NRPT_NOT_EFFECTIVE","Правила не применились","Не удалось применить правила DNS.","Нажмите «Диагностика» во вкладке «Замер».",ActionKind.Details),
+    I("NRPT_NOT_EFFECTIVE","Правила не применились","Не удалось применить правила DNS.","Нажмите «Диагностика» (F6) или «Замер» → «Логи».",ActionKind.Details),
     I("APPLY_READBACK_FAILED","Состояние изменилось","Windows не подтвердила применённые правила. Запущено восстановление.","Проверьте результат восстановления в «Подробнее».",ActionKind.Details),
     // provider and network
     I("DOH_NO_VALIDATED_ENDPOINT","Провайдер не прошёл проверку","Ни один адрес провайдера не ответил по DoH с верным сертификатом для всех доменов.","Выберите другой профиль или повторите позже.",ActionKind.Retry),
@@ -112,7 +112,7 @@ namespace AntigravityGeminiDns {
     I("HEALTH_OK","Мост в порядке","Правила на месте, провайдер отвечает, Windows возвращает его адреса.","Действий не требуется.",ActionKind.None),
     I("HEALTH_DRIFT_RULES","Мост изменился","Правила или DoH-записи программы изменились либо не действуют.","Нажмите «Починить» (один запрос Windows).",ActionKind.Fix),
     I("HEALTH_PROVIDER_DOWN","Провайдер не отвечает","Адреса провайдера не отвечают по DoH.","Нажмите «Починить»: адреса найдутся заново или будет предложен другой провайдер.",ActionKind.Fix),
-    I("HEALTH_RESOLVER_MISMATCH","Windows отвечает иначе","Правила на месте, но Windows отвечает не адресами провайдера.","Откройте «Логи» и нажмите «Диагностика».",ActionKind.Details),
+    I("HEALTH_RESOLVER_MISMATCH","Windows отвечает иначе","Правила на месте, но Windows отвечает не адресами провайдера.","Откройте «Замер» → «Логи» и нажмите «Диагностика» (F6).",ActionKind.Details),
     I("HEALTH_NEEDS_MANUAL","Нужна ручная проверка","Правило программы изменили или появилось чужое правило.","Откройте «Подробнее» и проверьте правило.",ActionKind.Details),
     I("HEALTH_UNKNOWN","Проверка не удалась","Состояние моста проверить не удалось. Мост не менялся.","Проверка повторится позже.",ActionKind.Retry),
     // support report (1.5-2)
@@ -120,21 +120,21 @@ namespace AntigravityGeminiDns {
     I("REPORT_SAVE_FAILED","Отчёт не сохранён","Записать файл не удалось.","Выберите другую папку и повторите.",ActionKind.Retry),
     // engine and exe plumbing
     I("ENGINE_TIMEOUT","Windows не ответила","Windows не ответила вовремя: возможно, завис WMI или DNS-клиент.","Повторите или перезапустите службу WMI.",ActionKind.Retry),
-    I("ENGINE_TERMINATION_UNCONFIRMED","Итог неизвестен","Завершение служебного процесса не подтверждено. Операция требует проверки.","Откройте «Подробнее» и вкладку «Логи».",ActionKind.Details),
+    I("ENGINE_TERMINATION_UNCONFIRMED","Итог неизвестен","Завершение служебного процесса не подтверждено. Операция требует проверки.","Откройте «Подробнее» и «Замер» → «Логи».",ActionKind.Details),
     I("DURABLE_ADMISSION_FAILED","Операция не начата","Не удалось надёжно записать данные операции. Изменения не начаты.","Проверьте место и права записи, затем повторите.",ActionKind.Retry),
     I("ELEVATION_TIMEOUT","Слишком долго","Операция идёт слишком долго и может ещё выполняться.","Подождите минуту и проверьте состояние.",ActionKind.Retry),
     I("ELEVATION_START_FAILED","Права не получены","Запросить права администратора не удалось.","Запустите программу заново.",ActionKind.Retry),
     I("NO_MATCHING_OPERATION_RECEIPT","Итог неизвестен","Итог операции неизвестен.","Проверьте состояние или нажмите «Диагностика».",ActionKind.Retry),
-    I("ENGINE_ERROR","Сбой служебного скрипта","Служебный скрипт завершился с ошибкой.","Откройте «Подробнее» и вкладку «Логи».",ActionKind.Details),
+    I("ENGINE_ERROR","Сбой служебного скрипта","Служебный скрипт завершился с ошибкой.","Откройте «Подробнее» и «Замер» → «Логи».",ActionKind.Details),
     I("ENGINE_START_FAILED","PowerShell не запущен","Запустить Windows PowerShell не удалось.","Проверьте, что PowerShell доступен, и повторите.",ActionKind.Retry),
     I("ENGINE_TARGETS_MISSING","Файлы повреждены","Встроенная конфигурация программы повреждена.","Скачайте программу заново.",ActionKind.None),
     I("SCRIPT_TAMPERED","Файлы изменены","Служебный скрипт изменён, запуск отменён.","Перезапустите программу, а если не помогло — скачайте заново.",ActionKind.None),
     I("SCRIPT_STORE_FAILED","Файлы не подготовлены","Подготовить служебные файлы не удалось.","Освободите место на диске и повторите.",ActionKind.Retry),
-    I("LIVE_INTEGRATION_FAILED","Проверка не пройдена","Проверка на этом компьютере не пройдена.","Откройте «Подробнее» и вкладку «Логи».",ActionKind.Details),
+    I("LIVE_INTEGRATION_FAILED","Проверка не пройдена","Проверка на этом компьютере не пройдена.","Откройте «Подробнее» и «Замер» → «Логи».",ActionKind.Details),
     // conflict resolution & scoped alternative mode
     I("CONFLICT_RESOLVED","Конфликты устранены","Конфликтующие правила очищены с резервной копией.","Нажмите «Подключить мост» и проверьте сеть.",ActionKind.None),
     I("CONFLICT_ROLLBACK_DONE","Изменения отменены","Сторонние настройки восстановлены из копии.","Действий не требуется.",ActionKind.None),
-    I("ALT_HOSTS_ACTIVE","Запасной режим активен","Адреса записаны в hosts с проверкой DoH+TLS.","Нажмите «Отключить» для отката.",ActionKind.None),
+    I("ALT_HOSTS_ACTIVE","Запасной режим активен","Адреса записаны в hosts с проверкой DoH+TLS.","Нажмите «Отключить запасной режим» для отката.",ActionKind.None),
     I("ALT_HOSTS_REQUIRES_DISCONNECTED_NRPT","Сначала отключите мост","Режим hosts включается при отключённом NRPT.","Нажмите «Отключить» и повторите.",ActionKind.None),
     I("ALT_HOSTS_NO_EXACT_TARGETS","Нужны точные домены","Нет точных доменов для режима hosts.","Выберите Antigravity или Gemini.",ActionKind.None),
     I("ALT_HOSTS_NO_VALIDATED_ANSWERS","Нет проверенных адресов","DoH+TLS не вернул публичных IP для hosts.","Выберите другой профиль и повторите.",ActionKind.Retry),
@@ -143,7 +143,21 @@ namespace AntigravityGeminiDns {
     I("ZAPRET_INTERFERENCE","Вмешательство zapret","winws/zapret мешает DoH/HTTPS без исключений.","Нажмите «Устранить…» для исключений.",ActionKind.Fix),
     I("DEAD_LOCAL_PROXY","Прокси не отвечает","Системный прокси ведёт на закрытый порт.","Нажмите «Устранить…» для очистки.",ActionKind.Fix),
     I("CONFLICT_BACKUP_REPARSE_POINT","Небезопасный путь бэкапа","Файл резервной копии конфликтов является ссылкой (reparse point), изменение отклонено.","Проверьте папку настроек и повторите.",ActionKind.Details),
+    I("CONFLICT_BACKUP_INVALID","Бэкап конфликтов повреждён","Файл бэкапа конфликтов повреждён; изменение отклонено.","Проверьте conflict-backup.json и повторите.",ActionKind.Details),
     I("HOSTS_REPARSE_POINT","Небезопасный файл hosts","Системный файл hosts является ссылкой (reparse point), изменение отклонено.","Проверьте файл hosts и повторите.",ActionKind.Details),
+    I("ZAPRET_EXCLUSION_FAILED","Исключения Zapret не записаны","Не удалось записать исключения Zapret, изменения отменены.","Проверьте папку Zapret и права, затем повторите.",ActionKind.Details),
+    I("ZAPRET_PARTIAL_RECOVERY_REQUIRED","Частичная запись Zapret","Один из списков Zapret не подтверждён, журнал сохранён.","Нажмите «Устранить…» и выполните откат.",ActionKind.Details),
+    I("ZAPRET_INSTALLATION_UNVERIFIED","Zapret не подтверждён","Установка службы Zapret не подтверждена или имеет небезопасные права.","Проверьте установку Zapret и права папки.",ActionKind.Details),
+    I("ZAPRET_ROLLBACK_FAILED","Откат Zapret не завершён","Не удалось безопасно откатить списки Zapret, правки сохранены.","Проверьте файлы exclude-user и журнал.",ActionKind.Details),
+    I("ALT_HOSTS_MISMATCH","Записи hosts не совпадают","Записи программы в файле hosts изменились вне программы или не подтвердились.","Нажмите «Восстановить», чтобы очистить записи программы.",ActionKind.Restore),
+    I("FIREWALL_READBACK_FAILED","Правило Firewall не подтверждено","Windows Firewall не подтвердил созданное правило после записи.","Откройте «Подробнее» и проверьте правила брандмауэра Windows.",ActionKind.Details),
+    I("FIREWALL_REMOVE_READBACK_FAILED","Удаление правила не подтверждено","Созданное правило брандмауэра всё ещё присутствует в Windows после отката.","Откройте «Подробнее» или удалите правило программы в брандмауэре Windows.",ActionKind.Details),
+    I("FIREWALL_OWNERSHIP_MISMATCH","Чужое правило Firewall","Правило брандмауэра с таким именем не принадлежит программе и сохранено без изменений.","Откройте «Подробнее» и проверьте правила брандмауэра Windows.",ActionKind.Details),
+    I("HOSTS_INPLACE_READBACK_MISMATCH","Запись в hosts не подтверждена","Проверочная контрольная сумма файла hosts после прямой записи не совпала с ожидаемой.","Откройте «Подробнее» и проверьте файл hosts.",ActionKind.Details),
+    I("HOSTS_PREIMAGE_BACKUP_FAILED","Бэкап hosts не подтверждён","Не удалось подтвердить резервную копию файла hosts перед изменением; запись отменена.","Проверьте права доступа и свободное место, затем повторите.",ActionKind.Retry),
+    I("HOSTS_READBACK_MISMATCH","Файл hosts не подтверждён","Содержимое файла hosts после записи не совпало с ожидаемым.","Нажмите «Восстановить» или проверьте файл hosts.",ActionKind.Restore),
+    I("NRPT_READBACK_FAILED","Правила NRPT не подтверждены","После изменения правила Windows NRPT не подтвердились при обратной проверке.","Откройте «Подробнее» и нажмите «Диагностика».",ActionKind.Details),
+    I("CUSTOM_PROFILE_NOT_FOUND","Профиль не найден","Свой DNS-профиль с таким именем или идентификатором не найден.","Проверьте список своих профилей в настройках.",ActionKind.None),
    };
    var d=new Dictionary<string,CodeInfo>(StringComparer.Ordinal);foreach(var i in l)d[i.Code]=i;return d;
   }
@@ -163,7 +177,7 @@ namespace AntigravityGeminiDns {
   public static CodeInfo Lookup(string raw) {
    string token=TokenOf(raw);
    if(token.Length>0&&map.TryGetValue(token,out var info))return L.Code(info);   // the window's language; the table itself (All) stays Russian
-   var unknown=L.Code(new CodeInfo{Code="",Title="Неожиданный ответ",Text="Программа получила неизвестный ответ.",Action="Откройте «Подробнее» и вкладку «Логи».",Kind=ActionKind.Details});
+   var unknown=L.Code(new CodeInfo{Code="",Title="Неожиданный ответ",Text="Программа получила неизвестный ответ.",Action="Откройте «Подробнее» и «Замер» → «Логи».",Kind=ActionKind.Details});
    return new CodeInfo{Code=token,Title=unknown.Title,Text=unknown.Text,Action=unknown.Action,Kind=unknown.Kind};
   }
  }

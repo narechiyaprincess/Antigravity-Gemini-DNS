@@ -53,6 +53,28 @@ namespace AntigravityGeminiDns {
    bool core=Program.Core,gem=Program.Gemini,google=Program.Google;
    string seen=Program.InScope(false,true,false,()=>Program.Core+"/"+Program.Gemini+"/"+Program.Google);
    Check(seen=="False/True/False"&&Program.Core==core&&Program.Gemini==gem&&Program.Google==google,"engine channel: a scoped answer runs in the engine's scope and the process selection is restored afterwards");
+
+   // Hardening v1.2.1 (F-CHAN-01): cancellation propagates through Dispatch and stderr accumulation is bounded.
+   using(var preCancelled=new System.Threading.CancellationTokenSource()){
+    preCancelled.Cancel();
+    bool cancelledDispatch=false;
+    try{
+     using var doc=JsonDocument.Parse("{\"Svc\":1,\"Id\":9,\"Op\":\"network\",\"Servers\":[\"192.0.2.1\"],\"Template\":\"https://example.invalid/dns-query\",\"Flags\":[]}");
+     EngineChannel.Dispatch("network",doc.RootElement,preCancelled.Token);
+    }catch(OperationCanceledException){cancelledDispatch=true;}
+    Check(cancelledDispatch,"F-CHAN-01: EngineChannel.Dispatch honours CancellationToken before starting network probes");
+   }
+   {
+    var psi=new System.Diagnostics.ProcessStartInfo(Program.PowerShell,"-NoProfile -NonInteractive -Command \"1..200 | ForEach-Object { [Console]::Error.WriteLine(('E'*1024)) }\""){
+     UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true
+    };
+    using var proc=System.Diagnostics.Process.Start(psi);
+    using var ch=new EngineChannel.Attached(proc);
+    proc.WaitForExit(15000);
+    string errs=ch.Errors;
+    Check(errs.Length<=EngineChannel.Attached.MaximumErrorChars+64&&errs.Contains("[stderr truncated]"),
+     "F-CHAN-01: EngineChannel.Attached caps accumulated stderr buffer cleanly ("+errs.Length+" chars)");
+   }
   }
  }
 }

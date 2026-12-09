@@ -20,7 +20,7 @@ try{
  New-Item -ItemType Directory -Force -Path $BuildRoot | Out-Null
  $bin=Join-Path $BuildRoot 'bin';$obj=Join-Path $BuildRoot 'obj'
  $restoreArgs=@();if($RestoreSource){$restoreArgs+=('-p:RestoreSources='+[IO.Path]::GetFullPath($RestoreSource))}
- & $Dotnet publish (Join-Path $PSScriptRoot 'AntigravityGeminiDns.Tests.csproj') -c Release -r win-x64 --self-contained true -p:PublishTrimmed=false -p:PublishReadyToRun=false -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -o $OutputDirectory "-p:BaseOutputPath=$bin/" "-p:BaseIntermediateOutputPath=$obj/" @restoreArgs --nologo
+ & $Dotnet publish (Join-Path $PSScriptRoot 'AntigravityGeminiDns.Tests.csproj') -c Release -r win-x64 --self-contained true -p:PublishTrimmed=true -p:TrimMode=full -p:PublishReadyToRun=true -p:PublishReadyToRunComposite=false -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -o $OutputDirectory "-p:BaseOutputPath=$bin/" "-p:BaseIntermediateOutputPath=$obj/" @restoreArgs --nologo
  if($LASTEXITCODE -ne 0){throw 'Publish failed'}
  Write-Output ('Test exe: '+(Join-Path ([IO.Path]::GetFullPath($OutputDirectory)) 'AntigravityGeminiDns.exe'))
 }finally{

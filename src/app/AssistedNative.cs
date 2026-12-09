@@ -21,9 +21,9 @@ namespace AntigravityGeminiDns {
    return observationScope=new ObservationScope(this,request,generation);
   }
   sealed class ObservationScope:IAsyncDisposable {
-   readonly LiveAssistedBackend owner;readonly AssistedRequest request;readonly long generation;
+   readonly LiveAssistedBackend owner;readonly AssistedRequest request;
    PrepareReader reader;bool disposed;
-   internal ObservationScope(LiveAssistedBackend owner,AssistedRequest request,long generation){this.owner=owner;this.request=request;this.generation=generation;}
+   internal ObservationScope(LiveAssistedBackend owner,AssistedRequest request,long generation){this.owner=owner;this.request=request;}
    internal async Task<string> Capture(AssistedRequest current,CancellationToken token) {
     if(disposed||!ReferenceEquals(current,request))throw new FormatException("PREPARE_SCOPE_IDENTITY_CHANGED");
     Validate(current);token.ThrowIfCancellationRequested();
@@ -132,16 +132,21 @@ namespace AntigravityGeminiDns {
    bool usePlain=!SnapshotDohSupported(before);
    string[] alive=Array.Empty<string>();
    var routeCandidates=new List<Candidate>();
+   var routeCandidatesGate=new object();
+   void RecordRouteCandidates(IEnumerable<Candidate> observedCandidates){
+    if(observedCandidates==null)return;
+    lock(routeCandidatesGate)routeCandidates.AddRange(observedCandidates);
+   }
    var saved=SavedFor(request.Template);
    using var budget=CancellationTokenSource.CreateLinkedTokenSource(token);budget.CancelAfter(TimeSpan.FromSeconds(10));
    try {
     var task=AddressResolver.ResolveAsync(request.Template,request.Servers.ToArray(),async(pins,template)=>{
-     var candidates=await Program.NetworkCandidates(pins,template,usePlain,budget.Token);routeCandidates.AddRange(candidates);alive=candidates.Where(c=>usePlain?c.PlainValidated:c.DohValidated).Select(c=>c.Server).ToArray();return alive;
+     var candidates=await Program.NetworkCandidates(pins,template,usePlain,budget.Token);RecordRouteCandidates(candidates);alive=candidates.Where(c=>usePlain?c.PlainValidated:c.DohValidated).Select(c=>c.Server).ToArray();return alive;
     },async template=>{
-     var found=await Bootstrap.PinnedAsync(template,budget.Token,new LiveBootstrapNet{CandidatesObserved=candidates=>routeCandidates.AddRange(candidates)});
+     var found=await Bootstrap.PinnedAsync(template,budget.Token,new LiveBootstrapNet{CandidatesObserved=RecordRouteCandidates});
      if(!usePlain||found==null||found.Length==0)return found;
      var plainCands=await Program.NetworkCandidates(found,template,true,budget.Token);
-     routeCandidates.AddRange(plainCands);
+     RecordRouteCandidates(plainCands);
      return plainCands.Where(c=>c.PlainValidated).Select(c=>c.Server).ToArray();
     },saved:saved);
     AddressPlan=await AwaitPreparedAddresses(task,budget.Token);
@@ -164,8 +169,10 @@ namespace AntigravityGeminiDns {
    var binding=new BindingRequest(migration.SelectedScenario,RouteKind.NativeDoh,provider.Id,"assisted.session",request.Targets,ImmutableArray<string>.Empty);
    var compile=new CompileRequest(1,selectedPack,ImmutableArray.Create(binding),ImmutableArray.Create(provider),ImmutableArray<TrustGrant>.Empty,SharedDomainPolicy.Reject,
     new PolicyContext(before.Network,before.Revision,resources),false);
-   // P2-A: the routes to exactly these addresses, read after bootstrap/filtering chose them; unknown routes refuse the preview.
-   var routeDestinations=PreparedRouteDestinations(provider.Bootstrap,routeCandidates,usePlain);
+   // Capture routes to the selected addresses after bootstrap/filtering; unknown routes refuse the preview.
+   Candidate[] routeCandidatesSnapshot;
+   lock(routeCandidatesGate)routeCandidatesSnapshot=routeCandidates.ToArray();
+   var routeDestinations=PreparedRouteDestinations(provider.Bootstrap,routeCandidatesSnapshot,usePlain);
    string routeContext=EvidenceContext.RouteContext(routeDestinations)??throw new FormatException("ASSISTED_CATALOG_OR_NETWORK_CHANGED");
    lastPreparedPlain=usePlain;
    lastPrepared=new(request,before,compile,PolicyCompiler.Compile(compile,DateTimeOffset.UtcNow),observed.AddMinutes(5),routeContext,routeDestinations);return lastPrepared;
@@ -246,6 +253,18 @@ namespace AntigravityGeminiDns {
     "DNS_TIMEOUT_OR_UNREACHABLE_OR_TLS_FAILURE"
    }.Contains(value,StringComparer.Ordinal);}catch{return false;}
   }
+  internal static bool DisableNoChangeRefusal(int code,string output) {
+   if(code==1223)return true;
+   try{using var doc=JsonDocument.Parse(output);string value=Text(doc.RootElement,"Code")?.Split(':')[0];return new[]{
+    "DURABLE_ADMISSION_FAILED","UAC_CANCELLED","ELEVATION_START_FAILED","ENGINE_START_FAILED",
+    "NRPT_UNSUPPORTED_BY_OS","DNS_SERVICE_UNAVAILABLE","DNS_SERVICE_STOPPED",
+    "ASSISTED_PREVIEW_STALE","ASSISTED_PREVIEW_INVALID","ASSISTED_PREVIEW_EXPIRED",
+    "ASSISTED_NETWORK_CHANGED","ASSISTED_SCOPE_CHANGED","ASSISTED_SNAPSHOT_LIMIT",
+    "ADMIN_REQUIRED","OPERATION_IN_PROGRESS","OPERATION_LOCK_ACL_FAILED",
+    "JOURNAL_FROM_NEWER_VERSION","ELEVATION_EXPIRED","CONFLICT_BACKUP_REPARSE_POINT",
+    "STATE_PATH_REPARSE_POINT","STATE_DIR_UNTRUSTED","STATE_INVALID"
+   }.Contains(value,StringComparer.Ordinal);}catch{return false;}
+  }
   static bool Quiescent(int code,string output)=>code!=1460&&!output.Contains("NO_MATCHING_OPERATION_RECEIPT",StringComparison.Ordinal);
   public async Task<AssistedChild> Apply(AssistedPrepared prepared,CancellationToken token) {
    Progress?.Invoke("apply");Validate(prepared.Request);
@@ -290,12 +309,24 @@ namespace AntigravityGeminiDns {
    Progress?.Invoke("disable");Validate(request with{Mode=AssistedMode.Disable});bool launched=false;
    try {
     var result=await Program.Elevate("restore",false,false,null,null,null,token,false,()=>launched=true,before.Revision,DateTimeOffset.UtcNow.AddMinutes(5).ToUnixTimeMilliseconds());
-    return new(result.Code,result.Output,Quiescent(result.Code,result.Output),launched&&!NoChangeRefusal(result.Code,result.Output));
+    return new(result.Code,result.Output,Quiescent(result.Code,result.Output),launched&&!DisableNoChangeRefusal(result.Code,result.Output));
    }catch(OperationCanceledException) when(!launched){return new(995,"{\"Code\":\"CANCELLED_BEFORE_ELEVATION\"}",true,false);}
   }
   public async Task<AssistedProof> Verify(AssistedRequest request,AssistedSnapshot current,CancellationToken token) {
    Progress?.Invoke("verify");Validate(request);
-   if(request.Mode==AssistedMode.Disable)return Proof((current.Phase=="Absent"||current.Phase=="Restored")&&!current.Active,"NATIVE_OFF",current,"OWNED_NATIVE_POLICY_OFF","native journal + complete policy snapshot");
+   if(request.Mode==AssistedMode.Disable){
+    bool altClean=true;
+    try{
+     using var ddoc=JsonDocument.Parse(current.Output);
+     if(ddoc.RootElement.TryGetProperty("Status",out var dst)&&dst.ValueKind==JsonValueKind.Object){
+      string altState=Text(dst,"AltHostsState")??"Off";
+      string stCode=Text(dst,"Code")??"";
+      bool pendingRollback=dst.TryGetProperty("HasDisconnectRollbackPending",out var dp)&&(dp.ValueKind==JsonValueKind.True||dp.ValueKind==JsonValueKind.False)?dp.GetBoolean():Bool(dst,"HasConflictBackup");
+      altClean=!Bool(dst,"AltHostsActive")&&string.Equals(altState,"Off",StringComparison.OrdinalIgnoreCase)&&!pendingRollback&&stCode!="RECOVERY_REQUIRED"&&stCode!="CONFLICT_BACKUP_INVALID";
+     }
+    }catch{altClean=false;}
+    return Proof((current.Phase=="Absent"||current.Phase=="Restored")&&!current.Active&&altClean,"NATIVE_OFF",current,altClean?"OWNED_NATIVE_POLICY_OFF":"RECOVERY_REQUIRED","native journal + complete policy snapshot");
+   }
    using var doc=JsonDocument.Parse(current.Output);var status=doc.RootElement.GetProperty("Status");
    bool configured=current.Phase=="Active"&&current.Active&&!current.ForeignConflict&&Text(status,"Template")==request.Template&&Same(Strings(status,"Targets"),request.Targets)&&
     lastPrepared!=null&&lastPrepared.Request==request&&Same(Strings(status,"Servers"),lastPrepared.Compile.Providers.Single().Bootstrap);

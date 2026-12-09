@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Collections.Immutable;
 using System.IO;
 using System.Linq;
 
@@ -8,7 +7,7 @@ namespace AntigravityGeminiDns {
  public sealed record RuntimeCatalogView(ScenarioPack Pack,string Source,string Reason,long HighWater,string Fingerprint);
  // Process-local opt-in only. Refresh never downloads data, writes policy or imports trust.
  public static partial class RuntimeCatalog {
-  static readonly object gate=new();static string directory,rootsPath;static RuntimeCatalogView current;
+  static readonly object gate=new();static string directory,rootsPath;static RuntimeCatalogView current,cachedSeed;
   public static bool Configured {get{lock(gate)return directory!=null;}}
   public static void Configure(string store,string roots) {
    string path=Path.GetFullPath(store),root=Path.GetFullPath(roots);CatalogCli.ReadRoots(root);
@@ -17,9 +16,15 @@ namespace AntigravityGeminiDns {
   }
   
   public static string EvidenceRevision {get{lock(gate)return current?.Fingerprint??"embedded";}}
-  public static string DisplayRevision {get{lock(gate)return current==null?"SEED embedded":current.Source+" "+current.Pack.Id+" / "+current.Pack.Revision;}}
   public static RuntimeCatalogView Current {get{lock(gate)return current;}}
-  public static RuntimeCatalogView Refresh()=>Select(LegacyScenarioAdapter.Migrate(ProfileCatalog.BuiltIn,new AppSettings{NoSave=true}).Pack,DateTimeOffset.UtcNow);
+  public static RuntimeCatalogView Refresh() {
+   lock(gate){
+    if(directory==null&&cachedSeed!=null){current=cachedSeed;return current;}
+   }
+   var view=Select(LegacyScenarioAdapter.Migrate(ProfileCatalog.BuiltIn,new AppSettings{NoSave=true}).Pack,DateTimeOffset.UtcNow);
+   lock(gate){if(directory==null)cachedSeed=view;}
+   return view;
+  }
   public static RuntimeCatalogView Select(ScenarioPack seed,DateTimeOffset now) {
    lock(gate) {
     seed=PackValidator.Validate(seed);CatalogSelection selected;string rootRevision="embedded";

@@ -321,6 +321,40 @@ namespace AntigravityGeminiDns {
       Check(reached&&threw&&!launched&&Directory.GetFiles(markers).Length==0,"pending actual Elevate: cancellation after durable admission but before spawn clears only its own marker");
      }finally{Program.BeforeElevationSpawn=beforeSpawn;}
     }
+
+    // Hardening v1.2.1 (F-REC-01): BootIdentity uses kernel BootIdentifier GUID, immune to NTP clock jumps, with v1.2.0 BootUtc fallback.
+    {
+     string bootId=BootIdentity.CurrentBootId();
+     Check(!string.IsNullOrWhiteSpace(bootId)&&Guid.TryParse(bootId,out var parsedBootGuid)&&parsedBootGuid!=Guid.Empty,
+      "F-REC-01: BootIdentity.CurrentBootId queries non-empty kernel BootIdentifier GUID without admin");
+     Clean();
+     string bidOp=Id();
+     PendingElevation.Mark(bidOp,"enable",now.AddMinutes(5));
+     using(var mDoc=JsonDocument.Parse(File.ReadAllText(Path.Combine(markers,"pending-"+bidOp+".json")))){
+      Check(mDoc.RootElement.TryGetProperty("BootId",out var bidEl)&&bidEl.GetString()==bootId,
+       "F-REC-01: PendingElevation.Mark persists kernel BootId in marker");
+     }
+     Clean();
+     // Same BootId + forward NTP jump (marker BootUtc 5h earlier) must NOT be treated as previous boot (INV-10).
+     using(var sameBootDoc=JsonDocument.Parse(JsonSerializer.Serialize(new{BootId=bootId,BootUtc=BootIdentity.CurrentBootUtc().AddHours(-5)}))){
+      Check(!BootIdentity.IsFromPreviousBoot(sameBootDoc.RootElement,now.AddHours(1),bootId),
+       "F-REC-01: matching BootId survives +5h NTP clock jump without deleting live pending marker");
+     }
+     // Different BootId + backward clock jump (marker BootUtc 5h in future) MUST be treated as previous boot.
+     using(var diffBootDoc=JsonDocument.Parse(JsonSerializer.Serialize(new{BootId=Guid.NewGuid().ToString("D"),BootUtc=BootIdentity.CurrentBootUtc().AddHours(5)}))){
+      Check(BootIdentity.IsFromPreviousBoot(diffBootDoc.RootElement,now.AddHours(-1),bootId),
+       "F-REC-01: differing BootId detects genuine reboot even across backward clock jump");
+     }
+     // Legacy v1.2.0 marker without BootId falls back to BootUtc heuristic cleanly.
+     using(var legacyOldDoc=JsonDocument.Parse(JsonSerializer.Serialize(new{BootUtc=BootIdentity.CurrentBootUtc().AddMinutes(-10)}))){
+      Check(BootIdentity.IsFromPreviousBoot(legacyOldDoc.RootElement,now,bootId),
+       "F-REC-01: legacy v1.2.0 marker lacking BootId falls back to BootUtc previous-boot detection");
+     }
+     using(var legacyCurDoc=JsonDocument.Parse(JsonSerializer.Serialize(new{BootUtc=BootIdentity.CurrentBootUtc()}))){
+      Check(!BootIdentity.IsFromPreviousBoot(legacyCurDoc.RootElement,now,bootId),
+       "F-REC-01: legacy v1.2.0 marker from current boot stays active");
+     }
+    }
    } finally {PendingElevation.Root=savedRoot;PendingElevation.ReceiptPath=savedReceipt;try{Directory.Delete(root,true);}catch{}}
    // the coordinator: Unresolved from disk latches recovery without an in-memory preimage; Busy refuses without latching
    {

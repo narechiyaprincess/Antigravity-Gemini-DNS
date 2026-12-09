@@ -17,6 +17,7 @@ function Get-Rules {$script:RuleReads++;return $script:FakeRules}
 function Get-Effective {$script:EffectiveReads++;return @($script:FakeRules | Select-Object Namespace,NameServers)}
 function Get-Doh {$script:DohReads++;return $script:FakeDoh}
 function Get-GpoNrptRules {return @()}
+function Get-HostsFilePath {return (Join-Path $script:Root 'hosts-fixture')}
 function Test-HostsConflict {return $false}
 function Assert-Capabilities($Encrypted){}
 function Initialize-StateDirectory {[IO.Directory]::CreateDirectory($script:Root) | Out-Null}
@@ -374,5 +375,16 @@ $override=Analyze-DnsRules $rules $effective $state
 Check ($override.HasAnyConflict -and $override.CanPartialActivate -and $override.ConflictCode -eq 'NRPT_GPO_CONFLICT') 'same namespace with overriding effective servers is foreign policy'
 Check (!(Test-VpnDnsInterception @([pscustomobject]@{A=@()}) @('Wintun')) -and
  (Test-VpnDnsInterception @([pscustomobject]@{A=@('10.10.0.53')}) @('Wintun'))) 'empty DNS result does not establish VPN interception'
+
+# HF2-NET-08: Restore-PreviousProfile failure path flushes DNS resolver cache so removed profile IPs do not linger.
+Reset-Mocks
+Enable-State $true $false | Out-Null
+$prevCopy=Read-State
+Restore-State $prevCopy | Out-Null
+$flushesBefore=$script:CacheFlushRuleCounts.Count
+$script:BadNetwork=$true
+Reject {Restore-PreviousProfile $prevCopy 'SIMULATED_NEW_FAILURE'} 'RECOVERY_REQUIRED' 'HF2-NET-08: failed Restore-PreviousProfile throws RECOVERY_REQUIRED'
+Check ($script:CacheFlushRuleCounts.Count -gt $flushesBefore) 'HF2-NET-08: failed Restore-PreviousProfile flushes Windows DNS resolver cache'
+$script:BadNetwork=$false
 
 Write-Output ('ENGINE_OFFLINE_PASS '+$script:Tests)

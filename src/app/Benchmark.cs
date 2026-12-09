@@ -28,6 +28,7 @@ namespace AntigravityGeminiDns {
 
  public sealed class DomainResult {
   public string Host;public int Ok;public int Total;public bool Resolved;public bool TlsOk;public int Answers;public int Reachable;public string Error;
+  public int HttpCode;public string HttpStatus;public bool AntiBot;public bool RateLimited;public bool HttpRefusal;
  }
 
  public sealed class ProfileResult {
@@ -41,6 +42,8 @@ namespace AntigravityGeminiDns {
   public DomainResult[] Domains=new DomainResult[0];
   public bool DomainsOk,Alive,Selectable,Recommendable,Experimental,Custom,Best,Final,Truncated;
   public bool BogusAnswer;   // an answer pointed into a bogus network (reason BOGUS_ANSWER); such a profile is never selectable
+  public bool AntiBotDetected,RateLimited,HttpWarning;
+  public string LayerHealth="";
   public string Verdict="Pending";public int Score,Rank;public string Detail="";
  }
 
@@ -173,6 +176,14 @@ namespace AntigravityGeminiDns {
    r.DomainsOk=a.DomainsChecked&&a.Domains.Length==a.TargetCount&&a.Domains.All(d=>d.Resolved&&d.TlsOk)&&!a.Bogus;
    r.BogusAnswer=a.Bogus;
    r.Alive=a.AnyQuery;
+   r.AntiBotDetected=r.Domains.Any(d=>d.AntiBot);
+   r.RateLimited=r.Domains.Any(d=>d.RateLimited);
+   r.HttpWarning=r.Domains.Any(d=>d.HttpRefusal||d.AntiBot||d.RateLimited);
+   string l1=a.AnyQuery?"OK":"FAIL";
+   string l2=r.BogusAnswer?"BOGUS":(r.Domains.Length>0&&r.Domains.All(d=>d.Resolved)?"OK":r.Domains.Any(d=>d.Resolved)?"PARTIAL":"FAIL");
+   string l3=!a.DomainsChecked?"SKIP":(r.Domains.Length>0&&r.Domains.All(d=>d.TlsOk)?"OK":r.Domains.Any(d=>d.TlsOk)?"PARTIAL":"FAIL");
+   string l4=!a.DomainsChecked||!r.Domains.Any(d=>d.TlsOk)?"SKIP":(r.AntiBotDetected?"ANTIBOT":r.RateLimited?"RATELIMIT":r.HttpWarning?"REFUSED":r.Domains.Any(d=>!string.IsNullOrEmpty(d.HttpStatus)&&d.HttpStatus.StartsWith("TLS_OK_HTTP_",StringComparison.Ordinal))?"OK":"UNCHECKED");
+   r.LayerHealth="L1:"+l1+" L2:"+l2+" L3:"+l3+" L4:"+l4+" L5:UNVERIFIED";
    if(!final){r.Verdict="Pending";return r;}
    if(a.Attempts==0){r.Verdict="NotMeasured";r.Detail=a.Cancelled?"cancelled":!string.IsNullOrEmpty(a.LastError)?a.LastError:"time budget exhausted";return r;}
    double blended=r.TlsMs>=0
@@ -185,19 +196,30 @@ namespace AntigravityGeminiDns {
    else if(!r.Alive)r.Verdict="Dead";
    else if(r.Domains.Length>0&&domainsPassed==0)r.Verdict="Incompatible";
    else if(!r.DomainsOk)r.Verdict="Partial";
+   else if(r.AntiBotDetected)r.Verdict="AntiBot";
+   else if(r.RateLimited)r.Verdict="RateLimited";
+   else if(r.HttpWarning)r.Verdict="Partial";
    else if(r.Availability<0.8||r.Stability<0.7||r.Reach<ReachThreshold)r.Verdict="Flaky";
    else if(r.MedianMs>700)r.Verdict="Slow";
    else r.Verdict="Good";
    if(!r.DomainsOk)score*=0.4;
+   else if(r.AntiBotDetected)score*=0.35;
+   else if(r.RateLimited)score*=0.45;
+   else if(r.HttpWarning)score*=0.55;
    if(!r.Alive)score=0;
    r.Score=(int)Math.Round(score);
    // a pool with dead answer addresses is not fit for use. The reach threshold is the one behind the "Flaky" verdict (75 %).
    r.Selectable=!a.Truncated&&CompleteCoverage(r)&&r.Alive&&r.DomainsOk&&r.Availability>=0.6&&r.Stability>=0.6&&r.Reach>=ReachThreshold;
-   // Custom and experimental profiles are never auto-recommended ahead of verified non-experimental catalog profiles unless Good; custom stays manual-only.
-   r.Recommendable=r.Selectable&&!r.Custom&&(!r.Experimental||r.Verdict=="Good");
+   // L4 anti-bot / HTTP refusals are never auto-recommended as Best; custom stays manual-only.
+   r.Recommendable=r.Selectable&&!r.Custom&&!r.AntiBotDetected&&!r.RateLimited&&!r.HttpWarning&&(!r.Experimental||r.Verdict=="Good");
    var notes=new List<string>();
    if(!CompleteCoverage(r))notes.Add("pin coverage "+r.Pins.Count(p=>p.CompletedRounds>0&&!p.Incomplete)+"/"+r.Pins.Length);
-   foreach(var d in r.Domains)if(!d.Resolved||!d.TlsOk)notes.Add(d.Host.Split('.')[0]+": "+(d.Error??(d.Resolved?"TLS":"no answer")));
+   foreach(var d in r.Domains){
+    if(!d.Resolved||!d.TlsOk)notes.Add(d.Host.Split('.')[0]+": "+(d.Error??(d.Resolved?"TLS":"no answer")));
+    else if(d.AntiBot)notes.Add(d.Host.Split('.')[0]+": Google /sorry (anti-bot)");
+    else if(d.RateLimited)notes.Add(d.Host.Split('.')[0]+": HTTP 429 rate-limit");
+    else if(d.HttpRefusal)notes.Add(d.Host.Split('.')[0]+": "+(d.HttpStatus??"HTTP_REFUSAL"));
+   }
    if(r.Reach>0&&r.Reach<1)notes.Add("reach "+(int)Math.Round(r.Reach*100)+"%");
    if(!string.IsNullOrEmpty(a.LastError)&&!a.LastError.StartsWith("SKIPPED")&&r.Availability<1&&!notes.Any(n=>n.Contains(a.LastError)))notes.Add("last error: "+a.LastError);
    r.Detail=string.Join("; ",notes);
@@ -213,6 +235,7 @@ namespace AntigravityGeminiDns {
    var ordered=results
     .OrderByDescending(r=>CanSelect(r)&&r.Recommendable)
     .ThenByDescending(CanSelect)
+    .ThenByDescending(r=>!r.AntiBotDetected&&!r.RateLimited&&!r.HttpWarning)
     .ThenByDescending(r=>!r.Custom&&!r.Experimental)
     .ThenByDescending(r=>r.TlsMs>=0)
     .ThenByDescending(r=>r.DomainsOk)
@@ -267,7 +290,7 @@ namespace AntigravityGeminiDns {
    if(!Uri.TryCreate(p.Template,UriKind.Absolute,out var endpoint)||endpoint.Scheme!=Uri.UriSchemeHttps){a.LastError="INVALID_CONFIG";return;}
    if(pins.Length==0&&t is LiveTransport&&!IPAddress.TryParse(endpoint.IdnHost,out _)) {
     try{
-     SavedAddr saved=null;try{saved=SavedAddresses.Find(AppSettings.Load().SavedAddrs,p.Template);}catch{}
+     SavedAddr saved=null;try{saved=SavedAddresses.Find(AppSettings.TryReadWithoutSideEffects(AppSettings.FilePath).SavedAddrs,p.Template);}catch{}
      var plan=await AddressResolver.ResolveLiveAsync(p.Template,Array.Empty<string>(),budget,saved);
      if(plan.Servers.Length>0){pins=plan.Servers.Select(ip=>new PinCoverage{Server=ip}).ToArray();a.Pins=pins;}
      else{a.LastError=string.IsNullOrEmpty(plan.Error)?"BOOTSTRAP_NO_ADDRESS":plan.Error;return;}
@@ -353,7 +376,7 @@ namespace AntigravityGeminiDns {
    catch(Exception){a.LastError="PROBE_FAILED";a.Truncated=true;}
    foreach(var pin in pins)if(pin.Scheduled>pin.CompletedRounds)pin.Incomplete=true;
    // Google-domain check: probe all resolved target hosts in parallel so one dead proxy IP does not stall every subsequent host.
-   bool anyDomainTruncated=false;
+   int anyDomainTruncated=0;
    string domainTruncError=null;
    var domainTasks=targets.Select(async host=>{
     var dr=new DomainResult{Host=host,Ok=a.DomOk[host],Total=a.DomTotal[host],Resolved=a.DomOk[host]>0};
@@ -364,18 +387,39 @@ namespace AntigravityGeminiDns {
       // The live transport passes this deadline to the socket and TLS I/O; the wait also bounds a faulty injected transport.
       var checks=await WaitTransport(Task.WhenAll(ips.Select(ip=>t.AnswerTlsAsync(p,ip,host,o.RequestTimeoutMs,budget))),t,budget);
       bool incompleteTls=checks.Any(c=>c.Error=="NETWORK_ADMISSION_TIMEOUT");
-      if(incompleteTls){anyDomainTruncated=true;domainTruncError??="NETWORK_ADMISSION_TIMEOUT";}
+      if(incompleteTls){Interlocked.Exchange(ref anyDomainTruncated,1);Interlocked.CompareExchange(ref domainTruncError,"NETWORK_ADMISSION_TIMEOUT",null);}
       dr.Reachable=checks.Count(c=>c.Ok);dr.TlsOk=dr.Reachable>0;
+      var okChecks=checks.Where(c=>c.Ok).ToArray();
+      if(okChecks.Length>0){
+       var cleanHttpCheck=okChecks.FirstOrDefault(c=>!c.AntiBot&&!c.RateLimited&&!c.HttpRefusal&&!string.IsNullOrEmpty(c.HttpStatus)&&c.HttpStatus.StartsWith("TLS_OK_HTTP_",StringComparison.Ordinal));
+       bool anyRefusal=okChecks.Any(c=>c.AntiBot||c.RateLimited||c.HttpRefusal);
+       if(cleanHttpCheck!=null){
+        dr.HttpCode=cleanHttpCheck.HttpCode;
+        dr.HttpStatus=cleanHttpCheck.HttpStatus;
+       }else if(anyRefusal){
+        var firstBad=okChecks.First(c=>c.AntiBot||c.RateLimited||c.HttpRefusal);
+        dr.AntiBot=okChecks.Any(c=>c.AntiBot);
+        dr.RateLimited=!dr.AntiBot&&okChecks.Any(c=>c.RateLimited);
+        dr.HttpRefusal=true;
+        dr.HttpCode=firstBad.HttpCode;
+        dr.HttpStatus=firstBad.HttpStatus;
+        dr.Error=dr.AntiBot?"HTTP_ANTIBOT_SORRY":dr.RateLimited?"HTTP_429_RATELIMIT":(firstBad.HttpStatus??"HTTP_REFUSAL");
+       }else{
+        var firstOk=okChecks[0];
+        dr.HttpCode=firstOk.HttpCode;
+        dr.HttpStatus=firstOk.HttpStatus;
+       }
+      }
       if(!dr.TlsOk)dr.Error=incompleteTls?"NETWORK_ADMISSION_TIMEOUT":checks.Select(c=>c.Error).FirstOrDefault(e=>!string.IsNullOrEmpty(e))??"TLS";
-     }catch(OperationCanceledException){dr.Error="NOT_CHECKED";anyDomainTruncated=true;}
-     catch(Exception){dr.Error="PROBE_FAILED";anyDomainTruncated=true;}
+     }catch(OperationCanceledException){dr.Error="NOT_CHECKED";Interlocked.Exchange(ref anyDomainTruncated,1);}
+     catch(Exception){dr.Error="PROBE_FAILED";Interlocked.Exchange(ref anyDomainTruncated,1);}
     }
-    else if(dr.Resolved){dr.Error="NOT_CHECKED";anyDomainTruncated=true;}
+    else if(dr.Resolved){dr.Error="NOT_CHECKED";Interlocked.Exchange(ref anyDomainTruncated,1);}
     else dr.Error=a.DomError.TryGetValue(host,out var e)?e:"NO_ANSWER";
     return dr;
    }).ToArray();
    a.Domains=await Task.WhenAll(domainTasks);
-   if(anyDomainTruncated){a.Truncated=true;if(domainTruncError!=null)a.LastError=domainTruncError;}
+   if(Volatile.Read(ref anyDomainTruncated)!=0){a.Truncated=true;var err=Volatile.Read(ref domainTruncError);if(err!=null)a.LastError=err;}
    a.DomainsChecked=true;
   }
 
@@ -404,6 +448,7 @@ namespace AntigravityGeminiDns {
         } else if(result.Verdict=="Partial"&&result.Alive&&result.Domains.Length>0&&result.Domains.Count(d=>d.Resolved&&d.TlsOk)==0) {
          result.Verdict="Incompatible";result.Selectable=false;result.Recommendable=false;result.Best=false;
         }
+        if(result.AntiBotDetected||result.RateLimited||result.HttpWarning){result.Recommendable=false;result.Best=false;}
        }
        if(!run.Results.Any(result=>result.Best&&CanSelect(result)))run.Winner=null;
       }
@@ -429,15 +474,16 @@ namespace AntigravityGeminiDns {
 
  // Real network: DoH over HTTP/2 to the pinned IP (port taken from the template), TLS validated by name.
  public sealed class LiveTransport:IBenchTransport,IDisposable {
-  readonly ConcurrentDictionary<string,HttpClient> clients=new ConcurrentDictionary<string,HttpClient>();
+  readonly ConcurrentDictionary<string,Lazy<HttpClient>> clients=new ConcurrentDictionary<string,Lazy<HttpClient>>();
   readonly ConcurrentDictionary<string,Lazy<Task<TlsInfo>>> answerCache=new ConcurrentDictionary<string,Lazy<Task<TlsInfo>>>();
-  HttpClient Client(ProfileSpec p,string server)=>clients.GetOrAdd(p.Id+"|"+p.Template+"|"+server,_=>{
+  readonly CancellationTokenSource transportCts=new CancellationTokenSource();
+  HttpClient Client(ProfileSpec p,string server)=>clients.GetOrAdd(p.Id+"|"+p.Template+"|"+server,_=>new Lazy<HttpClient>(()=>{
    var ip=IPAddress.Parse(server);
    var handler=new SocketsHttpHandler{UseProxy=false,AllowAutoRedirect=false,PooledConnectionIdleTimeout=TimeSpan.FromSeconds(30)};
    handler.SslOptions.RemoteCertificateValidationCallback=CertRevocation.Callback;
    handler.ConnectCallback=async(ctx,ct)=>{var s=new Socket(ip.AddressFamily,SocketType.Stream,ProtocolType.Tcp){NoDelay=true};try{await s.ConnectAsync(ip,ctx.DnsEndPoint.Port,ct);return new NetworkStream(s,true);}catch{s.Dispose();throw;}};
    return new HttpClient(handler){Timeout=Timeout.InfiniteTimeSpan};
-  });
+  },LazyThreadSafetyMode.ExecutionAndPublication)).Value;
   public Task<TlsInfo> HandshakeAsync(ProfileSpec p,string server,int timeoutMs,CancellationToken ct)=>Probing.TlsAsync(server,p.Port,p.Host,timeoutMs,ct);
   public async Task<Reply> QueryAsync(ProfileSpec p,string server,string host,int type,int timeoutMs,CancellationToken ct) {
    ArgumentNullException.ThrowIfNull(p);var saddr=IPAddress.Parse(server);Wire.Query(host,type,1);if(timeoutMs<=0)throw new ArgumentOutOfRangeException(nameof(timeoutMs));
@@ -456,13 +502,41 @@ namespace AntigravityGeminiDns {
    direct.NetworkMilliseconds=direct.Milliseconds;direct.CallerWallMilliseconds=wall.ElapsedMilliseconds;direct.Milliseconds=direct.CallerWallMilliseconds;return direct;
   }
   public async Task<TlsInfo> AnswerTlsAsync(ProfileSpec p,string ip,string host,int timeoutMs,CancellationToken ct) {
+   ct.ThrowIfCancellationRequested();
    string key=ip+"|"+host;
-   var work=answerCache.GetOrAdd(key,_=>new Lazy<Task<TlsInfo>>(()=>Probing.TlsAsync(ip,443,host,timeoutMs,ct)));
+   var work=answerCache.GetOrAdd(key,_=>new Lazy<Task<TlsInfo>>(async()=>{
+    var info=await Probing.TlsAsync(ip,443,host,timeoutMs,transportCts.Token).ConfigureAwait(false);
+    if(info.Ok){
+     try{
+      using var l4Cts=CancellationTokenSource.CreateLinkedTokenSource(transportCts.Token);
+      l4Cts.CancelAfter(Math.Min(Math.Max(timeoutMs,1500),3500));
+      string httpRes=await Program.Tls(ip,host,l4Cts.Token).ConfigureAwait(false);
+      info.ApplyHttpProbe(httpRes);
+     }catch{}
+    }
+    return info;
+   },LazyThreadSafetyMode.ExecutionAndPublication));
    void Forget()=>((ICollection<KeyValuePair<string,Lazy<Task<TlsInfo>>>>)answerCache).Remove(new KeyValuePair<string,Lazy<Task<TlsInfo>>>(key,work));
-   try{var result=await work.Value;if(!result.Ok)Forget();return result;}
-   catch(OperationCanceledException){Forget();throw;}
+   var task=work.Value;
+   _=task.ContinueWith(t=>{var _=t.Exception;},TaskContinuationOptions.OnlyOnFaulted);
+   try{
+    var result=await task.WaitAsync(ct).ConfigureAwait(false);
+    if(!result.Ok)Forget();
+    return result;
+   }catch(OperationCanceledException) when(ct.IsCancellationRequested&&!transportCts.IsCancellationRequested){
+    // Only this caller cancelled; keep the shared probe alive for sibling callers.
+    throw;
+   }catch{
+    Forget();
+    throw;
+   }
   }
-  public void Dispose(){foreach(var c in clients.Values)c.Dispose();clients.Clear();}
+  public void Dispose(){
+   try{transportCts.Cancel();}catch{}
+   foreach(var c in clients.Values){if(c.IsValueCreated)try{c.Value.Dispose();}catch{}}
+   clients.Clear();
+   try{transportCts.Dispose();}catch{}
+  }
  }
 
  // Scripted transport for offline tests: replies are real DNS wire packets (built by tests\helpers\SyntheticWire.ps1) parsed by the real Wire.Parse.

@@ -1,9 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
-using System.IO;
 using System.Linq;
-using System.Net;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -38,62 +36,71 @@ namespace AntigravityGeminiDns {
     Title=title;Subtitle=subtitle;TitleInk=titleInk;Tray=tray;TrayTooltip=trayTooltip;TrayStatus=trayStatus;LogoActive=logoActive;
    }
   }
+  static string ClampTrayTooltip(string text)=>string.IsNullOrEmpty(text)?"AGDNS":text.Length<=63?text:text.Substring(0,62)+"…";
   BridgePresentation ResolveBridgePresentation(bool showFix,bool showAlt){
    string title=BridgeTitle;
-   bool checkedReady=isActive&&ServiceReady&&!ServiceHasWarnings&&!partialBridge&&!trustRevokedWhileActive&&!evidenceUncertain;
+   bool checkedReady=BridgeVerified;
+   bool hasError=recoveryNeeded||showFix||ServiceHasFailure||altHostsDrifted||(needsRestore&&!isActive&&!Checking&&!busy)||(!isActive&&(!altHostsActive||health?.Kind==HealthKind.Drift||lastCode=="RECOVERY_REQUIRED"||lastCode=="HOSTS_CONFLICT"||lastCode=="ALT_HOSTS_MISMATCH")&&statusDetail!=null);
+   bool hasWarning=trustRevokedWhileActive||partialBridge||ServiceHasWarnings||(altHostsActive&&!isActive&&!hasError)||evidenceUncertain;
    string subtitle;
-   if(busy)subtitle="";
+   if(busy)subtitle=needsRestore?L.T("Восстановление системных правил DNS…"):L.T("Применение системных правил DNS…");
    else if(Checking)subtitle=L.T("Читаем системные правила и журнал…");
+   else if(ServiceHasFailure)subtitle=L.T("Диагностика обнаружила сбой. Нажмите для подробностей.");
    else if(trustRevokedWhileActive)subtitle=L.T("Проверки после UAC отозваны; проверьте снова");
    else if(partialBridge)subtitle=L.T("Часть доменов через мост; часть под чужими правилами или с ограничениями.");
    else if(ServiceHasWarnings)subtitle=L.T("Часть сервисов работает с ограничениями.");
    else{
     string outcome=needsRestore?connectionOutcomeFn?.Invoke():null;
     if(!string.IsNullOrEmpty(outcome))subtitle=outcome;
-    else if(checkedReady)subtitle=L.T("DNS и TLS проверены; приложения не проверены");
-    else if(isActive)subtitle=L.T("Правила применены; DNS и TLS не проверены");
-    else if(altHostsActive)subtitle=L.T("Выбранные домены в hosts (без NRPT). Нажмите «Отключить запасной режим» для отката.");
+    else if(checkedReady)subtitle=L.T("DNS, TLS и маршрут подтверждены");
+    else if(AutoVerifyRunning)subtitle=L.T("Проверка доступности DNS и TLS…");
+    else if(isActive&&evidenceUncertain)subtitle=lastCheck?.Kind==HealthKind.Suspect?L.T("Повторная проверка доступности…"):L.T("Проверка не завершилась; повторите диагностику");
+    else if(isActive)subtitle=L.T("Проверка доступности DNS и TLS…");
+    else if(altHostsActive&&health?.Kind!=HealthKind.Drift&&statusDetail==null)subtitle=L.T("Выбранные домены в hosts (без NRPT). Нажмите «Отключить запасной режим» для отката.");
+    else if(altHostsActive&&statusDetail!=null)subtitle=CompactStatusDetail;
     else subtitle=L.T("Мост DNS не используется.");
    }
    Color ink=checkedReady?Theme.Green
     :showAlt?Theme.StatusInfo
     :(busy||Checking)?Theme.Text
-    :(recoveryNeeded||trustRevokedWhileActive||ServiceHasWarnings||partialBridge||evidenceUncertain||altHostsActive)?Theme.Amber
-    :!isActive&&statusDetail!=null?Theme.Red
+    :hasError?Theme.Red
+    :(trustRevokedWhileActive||ServiceHasWarnings||partialBridge||evidenceUncertain||altHostsActive||(needsRestore&&!isActive))?Theme.Amber
     :Theme.Text;
-   bool trayCaution=Checking||evidenceUncertain||altHostsActive||(isActive&&(!ServiceReady||ServiceHasWarnings||partialBridge||trustRevokedWhileActive));
-   var trayState=TrayColor.From(isActive||altHostsActive,trayCaution,busy,recoveryNeeded,showFix);
+   bool trayCaution=Checking||hasWarning;
+   var trayState=TrayColor.From(isActive||altHostsActive,trayCaution,busy,hasError,showFix||(needsRestore&&!isActive&&!Checking&&!busy));
    string working=L.T("Выполняю…")+(recoveryNeeded?" · "+L.T("требуется восстановление"):"");
    string trayTip=busy?"AGDNS — "+working
-    :evidenceUncertain?L.T("AGDNS — требуется проверка")
-    :trustRevokedWhileActive?L.T("AGDNS — требуется перепроверка")
-    :(ServiceHasWarnings||partialBridge)?L.T("AGDNS — мост подключён частично")
-    :altHostsActive&&!isActive?L.T("AGDNS — запасной режим активен")
-    :checkedReady?L.T("AGDNS — мост подключён")+(speed!=null&&speed.Ms>=0?L.T(", пинг ")+speed.Ms+L.T(" мс"):"")
-    :isActive?L.T("AGDNS — правила применены; доступ не проверен")
-    :recoveryNeeded?L.T("AGDNS — требуется восстановление")
-    :L.T("AGDNS — мост отключён");
+    :recoveryNeeded?L.T("AGDNS — Требуется восстановление")
+    :(showFix||ServiceHasFailure||(needsRestore&&!isActive&&!Checking))?L.T("AGDNS — Требуется исправление")
+    :hasError?L.T("AGDNS — Ошибка подключения")
+    :Checking?L.T("AGDNS — Проверка…")
+    :trustRevokedWhileActive?L.T("AGDNS — Требуется перепроверка")
+    :(ServiceHasWarnings||partialBridge)?L.T("AGDNS — Подключён частично")
+    :altHostsActive&&!isActive?L.T("AGDNS — Запасной режим")
+    :evidenceUncertain?L.T("AGDNS — Требуется проверка")
+    :isActive?L.T("AGDNS — Подключён")
+    :L.T("AGDNS — Не подключён");
    string trayStat=L.T("Мост: ")+(busy?working
-    :showFix?L.T("требует починки")
-    :evidenceUncertain?L.T("проверка неполна")
+    :recoveryNeeded?L.T("требуется восстановление")
+    :(showFix||ServiceHasFailure)?L.T("требует починки")
+    :hasError?L.T("ошибка подключения")
+    :Checking?L.T("проверяю…")
     :trustRevokedWhileActive?L.T("требует перепроверки")
     :(ServiceHasWarnings||partialBridge)?L.T("подключён частично")
     :altHostsActive&&!isActive?L.T("запасной режим")
-    :Checking?L.T("проверяю…")
-    :checkedReady?L.T("подключён")
-    :isActive?L.T("подключён (не проверен)")
-    :recoveryNeeded?L.T("требуется восстановление")
+    :evidenceUncertain?L.T("требуется проверка")
+    :isActive?L.T("подключён")
     :needsRestore?L.T("требует внимания")
-    :L.T("отключён"));
-   return new BridgePresentation(title,subtitle,ink,trayState,trayTip,trayStat,checkedReady);
+    :L.T("не подключён"));
+   return new BridgePresentation(title,subtitle,ink,trayState,ClampTrayTooltip(trayTip),trayStat,checkedReady);
   }
-  bool ServiceHasWarnings=>ServiceReady&&serviceReport?.HasWarnings==true;
-  string BridgeTitle=>recoveryNeeded||health?.Kind==HealthKind.Drift||needsRestore&&!isActive||!known?(L.En?"Bridge needs repair":"Мост требует исправления"):trustRevokedWhileActive?L.T("Мост требует перепроверки"):(ServiceHasWarnings||partialBridge)?L.T("Мост подключён частично"):altHostsActive&&!needsRestore?L.T("Запасной режим активен"):isActive?L.T("Мост подключён"):L.T("Мост отключён");
+  string BridgeTitle=>recoveryNeeded||ServiceHasFailure||altHostsDrifted||health?.Kind==HealthKind.Drift||needsRestore&&!isActive||!known?(L.En?"Bridge needs repair":"Мост требует исправления"):trustRevokedWhileActive?L.T("Мост требует перепроверки"):(ServiceHasWarnings||partialBridge)?L.T("Мост подключён частично"):altHostsActive&&!needsRestore?L.T("Запасной режим активен"):isActive?L.T("Мост подключён"):L.T("Мост отключён");
   string BridgeContextSummary()=>ResolveBridgePresentation(health!=null&&health.Kind==HealthKind.Drift&&health.CanFix&&!recoveryNeeded&&needsRestore&&offer==null,offer!=null&&!recoveryNeeded).Subtitle;
   static string ConflictTargetDetail(string targets)=>string.IsNullOrWhiteSpace(targets)?"":"\n"+(L.En?"Affected namespaces — ":"Затронутые домены — ")+targets;
   static string ConflictSourceDetail(bool agUnlocker)=>agUnlocker?"\n"+Doctor.AgUnlockerMarkerText:"";
   CodeInfo StatusInfo(string code,string conflictTargets=null,bool agUnlocker=false){lastCode=CodeTable.TokenOf(code);Title(()=>BridgeTitle);Detail(()=>{var i=CodeTable.Lookup(code);return code==HealthMonitor.ProviderDown?(L.En?"Check the selected DNS profile below.":"Проверьте выбранный DNS-профиль ниже."):i.Text+ConflictTargetDetail(conflictTargets)+ConflictSourceDetail(agUnlocker)+"\n"+i.Action;});return CodeTable.Lookup(code);}
   void Settle(string engineOutput,long? evidenceRevision=null,string networkRevision=null){
+   ResetEvidenceContextCache();
    evidenceUncertain=false;networkEvidenceUtc=DateTime.UtcNow;offer=null;health=null;lastNotifiedCode=null;lastCheck=null;Present(engineOutput);
    if(evidenceRevision.HasValue&&(evidenceRevision.Value!=Volatile.Read(ref evidenceSerial)||networkRevision==null||networkRevision!=NetworkRevisionForEvidence()))InvalidateNetworkEvidence();
   }
@@ -101,14 +108,10 @@ namespace AntigravityGeminiDns {
    // Classic laconic top-to-bottom composition: logo -> status -> context -> main button -> services -> DNS profile -> details link.
    
    bigLogo.Bounds=new Rectangle((W-LogoS)/2,LogoY,LogoS,LogoS);bigLogo.Visible=true;bigLogo.Badge=LogoBadge.Off;pg.Controls.Add(bigLogo);
-   statusLabel.Bounds=new Rectangle(24,StatusY,W-48,24);statusLabel.Font=Theme.FontStatus();statusLabel.ForeColor=Theme.Text;statusLabel.BackColor=Color.Transparent;statusLabel.TextAlign=ContentAlignment.MiddleCenter;statusLabel.UseMnemonic=false;Title(()=>L.T("Проверяю мост…"));pg.Controls.Add(statusLabel);
+   statusLabel.Bounds=new Rectangle(24,StatusY,W-48,26);statusLabel.Font=Theme.FontStatus();statusLabel.ForeColor=Theme.Text;statusLabel.BackColor=Color.Transparent;statusLabel.TextAlign=ContentAlignment.MiddleCenter;statusLabel.UseMnemonic=false;Title(()=>L.T("Проверяю мост…"));pg.Controls.Add(statusLabel);
    subLabel.Bounds=new Rectangle(24,96,W-48,20);subLabel.Font=Theme.FontSupport();subLabel.ForeColor=Theme.Muted;subLabel.BackColor=Color.Transparent;subLabel.TextAlign=ContentAlignment.TopCenter;subLabel.UseMnemonic=false;subLabel.AutoEllipsis=false;subLabel.DotSource=ProfileLineDot;
    subLabel.Click+=(_,__)=>{if(DetailsWorthShowing(false))OpenBridgeDetails();};
    pg.Controls.Add(subLabel);
-   heroStrip.Bounds=new Rectangle(22,MainY+MainH+8,W-44,HeroStripH);
-   heroStrip.Click+=(_,__)=>{if(DetailsWorthShowing(false))OpenBridgeDetails();};
-   heroStripTip=Theme.CreateToolTip(7000);pg.Disposed+=(_,__)=>heroStripTip?.Dispose();
-   pg.Controls.Add(heroStrip);
    bridge.OrbitToggle=false;bridge.Icon=IconKind.Power;fixBtn.Icon=IconKind.Wrench;altBtn.Icon=IconKind.Refresh;checkDnsBtn.Visible=false;switchProfileBtn.Visible=false;
    BtnAsync(pg,bridge,L.T("Подключить мост"),new Rectangle(14,MainY,W-28,MainH),Theme.Accent,async()=>{
     if(altHostsActive&&!needsRestore){
@@ -142,7 +145,8 @@ namespace AntigravityGeminiDns {
    Btn(detailsPanel,detailsClose,L.T("Закрыть"),new Rectangle(pw-18-92,12,92,28),Theme.Raised,()=>{detailsPanel.Visible=false;LeaveOverlayFocus();});
    detailsBody=new RoundPanel{Fill=Theme.Field,Border=Theme.Divider,Radius=Theme.RadiusCtrl,Bounds=new Rectangle(18,48,pw-36,PageBottom-20-48-56)};
    detailsPanel.Controls.Add(detailsBody);
-   detailsBox=new TextBox{Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.None,WordWrap=true,BorderStyle=BorderStyle.None,BackColor=Theme.Field,ForeColor=Theme.LogText,Font=Theme.FontBody(),TabStop=false};
+   detailsBox=new TextBox{Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.None,WordWrap=true,BorderStyle=BorderStyle.None,BackColor=Theme.Field,ForeColor=Theme.LogText,Font=Theme.FontSupport(),TabStop=false};
+   detailsBox.HandleCreated+=(_,__)=>{SendMessage(detailsBox.Handle,0x00D3,(IntPtr)3,(IntPtr)((6<<16)|6));};
    detailsScroll=DarkVScrollBar.Attach(detailsBox);
    detailsScroll.VisibleChanged+=(_,__)=>LayoutDetailsBox();
    detailsBody.Controls.Add(detailsBox);detailsBody.Controls.Add(detailsScroll);
@@ -179,12 +183,14 @@ namespace AntigravityGeminiDns {
   }
   void LogProfileNotes(ProfileItem p){
    var spec=p.Custom?null:ProfileCatalog.BuiltIn.Find(p.Name);
-   Log(L.T("Профиль: ")+p.Name+(p.Reserve?L.T(" (резервный профиль)"):"")+(p.Experimental?L.T(" (экспериментальный: не рекомендуется, пока замер не покажет «Работает»)"):p.Custom?L.T(" (свой: не входит в официально поддерживаемые)"):""));
-   Log("DoH: "+p.Template+"; "+L.T("Закреплённые адреса: ")+(p.Servers.Length==0?L.T("нет, адреса ищутся при подключении"):string.Join(", ",p.Servers)));
+   string screenTag=p.Experimental?L.T(" (экспериментальный)"):p.Custom?L.T(" (свой)"):p.Reserve?L.T(" (резервный)"):"";
+   string rawHead=L.T("Профиль: ")+p.Name+(p.Reserve?L.T(" (резервный профиль)"):"")+(p.Experimental?L.T(" (экспериментальный: не рекомендуется, пока замер не покажет «Работает»)"):p.Custom?L.T(" (свой: не входит в официально поддерживаемые)"):"");
+   LogEvent(L.T("Профиль: ")+p.Name+screenTag,rawHead);
+   LogRawOnly("DoH: "+p.Template+"; "+L.T("Закреплённые адреса: ")+(p.Servers.Length==0?L.T("нет, адреса ищутся при подключении"):string.Join(", ",p.Servers)));
    if(spec==null)return;
-   Log(ProviderCatalogEvidence.Summary(spec,L.En));
-   if(!string.IsNullOrWhiteSpace(spec.KnownIssue))Log(L.T("\r\nИзвестная проблема: ").Trim()+" "+spec.KnownIssue);
-   if(!string.IsNullOrWhiteSpace(spec.Note))Log(L.T("\r\nЗаметка: ").Trim()+" "+spec.Note);
+   LogRawOnly(ProviderCatalogEvidence.Summary(spec,L.En));
+   if(!string.IsNullOrWhiteSpace(spec.KnownIssueFor(L.En)))LogRawOnly(L.T("\r\nИзвестная проблема: ").Trim()+" "+spec.KnownIssueFor(L.En));
+   if(!string.IsNullOrWhiteSpace(spec.NoteFor(L.En)))LogRawOnly(L.T("\r\nЗаметка: ").Trim()+" "+spec.NoteFor(L.En));
   }
   internal void ShowDetails(string profileName,string extra=null){
    detailsProfile=profileName;detailsExtra=extra;
@@ -198,9 +204,12 @@ namespace AntigravityGeminiDns {
    if(isActive&&addrSource.Length>0&&p==Current)sb.Append(addrSource+"\r\n");
    if(isActive&&p==Current){
     string verifyText=trustRevokedWhileActive?L.T("отозваны после смены UAC; требуется перепроверка")
+     :ServiceHasFailure?L.T("обнаружен сбой; подробности в диагностике")
      :ServiceHasWarnings?L.T("пройдены с предупреждениями (есть недоступные сервисы)")
      :ServiceReady?L.T("DNS и TLS проверены; работа приложений не проверяется автоматически")
-     :(checksPassed&&!evidenceUncertain&&DateTime.UtcNow-networkEvidenceUtc<Doctor.Freshness)?L.T("пройдены при подключении")
+     :HasFreshBridgeCheck?L.T("DNS, TLS и маршрут подтверждены")
+     :AutoVerifyRunning?L.T("выполняется автоматическая проверка доступности")
+     :evidenceUncertain?L.T("проверка не завершилась или устарела (вкладка «Замер» → «Логи» → «Диагностика»)")
      :L.T("не выполнялись (вкладка «Замер» → «Логи» → «Диагностика»)");
     sb.Append(L.T("Сетевые проверки: ")+verifyText+"\r\n");
    }
@@ -214,8 +223,8 @@ namespace AntigravityGeminiDns {
    }
    if(spec!=null){
     sb.Append(ProviderCatalogEvidence.Summary(spec,L.En)+"\r\n");
-    if(!string.IsNullOrWhiteSpace(spec.KnownIssue))sb.Append(L.T("\r\nИзвестная проблема: ")+spec.KnownIssue+"\r\n");
-    if(!string.IsNullOrWhiteSpace(spec.Note))sb.Append(L.T("\r\nЗаметка: ")+spec.Note+"\r\n");
+    if(!string.IsNullOrWhiteSpace(spec.KnownIssueFor(L.En)))sb.Append(L.T("\r\nИзвестная проблема: ")+spec.KnownIssueFor(L.En)+"\r\n");
+    if(!string.IsNullOrWhiteSpace(spec.NoteFor(L.En)))sb.Append(L.T("\r\nЗаметка: ")+spec.NoteFor(L.En)+"\r\n");
    }
    if(!string.IsNullOrWhiteSpace(extra))sb.Append("\r\n"+extra.Replace("\r\n","\n").Replace("\n","\r\n")+"\r\n");
    if(!string.IsNullOrEmpty(lastCode)){
@@ -258,8 +267,10 @@ namespace AntigravityGeminiDns {
     var p=Current;
     Title(()=>L.T("Выполняю…"));
     outcome=await ConflictResolver.ExecuteAsync(dlg.SelectedPlan,report,p.Servers,p.Template,currentCts.Token,p.Custom?null:p.Name);
-    Log("Устранение конфликтов: "+(outcome.Code??"UNKNOWN")+(outcome.AppliedZapretFiles>0?"; zapret files="+outcome.AppliedZapretFiles:"")+(outcome.CleanedProxy?"; proxy cleaned":""));
-    if(!string.IsNullOrWhiteSpace(outcome.EngineJson))LogBlock(outcome.EngineJson);
+    string cfRaw="Устранение конфликтов: "+(outcome.Code??"UNKNOWN")+(outcome.AppliedZapretFiles>0?"; zapret files="+outcome.AppliedZapretFiles:"")+(outcome.CleanedProxy?"; proxy cleaned":"");
+    string cfScreen=L.T("Устранение конфликтов: ")+(outcome.Ok?L.T("выполнено"):(CodeTable.Known(outcome.Code)?CodeTable.Lookup(outcome.Code).Title:L.T("ошибка")));
+    LogEvent(cfScreen,cfRaw,outcome.Ok?"OK":"ERR");
+    if(!string.IsNullOrWhiteSpace(outcome.EngineJson))LogRawOnly(outcome.EngineJson);
     history.Append("resolve-conflicts",outcome.Code??"ENGINE_ERROR",outcome.Ok,p.Custom?"custom":p.Name);
     InvalidateNetworkEvidence();
    }catch(OperationCanceledException){Title(()=>L.T("Операция отменена"));return;}
@@ -286,7 +297,8 @@ namespace AntigravityGeminiDns {
    try{
     var p=Current;
     res=await ConflictResolver.RollbackAllAsync(p.Servers,p.Template,currentCts.Token);
-    Log("Откат конфликтов: "+(res.Code??"UNKNOWN"));
+    string rbScreen=L.T("Откат конфликтов: ")+(res.Ok?L.T("выполнено"):(CodeTable.Known(res.Code)?CodeTable.Lookup(res.Code).Title:L.T("ошибка")));
+    LogEvent(rbScreen,"Откат конфликтов: "+(res.Code??"UNKNOWN"),res.Ok?"OK":"ERR");
     history.Append("rollback-conflicts",res.Code??"ENGINE_ERROR",res.Ok,p.Custom?"custom":p.Name);
     InvalidateNetworkEvidence();
    }catch(OperationCanceledException){Title(()=>L.T("Операция отменена"));return;}
@@ -365,13 +377,13 @@ namespace AntigravityGeminiDns {
   async Task RefreshInstalledAppsAsync(){
    if(appScanStarted||IsDisposed)return;appScanStarted=true;
    try{
+    var patchOpts=BuildPatchScanOptions();
     var detected=await OffUi(()=>{
      var r=new bool?[]{true,true,true,null,true};
      try{
-      var targets=PatchScanner.Scan();
-      r[0]=targets.Any(t=>t.TargetId==PatchTargetId.Antigravity&&t.State!=PatchState.NotInstalled);
-      r[1]=targets.Any(t=>t.TargetId==PatchTargetId.AntigravityIde&&t.State!=PatchState.NotInstalled);
-      r[2]=targets.Any(t=>t.TargetId==PatchTargetId.CliAgy&&t.State!=PatchState.NotInstalled);
+      r[0]=PatchScanner.IsTargetInstalled(PatchTargetId.Antigravity,patchOpts);
+      r[1]=PatchScanner.IsTargetInstalled(PatchTargetId.AntigravityIde,patchOpts);
+      r[2]=PatchScanner.IsTargetInstalled(PatchTargetId.CliAgy,patchOpts);
      }catch{}
      try{r[4]=BrowserCatalog.Detect(browserUi.Environment).Count>0||settings.Browser==BrowserCatalog.OtherId;}catch{}
      return r;
@@ -432,13 +444,14 @@ namespace AntigravityGeminiDns {
     };
     if(ruleActive!=on)states[i]=ServiceTileState.Pending;
     else if(!on)states[i]=!inst?ServiceTileState.Unavailable:ServiceTileState.Off;
-    else states[i]=!inst?ServiceTileState.Unavailable:(i!=4&&ServiceReady&&!ServiceHasWarnings&&!trustRevokedWhileActive)?ServiceTileState.Verified:ServiceTileState.Configured;
+    else states[i]=!inst?ServiceTileState.Unavailable:(i!=4&&BridgeVerified)?ServiceTileState.Verified:ServiceTileState.Configured;
    }
    scopeSel.SetStates(states,scopeInstalled);
    scopeSel.Tips=BuildScopeTips(states);
   }
   internal static string InfoTextFor(BridgeScope scope)=>L.T("Утилита для восстановления стабильного доступа к Antigravity, Gemini и поддерживаемым сервисам Google без перенаправления всего сетевого трафика.");
   void SetScope(BridgeScope v){
+   if(IsDisposed||Disposing)return;
    if(v==BridgeScope.None)v=BridgeScope.Core;
    if(v!=ScopeNow)connectionOutcomeFn=null;
    scopeUpdating=true;try{scopeSel.SetOn(v.HasFlag(BridgeScope.Core),v.HasFlag(BridgeScope.Gemini),v.HasFlag(BridgeScope.Cli),v.HasFlag(BridgeScope.Ide),v.HasFlag(BridgeScope.Google));}finally{scopeUpdating=false;}
@@ -456,7 +469,7 @@ namespace AntigravityGeminiDns {
   bool HasPendingScopeChange=>isActive&&needsRestore&&!recoveryNeeded&&activeBridgeScope!=BridgeScope.None&&!SameEffectiveTargets(ScopeNow,activeBridgeScope);
   BridgeScope PickerScope=>(scopeSel.IsOn(0)?BridgeScope.Core:0)|(scopeSel.IsOn(1)?BridgeScope.Ide:0)|(scopeSel.IsOn(2)?BridgeScope.Cli:0)|(scopeSel.IsOn(3)?BridgeScope.Gemini:0)|(scopeSel.IsOn(4)?BridgeScope.Google:0);
   async void OnScopeSelected(){
-   if(scopeUpdating||scopeApplying)return;
+   if(scopeUpdating||scopeApplying||IsDisposed||Disposing)return;
    var want=PickerScope;var prev=ScopeNow;
    try{
     if(busy||benchRunning){SetScope(ScopeNow);return;}
@@ -464,6 +477,7 @@ namespace AntigravityGeminiDns {
      scopeApplying=true;UpdateButtons();
      try{if(!await AskBrowserAsync()){SetScope(ScopeNow);return;}}
      finally{scopeApplying=false;UpdateButtons();}
+     if(IsDisposed||Disposing)return;
      if(busy||benchRunning){SetScope(ScopeNow);return;}
     }
     if(needsRestore&&isActive){
@@ -475,7 +489,7 @@ namespace AntigravityGeminiDns {
      return;
     }
     SetScope(want);scopePendingApply=false;Log("Через мост: "+ScopeName(want)+" (со следующего подключения).");UpdateButtons();
-   }catch(Exception e){scopeApplying=false;SetScope(prev);UpdateButtons();Log("Выбор сервисов: "+e.Message);}
+   }catch(Exception e){scopeApplying=false;if(IsDisposed||Disposing)return;SetScope(prev);UpdateButtons();Log("Выбор сервисов: "+e.Message);}
   }
   bool SyncGeminiFromJournal(){
    try{
@@ -492,8 +506,10 @@ namespace AntigravityGeminiDns {
   string Scope=>ScopeName(ScopeNow);
   Color ProfileLineDot(){
    if(busy||Checking||statusDetail!=null||recoveryNeeded||trustRevokedWhileActive)return Color.Empty;
-   if(ServiceHasWarnings||partialBridge)return Theme.Amber;
-   return ServiceReady||isActive&&checksPassed&&!evidenceUncertain&&!recoveryNeeded?Theme.Green:Theme.Muted;
+   if(ServiceHasFailure)return Theme.Red;
+   if(ServiceHasWarnings||partialBridge||evidenceUncertain)return Theme.Amber;
+   if(AutoVerifyRunning)return Theme.AccentHover;
+   return BridgeVerified?Theme.Green:Theme.Muted;
   }
   void UpdateDetailsText(){UpdatePrecisionProfile();UpdateScopeTiles();scopeCaption.Text=ScopeNote;scopeSel.AccessibleDescription=ScopeNote;subLabel.Text=CompactStatusDetail??BridgeContextSummary();}
   (string text,Color dot) PingDetail(int i){
@@ -513,6 +529,7 @@ namespace AntigravityGeminiDns {
   bool DetailsWorthShowing(bool other)=>!busy&&!Checking&&!other&&(isActive||statusDetail!=null||recoveryNeeded||!string.IsNullOrWhiteSpace(lastInstruction));
   int CardUnits=>BridgeCardUnits;
   void UpdateButtons(){
+   if(IsDisposed||Disposing)return;
    if(!needsRestore||!isActive){activeBridgeScope=BridgeScope.None;scopePendingApply=false;}
    bool showFix=health!=null&&health.Kind==HealthKind.Drift&&health.CanFix&&!recoveryNeeded&&needsRestore;
    bool showAlt=offer!=null&&!recoveryNeeded;showFix=showFix&&!showAlt;
@@ -523,7 +540,7 @@ namespace AntigravityGeminiDns {
    bool bridgeActionEnabled=!busy&&known;
    detailsLink.Visible=false;
    subLabel.Cursor=DetailsWorthShowing(other)?Cursors.Hand:Cursors.Default;
-   FitServiceViewport();UpdateSummary();UpdateServiceStatus();
+   FitServiceViewport(allTabs:false);UpdateSummary();UpdateServiceStatus();
    bridge.Text=pendingScope?L.T("Применить к мосту"):bridgeActionText;bridge.AccessibleName=bridge.Text;bridge.Icon=recoveryNeeded?IconKind.Wrench:IconKind.Power;bridge.Glyph=null;
    if(altHostsActive&&!needsRestore&&!other&&!busy&&!Checking){bridge.Text=L.T("Отключить запасной режим");bridge.AccessibleName=bridge.Text;bridge.Icon=IconKind.Power;}
    else if(!needsRestore&&!other&&statusDetail!=null&&!busy&&!Checking){bridge.Text=L.T(HasBlockingPolicyConflict?"Проверить конфликт":"Повторить попытку");bridge.AccessibleName=bridge.Text;bridge.Icon=HasBlockingPolicyConflict?IconKind.Search:IconKind.Refresh;}
@@ -540,16 +557,15 @@ namespace AntigravityGeminiDns {
    LayoutDetailsActions();
    fixBtn.Visible=showFix;fixBtn.Enabled=bridgeActionEnabled;fixBtn.SetFill(Theme.Accent);fixBtn.ForeColor=Theme.ActionOn;
    if(trayFix!=null){trayFix.Visible=showFix;trayFix.Enabled=bridgeActionEnabled;}
-   profileSelect.Enabled=!busy&&!recoveryNeeded;diagBtn.Enabled=!busy;doctorBtn.Enabled=!busy;tgAutostart.Enabled=!busy&&!elevatedBusy;tgElevated.Enabled=!busy&&!elevatedBusy;tgQuiet.Enabled=!busy&&!elevatedBusy&&tgAutostart.Checked;scopeSel.Busy=scopeApplying;scopeSel.Enabled=scopeApplying||(!busy&&!(needsRestore&&!isActive));langSel.Enabled=!busy;
-   resetSettingsRow.Enabled=!busy&&!benchRunning&&!elevatedBusy;
+   profileSelect.Enabled=!busy&&!recoveryNeeded;diagBtn.Enabled=!busy&&!reportRunning&&!doctorRunning;doctorBtn.Enabled=!busy&&!doctorRunning&&!reportRunning;reportBtn.Enabled=!busy&&!reportRunning&&!doctorRunning;tgAutostart.Enabled=!busy&&!elevatedBusy;tgElevated.Enabled=!busy&&!elevatedBusy;tgQuiet.Enabled=!busy&&!elevatedBusy&&tgAutostart.Checked;scopeSel.Busy=scopeApplying;scopeSel.Enabled=scopeApplying||(!busy&&!(needsRestore&&!isActive));
+   browserRow.Enabled=!busy&&!benchRunning&&!updateInstalling;customProfilesRow.Enabled=!busy&&!benchRunning&&!updateInstalling;langSel.Enabled=!busy&&!benchRunning&&!updateInstalling;resetSettingsRow.Enabled=!busy&&!benchRunning&&!elevatedBusy&&!updateInstalling&&!patchBusy;
    if(!busy&&titleFn!=null)statusLabel.Text=titleFn();
    scopeCaption.Text=ScopeNote;scopeSel.AccessibleDescription=ScopeNote;
    FitServiceTypography(other);
    LayoutBridge();
    var pres=ResolveBridgePresentation(showFix,showAlt);
-   UpdateHeroStrip(DetailsWorthShowing(other));
    subLabel.Invalidate();bigLogo.Active=pres.LogoActive;bigLogo.Spinning=busy||(refreshing&&checking);bigLogo.Badge=ResolveLogoBadge();
-   if(pages[TabBridge] is BridgeHeroPage heroPage)heroPage.SetHero(new Rectangle((int)Math.Round(14*LayoutScale),(int)Math.Round(HeroY*LayoutScale)+pages[TabBridge].AutoScrollPosition.Y,Math.Max(1,pages[TabBridge].ClientSize.Width-(int)Math.Round(28*LayoutScale)),Math.Max(1,(int)Math.Round((ComputeBridgeLayout().HeroBottom-HeroY)*LayoutScale))),ResolveHeroTone());
+   windowMark.Active=pres.LogoActive;
    statusLabel.ForeColor=pres.TitleInk;
    if(tray!=null){
     var ti=TrayIconFor(isActive||altHostsActive,pres.Tray);
@@ -584,16 +600,17 @@ namespace AntigravityGeminiDns {
    if(info.Code=="RECOVERY_REQUIRED"&&!recoveryNeeded){Detail(()=>L.T(CodeTable.ProfileNotAppliedText)+"\n"+L.T(CodeTable.ProfileNotAppliedAction));}
    subLabel.Text=CompactStatusDetail;
    detailsLink.LinkColor=info.Kind==ActionKind.Details||instruction!=null?Theme.Amber:Theme.StatusInfo;
-   Log(info.Title+": "+info.Text+" "+action+" ["+lastCode+"]");
+   LogEvent(info.Title+": "+info.Text,info.Title+": "+info.Text+" "+action+" ["+lastCode+"]");
    if(!string.IsNullOrWhiteSpace(instruction)){Log("Что делать вручную:");LogBlock(instruction);ShowDetails(null);}
   }
   void ShowOperationFailure(string json,bool? gemini=null){
-   try{using(var doc=JsonDocument.Parse(json)){var r=doc.RootElement;string code=r.TryGetProperty("Code",out var c)&&c.ValueKind==JsonValueKind.String?c.GetString():"";string ins=r.TryGetProperty("Instruction",out var i)&&i.ValueKind==JsonValueKind.String?i.GetString():null;string det=r.TryGetProperty("Detail",out var d)&&d.ValueKind==JsonValueKind.String?d.GetString():null;if(!string.IsNullOrWhiteSpace(det))Log("Подробности ошибки: "+det);ShowFailure(code,ins,gemini);}}
+   try{using(var doc=JsonDocument.Parse(json)){var r=doc.RootElement;string code=r.TryGetProperty("Code",out var c)&&c.ValueKind==JsonValueKind.String?c.GetString():"";string ins=r.TryGetProperty("Instruction",out var i)&&i.ValueKind==JsonValueKind.String?i.GetString():null;string det=r.TryGetProperty("Detail",out var d)&&d.ValueKind==JsonValueKind.String?d.GetString():null;if(!string.IsNullOrWhiteSpace(det))LogRawOnly("Подробности ошибки: "+det);ShowFailure(code,ins,gemini);}}
    catch{ShowFailure("ENGINE_ERROR");}
   }
-  void SetBusy(bool value){busy=value;if(value){connectionOutcomeFn=null;opSerial++;checking=false;Title(()=>L.T("Выполняю…"));Detail(null);UpdateDetailsText();}UpdateButtons();}
+  void SetBusy(bool value){busy=value;if(value){connectionOutcomeFn=null;opSerial++;checking=false;Title(()=>L.T("Выполняю…"));Detail(null);}UpdateDetailsText();UpdateButtons();}
   void Present(string output){
-   last=output;bool wasActive=isActive;
+   ResetEvidenceContextCache();
+   last=output;bool wasActive=isActive;altHostsDrifted=false;
    try{
     using(var doc=JsonDocument.Parse(output)){
      var root=doc.RootElement;var status=root.TryGetProperty("Status",out var st)?st:root;
@@ -602,32 +619,35 @@ namespace AntigravityGeminiDns {
      WindowsCapabilities.UpdateFromEngineSnapshot(dohSup,nrptSup);
      bool active=status.TryGetProperty("Active",out var a)&&a.ValueKind==JsonValueKind.True&&status.TryGetProperty("State",out var vs)&&(vs.GetString()=="DNS active"||vs.GetString()=="Partial active");
      bool altHosts=status.TryGetProperty("AltHostsActive",out var ah)&&ah.ValueKind==JsonValueKind.True;
+     string altState=status.TryGetProperty("AltHostsState",out var ahs)&&ahs.ValueKind==JsonValueKind.String?ahs.GetString():"Off";
      hasConflictBackup=status.TryGetProperty("HasConflictBackup",out var hb)&&hb.ValueKind==JsonValueKind.True;
      bool hasPhase=status.TryGetProperty("JournalPhase",out var phase);known=hasPhase;
      string ph=hasPhase?phase.GetString():null;
      // The engine could not answer (WMI hangs, timeout) but the journal file can: a pending restore must keep "Восстановить" available and its manual steps reachable.
      if(!hasPhase){string journal=ReadRecoveryJournal();string fp=Recovery.PhaseOfJournal(journal);if(fp!=null){hasPhase=true;known=true;ph=fp;if(fp!="Active"&&fp!="Restored")lastInstruction=Recovery.BuildInstruction(journal);}}
      if(hasPhase)needsRestore=ph!="Absent"&&ph!="Restored";
-     altHostsActive=altHosts&&!needsRestore;
+     string code=(status.TryGetProperty("Code",out var c)&&c.ValueKind==JsonValueKind.String?c.GetString():null)??(root.TryGetProperty("Code",out var rc)&&rc.ValueKind==JsonValueKind.String?rc.GetString():"");
+     string codeTok=CodeTable.TokenOf(code);
+     altHostsDrifted=!needsRestore&&!altHosts&&(altState=="Missing"||altState=="PartialOrDrifted"||altState=="Unreadable");
+     altHostsActive=(altHosts||altHostsDrifted)&&!needsRestore;
      // "Requires recovery": the journal is neither Active nor Restored (an interrupted apply or restore). One button: "Восстановить".
      recoveryNeeded=hasPhase&&(ph=="Applying"||ph=="Restoring"||ph=="Failed");
-     if(hasPhase&&!needsRestore)health=null;   // switched off (or never on): there is nothing left to repair and the automation must not suggest otherwise
-     string code=(status.TryGetProperty("Code",out var c)&&c.ValueKind==JsonValueKind.String?c.GetString():null)??(root.TryGetProperty("Code",out var rc)&&rc.ValueKind==JsonValueKind.String?rc.GetString():"");
-     if(root.TryGetProperty("Detail",out var rootDet)&&rootDet.ValueKind==JsonValueKind.String&&!string.IsNullOrWhiteSpace(rootDet.GetString()))Log("Подробности ответа: "+rootDet.GetString());
+     if(!altHostsActive){if(hasPhase&&!needsRestore)health=null;}   // switched off (or never on): there is nothing left to repair and the automation must not suggest otherwise
+     if(root.TryGetProperty("Detail",out var rootDet)&&rootDet.ValueKind==JsonValueKind.String&&!string.IsNullOrWhiteSpace(rootDet.GetString()))LogRawOnly("Подробности ответа: "+rootDet.GetString());
      // A drift the health check found stays visible until a check (or the user's own operation) clears it; a routine status must not repaint it green.
-     bool drift=health!=null&&health.Kind==HealthKind.Drift&&hasPhase&&needsRestore&&!recoveryNeeded;
+     bool drift=health!=null&&health.Kind==HealthKind.Drift&&hasPhase&&(needsRestore||altHostsActive)&&!recoveryNeeded;
      if(drift&&health.Code!=HealthMonitor.ProviderDown)active=false;
      bool partial=status.TryGetProperty("Partial",out var pr)&&pr.ValueKind==JsonValueKind.True||status.TryGetProperty("PartialTargets",out var pt)&&pt.ValueKind==JsonValueKind.Array&&pt.GetArrayLength()>0;
      partialBridge=active&&partial;
      isActive=active;if(!active)checksPassed=false;else offer=null;   // a bridge that works needs no offer to leave it
      Detail(null);
-     string codeTok=CodeTable.TokenOf(code);
      if(drift&&health.Code==HealthMonitor.ProviderDown){var hi=StatusInfo(health.Code);lastCode=hi.Code;}
      else if(active){if(partialBridge)lastCode="PARTIAL_BRIDGE_ACTIVE";Title(()=>BridgeTitle);}
-     else if(altHostsActive){lastCode="ALT_HOSTS_ACTIVE";Title(()=>L.T("Запасной режим активен"));Detail(()=>L.T("Выбранные домены в hosts (без NRPT). Нажмите «Отключить запасной режим» для отката."));}
      else if(drift){var hi=StatusInfo(health.Code);lastCode=hi.Code;}
+     else if(altHostsDrifted){var ci=StatusInfo(string.IsNullOrEmpty(code)?"HOSTS_CONFLICT":code,AssistedConflictTargets(status),Doctor.HasAgUnlockerMarker(status));lastCode=ci.Code;}
+     else if(altHostsActive){lastCode="ALT_HOSTS_ACTIVE";Title(()=>L.T("Запасной режим активен"));Detail(()=>L.T("Выбранные домены в hosts (без NRPT). Нажмите «Отключить запасной режим» для отката."));}
      else if(recoveryNeeded){var ri=StatusInfo("RECOVERY_REQUIRED");lastCode=ri.Code;}
-     else if(hasPhase&&!needsRestore&&codeTok!="NRPT_OR_HOSTS_CONFLICT"&&codeTok!="HOSTS_CONFLICT"&&codeTok!="NRPT_GPO_CONFLICT"&&codeTok!="NRPT_CONFLICT"){lastCode="";Title(()=>L.T("Мост отключён"));}
+     else if(hasPhase&&!needsRestore&&codeTok!="NRPT_OR_HOSTS_CONFLICT"&&codeTok!="HOSTS_CONFLICT"&&codeTok!="NRPT_GPO_CONFLICT"&&codeTok!="NRPT_CONFLICT"&&codeTok!="RECOVERY_REQUIRED"){lastCode="";Title(()=>L.T("Мост отключён"));}
      else{var ci=StatusInfo(code,AssistedConflictTargets(status),Doctor.HasAgUnlockerMarker(status));lastCode=ci.Code;}
      string pName=status.TryGetProperty("ProfileName",out var pe)&&pe.ValueKind==JsonValueKind.String?pe.GetString():null;
      string pTmpl=status.TryGetProperty("Template",out var te)&&te.ValueKind==JsonValueKind.String?te.GetString():null;
@@ -649,14 +669,14 @@ namespace AntigravityGeminiDns {
      activeTemplate=active?pTmpl:null;activeServers=active&&status.TryGetProperty("Servers",out var asv)&&asv.ValueKind==JsonValueKind.Array?asv.EnumerateArray().Select(x=>x.GetString()).Where(x=>!string.IsNullOrEmpty(x)).ToArray():new string[0];
      activeTargets=active&&status.TryGetProperty("Targets",out var atg)&&atg.ValueKind==JsonValueKind.Array?atg.EnumerateArray().Select(x=>x.GetString()).Where(x=>!string.IsNullOrEmpty(x)).ToArray():new string[0];
      if(!active)speed=null;
-     Log("Статус: "+statusLabel.Text+(string.IsNullOrEmpty(code)?"":" ("+code+")"));
+     LogEvent(L.T("Статус: ")+statusLabel.Text,"Статус: "+statusLabel.Text+(string.IsNullOrEmpty(code)?"":" ("+code+")"));
     }
    }catch{var ei=StatusInfo("ENGINE_ERROR");Log("Ответ служебного скрипта не удалось разобрать");}
    AdoptPending();UpdateDetailsText();UpdateButtons();lastStatus=DateTime.UtcNow;
-   if(wasActive!=isActive)Notify(isActive?L.T("Мост подключён"):L.T("Мост отключён"));
    if(isActive)_=MeasureSpeedAsync(false);
   }
-  internal static bool TryCopyText(string text){if(string.IsNullOrEmpty(text))return false;try{Clipboard.SetText(text);return true;}catch{return false;}}
+  static partial void OverrideTryCopyTextForTests(string text,ref bool? result);
+  internal static bool TryCopyText(string text){if(string.IsNullOrEmpty(text))return false;bool? overrideResult=null;OverrideTryCopyTextForTests(text,ref overrideResult);if(overrideResult.HasValue)return overrideResult.Value;try{Clipboard.SetText(text);return true;}catch{return false;}}
   internal static Color BridgeFillFor(bool other,bool recoveryNeeded,bool needsRestore)=>other?Theme.Raised:recoveryNeeded?Theme.Accent:needsRestore?Theme.Red:Theme.Accent;
  }
 }

@@ -6,30 +6,53 @@
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>disable</Nullable>
     <AssemblyName>AntigravityGeminiDns</AssemblyName>
-    <Version>1.2.0</Version>
+    <Version>1.2.2</Version>
     <Product>Antigravity-Gemini DNS</Product>
     <AssemblyTitle>Antigravity-Gemini DNS</AssemblyTitle>
+    <Authors>narechiyaprincess</Authors>
+    <Company>narechiyaprincess</Company>
     <Description>DNS bridge for Antigravity, Gemini and Google services on Windows</Description>
-    <Copyright>MIT License</Copyright>
+    <Copyright>Copyright (c) 2026 narechiyaprincess (MIT License)</Copyright>
     <RootNamespace>AntigravityGeminiDns</RootNamespace>
-    <!-- Without this, a build from a git checkout gets "1.1.0+<commit>" as InformationalVersion: the same sources then give different bytes with and without .git. -->
+    <!-- Keep InformationalVersion deterministic with or without .git metadata. -->
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <PublishSingleFile>true</PublishSingleFile>
     <SelfContained>true</SelfContained>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
-    <!-- Preserve the complete WinForms/COM runtime; compress the portable file without trimming. -->
+    <!-- Self-contained single-file WinForms release with full IL trimming on framework libraries (product assembly rooted) and selective R2R on hot startup assemblies. -->
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
-    <PublishTrimmed>false</PublishTrimmed>
-    <PublishReadyToRun>false</PublishReadyToRun>
+    <PublishTrimmed>true</PublishTrimmed>
+    <TrimMode>full</TrimMode>
+    <_SuppressWinFormsTrimError>true</_SuppressWinFormsTrimError>
+    <SuppressTrimAnalysisWarnings>true</SuppressTrimAnalysisWarnings>
+    <NoWarn>$(NoWarn);IL2026;IL2072;IL2075;IL2091;IL2104;IL3002</NoWarn>
+    <PublishReadyToRun>true</PublishReadyToRun>
+    <PublishReadyToRunComposite>false</PublishReadyToRunComposite>
+    <!-- Keep only English and Russian WinForms satellite resources; strips 12 unused cultures. -->
+    <SatelliteResourceLanguages>en;ru</SatelliteResourceLanguages>
     <TieredPGO>true</TieredPGO>
     <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+    <!-- Safe BCL/runtime feature switches (StackTraceSupport remains enabled for CrashGuard/logs). -->
+    <DebuggerSupport>false</DebuggerSupport>
+    <EventSourceSupport>false</EventSourceSupport>
+    <HttpActivityPropagationSupport>false</HttpActivityPropagationSupport>
+    <Http3Support>false</Http3Support>
+    <MetricsSupport>false</MetricsSupport>
+    <MetadataUpdaterSupport>false</MetadataUpdaterSupport>
+    <NullabilityInfoContextSupport>false</NullabilityInfoContextSupport>
+    <XmlResolverIsNetworkingEnabledByDefault>false</XmlResolverIsNetworkingEnabledByDefault>
+    <EnableUnsafeBinaryFormatterSerialization>false</EnableUnsafeBinaryFormatterSerialization>
+    <UseSizeOptimizedLinq>true</UseSizeOptimizedLinq>
     <DebugType>none</DebugType>
     <DebugSymbols>false</DebugSymbols>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon Condition="Exists('app.ico')">app.ico</ApplicationIcon>
     <DefaultItemExcludes>$(DefaultItemExcludes);bin\**;obj\**</DefaultItemExcludes>
   </PropertyGroup>
+  <ItemGroup Condition="'$(PublishTrimmed)' == 'true'">
+    <TrimmerRootAssembly Include="AntigravityGeminiDns" />
+  </ItemGroup>
   <ItemGroup>
     <!-- The engine scripts and the provider catalog live inside the exe; ScriptStore stages them with an ACL and SHA-256 check. -->
     <EmbeddedResource Include="Engine.ps1" LogicalName="Engine.ps1" />
@@ -41,13 +64,27 @@
     <EmbeddedResource Include="Assets/Gemini.png" LogicalName="Service.Gemini.png" />
   </ItemGroup>
   <ItemGroup>
-    <!-- S5: the shipped program carries no test stand. The test build (src\tests\AntigravityGeminiDns.Tests.csproj)
-         compiles these files itself and defines TESTS; all product configurations answer the test command lines with
-         TEST_STAND_NOT_IN_RELEASE instead of the generic "unknown command". -->
+    <!-- Exclude test stand and experimental broker from release binaries (compiled only by AntigravityGeminiDns.Tests.csproj with TESTS defined). -->
     <Compile Remove="OfflineTests*.cs" />
     <Compile Remove="SyntheticScenarios.cs" />
     <Compile Remove="UiSurfaceCheck*.cs" />
-    <!-- S6: the experimental broker (D-3) stays out of the delivery as well; the test build keeps it for its contracts. -->
     <Compile Remove="Broker*.cs" />
   </ItemGroup>
+  <Target Name="_SelectHotReadyToRunAssemblies" AfterTargets="_ComputeAssembliesToPostprocessOnPublish" BeforeTargets="_PrepareForReadyToRunCompilation" Condition="'$(PublishReadyToRun)' == 'true'">
+    <ItemGroup>
+      <PublishReadyToRunExclude Include="@(ResolvedFileToPublish->'%(Filename)%(Extension)')"
+                                Condition="'%(ResolvedFileToPublish.PostprocessAssembly)' == 'true' and '%(Filename)' != 'System.Private.CoreLib' and '%(Filename)' != 'AntigravityGeminiDns' and '%(Filename)' != 'System.Text.Json' and '%(Filename)' != 'System.Console'" />
+    </ItemGroup>
+  </Target>
+  <Target Name="PruneOrphanedBundleSatellites" AfterTargets="PrepareForBundle" Condition="'$(PublishSingleFile)' == 'true' and '$(PublishTrimmed)' == 'true'">
+    <ItemGroup>
+      <_LiveBundleSatellites Include="@(FilesToBundle->'%(Filename).resources')"
+                             Condition="'%(Extension)' == '.dll' and !$([System.String]::Copy('%(Filename)').EndsWith('.resources'))" />
+      <_BundledSatelliteKeys Include="@(FilesToBundle->'%(Filename)')"
+                             Condition="'%(Extension)' == '.dll' and $([System.String]::Copy('%(Filename)').EndsWith('.resources'))"
+                             OriginalIdentity="%(Identity)" />
+      <_OrphanSatelliteKeys Include="@(_BundledSatelliteKeys)" Exclude="@(_LiveBundleSatellites)" />
+      <FilesToBundle Remove="@(_OrphanSatelliteKeys->'%(OriginalIdentity)')" />
+    </ItemGroup>
+  </Target>
 </Project>

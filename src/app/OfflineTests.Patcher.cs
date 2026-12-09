@@ -36,6 +36,29 @@ namespace AntigravityGeminiDns {
    return ms.ToArray();
   }
 
+  static byte[] BuildAgy4SitePayload(bool patched = false, byte salt = 0x11) {
+   if (patched) {
+    return new byte[] {
+     0x48, 0x85, 0xC0, 0x0F, 0x84, salt, 0x22, 0x33, 0x44, 0x48, 0x85, 0xC0, 0x90, 0x0F, 0x85, 0x55, 0x66, 0x77, 0x88,
+     0x90, 0x90,
+     0x48, 0x85, 0xC9, 0x0F, 0x84, salt, 0x23, 0x34, 0x45, 0x48, 0x85, 0xC9, 0x90, 0x0F, 0x85, 0x56, 0x67, 0x78, 0x89,
+     0x90, 0x90,
+     0xC6, 0x40, 0x08, 0x01, 0x90, 0x90, 0x48, 0x8B, 0x54, 0x24, 0x78, 0x48, 0x89, 0x50, 0x60,
+     0x90, 0x90,
+     0x48, 0x89, 0x50, 0x10, 0x48, 0x8D, 0x15, salt, 0xB7, 0x24, 0x0A, 0xC6, 0x40, 0x08, 0x01, 0x31, 0xDB, 0x31, 0xC9, 0x48, 0x89, 0x58, 0x18, 0xC9, 0xC3
+    };
+   }
+   return new byte[] {
+    0x48, 0x85, 0xC0, 0x0F, 0x84, salt, 0x22, 0x33, 0x44, 0x80, 0x78, 0x08, 0x00, 0x0F, 0x85, 0x55, 0x66, 0x77, 0x88,
+    0x90, 0x90,
+    0x48, 0x85, 0xC9, 0x0F, 0x84, salt, 0x23, 0x34, 0x45, 0x80, 0x79, 0x08, 0x00, 0x0F, 0x85, 0x56, 0x67, 0x78, 0x89,
+    0x90, 0x90,
+    0x80, 0x78, 0x08, 0x00, 0x74, 0x3E, 0x48, 0x8B, 0x54, 0x24, 0x78, 0x48, 0x89, 0x50, 0x60,
+    0x90, 0x90,
+    0x48, 0x89, 0x50, 0x10, 0x48, 0x8D, 0x15, salt, 0xB7, 0x24, 0x0A, 0x48, 0x89, 0x50, 0x48, 0x48, 0x89, 0x70, 0x50, 0x31, 0xDB, 0x31, 0xC9, 0xC9, 0xC3
+   };
+  }
+
   static bool TryCreateDirectoryJunction(string linkPath, string targetDir) {
    try {
     var psi = new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{linkPath}\" \"{targetDir}\"") {
@@ -614,11 +637,12 @@ namespace AntigravityGeminiDns {
 
     // 12. BuiltIn clean-room rules: Antigravity (x64 PE + ASAR), Antigravity IDE (regex JS + Electron cache), CliAgy (.gemini/bin + agy.version.json + PE arch gating).
     {
-     Check(PatchRuleCatalog.BuiltIn.Rules.Length == 3 &&
+     Check(PatchRuleCatalog.BuiltIn.Rules.Length == 4 &&
            PatchRuleCatalog.BuiltIn.Find("antigravity-ls-region-x64") != null &&
            PatchRuleCatalog.BuiltIn.Find("antigravity-ide-region-js") != null &&
-           PatchRuleCatalog.BuiltIn.Find("agy-cli-eligibility-x64") != null,
-      "patcher built-in: all 3 clean-room verified rules are registered and validated");
+           PatchRuleCatalog.BuiltIn.Find("agy-cli-eligibility-x64") != null &&
+           PatchRuleCatalog.BuiltIn.Find("agy-cli-eligibility-1525-x64") != null,
+      "patcher built-in: all 4 clean-room verified rules are registered and validated");
 
      byte[] BuildSyntheticPe(ushort machine, byte[] payloadBytes) {
       // Minimal valid PE header: MZ at 0x00, e_lfanew = 0x80 at 0x3C, PE\0\0 + Machine at 0x80.
@@ -656,7 +680,15 @@ namespace AntigravityGeminiDns {
      File.WriteAllText(idePath, ideOrigText, new UTF8Encoding(false));
      File.WriteAllText(idePkgPath, "{\"name\":\"antigravity-ide\",\"version\":\"2.35.2\"}");
 
-     byte[] agyAnchor = new byte[] { 0x48, 0x85, 0xC0, 0x0F, 0x84, 0x11, 0x22, 0x33, 0x44, 0x80, 0x78, 0x08, 0x00, 0x0F, 0x85, 0x55, 0x66, 0x77, 0x88 };
+     byte[] agyAnchor = new byte[] {
+      0x48, 0x85, 0xC0, 0x0F, 0x84, 0x11, 0x22, 0x33, 0x44, 0x80, 0x78, 0x08, 0x00, 0x0F, 0x85, 0x55, 0x66, 0x77, 0x88,
+      0x90, 0x90,
+      0x48, 0x85, 0xC9, 0x0F, 0x84, 0x12, 0x23, 0x34, 0x45, 0x80, 0x79, 0x08, 0x00, 0x0F, 0x85, 0x56, 0x67, 0x78, 0x89,
+      0x90, 0x90,
+      0x80, 0x78, 0x08, 0x00, 0x74, 0x3E, 0x48, 0x8B, 0x54, 0x24, 0x78, 0x48, 0x89, 0x50, 0x60,
+      0x90, 0x90,
+      0x48, 0x89, 0x50, 0x10, 0x48, 0x8D, 0x15, 0x16, 0xB7, 0x24, 0x0A, 0x48, 0x89, 0x50, 0x48, 0x48, 0x89, 0x70, 0x50, 0x31, 0xDB, 0x31, 0xC9, 0xC9, 0xC3
+     };
      byte[] agyOrig = BuildSyntheticPe(0x8664, agyAnchor);
      File.WriteAllBytes(agyPath, agyOrig);
      File.WriteAllText(agyVerPath, "{\"version\":\"1.5.16\"}");
@@ -774,7 +806,7 @@ namespace AntigravityGeminiDns {
      }));
 
      // Duplicate agy.exe: unversioned copy + versioned copy; and Version==null fail-closed check.
-     byte[] agyAnchor = new byte[] { 0x48, 0x85, 0xC0, 0x0F, 0x84, 0x11, 0x22, 0x33, 0x44, 0x80, 0x78, 0x08, 0x00, 0x0F, 0x85, 0x55, 0x66, 0x77, 0x88 };
+     byte[] agyAnchor = BuildAgy4SitePayload();
      File.WriteAllBytes(agyUnversioned, BuildPe(agyAnchor));
      File.WriteAllBytes(agyVersioned, BuildPe(agyAnchor));
      File.WriteAllText(agyVerJson, "{\"version\":\"1.5.16\"}");
@@ -841,7 +873,7 @@ namespace AntigravityGeminiDns {
       return pe;
      }
 
-     byte[] agyOrig = BuildPe15(new byte[] { 0x48, 0x85, 0xC0, 0x0F, 0x84, 0x11, 0x22, 0x33, 0x44, 0x80, 0x78, 0x08, 0x00, 0x0F, 0x85, 0x55, 0x66, 0x77, 0x88 });
+     byte[] agyOrig = BuildPe15(BuildAgy4SitePayload());
      File.WriteAllBytes(primaryAgy, agyOrig);
      File.WriteAllText(Path.Combine(fx, ".gemini", "bin", "agy.version.json"), "{\"version\":\"1.5.16\"}");
      File.WriteAllBytes(customAgy, agyOrig);
@@ -907,14 +939,14 @@ namespace AntigravityGeminiDns {
      Directory.CreateDirectory(Path.GetDirectoryName(agyPath));
 
      byte[] BuildPe16(byte marker) {
-      byte[] pe = new byte[0x120];
+      byte[] pe = new byte[0x200];
       pe[0] = 0x4D; pe[1] = 0x5A;
       BitConverter.GetBytes(0x80).CopyTo(pe, 0x3C);
       pe[0x80] = 0x50; pe[0x81] = 0x45;
       BitConverter.GetBytes((ushort)0x8664).CopyTo(pe, 0x84);
-      byte[] anchor = new byte[] { 0x48, 0x85, 0xC0, 0x0F, 0x84, 0x11, 0x22, 0x33, 0x44, 0x80, 0x78, 0x08, 0x00, 0x0F, 0x85, 0x55, 0x66, 0x77, 0x88 };
+      byte[] anchor = BuildAgy4SitePayload();
       Buffer.BlockCopy(anchor, 0, pe, 0x100, anchor.Length);
-      pe[0x11F] = marker;
+      pe[0x1F0] = marker;
       return pe;
      }
 
@@ -961,7 +993,7 @@ namespace AntigravityGeminiDns {
      Directory.CreateDirectory(Path.GetDirectoryName(agyPath));
 
      byte[] BuildPe17(byte[] payload) {
-      byte[] pe = new byte[0x120];
+      byte[] pe = new byte[0x200];
       pe[0] = 0x4D; pe[1] = 0x5A;
       BitConverter.GetBytes(0x80).CopyTo(pe, 0x3C);
       pe[0x80] = 0x50; pe[0x81] = 0x45;
@@ -971,9 +1003,8 @@ namespace AntigravityGeminiDns {
      }
 
      // Unpatched and externally patched PE payloads with NO agy.version.json (Version == null).
-     // agy-cli-eligibility-x64 replaces offset 9 (80 78 08 00 -> 48 85 C0 90).
-     byte[] agyOrig = BuildPe17(new byte[] { 0x48, 0x85, 0xC0, 0x0F, 0x84, 0x11, 0x22, 0x33, 0x44, 0x80, 0x78, 0x08, 0x00, 0x0F, 0x85, 0x55, 0x66, 0x77, 0x88 });
-     byte[] agyPatched = BuildPe17(new byte[] { 0x48, 0x85, 0xC0, 0x0F, 0x84, 0x11, 0x22, 0x33, 0x44, 0x48, 0x85, 0xC0, 0x90, 0x0F, 0x85, 0x55, 0x66, 0x77, 0x88 });
+     byte[] agyOrig = BuildPe17(BuildAgy4SitePayload(patched: false));
+     byte[] agyPatched = BuildPe17(BuildAgy4SitePayload(patched: true));
      File.WriteAllBytes(agyPath, agyPatched);
      File.WriteAllBytes(bakPath, agyOrig);
 
@@ -999,7 +1030,7 @@ namespace AntigravityGeminiDns {
 
      // Stale/mismatched .agybak must fail closed.
      byte[] staleBak = (byte[])agyOrig.Clone();
-     staleBak[0x11E] = 0x7F;
+     staleBak[0x1F0] = 0x7F;
      File.WriteAllBytes(bakPath, staleBak);
      var scanStale = PatchScanner.ScanTarget(PatchTargetId.CliAgy, scanOpts17);
      var restoreStale = PatchExecutor.Restore(PatchTargetId.CliAgy, execOpts17);
@@ -1088,15 +1119,15 @@ namespace AntigravityGeminiDns {
       Buffer.BlockCopy(payload, 0, pe, 0x100, payload.Length);
       return pe;
      }
-     byte[] v1Orig = BuildPe20(new byte[] { 0x48, 0x85, 0xC0, 0x0F, 0x84, 0x11, 0x22, 0x33, 0x44, 0x80, 0x78, 0x08, 0x00, 0x0F, 0x85, 0x55, 0x66, 0x77, 0x88 });
+     byte[] v1Orig = BuildPe20(BuildAgy4SitePayload(patched: false, salt: 0x11));
      File.WriteAllBytes(agyPath, v1Orig);
      File.WriteAllText(Path.Combine(fx, ".gemini", "bin", "agy.version.json"), "{\"version\":\"1.5.16\"}");
      var opts20 = new PatchExecutionOptions { FixtureRoot = fx, VaultRoot = vault, IncludeHostPaths = false, AllowElevation = false };
      Check(PatchExecutor.Apply(PatchTargetId.CliAgy, "agy-cli-eligibility-x64", null, opts20).Success, "patcher t20: v1 apply");
      Check(PatchExecutor.Restore(PatchTargetId.CliAgy, opts20).Success, "patcher t20: v1 restore marks Restored");
-     // Simulate auto-update to v2 + external patch (agy-cli-eligibility-x64 offset 9: 80 78 08 00 -> 48 85 C0 90) + external .bak
-     byte[] v2Orig = BuildPe20(new byte[] { 0x48, 0x85, 0xC0, 0x0F, 0x84, 0xAA, 0xBB, 0xCC, 0xDD, 0x80, 0x78, 0x08, 0x00, 0x0F, 0x85, 0xEE, 0xFF, 0x11, 0x22 });
-     byte[] v2ExtPatched = BuildPe20(new byte[] { 0x48, 0x85, 0xC0, 0x0F, 0x84, 0xAA, 0xBB, 0xCC, 0xDD, 0x48, 0x85, 0xC0, 0x90, 0x0F, 0x85, 0xEE, 0xFF, 0x11, 0x22 });
+     // Simulate auto-update to v2 + external patch + external .bak
+     byte[] v2Orig = BuildPe20(BuildAgy4SitePayload(patched: false, salt: 0xAA));
+     byte[] v2ExtPatched = BuildPe20(BuildAgy4SitePayload(patched: true, salt: 0xAA));
      File.WriteAllBytes(agyPath, v2ExtPatched);
      File.WriteAllBytes(agyPath + ".bak", v2Orig);
      var r20 = PatchExecutor.Restore(PatchTargetId.CliAgy, opts20);
@@ -1117,7 +1148,7 @@ namespace AntigravityGeminiDns {
       Buffer.BlockCopy(payload, 0, pe, 0x100, payload.Length);
       return pe;
      }
-     byte[] orig21 = BuildPe21(new byte[] { 0x48, 0x85, 0xC0, 0x0F, 0x84, 0x01, 0x02, 0x03, 0x04, 0x80, 0x78, 0x08, 0x00, 0x0F, 0x85, 0x05, 0x06, 0x07, 0x08 });
+     byte[] orig21 = BuildPe21(BuildAgy4SitePayload(patched: false, salt: 0x01));
      File.WriteAllBytes(agyPath, orig21);
      File.WriteAllText(Path.Combine(fx, ".gemini", "bin", "agy.version.json"), "{\"version\":\"1.5.16\"}");
      var opts21 = new PatchExecutionOptions { FixtureRoot = fx, VaultRoot = vault, IncludeHostPaths = false, AllowElevation = false };
@@ -1160,8 +1191,8 @@ namespace AntigravityGeminiDns {
       Buffer.BlockCopy(payload, 0, pe, 0x100, payload.Length);
       return pe;
      }
-     byte[] orig22 = BuildPe22(new byte[] { 0x48, 0x85, 0xC0, 0x0F, 0x84, 0x10, 0x20, 0x30, 0x40, 0x80, 0x78, 0x08, 0x00, 0x0F, 0x85, 0x50, 0x60, 0x70, 0x80 });
-     byte[] ext22 = BuildPe22(new byte[] { 0x48, 0x85, 0xC0, 0x0F, 0x84, 0x10, 0x20, 0x30, 0x40, 0x48, 0x85, 0xC0, 0x90, 0x0F, 0x85, 0x50, 0x60, 0x70, 0x80 });
+     byte[] orig22 = BuildPe22(BuildAgy4SitePayload(patched: false, salt: 0x10));
+     byte[] ext22 = BuildPe22(BuildAgy4SitePayload(patched: true, salt: 0x10));
      File.WriteAllBytes(agy22, ext22);
      File.WriteAllBytes(agy22 + ".bak", orig22);
      File.WriteAllBytes(agy22 + ".agybak", new byte[] { 1, 2, 3 });
@@ -1198,6 +1229,546 @@ namespace AntigravityGeminiDns {
      File.WriteAllBytes(goBin22, goBytes22);
      Check(PatchScanner.TryReadGoBuildInfoVersion(goBin22) == "1.9.4",
       "patcher t22: clean-room Go BuildInfo version fallback extracts module version");
+    }
+    // 23. Hardening v1.2.1 (F-PATCH-01, F-PATCH-02, F-PATCH-05, F-PATCH-06, F-PERF-01)
+    {
+     string fx23 = Path.Combine(root, "t23-hardening");
+     string defVault23 = Path.Combine(fx23, "default-vault");
+     string usrVault23 = Path.Combine(fx23, "user-vault");
+     string tgt23 = Path.Combine(fx23, "app", "agy.exe");
+     Directory.CreateDirectory(Path.GetDirectoryName(tgt23));
+     byte[] pe23 = new byte[0x140];
+     pe23[0] = 0x4D; pe23[1] = 0x5A; BitConverter.GetBytes(0x80).CopyTo(pe23, 0x3C);
+     pe23[0x80] = 0x50; pe23[0x81] = 0x45; BitConverter.GetBytes((ushort)0x8664).CopyTo(pe23, 0x84);
+     File.WriteAllBytes(tgt23, pe23);
+
+     // F-PATCH-01: Release elevated mode (elevatedVaultArg == null) always resolves receipts from defaultJournal, not stale UserVaultRoot ReceiptRoot.
+     var defJ23 = new PatchJournal(defVault23, enforceProtectedAcl: false);
+     var optsUserRcpt = new PatchExecutionOptions { VaultRoot = usrVault23, ReceiptRoot = Path.Combine(usrVault23, "receipts") };
+     Check(string.Equals(PatchExecutor.ResolveElevatedReceiptRoot(null, optsUserRcpt, defJ23), defJ23.ReceiptsDirectory, StringComparison.OrdinalIgnoreCase),
+      "F-PATCH-01: ResolveElevatedReceiptRoot uses canonical journal ReceiptsDirectory when elevatedVaultArg is null");
+     Check(string.Equals(PatchExecutor.ResolveElevatedReceiptRoot(usrVault23, optsUserRcpt, defJ23), Path.Combine(usrVault23, "receipts"), StringComparison.OrdinalIgnoreCase),
+      "F-PATCH-01: ResolveElevatedReceiptRoot preserves explicit ReceiptRoot when elevatedVaultArg is specified");
+
+     // F-PATCH-05: Admin vault resolution ignores Restored entry in default vault and finds active Patched entry in user vault.
+     defJ23.EnsureInitialized();
+     var usrJ23 = new PatchJournal(usrVault23, enforceProtectedAcl: false);
+     usrJ23.EnsureInitialized();
+     var defSnap = defJ23.ReadSnapshotReadOnly();
+     defJ23.CommitCas(defSnap, d => d.Entries.Add(new PatchJournalEntry { TargetId = PatchTargetId.CliAgy, TargetPath = Path.GetFullPath(tgt23), Phase = "Restored" }));
+     var usrSnap = usrJ23.ReadSnapshotReadOnly();
+     usrJ23.CommitCas(usrSnap, d => d.Entries.Add(new PatchJournalEntry { TargetId = PatchTargetId.CliAgy, TargetPath = Path.GetFullPath(tgt23), Phase = "Patched" }));
+     string resolvedAdmin = PatchJournal.ResolveEffectiveVaultRootForRoots(null, tgt23, defVault23, usrVault23, isAdmin: true, userWritableTarget: true);
+     Check(string.Equals(resolvedAdmin, usrVault23, StringComparison.OrdinalIgnoreCase),
+      "F-PATCH-05: Admin vault resolution finds active Patched backup in UserVaultRoot despite Restored history in DefaultVaultRoot");
+
+     // F-PATCH-02: PatcherPendingLatch records kernel BootId so NTP forward clock jump does not delete live marker.
+     string pRoot23 = Path.Combine(fx23, "pending23");
+     string op23 = Guid.NewGuid().ToString("N");
+     PatcherPendingLatch.Mark(op23, "patcher-apply", DateTimeOffset.UtcNow.AddMinutes(2), pRoot23, PatchTargetId.CliAgy);
+     string mPath23 = PatcherPendingLatch.MarkerPath(pRoot23, op23);
+     using (var doc23 = JsonDocument.Parse(File.ReadAllText(mPath23))) {
+      Check(doc23.RootElement.TryGetProperty("BootId", out var b23) && b23.GetString() == BootIdentity.CurrentBootId(),
+       "F-PATCH-02: PatcherPendingLatch.Mark persists kernel BootId");
+     }
+     PatcherPendingLatch.Clear(op23, pRoot23);
+
+     // F-PATCH-06: DetectPeArchitecture guards signed-int overflow and AcquireLock uses handle-verified exclusive lock.
+     byte[] badPe23 = new byte[128]; badPe23[0] = 0x4D; badPe23[1] = 0x5A; BitConverter.GetBytes(int.MaxValue - 2).CopyTo(badPe23, 0x3C);
+     Check(PatchRuleEvaluator.DetectPeArchitecture(badPe23) == null,
+      "F-PATCH-06: DetectPeArchitecture rejects signed-int overflow e_lfanew without throwing");
+     using (var lk23 = defJ23.AcquireLock(TimeSpan.Zero)) {
+      bool contended = false;
+      try { using var lk23b = defJ23.AcquireLock(TimeSpan.Zero); } catch (PatcherException pe) when (pe.Code == PatcherCodes.PatcherLockContention) { contended = true; }
+      Check(contended, "F-PATCH-06: handle-verified AcquireLock enforces exclusive mutual exclusion");
+     }
+
+     // F-PERF-01: IsTargetInstalled checks installation cleanly via lightweight DiscoverTarget only.
+     Check(PatchScanner.IsTargetInstalled(PatchTargetId.CliAgy, new PatchScanOptions { IncludeHostPaths = false, TargetPathOverride = tgt23 }) &&
+           !PatchScanner.IsTargetInstalled(PatchTargetId.CliAgy, new PatchScanOptions { IncludeHostPaths = false, FixtureRoot = Path.Combine(fx23, "empty") }),
+      "F-PERF-01: PatchScanner.IsTargetInstalled accurately detects custom and absent targets without full scan");
+    }
+
+    // 24. Antigravity IDE VS Code layout (package.json 1.107.0 + product.json ideVersion 2.9.0), fail-closed policy, extensions depth-6 ASAR, and version parse hardening.
+    {
+     string fx24 = Path.Combine(root, "t24-ide-productjson");
+     string vault24 = Path.Combine(root, "v24");
+     string cache24 = Path.Combine(root, "c24");
+     string ideJs24 = Path.Combine(fx24, "Antigravity IDE", "resources", "app", "out", "main.js");
+     string idePkg24 = Path.Combine(fx24, "Antigravity IDE", "resources", "app", "package.json");
+     string ideProd24 = Path.Combine(fx24, "Antigravity IDE", "resources", "app", "product.json");
+     Directory.CreateDirectory(Path.GetDirectoryName(ideJs24));
+     Directory.CreateDirectory(Path.Combine(cache24, "CachedData"));
+
+     string ideContent24 = "async confirmUserForService(t){if(this._authActor.send({type:t.isGcpTos?\"GCP_SIGN_IN\":\"SIGN_IN\"}),this._cloudCodeMainService.resetIsTierGCPTos(),this._productService.isGoogleInternal){return}let n;}";
+     File.WriteAllText(ideJs24, ideContent24, new UTF8Encoding(false));
+     File.WriteAllText(idePkg24, "{\"name\":\"Antigravity IDE\",\"version\":\"1.107.0\"}");
+     File.WriteAllText(ideProd24, "{\"nameShort\":\"Antigravity IDE\",\"ideVersion\":\"2.9.0\",\"version\":\"1.107.0\"}");
+
+     var scanOpts24 = new PatchScanOptions { FixtureRoot = fx24, VaultRoot = vault24, IncludeHostPaths = false };
+     var execOpts24 = new PatchExecutionOptions { FixtureRoot = fx24, VaultRoot = vault24, IncludeHostPaths = false, CacheRootsOverride = new[] { cache24 } };
+
+     // Auto-discovery resolves product.json ideVersion (2.9.0) instead of VS Code base version (1.107.0).
+     var ideScan24 = PatchScanner.ScanTarget(PatchTargetId.AntigravityIde, scanOpts24);
+     Check(ideScan24.State == PatchState.Unpatched &&
+           ideScan24.Version == "2.9.0" &&
+           ideScan24.VersionSource == "ProductJson" &&
+           ideScan24.SignatureMatched &&
+           ideScan24.CanApply &&
+           ideScan24.CanDryRun,
+      "F-IDE-01: Antigravity IDE resolves product.json ideVersion 2.9.0 over VS Code package.json 1.107.0");
+
+     // Manual path selection resolves product.json ideVersion identically.
+     var manualScan24 = PatchScanner.ScanTarget(PatchTargetId.AntigravityIde, new PatchScanOptions {
+      VaultRoot = vault24, IncludeHostPaths = false, TargetPathOverride = ideJs24
+     });
+     Check(manualScan24.State == PatchState.Unpatched &&
+           manualScan24.Version == "2.9.0" &&
+           manualScan24.VersionSource == "ProductJson" &&
+           manualScan24.IsCustomPath &&
+           manualScan24.CanApply,
+      "F-IDE-02: Manual TargetPathOverride for Antigravity IDE resolves product.json ideVersion 2.9.0");
+
+     // Full Dry-Run -> Apply -> Re-apply idempotency -> Restore round-trip.
+     var dry24 = PatchExecutor.PreviewDryRun(PatchTargetId.AntigravityIde, "antigravity-ide-region-js", execOpts24);
+     Check(dry24.Success && dry24.Hunks.Length == 1 && dry24.SignatureMatched && !dry24.IsAlreadyPatched,
+      "F-IDE-03: Antigravity IDE 2.9.0 Dry-Run produces 1 exact hunk");
+     var apply24 = PatchExecutor.Apply(PatchTargetId.AntigravityIde, "antigravity-ide-region-js", ideScan24.CurrentSha256, execOpts24);
+     Check(apply24.Success && apply24.ResultingState == PatchState.Patched && apply24.CacheCleared &&
+           File.ReadAllText(ideJs24).Contains("resetIsTierGCPTos(),true") &&
+           !File.ReadAllText(ideJs24).Contains("this._productService.isGoogleInternal"),
+      "F-IDE-04: Antigravity IDE 2.9.0 Apply succeeds, clears cache, and verifies SHA-256");
+     var reapply24 = PatchExecutor.Apply(PatchTargetId.AntigravityIde, "antigravity-ide-region-js", null, execOpts24);
+     Check(reapply24.Success && reapply24.ReasonCode == PatcherCodes.AlreadyPatched && reapply24.AfterSha256 == apply24.AfterSha256,
+      "F-IDE-05: Antigravity IDE 2.9.0 re-apply is idempotent (AlreadyPatched)");
+     var restore24 = PatchExecutor.Restore(PatchTargetId.AntigravityIde, execOpts24);
+     Check(restore24.Success && File.ReadAllText(ideJs24) == ideContent24,
+      "F-IDE-06: Antigravity IDE 2.9.0 Restore restores exact original bytes");
+
+     // Fail-closed compatibility policy remains intact: old ideVersion 2.1.0 is still rejected even when signature matches.
+     File.WriteAllText(ideProd24, "{\"nameShort\":\"Antigravity IDE\",\"ideVersion\":\"2.1.0\",\"version\":\"1.107.0\"}");
+     var oldProdScan24 = PatchScanner.ScanTarget(PatchTargetId.AntigravityIde, scanOpts24);
+     Check(oldProdScan24.State == PatchState.IncompatibleVersion &&
+           oldProdScan24.Version == "2.1.0" &&
+           oldProdScan24.VersionSource == "ProductJson" &&
+           oldProdScan24.ReasonCode == PatcherCodes.VersionMismatch &&
+           !oldProdScan24.CanApply,
+      "F-IDE-07: Fail-closed policy still rejects old product.json ideVersion (2.1.0 < 2.5.5)");
+
+     // Without product.json or launcher PE, bare VS Code package.json 1.107.0 still fails closed (no version check bypass).
+     File.Delete(ideProd24);
+     var barePkgScan24 = PatchScanner.ScanTarget(PatchTargetId.AntigravityIde, scanOpts24);
+     Check(barePkgScan24.State == PatchState.IncompatibleVersion &&
+           barePkgScan24.Version == "1.107.0" &&
+           barePkgScan24.VersionSource == "PackageJson" &&
+           barePkgScan24.ReasonCode == PatcherCodes.VersionMismatch &&
+           !barePkgScan24.CanApply,
+      "F-IDE-08: Fail-closed policy rejects bare package.json 1.107.0 when product.json/launcher are absent");
+
+     // Antigravity Desktop extensions layout (depth 4 to resources\app.asar).
+     string extLs24 = Path.Combine(fx24, "AntigravityExt", "resources", "app", "extensions", "antigravity", "bin", "language_server_windows_x64.exe");
+     string extAsar24 = Path.Combine(fx24, "AntigravityExt", "resources", "app.asar");
+     Directory.CreateDirectory(Path.GetDirectoryName(extLs24));
+     byte[] extPe24 = new byte[0x120];
+     extPe24[0] = 0x4D; extPe24[1] = 0x5A; BitConverter.GetBytes(0x80).CopyTo(extPe24, 0x3C);
+     extPe24[0x80] = 0x50; extPe24[0x81] = 0x45; BitConverter.GetBytes((ushort)0x8664).CopyTo(extPe24, 0x84);
+     byte[] lsAnchor24 = new byte[] { 0x80, 0x78, 0x08, 0x00, 0x74, 0x3B, 0x48, 0x8B, 0x54, 0x24, 0x70, 0x48, 0x89, 0x50, 0x60 };
+     Buffer.BlockCopy(lsAnchor24, 0, extPe24, 0x100, lsAnchor24.Length);
+     File.WriteAllBytes(extLs24, extPe24);
+     File.WriteAllBytes(extAsar24, BuildSyntheticAsar(new Dictionary<string, byte[]> {
+      ["package.json"] = Encoding.UTF8.GetBytes("{\"name\":\"antigravity\",\"version\":\"2.37.0\"}")
+     }));
+     var extLsScan24 = PatchScanner.ScanTarget(PatchTargetId.Antigravity, new PatchScanOptions {
+      VaultRoot = vault24, IncludeHostPaths = false, TargetPathOverride = extLs24
+     });
+     Check(extLsScan24.State == PatchState.Unpatched &&
+           extLsScan24.Version == "2.37.0" &&
+           extLsScan24.VersionSource == "AsarHeader" &&
+           extLsScan24.CanApply,
+      "F-AG-01: Extensions-nested language_server_windows_x64.exe resolves resources\\app.asar at depth 4");
+
+     // Version parser hardening: handles leading 'v' and rejects int32 overflow without throwing.
+     Check(PatchRuleCatalog.TryParseNormalizedVersion("v2.9.0", out var v29) && v29 == new Version(2, 9, 0, 0) &&
+           !PatchRuleCatalog.TryParseNormalizedVersion("999999999999999.0.0", out _),
+      "F-VER-01: TryParseNormalizedVersion supports leading 'v' and safely rejects overflow");
+
+     // 25. CliAgy 4-site partial upgrade detection, twin SHA-512 manifest, and process formatting.
+     string agyTwinPath = Path.Combine(fx24, "LocalAgy", "bin", "agy.exe");
+     string agyTwinManifest = Path.Combine(fx24, "GeminiBin", "agy.version.json");
+     Directory.CreateDirectory(Path.GetDirectoryName(agyTwinPath));
+     Directory.CreateDirectory(Path.GetDirectoryName(agyTwinManifest));
+     byte[] agySites25 = new byte[] {
+      0x48, 0x85, 0xC0, 0x0F, 0x84, 0x11, 0x22, 0x33, 0x44, 0x80, 0x78, 0x08, 0x00, 0x0F, 0x85, 0x55, 0x66, 0x77, 0x88,
+      0x90, 0x90,
+      0x48, 0x85, 0xC9, 0x0F, 0x84, 0x12, 0x23, 0x34, 0x45, 0x80, 0x79, 0x08, 0x00, 0x0F, 0x85, 0x56, 0x67, 0x78, 0x89,
+      0x90, 0x90,
+      0x80, 0x78, 0x08, 0x00, 0x74, 0x3E, 0x48, 0x8B, 0x54, 0x24, 0x78, 0x48, 0x89, 0x50, 0x60,
+      0x90, 0x90,
+      0x48, 0x89, 0x50, 0x10, 0x48, 0x8D, 0x15, 0x16, 0xB7, 0x24, 0x0A, 0x48, 0x89, 0x50, 0x48, 0x48, 0x89, 0x70, 0x50, 0x31, 0xDB, 0x31, 0xC9, 0xC9, 0xC3
+     };
+     byte[] agyPe25 = new byte[0x200];
+     agyPe25[0] = 0x4D; agyPe25[1] = 0x5A; BitConverter.GetBytes(0x80).CopyTo(agyPe25, 0x3C);
+     agyPe25[0x80] = 0x50; agyPe25[0x81] = 0x45; BitConverter.GetBytes((ushort)0x8664).CopyTo(agyPe25, 0x84);
+     Buffer.BlockCopy(agySites25, 0, agyPe25, 0x100, agySites25.Length);
+     File.WriteAllBytes(agyTwinPath, agyPe25);
+     string agySha512;
+     using (var sha = System.Security.Cryptography.SHA512.Create()) {
+      agySha512 = BitConverter.ToString(sha.ComputeHash(agyPe25)).Replace("-", "").ToLowerInvariant();
+     }
+     File.WriteAllText(agyTwinManifest, $"{{\"version\":\"v1.5.23\",\"size\":{agyPe25.LongLength},\"sha512\":\"{agySha512}\"}}");
+     Check(PatchScanner.TryReadTwinCliManifestVersion(agyTwinPath, agyPe25, new[] { agyTwinManifest }) == "1.5.23",
+      "F-CLI-01: TryReadTwinCliManifestVersion resolves v1.5.23 via verified SHA-512 & size");
+     Check(PatchRuleEvaluator.Evaluate(PatchRuleCatalog.BuiltIn.Find("agy-cli-eligibility-x64"), agyPe25, "1.5.23").Hunks.Length == 4,
+      "F-CLI-01b: agy-cli-eligibility-x64 evaluates all 4 verified binary sites");
+
+     // Legacy 1-site partial binary is flagged PartialPatchDetected rather than AlreadyPatched.
+     byte[] agyLegacy1Site = (byte[])agyPe25.Clone();
+     int firstSiteOff = 0x100 + 9;
+     agyLegacy1Site[firstSiteOff] = 0x48; agyLegacy1Site[firstSiteOff + 1] = 0x85; agyLegacy1Site[firstSiteOff + 2] = 0xC0; agyLegacy1Site[firstSiteOff + 3] = 0x90;
+     var legacyEval = PatchRuleEvaluator.Evaluate(PatchRuleCatalog.BuiltIn.Find("agy-cli-eligibility-x64"), agyLegacy1Site, "1.5.23");
+     Check(legacyEval.IsPartial && legacyEval.ReasonCode == PatcherCodes.PartialPatchDetected && !legacyEval.IsAlreadyPatched,
+      "F-CLI-02: Legacy 1-site agy.exe triggers PartialPatchDetected instead of false Patched");
+
+     string procFmt = PatcherNativeIo.FormatRunningProcessList(new[] { (17212u, "agy.exe", @"C:\.gemini\bin\agy.exe", "Antigravity IDE") });
+     Check(procFmt == "agy.exe (PID 17212 · Antigravity IDE)",
+      "F-CLI-03: FormatRunningProcessList includes parent Antigravity IDE context");
+
+     // Cross-copy PatchJournal hash lookup works even when primary copy is already patched and twin manifest omits sha512.
+     string fx25 = Path.Combine(root, "t25-cross-journal");
+     string vault25 = Path.Combine(root, "v25");
+     string p1 = Path.Combine(fx25, ".gemini", "bin", "agy.exe");
+     string p2 = Path.Combine(fx25, "agy", "bin", "agy.exe");
+     Directory.CreateDirectory(Path.GetDirectoryName(p1));
+     Directory.CreateDirectory(Path.GetDirectoryName(p2));
+     File.WriteAllBytes(p1, agyPe25);
+     File.WriteAllText(Path.Combine(fx25, ".gemini", "bin", "agy.version.json"), "{\"version\":\"1.5.23\"}");
+     File.WriteAllBytes(p2, agyPe25);
+     var ex25 = new PatchExecutionOptions { FixtureRoot = fx25, VaultRoot = vault25, IncludeHostPaths = false, AllowElevation = false };
+     Check(PatchExecutor.Apply(PatchTargetId.CliAgy, "agy-cli-eligibility-x64", null, ex25).Success,
+      "F-CLI-04a: Primary agy.exe patches cleanly");
+     var ex25Twin = new PatchExecutionOptions { FixtureRoot = fx25, VaultRoot = vault25, IncludeHostPaths = false, AllowElevation = false, TargetPathOverride = p2 };
+     var applyTwin25 = PatchExecutor.Apply(PatchTargetId.CliAgy, "agy-cli-eligibility-x64", null, ex25Twin);
+     Check(applyTwin25.Success && applyTwin25.ResultingState == PatchState.Patched,
+      "F-CLI-04b: Twin unversioned agy.exe patches cleanly via PatchJournal OrigHash version match");
+     var dualScan25 = PatchScanner.ScanTarget(PatchTargetId.CliAgy, new PatchScanOptions { FixtureRoot = fx25, VaultRoot = vault25, IncludeHostPaths = false });
+     Check(dualScan25.State == PatchState.Patched &&
+           string.Equals(dualScan25.TargetPath, Path.GetFullPath(p1), StringComparison.OrdinalIgnoreCase) &&
+           PatchRuleEvaluator.Evaluate(PatchRuleCatalog.BuiltIn.Find("agy-cli-eligibility-x64"), File.ReadAllBytes(p2), "1.5.23").IsAlreadyPatched,
+      "F-CLI-05a: Auto Apply keeps primary .gemini/bin/agy.exe selected and patches sibling copy p2");
+     var dualRestore25 = PatchExecutor.Restore(PatchTargetId.CliAgy, ex25);
+     Check(dualRestore25.Success &&
+           dualRestore25.ResultingState == PatchState.Unpatched &&
+           PatchScanner.ScanTarget(PatchTargetId.CliAgy, new PatchScanOptions { FixtureRoot = fx25, VaultRoot = vault25, IncludeHostPaths = false, TargetPathOverride = p2 }).State == PatchState.Unpatched,
+      "F-CLI-05b: Auto Restore cleanly restores both primary p1 and sibling copy p2");
+
+      // 26. IMP-04 (F-003): Elevated twin-copy delegation separation, CLI guards, caller-profile validation, and per-copy partial failure reporting.
+      string op26 = Guid.NewGuid().ToString("N");
+      var na26 = DateTimeOffset.UtcNow.AddSeconds(30);
+      string explicitArgs = PatchExecutor.BuildElevatedArgs("patcher-apply", PatchTargetId.CliAgy, "agy-cli-eligibility-x64", null, p2, op26, na26, null, null, syncAdditionalCopies: true, callerUserProfile: Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+      Check(explicitArgs.Contains("--target-path", StringComparison.Ordinal) && !explicitArgs.Contains("--sync-copies", StringComparison.Ordinal),
+       "IMP-04: explicit TargetPathOverride never combines --target-path with --sync-copies");
+      string routineArgs = PatchExecutor.BuildElevatedArgs("patcher-apply", PatchTargetId.CliAgy, "agy-cli-eligibility-x64", null, null, op26, na26, null, null, syncAdditionalCopies: true, callerUserProfile: @"C:\Users\alice");
+      Check(!routineArgs.Contains("--target-path", StringComparison.Ordinal) && routineArgs.Contains("--sync-copies", StringComparison.Ordinal) && routineArgs.Contains("--caller-profile", StringComparison.Ordinal),
+       "IMP-04: routine elevated sync uses --sync-copies + --caller-profile without --target-path");
+
+      bool cliRejectedCombo = false;
+      try { PatcherCli.Validate(new[] { "--patcher-elevated-apply", "CliAgy", "--operation-id", op26, "--not-after-ms", "123456", "--rule", "agy-cli-eligibility-x64", "--target-path", p2, "--sync-copies" }); } catch (ArgumentException) { cliRejectedCombo = true; }
+      Check(cliRejectedCombo, "IMP-04: PatcherCli.Validate rejects combining --target-path and --sync-copies");
+
+      bool cliRejectedNonElev = false;
+      try { PatcherCli.Validate(new[] { "--patcher-apply", "CliAgy", "--rule", "agy-cli-eligibility-x64", "--sync-copies" }); } catch (ArgumentException) { cliRejectedNonElev = true; }
+      Check(cliRejectedNonElev, "IMP-04: PatcherCli.Validate rejects --sync-copies on non-elevated commands");
+
+      string myProf = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+      Check(PatchScanner.TryValidateCallerUserProfile(myProf, out _) &&
+            !PatchScanner.TryValidateCallerUserProfile(Path.Combine(Path.GetDirectoryName(myProf.TrimEnd('\\')), "Public"), out _) &&
+            !PatchScanner.TryValidateCallerUserProfile(@"C:\Windows\System32", out _),
+       "IMP-04: TryValidateCallerUserProfile allows real user profile and rejects Public/system paths");
+
+      string fx26 = Path.Combine(root, "t26-elev-sync");
+      string vault26 = Path.Combine(root, "v26");
+      string pend26 = Path.Combine(root, "p26");
+      string copy1 = Path.Combine(fx26, ".gemini", "bin", "agy.exe");
+      string copy2 = Path.Combine(fx26, "agy", "bin", "agy.exe");
+      Directory.CreateDirectory(Path.GetDirectoryName(copy1));
+      Directory.CreateDirectory(Path.GetDirectoryName(copy2));
+      File.WriteAllBytes(copy1, agyPe25);
+      File.WriteAllText(Path.Combine(fx26, ".gemini", "bin", "agy.version.json"), "{\"version\":\"1.5.23\"}");
+      File.WriteAllBytes(copy2, agyPe25);
+      var j26 = new PatchJournal(vault26);
+      using (var rec1 = PatcherPendingLatch.ReceiptSession.Begin(Guid.NewGuid().ToString("N"), "patcher-apply", j26, pend26)) {
+       var noSyncOpts = new PatchExecutionOptions { FixtureRoot = fx26, VaultRoot = vault26, PendingRoot = pend26, ReceiptRoot = j26.ReceiptsDirectory, IncludeHostPaths = false, AllowElevation = false, AdmittedReceipt = rec1, SyncAdditionalCopies = false };
+       var rNoSync = PatchExecutor.Apply(PatchTargetId.CliAgy, "agy-cli-eligibility-x64", null, noSyncOpts);
+       Check(rNoSync.Success &&
+             !PatchRuleEvaluator.Evaluate(PatchRuleCatalog.BuiltIn.Find("agy-cli-eligibility-x64"), File.ReadAllBytes(copy2), "1.5.23").IsAlreadyPatched,
+        "IMP-04: admitted elevated run with SyncAdditionalCopies=false leaves twin copy untouched");
+       rec1.Finish(0, rNoSync);
+      }
+      Check(PatchExecutor.Restore(PatchTargetId.CliAgy, new PatchExecutionOptions { FixtureRoot = fx26, VaultRoot = vault26, IncludeHostPaths = false, AllowElevation = false }).Success,
+       "IMP-04: reset copy1 before SyncAdditionalCopies=true test");
+      using (var rec2 = PatcherPendingLatch.ReceiptSession.Begin(Guid.NewGuid().ToString("N"), "patcher-apply", j26, pend26)) {
+       var syncOpts = new PatchExecutionOptions { FixtureRoot = fx26, VaultRoot = vault26, PendingRoot = pend26, ReceiptRoot = j26.ReceiptsDirectory, IncludeHostPaths = false, AllowElevation = false, AdmittedReceipt = rec2, SyncAdditionalCopies = true };
+       var rSync = PatchExecutor.Apply(PatchTargetId.CliAgy, "agy-cli-eligibility-x64", null, syncOpts);
+       Check(rSync.Success && rSync.CopyResults.Length == 2 && rSync.CopyResults.All(c => c.Success && c.ResultingState == PatchState.Patched) &&
+             PatchRuleEvaluator.Evaluate(PatchRuleCatalog.BuiltIn.Find("agy-cli-eligibility-x64"), File.ReadAllBytes(copy2), "1.5.23").IsAlreadyPatched,
+        "IMP-04: admitted SyncAdditionalCopies=true patches both primary and twin copies with 2 CopyResults");
+       rec2.Finish(0, rSync);
+      }
+      Check(PatchExecutor.Restore(PatchTargetId.CliAgy, new PatchExecutionOptions { FixtureRoot = fx26, VaultRoot = vault26, IncludeHostPaths = false, AllowElevation = false }).Success,
+       "IMP-04: restore both twin copies cleanly");
+
+      var partialOpts = new PatchExecutionOptions {
+       FixtureRoot = fx26, VaultRoot = vault26, IncludeHostPaths = false, AllowElevation = false,
+       BeforeReplaceTestHook = tmpPath => !string.Equals(Path.GetFullPath(Path.GetDirectoryName(tmpPath)), Path.GetFullPath(Path.GetDirectoryName(copy2)), StringComparison.OrdinalIgnoreCase)
+      };
+      var rPartial = PatchExecutor.Apply(PatchTargetId.CliAgy, "agy-cli-eligibility-x64", null, partialOpts);
+      Check(!rPartial.Success && rPartial.CopyResults.Length == 2 && rPartial.CopyResults[0].Success && !rPartial.CopyResults[1].Success,
+       "IMP-04: partial failure on second twin copy returns Success=false with per-copy CopyResults");
+
+      // 27. Stabilization pass: Go 1.18+ inline varint buildinfo, signed CLI version parser, per-site partial drift diagnostics,
+      //     STALE_AFTER_UPDATE backup honesty, external patch after update, and open-ended MaxVersion forward compatibility.
+      {
+       string fx27 = Path.Combine(root, "t27-stab");
+       string vault27 = Path.Combine(root, "v27");
+       Directory.CreateDirectory(fx27);
+
+       // 27a. Go 1.18+ inline varint buildinfo (flags & 0x02)
+       string goBin27 = Path.Combine(fx27, "inline-go.exe");
+       byte[] magic = new byte[] { 0xFF, (byte)' ', (byte)'G', (byte)'o', (byte)' ', (byte)'b', (byte)'u', (byte)'i', (byte)'l', (byte)'d', (byte)'i', (byte)'n', (byte)'f', (byte)':' };
+       byte[] goVerStr = Encoding.UTF8.GetBytes("go1.23.4");
+       byte[] modStr = Encoding.UTF8.GetBytes("path\tgoogle.com/agy\nmod\tgoogle.com/agy\tv1.5.25\t(devel)\n");
+       using (var ms = new MemoryStream()) {
+        ms.Write(new byte[64]);
+        ms.Write(magic);
+        ms.WriteByte(8); // ptrSize
+        ms.WriteByte(2); // flags: inline varint
+        ms.Write(new byte[16]); // padding to offset +32
+        ms.WriteByte((byte)goVerStr.Length);
+        ms.Write(goVerStr);
+        ms.WriteByte((byte)modStr.Length);
+        ms.Write(modStr);
+        File.WriteAllBytes(goBin27, ms.ToArray());
+       }
+       Check(PatchScanner.TryReadGoBuildInfoVersion(goBin27) == "1.5.25",
+        "STAB-P2-01: TryReadGoBuildInfoVersion decodes Go 1.18+ inline varint buildinfo");
+
+       // 27b. ParseCliVersionOutput
+       Check(PatchScanner.ParseCliVersionOutput("1.5.25\r\n") == "1.5.25" &&
+             PatchScanner.ParseCliVersionOutput("agy version v2.0.1\n") == "2.0.1" &&
+             PatchScanner.ParseCliVersionOutput("error: unknown flag") == null,
+        "STAB-P2-02: ParseCliVersionOutput parses valid semver lines and rejects noise");
+
+       // 27c. Per-site partial drift diagnostics (3 of 4 sites match, 1 site drifted -> fail-closed with named drifted site)
+       byte[] agyDrifted = (byte[])agyPe25.Clone();
+       // Corrupt 4th site (agy-validate-onboard-x64) without patching any site
+       int fourthIdx = Array.IndexOf(agyDrifted, (byte)0xC3, 0x100);
+       agyDrifted[fourthIdx - 2] = 0xCC;
+       var driftEval = PatchRuleEvaluator.Evaluate(PatchRuleCatalog.BuiltIn.Find("agy-cli-eligibility-x64"), agyDrifted, "1.5.25");
+       Check(!driftEval.Compatible && !driftEval.IsAlreadyPatched && !driftEval.IsPartial &&
+             driftEval.ReasonCode == PatcherCodes.NoVerifiedRuleForBuild &&
+             driftEval.SiteDiagnostics.Length == 4 &&
+             driftEval.SiteDiagnostics.Count(s => s.State == PatchSiteMatchState.Unpatched) == 3 &&
+             driftEval.SiteDiagnostics.Any(s => s.SiteId == "agy-validate-onboard-x64" && s.State == PatchSiteMatchState.Missing) &&
+             driftEval.Note.Contains("3/4") && driftEval.Note.Contains("agy-validate-onboard-x64"),
+        "STAB-P2-03: Partial site drift fails closed and reports exact 3/4 matched + drifted site id");
+
+       // 27d. Open-ended MaxVersion forward compatibility: v3.1.0 with matching anchor is accepted; v0.9.0 & null fail closed.
+       var v3Eval = PatchRuleEvaluator.Evaluate(PatchRuleCatalog.BuiltIn.Find("agy-cli-eligibility-x64"), agyPe25, "3.1.0");
+       var vLowEval = PatchRuleEvaluator.Evaluate(PatchRuleCatalog.BuiltIn.Find("agy-cli-eligibility-x64"), agyPe25, "0.9.0");
+       var vNullEval = PatchRuleEvaluator.Evaluate(PatchRuleCatalog.BuiltIn.Find("agy-cli-eligibility-x64"), agyPe25, null);
+       Check(v3Eval.Compatible && !vLowEval.Compatible && vLowEval.ReasonCode == PatcherCodes.VersionMismatch &&
+             !vNullEval.Compatible && vNullEval.ReasonCode == PatcherCodes.UnknownVersion,
+        "STAB-P2-04: Built-in rules accept future major versions when anchors match, while enforcing MinVersion and non-null version");
+
+       // 27e. STALE_AFTER_UPDATE backup honesty & updated+externally-patched classification
+       string agy27 = Path.Combine(fx27, "agy", "bin", "agy.exe");
+       Directory.CreateDirectory(Path.GetDirectoryName(agy27));
+       File.WriteAllBytes(agy27, agyPe25);
+       File.WriteAllText(Path.Combine(fx27, "agy", "bin", "agy.version.json"), "{\"version\":\"1.5.23\"}");
+       var ex27 = new PatchExecutionOptions { FixtureRoot = fx27, VaultRoot = vault27, IncludeHostPaths = false, AllowElevation = false };
+       var apply27 = PatchExecutor.Apply(PatchTargetId.CliAgy, "agy-cli-eligibility-x64", null, ex27);
+       Check(apply27.Success, "STAB-P2-05a: Initial apply succeeds");
+       string origSha27 = apply27.BeforeSha256;
+
+       // Simulate update to drifted 1.5.25 -> StaleAfterUpdate must NOT claim HasVaultBackup=true for current build, while preserving StaleVaultBackupSha256
+       File.WriteAllBytes(agy27, agyDrifted);
+       File.WriteAllText(Path.Combine(fx27, "agy", "bin", "agy.version.json"), "{\"version\":\"1.5.25\"}");
+       var staleScan27 = PatchScanner.ScanTarget(PatchTargetId.CliAgy, new PatchScanOptions { FixtureRoot = fx27, VaultRoot = vault27, IncludeHostPaths = false });
+       Check(staleScan27.State == PatchState.StaleAfterUpdate &&
+             !staleScan27.HasVaultBackup &&
+             staleScan27.VaultBackupSha256 == null &&
+             string.Equals(staleScan27.StaleVaultBackupSha256, origSha27, StringComparison.OrdinalIgnoreCase) &&
+             staleScan27.StaleJournalVersion == "1.5.23" &&
+             !staleScan27.CanRestore && !staleScan27.CanApply,
+        "STAB-P2-05b: STALE_AFTER_UPDATE sets HasVaultBackup=false and exposes prior StaleVaultBackupSha256/StaleJournalVersion honestly");
+
+       // Simulate updated build patched externally (all 4 sites patched, different SHA from journal PatchedHash) -> ExternalPatch, not StaleAfterUpdate
+       byte[] agyNewBuild = new byte[agyPe25.Length + 16];
+       Buffer.BlockCopy(agyPe25, 0, agyNewBuild, 0, agyPe25.Length);
+       agyNewBuild[agyNewBuild.Length - 1] = 0x55;
+       var newPatchedEval = PatchRuleEvaluator.Evaluate(PatchRuleCatalog.BuiltIn.Find("agy-cli-eligibility-x64"), agyNewBuild, "1.5.26");
+       File.WriteAllBytes(agy27, newPatchedEval.PredictedBytes);
+       File.WriteAllText(Path.Combine(fx27, "agy", "bin", "agy.version.json"), "{\"version\":\"1.5.26\"}");
+       var extAfterUpdate27 = PatchScanner.ScanTarget(PatchTargetId.CliAgy, new PatchScanOptions { FixtureRoot = fx27, VaultRoot = vault27, IncludeHostPaths = false });
+       Check(extAfterUpdate27.State == PatchState.ExternalPatch &&
+             extAfterUpdate27.UpdatedSinceLastPatch &&
+             !extAfterUpdate27.HasVaultBackup &&
+             string.Equals(extAfterUpdate27.StaleVaultBackupSha256, origSha27, StringComparison.OrdinalIgnoreCase),
+        "STAB-P2-05c: Updated build patched externally after prior AGDNS patch classifies as ExternalPatch (not StaleAfterUpdate)");
+
+       // 27f. agy 1.5.25+ rule (agy-cli-eligibility-1525-x64): upgrade over patched 1.5.23, apply, scan Patched without false PartialPatch, restore, and mixed-version twin sync.
+       var payload1525 = new List<byte>();
+       payload1525.AddRange(new byte[] { 0x48, 0x85, 0xC0, 0x0F, 0x84, 0x11, 0x22, 0x33, 0x44, 0x80, 0x78, 0x08, 0x00, 0x0F, 0x85, 0x55, 0x66, 0x77, 0x88 });
+       payload1525.AddRange(new byte[] { 0x90, 0x90, 0x90, 0x90 });
+       payload1525.AddRange(new byte[] { 0x48, 0x85, 0xC9, 0x0F, 0x84, 0x01, 0x02, 0x03, 0x04, 0x80, 0x79, 0x08, 0x00, 0x0F, 0x85, 0x05, 0x06, 0x07, 0x08 });
+       payload1525.AddRange(new byte[] { 0x90, 0x90, 0x90, 0x90 });
+       payload1525.AddRange(new byte[] { 0x80, 0x78, 0x08, 0x00, 0x74, 0x10, 0x48, 0x8B, 0x44, 0x24, 0x20, 0x48, 0x89, 0x40, 0x60 });
+       payload1525.AddRange(new byte[] { 0x90, 0x90, 0x90, 0x90 });
+       payload1525.AddRange(new byte[] { 0x48, 0x89, 0x48, 0x10, 0x48, 0x8D, 0x0D, 0x9E, 0x54, 0xD7, 0x0B, 0x48, 0x89, 0x48, 0x48, 0x48, 0x89, 0x50, 0x50, 0xC9, 0xC3, 0x31, 0xC0, 0xC9, 0xC3 });
+       byte[] agyPe1525 = new byte[0x100 + payload1525.Count + 0x40];
+       agyPe1525[0] = 0x4D; agyPe1525[1] = 0x5A; BitConverter.GetBytes(0x80).CopyTo(agyPe1525, 0x3C);
+       agyPe1525[0x80] = 0x50; agyPe1525[0x81] = 0x45; BitConverter.GetBytes((ushort)0x8664).CopyTo(agyPe1525, 0x84);
+       Buffer.BlockCopy(payload1525.ToArray(), 0, agyPe1525, 0x100, payload1525.Count);
+
+       string fx28 = Path.Combine(root, "fx28-1525");
+       string vault28 = Path.Combine(root, "vault28-1525");
+       string agy28Pri = Path.Combine(fx28, "agy", "bin", "agy.exe");
+       string agy28Sec = Path.Combine(fx28, ".gemini", "bin", "agy.exe");
+       Directory.CreateDirectory(Path.GetDirectoryName(agy28Pri));
+       Directory.CreateDirectory(Path.GetDirectoryName(agy28Sec));
+       File.WriteAllBytes(agy28Pri, agyPe25);
+       File.WriteAllText(Path.Combine(fx28, "agy", "bin", "agy.version.json"), "{\"version\":\"1.5.23\"}");
+       var ex28Init = new PatchExecutionOptions { FixtureRoot = fx28, VaultRoot = vault28, IncludeHostPaths = false, AllowElevation = false };
+       Check(PatchExecutor.Apply(PatchTargetId.CliAgy, "agy-cli-eligibility-x64", null, ex28Init).Success, "agy-1525: initial 1.5.23 patch succeeds");
+
+       File.WriteAllBytes(agy28Pri, agyPe1525);
+       File.WriteAllText(Path.Combine(fx28, "agy", "bin", "agy.version.json"), "{\"version\":\"1.5.25\"}");
+       File.WriteAllBytes(agy28Sec, agyPe25);
+       File.WriteAllText(Path.Combine(fx28, ".gemini", "bin", "agy.version.json"), "{\"version\":\"1.5.23\"}");
+       var scan28Up = PatchScanner.ScanTarget(PatchTargetId.CliAgy, new PatchScanOptions { FixtureRoot = fx28, VaultRoot = vault28, IncludeHostPaths = false, TargetPathOverrides = new Dictionary<PatchTargetId, string> { [PatchTargetId.CliAgy] = agy28Pri } });
+       Check(scan28Up.State == PatchState.Unpatched && scan28Up.CanApply && scan28Up.UpdatedSinceLastPatch &&
+             scan28Up.AvailableRules.Any(r => r.RuleId == "agy-cli-eligibility-1525-x64" && r.Compatible),
+        "agy-1525: updated 1.5.25 over prior 1.5.23 patch is Unpatched+CanApply (not StaleAfterUpdate)");
+
+       var dry28 = PatchExecutor.PreviewDryRun(PatchTargetId.CliAgy, null, new PatchExecutionOptions { FixtureRoot = fx28, VaultRoot = vault28, IncludeHostPaths = false, AllowElevation = false, TargetPathOverrides = new Dictionary<PatchTargetId, string> { [PatchTargetId.CliAgy] = agy28Pri } });
+       Check(dry28.Success && dry28.RuleId == "agy-cli-eligibility-1525-x64" && dry28.Hunks.Length == 4,
+        "agy-1525: dry-run auto-selects agy-cli-eligibility-1525-x64 with 4 hunks");
+
+       var apply28 = PatchExecutor.Apply(PatchTargetId.CliAgy, "agy-cli-eligibility-1525-x64", null, new PatchExecutionOptions { FixtureRoot = fx28, VaultRoot = vault28, IncludeHostPaths = false, AllowElevation = false, TargetPathOverrides = new Dictionary<PatchTargetId, string> { [PatchTargetId.CliAgy] = agy28Pri } });
+       Check(apply28.Success && apply28.ResultingState == PatchState.Patched, "agy-1525: apply on 1.5.25 succeeds");
+       var scan28After = PatchScanner.ScanTarget(PatchTargetId.CliAgy, new PatchScanOptions { FixtureRoot = fx28, VaultRoot = vault28, IncludeHostPaths = false, TargetPathOverrides = new Dictionary<PatchTargetId, string> { [PatchTargetId.CliAgy] = agy28Pri } });
+       Check(scan28After.State == PatchState.Patched && scan28After.CanRestore && scan28After.ActiveRuleId == "agy-cli-eligibility-1525-x64",
+        "agy-1525: post-apply scan reports Patched+CanRestore without false PartialPatch from older rule");
+
+       var rest28Pri = PatchExecutor.Restore(PatchTargetId.CliAgy, new PatchExecutionOptions { FixtureRoot = fx28, VaultRoot = vault28, IncludeHostPaths = false, AllowElevation = false, TargetPathOverrides = new Dictionary<PatchTargetId, string> { [PatchTargetId.CliAgy] = agy28Pri } });
+       Check(rest28Pri.Success && File.ReadAllBytes(agy28Pri).SequenceEqual(agyPe1525), "agy-1525: restore returns byte-for-byte original 1.5.25");
+
+       var mixedScan = PatchScanner.ScanTarget(PatchTargetId.CliAgy, new PatchScanOptions { FixtureRoot = fx28, VaultRoot = vault28, IncludeHostPaths = false });
+       string mixedPriRule = mixedScan.AvailableRules.FirstOrDefault(r => r.Compatible)?.RuleId ?? "agy-cli-eligibility-1525-x64";
+       var mixedTwinApply = PatchExecutor.Apply(PatchTargetId.CliAgy, mixedPriRule, null, new PatchExecutionOptions { FixtureRoot = fx28, VaultRoot = vault28, IncludeHostPaths = false, AllowElevation = false });
+       Check(mixedTwinApply.Success &&
+             PatchRuleEvaluator.Evaluate(PatchRuleCatalog.BuiltIn.Find("agy-cli-eligibility-x64"), File.ReadAllBytes(agy28Sec), "1.5.23").IsAlreadyPatched &&
+             PatchRuleEvaluator.Evaluate(PatchRuleCatalog.BuiltIn.Find("agy-cli-eligibility-1525-x64"), File.ReadAllBytes(agy28Pri), "1.5.25").IsAlreadyPatched,
+        "agy-1525: mixed-version twin sync patches both 1.5.23 and 1.5.25 copies with their matching verified rules");
+
+       // 27g. 1.2.2 Final polish: DN publisher parsing, copy labels, out-of-sync twin detection/sync, sibling restore, and elevated AdmittedReceipt sibling sync
+       Check(PatchScanner.ParseDistinguishedNameField("CN=Google LLC, O=Google LLC, L=Mountain View, C=US", "CN") == "Google LLC" &&
+             PatchScanner.ParseDistinguishedNameField("O=\"Google, Inc.\", C=US", "O") == "Google, Inc." &&
+             PatchScanner.ParseDistinguishedNameField("OU=Test", "CN") == null,
+        "patcher-sig: ParseDistinguishedNameField handles unquoted, quoted-with-comma, and missing fields");
+       Check(PatchExecutor.FormatCopyShortLabel(@"C:\Users\alice\.gemini\bin\agy.exe") == @".gemini\bin\agy.exe" &&
+             PatchExecutor.FormatCopyShortLabel(@"C:\Users\alice\AppData\Local\agy\bin\agy.exe") == @"agy\bin\agy.exe",
+        "patcher-copies: FormatCopyShortLabel distinguishes .gemini/bin/agy.exe from agy/bin/agy.exe");
+
+       string fx29 = Path.Combine(root, "fx29-sync");
+       string vault29 = Path.Combine(root, "vault29-sync");
+       string agy29Local = Path.Combine(fx29, "agy", "bin", "agy.exe");
+       string agy29Hub = Path.Combine(fx29, ".gemini", "bin", "agy.exe");
+       Directory.CreateDirectory(Path.GetDirectoryName(agy29Local));
+       Directory.CreateDirectory(Path.GetDirectoryName(agy29Hub));
+       File.WriteAllBytes(agy29Local, agyPe1525);
+       File.WriteAllText(Path.Combine(fx29, "agy", "bin", "agy.version.json"), "{\"version\":\"1.5.25\"}");
+       File.WriteAllBytes(agy29Hub, agyPe1525);
+       File.WriteAllText(Path.Combine(fx29, ".gemini", "bin", "agy.version.json"), "{\"version\":\"1.5.25\"}");
+
+       // Patch ONLY local copy (simulating IDE auto-updating .gemini/bin/agy.exe behind AGDNS's back)
+       var apply29OnlyLocal = PatchExecutor.Apply(PatchTargetId.CliAgy, "agy-cli-eligibility-1525-x64", null,
+        new PatchExecutionOptions { FixtureRoot = fx29, VaultRoot = vault29, IncludeHostPaths = false, AllowElevation = false, TargetPathOverride = agy29Local });
+       Check(apply29OnlyLocal.Success, "patcher-sync: single-copy patch on agy/bin/agy.exe succeeds");
+
+       var scan29OutOfSync = PatchScanner.ScanTarget(PatchTargetId.CliAgy, new PatchScanOptions { FixtureRoot = fx29, VaultRoot = vault29, IncludeHostPaths = false });
+       Check(scan29OutOfSync.State == PatchState.Patched &&
+             scan29OutOfSync.AdditionalCopies.Length == 1 &&
+             scan29OutOfSync.AdditionalCopies[0].IsIdeHub &&
+             scan29OutOfSync.AdditionalCopies[0].State == PatchState.Unpatched &&
+             scan29OutOfSync.HasUnpatchedAdditionalCopy &&
+             scan29OutOfSync.HasIncompleteAdditionalCopy &&
+             scan29OutOfSync.CanSyncCopies,
+        "patcher-sync: scan detects unpatched .gemini IDE hub sibling copy and enables CanSyncCopies");
+
+       var scan29Viewed = PatchScanner.ScanTarget(PatchTargetId.CliAgy, new PatchScanOptions {
+        FixtureRoot = fx29, VaultRoot = vault29, IncludeHostPaths = false,
+        ViewedCopyOverrides = new Dictionary<PatchTargetId, string> { [PatchTargetId.CliAgy] = agy29Local }
+       });
+       Check(!scan29Viewed.IsCustomPath && scan29Viewed.CanSyncCopies,
+        "patcher-sync: ViewedCopyOverrides preserves IsCustomPath=false and CanSyncCopies=true");
+
+       var scan29ExplicitCustom = PatchScanner.ScanTarget(PatchTargetId.CliAgy, new PatchScanOptions {
+        FixtureRoot = fx29, VaultRoot = vault29, IncludeHostPaths = false,
+        TargetPathOverride = agy29Local
+       });
+       Check(scan29ExplicitCustom.IsCustomPath && !scan29ExplicitCustom.CanSyncCopies,
+        "patcher-sync: explicit TargetPathOverride sets IsCustomPath=true and keeps CanSyncCopies=false");
+
+       var sync29Res = PatchExecutor.ApplyAsync(PatchTargetId.CliAgy, "agy-cli-eligibility-1525-x64", null,
+        new PatchExecutionOptions { FixtureRoot = fx29, VaultRoot = vault29, IncludeHostPaths = false, AllowElevation = false }).GetAwaiter().GetResult();
+       var scan29Synced = PatchScanner.ScanTarget(PatchTargetId.CliAgy, new PatchScanOptions { FixtureRoot = fx29, VaultRoot = vault29, IncludeHostPaths = false });
+       Check(sync29Res.Success && sync29Res.ReasonCode == PatcherCodes.Applied && sync29Res.CopyResults.Length == 2 &&
+             !scan29Synced.HasIncompleteAdditionalCopy && !scan29Synced.CanSyncCopies &&
+             scan29Synced.AdditionalCopies.Length == 1 && scan29Synced.AdditionalCopies[0].State == PatchState.Patched,
+        "patcher-sync: ApplyAsync syncs unpatched .gemini IDE hub copy cleanly and clears incomplete status");
+
+       // Sibling restore when primary is Unpatched (newer version) and sibling is Patched
+       var rest29Local = PatchExecutor.Restore(PatchTargetId.CliAgy,
+        new PatchExecutionOptions { FixtureRoot = fx29, VaultRoot = vault29, IncludeHostPaths = false, AllowElevation = false, TargetPathOverride = agy29Local });
+       Check(rest29Local.Success, "patcher-sync: restore local copy succeeds");
+       File.WriteAllText(Path.Combine(fx29, "agy", "bin", "agy.version.json"), "{\"version\":\"1.5.26\"}");
+       // Remove local journal entry indirectly by ensuring agy29Local is Unpatched with higher version (1.5.26 > 1.5.25), while agy29Hub stays Patched
+       var rest29HubOnly = PatchExecutor.Restore(PatchTargetId.CliAgy,
+        new PatchExecutionOptions { FixtureRoot = fx29, VaultRoot = vault29, IncludeHostPaths = false, AllowElevation = false });
+       var scan29HubRestored = PatchScanner.ScanTarget(PatchTargetId.CliAgy, new PatchScanOptions { FixtureRoot = fx29, VaultRoot = vault29, IncludeHostPaths = false, TargetPathOverride = agy29Hub });
+       Check(rest29HubOnly.Success && scan29HubRestored.State == PatchState.Unpatched && File.ReadAllBytes(agy29Hub).SequenceEqual(agyPe1525),
+        "patcher-sync: auto Restore restores patched sibling copy cleanly");
+
+       // Elevated AdmittedReceipt WITH live pending latch on disk must NOT self-deadlock on sibling copy
+       string fx30 = Path.Combine(root, "fx30-elev-sync");
+       string vault30 = Path.Combine(root, "vault30-elev-sync");
+       string pend30 = Path.Combine(root, "pend30-elev-sync");
+       string agy30Local = Path.Combine(fx30, "agy", "bin", "agy.exe");
+       string agy30Hub = Path.Combine(fx30, ".gemini", "bin", "agy.exe");
+       Directory.CreateDirectory(Path.GetDirectoryName(agy30Local));
+       Directory.CreateDirectory(Path.GetDirectoryName(agy30Hub));
+       File.WriteAllBytes(agy30Local, agyPe1525);
+       File.WriteAllText(Path.Combine(fx30, "agy", "bin", "agy.version.json"), "{\"version\":\"1.5.25\"}");
+       File.WriteAllBytes(agy30Hub, agyPe1525);
+       File.WriteAllText(Path.Combine(fx30, ".gemini", "bin", "agy.version.json"), "{\"version\":\"1.5.25\"}");
+       var j30 = new PatchJournal(vault30);
+       string op30 = Guid.NewGuid().ToString("N");
+       var na30 = DateTimeOffset.UtcNow.AddMinutes(2);
+       PatcherPendingLatch.Mark(op30, "patcher-apply", na30, pend30, targetId: PatchTargetId.CliAgy);
+       using (var rec30 = PatcherPendingLatch.ReceiptSession.Begin(op30, "patcher-apply", j30, pend30)) {
+        var elevSyncRes = PatchExecutor.Apply(PatchTargetId.CliAgy, "agy-cli-eligibility-1525-x64", null,
+         new PatchExecutionOptions { FixtureRoot = fx30, VaultRoot = vault30, PendingRoot = pend30, ReceiptRoot = j30.ReceiptsDirectory, IncludeHostPaths = false, AllowElevation = false, AdmittedReceipt = rec30, SyncAdditionalCopies = true });
+        Check(elevSyncRes.Success && elevSyncRes.CopyResults.Length == 2 && elevSyncRes.CopyResults.All(c => c.Success && c.ResultingState == PatchState.Patched),
+         $"patcher-elev-sync: WithSiblingOverride preserves AdmittedReceipt across sibling copy without PATCHER_OPERATION_IN_PROGRESS (ok={elevSyncRes.Success}, code={elevSyncRes.ReasonCode})");
+        rec30.Finish(elevSyncRes.Success ? 0 : 1, elevSyncRes);
+        var j30Doc = j30.ReadReadOnly();
+        var j30Entry = j30Doc.Entries.FirstOrDefault();
+        var j30Clone = j30Entry != null ? PatchJournal.CloneEntry(j30Entry) : null;
+        Check(j30Entry != null && j30Entry.OrigSignatureState == "NotSigned" && j30Clone.OrigSignatureState == "NotSigned",
+         "patcher-sig: Apply persists OrigSignatureState in PatchJournalEntry and CloneEntry preserves it");
+       }
+      }
     }
    } finally {
     try { Directory.Delete(root, recursive: true); } catch { }

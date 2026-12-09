@@ -74,7 +74,7 @@ namespace AntigravityGeminiDns {
       form.DoctorSource=ct=>{observed=ct;return gate.Task;};form.ReportRedactionSource=ct=>Task.FromResult(new RedactionContext());form.ReportPreviewSource=text=>previews++;
       if(scenario==3)form.ReportDeadline=TimeSpan.FromMilliseconds(30);
       var running=form.SupportReportForTest();
-      Check(form.Busy&&form.ReportRunningForTest,"closeout report: busy covers Doctor stage "+scenario);
+      Check(!form.Busy&&form.ReportRunningForTest,"closeout report: local running guard covers Doctor stage without blocking bridge "+scenario);
       form.SupportReportForTest().GetAwaiter().GetResult();Check(diagnoses==1,"closeout report: repeated click does not start duplicate "+scenario);
       if(scenario==1)form.InvalidateNetworkEvidence();
       if(scenario==6){var prefs=(AppSettings)typeof(MainForm).GetField("settings",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(form);prefs.Profile=ProfileCatalog.BuiltIn.Profiles[1].Id;form.ApplyLanguage(L.En);}

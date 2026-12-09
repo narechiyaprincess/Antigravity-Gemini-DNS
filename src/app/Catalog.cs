@@ -87,7 +87,9 @@ namespace AntigravityGeminiDns {
  public sealed class ProfileSpec {
   public string Id{get;set;}public string Slot{get;set;}public string[] Aliases{get;set;}=new string[0];
   public string Template{get;set;}public string[] Servers{get;set;}=new string[0];
-  public string Origin{get;set;}public string Note{get;set;}public string KnownIssue{get;set;}
+  public string Origin{get;set;}public string Note{get;set;}public string NoteEn{get;set;}public string KnownIssue{get;set;}public string KnownIssueEn{get;set;}
+  public string NoteFor(bool english)=>english&&!string.IsNullOrWhiteSpace(NoteEn)?NoteEn:Note;
+  public string KnownIssueFor(bool english)=>english&&!string.IsNullOrWhiteSpace(KnownIssueEn)?KnownIssueEn:KnownIssue;
   public bool Custom{get;set;}
   public ProviderCatalogEvidence Evidence{get;set;}
   // Listed in the catalog but not recommended: "Select best" skips it until a benchmark gives it the "Good" verdict.

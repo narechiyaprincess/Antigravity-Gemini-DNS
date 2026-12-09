@@ -1,7 +1,7 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-  Unified 4-mode offline verification runner for Antigravity-Gemini DNS 1.2.0.
+  Unified 4-mode offline verification runner for Antigravity-Gemini DNS.
   Modes: FAST | STANDARD | RELEASE | EXTENDED (non-admin Windows host safe, zero QEMU required for FAST/STANDARD).
 #>
 [CmdletBinding()]
@@ -14,6 +14,7 @@ param(
   [string]$DisposableProfileSid = '',
   [string]$OwnerProfileSid = '',
   [switch]$VerifyNativeReadiness,
+  [switch]$OwnerApprovedVmStand,
   [string]$MutantSpec = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -36,6 +37,14 @@ if (Test-Path -LiteralPath $logRoot) { throw "LOG_TAG_ALREADY_EXISTS: $logRoot" 
 
 $swAll = [Diagnostics.Stopwatch]::StartNew()
 $steps = New-Object 'System.Collections.Generic.List[object]'
+$skipped = New-Object 'System.Collections.Generic.List[string]'
+$script:ownedTestRegistrySession = $false
+$sourceManifestSha256 = $null
+$sourceStable = $null
+$releaseBytes = $null
+$releaseSha256 = $null
+$testBytes = $null
+$testSha256 = $null
 $savedVars = @{}
 foreach ($v in @('AGDNS_EXE', 'AGDNS_TEST_EXE', 'AGDNS_TEST_EXE_SHA256', 'AGDNS_TEST_EXE_BYTES', 'AGDNS_TEST_DLL_SHA256', 'AGDNS_TEST_DLL_BYTES', 'AGDNS_SELFTEST_LOG', 'AGDNS_POLICY_CONTRACT_LOG', 'AGDNS_UI_SMOKE_PLAIN_DIR', 'AGDNS_UI_SMOKE_PLAIN_LOG', 'AGDNS_UI_SMOKE_STATES_DIR', 'AGDNS_UI_SMOKE_STATES_LOG', 'AGDNS_UI_SMOKE_EN_LOG', 'AGDNS_UI_STRESS_LOG', 'AGDNS_SKIP_UI_STRESS')) {
   $savedVars[$v] = [Environment]::GetEnvironmentVariable($v, 'Process')
@@ -71,8 +80,14 @@ try {
     if ($OwnerProfileSid) { $vArgs += " -OwnerProfileSid `"$OwnerProfileSid`"" }
     $null = Invoke-Step -Name 'RELEASE_GATE' -File $ps -Arguments $vArgs -LogName 'release_gate.txt' -TimeoutSec 2400 -WinPS
     if ($VerifyNativeReadiness) {
-      $verifyReleaseExe = Join-Path $srcRoot (".work\logs\$Tag-verify\release\AntigravityGeminiDns.exe")
-      $null = Invoke-Step -Name 'NATIVE_READINESS' -File $ps -Arguments "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$PSScriptRoot\Prepare-NativeCampaign.ps1`" -ExePath `"$verifyReleaseExe`"" -LogName 'native_readiness.txt' -TimeoutSec 120 -WinPS
+      $verifyReleaseExe = if ($NoBuild) {
+        Join-Path $srcRoot '.work\build\AntigravityGeminiDns.exe'
+      } else {
+        Join-Path $srcRoot (".work\logs\$Tag-verify\release\AntigravityGeminiDns.exe")
+      }
+      $readinessArgs = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$PSScriptRoot\Prepare-NativeCampaign.ps1`" -ExePath `"$verifyReleaseExe`""
+      if ($OwnerApprovedVmStand) { $readinessArgs += ' -OwnerApprovedVmStand' }
+      $null = Invoke-Step -Name 'NATIVE_READINESS' -File $ps -Arguments $readinessArgs -LogName 'native_readiness.txt' -TimeoutSec 120 -WinPS
     }
     if ($Mode -eq 'EXTENDED') {
       $verifyTestsExe = Join-Path $srcRoot (".work\logs\$Tag-verify\tests\AntigravityGeminiDns.exe")
@@ -87,6 +102,10 @@ try {
   } else {
     # FAST & STANDARD modes (non-admin desktop safe, zero QEMU, zero host mutation)
     if (Test-Path -LiteralPath 'HKCU:\Software\AgDnsTest') { throw 'PREEXISTING_TEST_REGISTRY: preserve HKCU\Software\AgDnsTest before running tests' }
+    $script:ownedTestRegistrySession = $true
+    $sourceBeforePath = Join-Path $logRoot 'source-before.json'
+    & (Join-Path $repoRoot 'tools\Write-SourceManifest.ps1') -Destination $sourceBeforePath | Out-Null
+    $sourceManifestSha256 = (Get-FileHash -LiteralPath $sourceBeforePath -Algorithm SHA256).Hash
     $testDir = Join-Path $logRoot 'tests'
     $testExe = Join-Path $testDir 'AntigravityGeminiDns.exe'
     $releaseDir = Join-Path $logRoot 'release'
@@ -95,6 +114,7 @@ try {
     if (-not $NoBuild) {
       $null = Invoke-Step -Name 'BUILD_TESTS' -File $ps -Arguments "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$srcRoot\tests\Build-Tests.ps1`" -Dotnet `"$dn`" -OutputDirectory `"$testDir`"" -LogName 'build_tests.txt' -TimeoutSec 900 -WinPS
     } else {
+      $skipped.Add('BUILD_TESTS')
       $candidateTest = Join-Path $srcRoot '.work\tests\AntigravityGeminiDns.exe'
       if (-not (Test-Path -LiteralPath $candidateTest)) { throw "NO_BUILD_TEST_EXE_MISSING: $candidateTest" }
       $testExe = $candidateTest
@@ -102,6 +122,8 @@ try {
     $env:AGDNS_TEST_EXE = $testExe
     $env:AGDNS_TEST_EXE_SHA256 = (Get-FileHash -LiteralPath $testExe -Algorithm SHA256).Hash
     $env:AGDNS_TEST_EXE_BYTES = [string](Get-Item -LiteralPath $testExe).Length
+    $testSha256 = $env:AGDNS_TEST_EXE_SHA256
+    $testBytes = [int64]$env:AGDNS_TEST_EXE_BYTES
     $testDll = Join-Path (Split-Path -Parent $testExe) 'AntigravityGeminiDns.dll'
     if (Test-Path -LiteralPath $testDll) {
       $env:AGDNS_TEST_DLL_SHA256 = (Get-FileHash -LiteralPath $testDll -Algorithm SHA256).Hash
@@ -111,8 +133,9 @@ try {
     }
 
     # Level 1: single unified C# offline suite + fast static doc/manifest/cleanup invariants
-    $st = Invoke-Step -Name 'SELF_TEST' -File $testExe -Arguments '--self-test' -LogName 'self_test.txt' -TimeoutSec 300
-    if ($st.Out -notmatch 'OFFLINE_WIRE_PASS \d+') { throw 'SELF_TEST_MISSING_PASS_MARKER' }
+    $st = Invoke-Step -Name 'SELF_TEST' -File $testExe -Arguments '--self-test' -LogName 'self_test.txt' -TimeoutSec 600
+    $stMatch = [regex]::Match($st.Out, 'OFFLINE_WIRE_PASS (\d+)')
+    if (-not $stMatch.Success -or [int]$stMatch.Groups[1].Value -lt 3800) { throw 'SELF_TEST_MISSING_OR_TRUNCATED_PASS_MARKER' }
     $env:AGDNS_SELFTEST_LOG = $st.LogPath
     $null = Invoke-Step -Name 'OWNERSHIP_DOC' -File $ps -Arguments "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$srcRoot\tests\Ownership.Doc.Tests.ps1`" -ScratchPath `"$logRoot\ownership_doc`"" -LogName 'ownership_doc.txt' -TimeoutSec 60 -WinPS
     $null = Invoke-Step -Name 'SOURCE_MANIFEST' -File $ps -Arguments "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$srcRoot\tests\SourceManifest.Tests.ps1`" -ScratchRoot `"$logRoot\source_manifest`"" -LogName 'source_manifest.txt' -TimeoutSec 60 -WinPS
@@ -122,11 +145,67 @@ try {
       if (-not $NoBuild) {
         $null = Invoke-Step -Name 'BUILD_RELEASE' -File $ps -Arguments "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$srcRoot\app\Build.ps1`" -Dotnet `"$dn`" -OutputDirectory `"$releaseDir`"" -LogName 'build_release.txt' -TimeoutSec 900 -WinPS
       } else {
+        $skipped.Add('BUILD_RELEASE')
         $fallbackRel = Join-Path $srcRoot '.work\build\AntigravityGeminiDns.exe'
         if (-not (Test-Path -LiteralPath $fallbackRel)) { throw "NO_BUILD_RELEASE_EXE_MISSING: $fallbackRel" }
         $releaseExe = $fallbackRel
       }
       $env:AGDNS_EXE = $releaseExe
+
+      # Release budget + Release CLI test-stand/broker rejection & --version / --help --en check
+      $releaseBytes = (Get-Item -LiteralPath $releaseExe).Length
+      $releaseSha256 = (Get-FileHash -LiteralPath $releaseExe -Algorithm SHA256).Hash
+      if ($releaseBytes -gt 19800000) { throw ("RELEASE_SIZE_EXCEEDED: {0} > 19800000" -f $releaseBytes) }
+      $relCliSw = [Diagnostics.Stopwatch]::StartNew()
+      $relCliLog = New-Object 'System.Text.StringBuilder'
+      foreach ($chk in @(
+        @{ Args = '--self-test'; Exit = 3; Marker = 'TEST_STAND_NOT_IN_RELEASE' },
+        @{ Args = '--conflict-resolution-test'; Exit = 3; Marker = 'TEST_STAND_NOT_IN_RELEASE' },
+        @{ Args = '--patcher-self-test'; Exit = 3; Marker = 'TEST_STAND_NOT_IN_RELEASE' },
+        @{ Args = '--policy-contract-test'; Exit = 3; Marker = 'TEST_STAND_NOT_IN_RELEASE' },
+        @{ Args = '--all-contract-tests'; Exit = 3; Marker = 'TEST_STAND_NOT_IN_RELEASE' },
+        @{ Args = '--broker-status'; Exit = 3; Marker = 'BROKER_NOT_IN_RELEASE' },
+        @{ Args = '--version'; Exit = 0; Marker = '' },
+        @{ Args = '--help --en'; Exit = 0; Marker = '--en' }
+      )) {
+        $cr = Invoke-BoundedProcess -FilePath $releaseExe -Arguments $chk.Args -WorkingDirectory $srcRoot -TimeoutMilliseconds 30000
+        $combined = $cr.Stdout + $cr.Stderr
+        [void]$relCliLog.AppendLine(("{0} => exit={1}`n{2}" -f $chk.Args, $cr.ExitCode, $combined.Trim()))
+        if ($cr.ExitCode -ne $chk.Exit -or ($chk.Marker -and -not $combined.Contains($chk.Marker))) {
+          throw ("RELEASE_CLI_CHECK_FAILED: args={0} exit={1}" -f $chk.Args, $cr.ExitCode)
+        }
+      }
+      $relCliSw.Stop()
+      [IO.File]::WriteAllText((Join-Path $logRoot 'release_cli.txt'), $relCliLog.ToString(), [Text.Encoding]::UTF8)
+      $steps.Add([ordered]@{ Name = 'RELEASE_SIZE_AND_CLI'; ExitCode = 0; ElapsedMs = [int]$relCliSw.ElapsedMilliseconds; Log = 'release_cli.txt' })
+      Write-Host ("[{0}] RELEASE_SIZE_AND_CLI bytes={1} exit=0 ({2} ms)" -f $Mode, $releaseBytes, $relCliSw.ElapsedMilliseconds)
+
+      # Standalone EMPTYDIR verification: Release EXE works alone in an empty directory without adjacent files
+      $emptySw = [Diagnostics.Stopwatch]::StartNew()
+      $emptyDir = Join-Path ([IO.Path]::GetTempPath()) ('agdns-empty-' + [guid]::NewGuid().ToString('N'))
+      [IO.Directory]::CreateDirectory($emptyDir) | Out-Null
+      try {
+        $loneExe = Join-Path $emptyDir 'AntigravityGeminiDns.exe'
+        Copy-Item -LiteralPath $releaseExe -Destination $loneExe
+        $csvVer = [regex]::Match((Get-Content -LiteralPath (Join-Path $srcRoot 'app\AntigravityGeminiDns.csproj') -Raw), '<Version>([^<]+)</Version>').Groups[1].Value
+        $eVer = Invoke-BoundedProcess -FilePath $loneExe -Arguments '--version' -WorkingDirectory $emptyDir -TimeoutMilliseconds 30000
+        $eScr = Invoke-BoundedProcess -FilePath $loneExe -Arguments '--verify-scripts' -WorkingDirectory $emptyDir -TimeoutMilliseconds 60000
+        $eRef = Invoke-BoundedProcess -FilePath $loneExe -Arguments '--self-test' -WorkingDirectory $emptyDir -TimeoutMilliseconds 30000
+        $emptyOut = "version exit=$($eVer.ExitCode) out=$($eVer.Stdout.Trim()) (csproj $csvVer)`nverify-scripts exit=$($eScr.ExitCode) out=$($eScr.Stdout.Trim())`nself-test exit=$($eRef.ExitCode) out=$(($eRef.Stdout + $eRef.Stderr).Trim())"
+        [IO.File]::WriteAllText((Join-Path $logRoot 'emptydir.txt'), $emptyOut, [Text.Encoding]::UTF8)
+        if ($eVer.ExitCode -ne 0 -or $eVer.Stdout.Trim() -ne $csvVer -or $eScr.ExitCode -ne 0 -or $eScr.Stdout -notmatch '"Verified": true' -or $eRef.ExitCode -ne 3 -or ($eRef.Stdout + $eRef.Stderr) -notmatch 'TEST_STAND_NOT_IN_RELEASE') {
+          throw ("EMPTYDIR_FAILED: " + $emptyOut)
+        }
+        $emptySw.Stop()
+        $steps.Add([ordered]@{ Name = 'EMPTYDIR'; ExitCode = 0; ElapsedMs = [int]$emptySw.ElapsedMilliseconds; Log = 'emptydir.txt' })
+        Write-Host ("[{0}] EMPTYDIR version={1} exit=0 ({2} ms)" -f $Mode, $csvVer, $emptySw.ElapsedMilliseconds)
+      } finally {
+        $tmpRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\') + '\'
+        $resEmpty = [IO.Path]::GetFullPath($emptyDir)
+        if ($resEmpty.StartsWith($tmpRoot, [StringComparison]::OrdinalIgnoreCase) -and (Split-Path -Leaf $resEmpty) -match '^agdns-empty-[a-f0-9]{32}$' -and -not ((Get-Item -LiteralPath $resEmpty).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+          Remove-Item -LiteralPath $resEmpty -Recurse -Force -ErrorAction SilentlyContinue
+        }
+      }
 
       # Plain Release DLL without test stand + static NO_TEST_STAND scan
       $scanDir = Join-Path $logRoot 'release-dll'
@@ -183,9 +262,18 @@ try {
 
       # Deduplicated offline E2E (reuses SELF_TEST, UI_SMOKE, skips --ui-stress in STANDARD)
       $env:AGDNS_SKIP_UI_STRESS = '1'
+      $skipped.Add('UI_STRESS')
       $null = Invoke-Step -Name 'E2E_OFFLINE' -File $ps -Arguments "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$srcRoot\tests\run_offline_e2e_tests.ps1`" -CustomScratchPath `"$logRoot\e2e-scratch`" -ReceiptPath `"$logRoot\offline_e2e_receipt.json`"" -LogName 'e2e.txt' -TimeoutSec 900 -WinPS
       Assert-TestRegistryClean
     }
+  }
+
+  if ($sourceManifestSha256) {
+    $sourceAfterPath = Join-Path $logRoot 'source-after.json'
+    & (Join-Path $repoRoot 'tools\Write-SourceManifest.ps1') -Destination $sourceAfterPath | Out-Null
+    $afterHash = (Get-FileHash -LiteralPath $sourceAfterPath -Algorithm SHA256).Hash
+    $sourceStable = ($afterHash -eq $sourceManifestSha256)
+    if (-not $sourceStable) { throw 'SOURCE_DRIFT_DURING_TEST_RUN' }
   }
 
   $swAll.Stop()
@@ -196,6 +284,13 @@ try {
     Tag = $Tag
     TimestampUtc = [DateTime]::UtcNow.ToString('o')
     TotalElapsedMs = [int]$swAll.ElapsedMilliseconds
+    SourceManifestSHA256 = $sourceManifestSha256
+    SourceStable = $sourceStable
+    ReleaseExeBytes = $releaseBytes
+    ReleaseExeSHA256 = $releaseSha256
+    TestExeBytes = $testBytes
+    TestExeSHA256 = $testSha256
+    Skipped = @($skipped.ToArray())
     Steps = @($steps.ToArray())
   }
   $summaryPath = Join-Path $logRoot 'test-summary.json'
@@ -204,5 +299,5 @@ try {
   exit 0
 } finally {
   foreach ($k in $savedVars.Keys) { [Environment]::SetEnvironmentVariable($k, $savedVars[$k], 'Process') }
-  Assert-TestRegistryClean
+  if ($script:ownedTestRegistrySession) { Assert-TestRegistryClean }
 }

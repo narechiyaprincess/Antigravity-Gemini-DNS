@@ -13,6 +13,7 @@ $script:HostsFixture=Join-Path $ScratchPath 'hosts'
 $script:Root=Join-Path $ScratchPath 'state'
 $script:StatePath=Join-Path $script:Root 'state.json'
 $script:ConflictBackupPath=Join-Path $script:Root 'conflict-backup.json'
+$script:MachineZapretBackupPath=Join-Path $script:Root 'zapret-backup.json'
 $script:TestHostsPath=$script:HostsFixture
 
 $script:FakeRules=@()
@@ -88,8 +89,9 @@ function Get-Effective {
 }
 function Get-NetFirewallProfile { [CmdletBinding()] param() return @($script:FakeFwProfiles) }
 function Get-NetFirewallRule {
- [CmdletBinding()] param($Direction,$Enabled,$Action,$Group)
+ [CmdletBinding()] param($Name,$Direction,$Enabled,$Action,$Group)
  return @($script:FakeFwRules | Where-Object {
+  (!$Name -or $_.Name -eq $Name) -and
   (!$Direction -or $_.Direction -eq $Direction) -and
   (!$Enabled -or [string]$_.Enabled -eq [string]$Enabled) -and
   (!$Action -or $_.Action -eq $Action) -and
@@ -466,5 +468,298 @@ try {
 }
 $avAfter=[IO.File]::ReadAllText($script:HostsFixture,[Text.UTF8Encoding]::new($false))
 Check ($avAfter -match '203\.0\.113\.10 daily-cloudcode-pa\.googleapis\.com') 'Convergence-HostsAV: Write-HostsLinesAtomic succeeds via in-place fallback when replace is blocked by share-read holder'
+
+# 23. Hardening v1.2.1 (F-ENG-02 & F-ENG-03): missing hosts file recreated on rollback; firewall rollback failures never falsely succeed.
+Reset-All
+[IO.File]::WriteAllText($script:HostsFixture,"127.0.0.1 localhost`r`n83.220.169.155 cloudcode-pa.googleapis.com`r`n",[Text.UTF8Encoding]::new($false))
+$script:ResolveHosts=$true
+$null=Invoke-ResolveConflicts
+$script:ResolveHosts=$false
+Remove-Item -LiteralPath $script:HostsFixture -Force
+Check (!(Test-Path -LiteralPath $script:HostsFixture)) 'F-ENG-02 setup: hosts file removed before rollback'
+$rbMissing=Invoke-RollbackConflicts
+$recreated=if(Test-Path -LiteralPath $script:HostsFixture){[IO.File]::ReadAllText($script:HostsFixture,[Text.UTF8Encoding]::new($false))}else{''}
+Check ($rbMissing.Code -eq 'CONFLICT_ROLLBACK_DONE' -and $rbMissing.RestoredHosts -eq 1 -and $recreated -match '83\.220\.169\.155 cloudcode-pa\.googleapis\.com') 'F-ENG-02: Invoke-RollbackConflicts recreates missing hosts file instead of discarding user backup'
+
+Reset-All
+$script:FakeFwProfiles=@([pscustomobject]@{Name='Private';Enabled=$true;DefaultInboundAction='Block';DefaultOutboundAction='Block'})
+$script:FakeFwRules=@()
+$script:ResolveFirewall=$true
+$null=Invoke-ResolveConflicts
+$script:ResolveFirewall=$false
+$origRemoveFw=(Get-Item function:Remove-NetFirewallRule).ScriptBlock
+try {
+ Set-Item -Path function:Remove-NetFirewallRule -Value { [CmdletBinding()] param($Name) throw 'FIREWALL_SERVICE_UNAVAILABLE' }
+ $fwFailErr=''
+ try { $null=Invoke-RollbackConflicts } catch { $fwFailErr=$_.Exception.Message }
+ $cbAfterFwFail=Read-ConflictBackup
+ Check ($fwFailErr -match 'ENGINE_ERROR' -and $fwFailErr -match 'firewall rollback failed' -and $null -ne $cbAfterFwFail -and @($cbAfterFwFail.FirewallAllowRules).Count -eq 2) 'F-ENG-03: failed firewall rollback throws ENGINE_ERROR and preserves backup entries'
+
+ $script:FakeFwRules=@()
+ Set-Item -Path function:Remove-NetFirewallRule -Value { [CmdletBinding()] param($Name) Write-Error -Message 'No MSFT_NetFirewallRule objects found' -Category ObjectNotFound -ErrorAction Stop }
+ $fwIdemp=Invoke-RollbackConflicts
+ Check ($fwIdemp.Code -eq 'CONFLICT_ROLLBACK_DONE' -and !(Test-Path -LiteralPath $script:ConflictBackupPath)) 'F-ENG-03: already-absent firewall rule (ObjectNotFound) rolls back idempotently'
+} finally {
+ Set-Item -Path function:Remove-NetFirewallRule -Value $origRemoveFw
+}
+
+# 24. HF2-NET-01: Orphaned AGDNS_ALT_HOSTS block (without conflict-backup.json) is preserved on failed NRPT apply rollback and stripped once NRPT apply verifies.
+Reset-All
+[IO.File]::WriteAllText($script:HostsFixture,"127.0.0.1 localhost`r`n# AGDNS_ALT_HOSTS_BEGIN`r`n142.250.1.10 daily-cloudcode-pa.googleapis.com`r`n# AGDNS_ALT_HOSTS_END`r`n",[Text.UTF8Encoding]::new($false))
+Check (!(Test-Path -LiteralPath $script:ConflictBackupPath)) 'HF2-NET-01 setup: conflict-backup.json absent while orphaned AltHosts block exists'
+$origSysAns=(Get-Item function:Get-SystemAnswers).ScriptBlock
+try {
+ Set-Item -Path function:Get-SystemAnswers -Value { param($Domain) return @('10.0.0.1') }
+ $failAltErr=''
+ try { $null=Enable-State $true $false } catch { $failAltErr=$_.Exception.Message }
+ $hostsAfterFail=[IO.File]::ReadAllText($script:HostsFixture,[Text.UTF8Encoding]::new($false))
+ Check ($failAltErr -match 'APPLY_FAILED_ROLLED_BACK' -and $hostsAfterFail -match '# AGDNS_ALT_HOSTS_BEGIN') 'HF2-NET-01: failed NRPT apply rollback preserves orphaned AltHosts block'
+} finally {
+ Set-Item -Path function:Get-SystemAnswers -Value $origSysAns
+}
+$okAltSt=Enable-State $true $false
+$hostsAfterOk=[IO.File]::ReadAllText($script:HostsFixture,[Text.UTF8Encoding]::new($false))
+Check ($okAltSt.Active -and !($hostsAfterOk -match 'AGDNS_ALT_HOSTS')) 'HF2-NET-01: verified NRPT apply strips orphaned AltHosts block even without conflict-backup.json'
+$null=Invoke-Restore
+
+# 25. HF2-VM-01: Real CIM NRPT rule with $null DirectAccessDnsServers serializes as [] (never {}) and rolls back under strict Windows DAEnable/DnsSecEnable cmdlet constraints (including legacy 1.2.0 backups with "{}").
+Reset-All
+$origAddNrpt=(Get-Item function:Add-DnsClientNrptRule).ScriptBlock
+try {
+ Set-Item -Path function:Add-DnsClientNrptRule -Value {
+  [CmdletBinding()]
+  param($Namespace,$NameServers,$DisplayName,$Comment,$NameEncoding,$DAEnable,$DANameServers,$DAProxyServerName,$DAProxyType,$DAIPsecEncryptionType,$DAIPsecRequired,$DnsSecEnable,$DnsSecIPsecEncryptionType,$DnsSecIPsecRequired,$DnsSecValidationRequired,$IPsecTrustAuthority,[switch]$PassThru)
+  if(($PSBoundParameters.ContainsKey('DANameServers') -or $PSBoundParameters.ContainsKey('DAProxyType') -or $PSBoundParameters.ContainsKey('DAProxyServerName') -or $PSBoundParameters.ContainsKey('DAIPsecEncryptionType') -or $PSBoundParameters.ContainsKey('DAIPsecRequired')) -and !$DAEnable){
+   throw 'REAL_WIN_ERR: To configure DANameServers/DAProxyType/DAIPsec* specify DAEnable.'
+  }
+  if(($PSBoundParameters.ContainsKey('DnsSecIPsecEncryptionType') -or $PSBoundParameters.ContainsKey('DnsSecIPsecRequired') -or $PSBoundParameters.ContainsKey('DnsSecValidationRequired')) -and !$DnsSecEnable){
+   throw 'REAL_WIN_ERR: To configure DnsSec* specify DnsSecEnable.'
+  }
+  $r=[pscustomobject]@{Name=('{'+[guid]::NewGuid().ToString()+'}');Namespace=@($Namespace);NameServers=@($NameServers);DisplayName=$DisplayName;Comment=$Comment;NameEncoding=$NameEncoding}
+  $script:FakeRules+=$r
+  if($PassThru){return $r}
+ }
+ $cimRule=[pscustomobject]@{Name='{ffffffff-0000-0000-0000-000000000025}';Namespace=@('daily-cloudcode-pa.googleapis.com');NameServers=@('127.0.0.53');DisplayName='AG Unlocker';Comment='AG_UNLOCKER_NRPT_V2';NameEncoding='Disable';DirectAccessEnabled=$false;DirectAccessDnsServers=$null;DirectAccessProxyName=$null;DirectAccessProxyType=$null;DirectAccessQueryIPsecEncryption=$null;DirectAccessQueryIPsecRequired=$null;DnsSecEnabled=$false;DnsSecQueryIPsecEncryption=$null;DnsSecQueryIPsecRequired=$null;DnsSecValidationRequired=$null;IPsecCARestriction=$null}
+ $script:FakeRules=@($cimRule)
+ $script:ResolveNrpt=$true;$null=Invoke-ResolveConflicts;$script:ResolveNrpt=$false
+ $rawCb=[IO.File]::ReadAllText($script:ConflictBackupPath,[Text.UTF8Encoding]::new($false))
+ Check (($rawCb -match '"DirectAccessDnsServers"\s*:\s*\[\s*\]') -and !($rawCb -match '"DirectAccessDnsServers"\s*:\s*\{')) 'HF2-VM-01: DirectAccessDnsServers serializes as JSON array [] instead of PS5.1 AutomationNull object {}'
+ $rbCim=Invoke-RollbackConflicts
+ Check ($rbCim.Code -eq 'CONFLICT_ROLLBACK_DONE' -and $rbCim.RestoredNrpt -eq 1 -and $script:FakeRules.Count -eq 1) 'HF2-VM-01: foreign NRPT rollback passes strict Windows DAEnable/DnsSecEnable cmdlet constraints'
+
+ # Also verify backward-compatible rollback of a legacy 1.2.0 backup file containing "DirectAccessDnsServers": {}
+ $script:FakeRules=@()
+ [IO.File]::WriteAllText($script:ConflictBackupPath,'{"Schema":1,"UpdatedUtc":"2026-12-03T00:00:00Z","NrptRules":[{"RestorePolicy":"RestoreOnDisconnect","Name":"{ffffffff-0000-0000-0000-000000000026}","Namespace":["daily-cloudcode-pa.googleapis.com"],"NameServers":["127.0.0.53"],"DisplayName":"Legacy","Comment":"AG_UNLOCKER_NRPT_V2","NameEncoding":"Disable","DirectAccessEnabled":false,"DirectAccessDnsServers":{},"DirectAccessProxyType":"NoProxy","DnsSecEnabled":false,"DnsSecValidationRequired":false,"Action":"Removed","RemainingNamespaces":[]}],"HostsEntries":[],"DohEntries":[],"FirewallAllowRules":[],"FirewallDisabledBlockRules":[],"AltHosts":{"Active":false}}',[Text.UTF8Encoding]::new($false))
+ $rbLegacy=Invoke-RollbackConflicts
+ Check ($rbLegacy.Code -eq 'CONFLICT_ROLLBACK_DONE' -and $rbLegacy.RestoredNrpt -eq 1 -and $script:FakeRules.Count -eq 1) 'HF2-VM-01: legacy 1.2.0 conflict-backup.json with DirectAccessDnsServers={} rolls back cleanly'
+} finally {
+ Set-Item -Path function:Add-DnsClientNrptRule -Value $origAddNrpt
+}
+
+# 26. IMP-05: Elevated -ResolveZapret invokes zapret-apply via EngineChannel and rolls back on Invoke-Restore & Invoke-RollbackConflicts even without conflict-backup.json entries.
+Reset-All
+$script:ResolveZapret=$true
+$zapCalls=@()
+$origEngSvc=$script:EngineService
+$script:EngineService=$true
+$origTrans=$script:EngineServiceTransport
+$script:EngineServiceTransport={
+ param($Line)
+ $req=$Line | ConvertFrom-Json
+ if($req.Op -eq 'zapret-apply'){
+  $script:zapCalls+=$req
+  [IO.File]::WriteAllText((Get-MachineZapretBackupPath),'{"Schema":1,"ZapretFiles":[{"Path":"C:\\zap\\lists\\list-exclude-user.txt","ConfirmedApplied":true,"PostimageSha256":"AA"}]}',[Text.UTF8Encoding]::new($false))
+  return (@{Id=$req.Id;Ok=$true;Svc=1;Result=@{Ok=$true;Code='CONFLICT_RESOLVED';AppliedCount=2};Error=$null} | ConvertTo-Json -Depth 6 -Compress)
+ }
+ if($req.Op -eq 'zapret-rollback'){
+  $script:zapCalls+=$req
+  $mzPath=Get-MachineZapretBackupPath
+  if(Test-Path -LiteralPath $mzPath){Remove-Item -LiteralPath $mzPath -Force}
+  return (@{Id=$req.Id;Ok=$true;Svc=1;Result=@{Ok=$true;Code='CONFLICT_ROLLBACK_DONE';AppliedCount=0};Error=$null} | ConvertTo-Json -Depth 6 -Compress)
+ }
+ return (& $origTrans $Line)
+}
+try{
+ $zApplyRes=Invoke-ResolveConflicts
+ $script:ResolveZapret=$false
+ Check ($zApplyRes.Code -eq 'CONFLICT_RESOLVED' -and $zApplyRes.ResolvedZapretFiles -eq 2 -and $zApplyRes.HasConflictBackup -and (Test-Path -LiteralPath (Get-MachineZapretBackupPath))) 'IMP-05: Invoke-ResolveConflicts -ResolveZapret applies via EngineChannel without requiring NRPT/hosts/DoH flags'
+ $zRbRes=Invoke-RollbackConflicts
+ Check ($zRbRes.Code -eq 'CONFLICT_ROLLBACK_DONE' -and !(Test-Path -LiteralPath (Get-MachineZapretBackupPath)) -and @($script:zapCalls | Where-Object {$_.Op -eq 'zapret-rollback'}).Count -eq 1) 'IMP-05: Invoke-RollbackConflicts triggers zapret-rollback even when conflict-backup.json has zero entries'
+}finally{
+ $script:ResolveZapret=$false
+ $script:EngineService=$origEngSvc
+ $script:EngineServiceTransport=$origTrans
+ $mzCleanup=Get-MachineZapretBackupPath
+ if(Test-Path -LiteralPath $mzCleanup){Remove-Item -LiteralPath $mzCleanup -Force -ErrorAction SilentlyContinue}
+}
+
+# 27. IMP-06 (F-005, R-001, R-002): Get-Status verifies complete AltHosts block & absence of shadowing lines; Diagnose detects resolver mismatch;
+# Rollback refuses unowned firewall rule names and retains backup safely.
+Reset-All
+$script:AltHosts=$true
+$altOkRes=Invoke-ResolveConflicts
+$script:AltHosts=$false
+Check ($altOkRes.Code -eq 'ALT_HOSTS_ACTIVE' -and (Get-Status).Code -eq 'ALT_HOSTS_ACTIVE' -and (Get-Status).AltHostsState -eq 'ActiveExact') 'IMP-06: complete intact AltHosts block evaluates as ALT_HOSTS_ACTIVE / ActiveExact'
+
+# Deleting END marker or modifying IP inside block breaks ActiveExact -> RECOVERY_REQUIRED / PartialOrDrifted/Missing
+$hOrig=[IO.File]::ReadAllText($script:HostsFixture,[Text.UTF8Encoding]::new($false))
+[IO.File]::WriteAllText($script:HostsFixture,($hOrig -replace '142\.250\.1\.10','203.0.113.77'),[Text.UTF8Encoding]::new($false))
+$stDrifted=Get-Status
+Check (!$stDrifted.AltHostsActive -and $stDrifted.AltHostsState -eq 'PartialOrDrifted' -and $stDrifted.Code -eq 'RECOVERY_REQUIRED') 'IMP-06: edited IP inside AltHosts block invalidates ALT_HOSTS_ACTIVE (PartialOrDrifted)'
+
+# Earlier shadowing foreign entry inside hosts invalidates ActiveExact too
+[IO.File]::WriteAllText($script:HostsFixture,("127.0.0.99 daily-cloudcode-pa.googleapis.com`r`n"+$hOrig),[Text.UTF8Encoding]::new($false))
+$stShadow=Get-Status
+Check (!$stShadow.AltHostsActive -and $stShadow.AltHostsState -eq 'PartialOrDrifted') 'IMP-06: earlier shadowing hosts line invalidates ALT_HOSTS_ACTIVE'
+
+# Restore valid hosts block and verify Diagnose catches resolver mismatch when Windows resolver returns wrong IP
+[IO.File]::WriteAllText($script:HostsFixture,$hOrig,[Text.UTF8Encoding]::new($false))
+$origSysDiag=(Get-Item function:Get-SystemAnswers).ScriptBlock
+try{
+ Set-Item -Path function:Get-SystemAnswers -Value { param($Domain) return @('203.0.113.55') }
+ $diagMismatch=Diagnose
+ Check (!$diagMismatch.Status.AltHostsActive -and $diagMismatch.Status.Code -eq 'HOSTS_CONFLICT' -and $diagMismatch.NrptEffective -match 'ALT_HOSTS_MISMATCH') 'IMP-06: Diagnose detects Windows resolver answer mismatch under AltHosts mode'
+}finally{
+ Set-Item -Path function:Get-SystemAnswers -Value $origSysDiag
+}
+$null=Invoke-RollbackConflicts
+
+# Firewall rollback refuses unowned non-AGDNS-Compat rule name and retains entry
+Reset-All
+Initialize-StateDirectory
+[IO.File]::WriteAllText($script:ConflictBackupPath,'{"Schema":1,"UpdatedUtc":"2026-12-05T00:00:00Z","NrptRules":[],"HostsEntries":[],"DohEntries":[],"FirewallAllowRules":[{"RestorePolicy":"RestoreOnDisconnect","Name":"ForeignUserRule"}],"FirewallDisabledBlockRules":[],"AltHosts":{"Active":false}}',[Text.UTF8Encoding]::new($false))
+$unownedFwErr=''
+try{$null=Invoke-RollbackConflicts}catch{$unownedFwErr=$_.Exception.Message}
+Check ($unownedFwErr -match 'unowned:ForeignUserRule' -and (Test-Path -LiteralPath $script:ConflictBackupPath)) 'IMP-06: Firewall rollback refuses unowned rule name and retains backup'
+
+# 28. IMP-06 (R-001/R-002): Foreign or edited entries inside AGDNS_ALT_HOSTS markers are preserved on rollback; foreign firewall rule sharing AGDNS-Compat-* name is refused.
+Reset-All
+$script:AltHosts=$true
+$null=Invoke-ResolveConflicts
+$script:AltHosts=$false
+$hActive=[IO.File]::ReadAllText($script:HostsFixture,[Text.UTF8Encoding]::new($false))
+$hInjected=$hActive -replace '# AGDNS_ALT_HOSTS_END',"198.51.100.42 user-foreign-inside-block.local`r`n# AGDNS_ALT_HOSTS_END"
+[IO.File]::WriteAllText($script:HostsFixture,$hInjected,[Text.UTF8Encoding]::new($false))
+$null=Invoke-RollbackConflicts
+$hAfterRb=[IO.File]::ReadAllText($script:HostsFixture,[Text.UTF8Encoding]::new($false))
+Check (($hAfterRb -match '198\.51\.100\.42 user-foreign-inside-block\.local') -and !($hAfterRb -match '# AGDNS_ALT')) 'IMP-06 R-002: Rollback preserves foreign user line inserted between AGDNS_ALT_HOSTS markers while removing owned entries'
+
+Reset-All
+$script:FakeFwProfiles=@([pscustomobject]@{Name='Private';Enabled=$true;DefaultInboundAction='Block';DefaultOutboundAction='Block'})
+$script:FakeFwRules=@([pscustomobject]@{Name='AGDNS-Compat-App-HTTPS';DisplayName='Foreign Same Name';Group='ThirdPartyCorp';Direction='Outbound';Action='Allow';Enabled='True';Program='Any';Protocol='TCP';RemotePort='443';Profile='Private'})
+$fwMismatchErr=''
+try{Remove-FwCompatRule 'AGDNS-Compat-App-HTTPS'}catch{$fwMismatchErr=$_.Exception.Message}
+Check ($fwMismatchErr -match 'FIREWALL_OWNERSHIP_MISMATCH' -and (@($script:FakeFwRules | Where-Object {$_.Name -eq 'AGDNS-Compat-App-HTTPS' -and $_.Group -eq 'ThirdPartyCorp'})).Count -eq 1) 'IMP-06 R-002: Remove-FwCompatRule refuses foreign rule sharing AGDNS-Compat-* name'
+
+# 29. Consolidation 1.2.2 (BUG-03): Invoke-Restore with missing conflict-backup.json preserves foreign user lines inside AGDNS_ALT_HOSTS markers
+Reset-All
+$script:AltHosts=$true
+$null=Invoke-ResolveConflicts
+$script:AltHosts=$false
+$hActive2=[IO.File]::ReadAllText($script:HostsFixture,[Text.UTF8Encoding]::new($false))
+$hInjected2=$hActive2 -replace '# AGDNS_ALT_HOSTS_END',"198.51.100.77 user-preserved-without-backup.local`r`n# AGDNS_ALT_HOSTS_END"
+[IO.File]::WriteAllText($script:HostsFixture,$hInjected2,[Text.UTF8Encoding]::new($false))
+if(Test-Path -LiteralPath $script:ConflictBackupPath){Remove-Item -LiteralPath $script:ConflictBackupPath -Force}
+$null=Invoke-Restore
+$hAfterRestore=[IO.File]::ReadAllText($script:HostsFixture,[Text.UTF8Encoding]::new($false))
+Check (($hAfterRestore -match '198\.51\.100\.77 user-preserved-without-backup\.local') -and !($hAfterRestore -match '# AGDNS_ALT')) 'C122 BUG-03: Invoke-Restore without conflict-backup.json preserves foreign user line inside AGDNS_ALT_HOSTS markers while removing # AGDNS_ALT'
+
+# 30. Deep Technical Hardening Audit 1.2.2 (Waves 1-5)
+Reset-All
+# 30.1 Test-IsAgDnsRuleSignature rejects DirectAccess / DNSSEC / IPsec / NameEncoding rules even with matching Comment/DisplayName
+$daRule=[pscustomobject]@{Name='{da-rule}';Namespace=@('daily-cloudcode-pa.googleapis.com');NameServers=@('193.233.112.67');DisplayName='AgDns 0123456789abcdef';Comment='AgDns:0123456789abcdef';DirectAccessDnsServers=@('fd00::1');DnsSecValidationRequired=$false}
+$dnssecRule=[pscustomobject]@{Name='{dnssec-rule}';Namespace=@('daily-cloudcode-pa.googleapis.com');NameServers=@('193.233.112.67');DisplayName='AgDns 0123456789abcdef';Comment='AgDns:0123456789abcdef';DnsSecValidationRequired=$true}
+$cleanAgRule=[pscustomobject]@{Name='{clean-ag}';Namespace=@('daily-cloudcode-pa.googleapis.com');NameServers=@('193.233.112.67');DisplayName='AgDns 0123456789abcdef';Comment='AgDns:0123456789abcdef'}
+Check (!(Test-IsAgDnsRuleSignature $daRule) -and !(Test-IsAgDnsRuleSignature $dnssecRule) -and (Test-IsAgDnsRuleSignature $cleanAgRule)) 'Audit122-A: Test-IsAgDnsRuleSignature rejects DirectAccess and DNSSEC rules while accepting clean AgDns rule'
+
+# 30.2 Read-ConflictBackup & Invoke-Restore fail closed on empty/null/corrupt conflict-backup.json
+Reset-All
+Initialize-StateDirectory
+[IO.File]::WriteAllText($script:ConflictBackupPath,'',[Text.UTF8Encoding]::new($false))
+$cbEmptyErr='';try{$null=Read-ConflictBackup}catch{$cbEmptyErr=$_.Exception.Message}
+[IO.File]::WriteAllText($script:ConflictBackupPath,'null',[Text.UTF8Encoding]::new($false))
+$cbNullErr='';try{$null=Read-ConflictBackup}catch{$cbNullErr=$_.Exception.Message}
+$restoreCorruptCbErr='';try{$null=Invoke-Restore}catch{$restoreCorruptCbErr=$_.Exception.Message}
+Check ($cbEmptyErr -match 'CONFLICT_BACKUP_INVALID' -and $cbNullErr -match 'CONFLICT_BACKUP_INVALID' -and $restoreCorruptCbErr -match 'CONFLICT_BACKUP_INVALID' -and (Test-Path -LiteralPath $script:ConflictBackupPath)) 'Audit122-A: Read-ConflictBackup and Invoke-Restore fail closed with CONFLICT_BACKUP_INVALID on empty/null backup and retain file'
+
+# 30.3 Test-AltHostsBlockState rejects duplicate marker blocks and duplicate host keys inside block
+Reset-All
+$script:AltHosts=$true;$null=Invoke-ResolveConflicts;$script:AltHosts=$false
+$hGood=[IO.File]::ReadAllText($script:HostsFixture,[Text.UTF8Encoding]::new($false))
+[IO.File]::WriteAllText($script:HostsFixture,($hGood+"`r`n# AGDNS_ALT_HOSTS_BEGIN`r`n142.250.1.10 daily-cloudcode-pa.googleapis.com # AGDNS_ALT`r`n# AGDNS_ALT_HOSTS_END`r`n"),[Text.UTF8Encoding]::new($false))
+$stDupBlock=Get-Status
+Check (!$stDupBlock.AltHostsActive -and $stDupBlock.AltHostsState -eq 'PartialOrDrifted') 'Audit122-B: Duplicate AGDNS_ALT_HOSTS blocks invalidate AltHostsActive (PartialOrDrifted)'
+$hDupKey=$hGood -replace '# AGDNS_ALT_HOSTS_END',"203.0.113.88 daily-cloudcode-pa.googleapis.com # AGDNS_ALT`r`n# AGDNS_ALT_HOSTS_END"
+[IO.File]::WriteAllText($script:HostsFixture,$hDupKey,[Text.UTF8Encoding]::new($false))
+$stDupKey=Get-Status
+Check (!$stDupKey.AltHostsActive -and $stDupKey.AltHostsState -eq 'PartialOrDrifted') 'Audit122-B: Duplicate host key inside AGDNS_ALT_HOSTS block invalidates AltHostsActive'
+
+# 30.4 Diagnose detects extra shadowing IP returned by Windows resolver under AltHosts
+[IO.File]::WriteAllText($script:HostsFixture,$hGood,[Text.UTF8Encoding]::new($false))
+$origSysDiag2=(Get-Item function:Get-SystemAnswers).ScriptBlock
+try{
+ Set-Item -Path function:Get-SystemAnswers -Value { param($Domain) return @('142.250.1.10','203.0.113.55') }
+ $diagExtra=Diagnose
+ Check (!$diagExtra.Status.AltHostsActive -and $diagExtra.NrptEffective -match 'ALT_HOSTS_MISMATCH') 'Audit122-B: Diagnose fails ALT_HOSTS_MISMATCH when Windows resolver returns extra shadowing IP'
+}finally{
+ Set-Item -Path function:Get-SystemAnswers -Value $origSysDiag2
+}
+$null=Invoke-RollbackConflicts
+
+# 30.5 ResolveFirewall refuses foreign rule colliding with AGDNS-Compat-App-HTTPS name without overwriting
+Reset-All
+$script:FakeFwProfiles=@([pscustomobject]@{Name='Private';Enabled=$true;DefaultInboundAction='Block';DefaultOutboundAction='Block'})
+$script:FakeFwRules=@([pscustomobject]@{Name='AGDNS-Compat-App-HTTPS';DisplayName='Foreign Same Name';Group='ThirdPartyCorp';Direction='Outbound';Action='Allow';Enabled='True';Program='Any';Protocol='TCP';RemotePort='443';Profile='Private'})
+$script:ResolveFirewall=$true;$fwColErr=''
+try{$null=Invoke-ResolveConflicts}catch{$fwColErr=$_.Exception.Message}
+$script:ResolveFirewall=$false
+Check ($fwColErr -match 'FIREWALL_OWNERSHIP_MISMATCH' -and (@($script:FakeFwRules | Where-Object {$_.Name -eq 'AGDNS-Compat-App-HTTPS' -and $_.Group -eq 'ThirdPartyCorp'})).Count -eq 1) 'Audit122-A: ResolveFirewall refuses foreign rule colliding with AGDNS-Compat-App-HTTPS name'
+
+# 30.6 Read-State rethrows STATE_VERSION_UNSUPPORTED (not collapsed to STATE_INVALID) & validates Leases ExpiresUtcMs
+Reset-All
+Initialize-StateDirectory
+[IO.File]::WriteAllText($script:StatePath,'{"Schema":99,"Owner":"0123456789abcdef0123456789abcdef","Phase":"Active","Protocol":"DoH","Template":"https://dns.adguard-dns.com/dns-query","Servers":["193.233.112.67"],"Targets":["daily-cloudcode-pa.googleapis.com"],"Rules":[{"Namespace":"daily-cloudcode-pa.googleapis.com","Name":"{11111111-1111-1111-1111-111111111111}"}],"Doh":[{"Server":"193.233.112.67","Template":"https://dns.adguard-dns.com/dns-query","Created":true,"Ownership":"Owned"}]}',[Text.UTF8Encoding]::new($false))
+$verErr='';try{$null=Read-State}catch{$verErr=$_.Exception.Message}
+Check ($verErr -match 'STATE_VERSION_UNSUPPORTED') 'Audit122-A: Read-State preserves STATE_VERSION_UNSUPPORTED instead of collapsing to STATE_INVALID'
+[IO.File]::WriteAllText($script:StatePath,'{"Schema":2,"Owner":"0123456789abcdef0123456789abcdef","Phase":"Active","Protocol":"DoH","Template":"https://dns.adguard-dns.com/dns-query","Servers":["193.233.112.67"],"Targets":["daily-cloudcode-pa.googleapis.com"],"Rules":[{"Namespace":"daily-cloudcode-pa.googleapis.com","Name":"{11111111-1111-1111-1111-111111111111}"}],"Doh":[{"Server":"193.233.112.67","Template":"https://dns.adguard-dns.com/dns-query","Created":true,"Ownership":"Owned"}],"LeaseVersion":1,"LeaseManaged":true,"Leases":[{"Id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","Owner":"o1","ExpiresUtcMs":"not-a-number","Policy":"RestoreWhenUnreferenced"}]}',[Text.UTF8Encoding]::new($false))
+$badLeaseErr='';try{$null=Read-State}catch{$badLeaseErr=$_.Exception.Message}
+Check ($badLeaseErr -match 'STATE_INVALID' -and $badLeaseErr -match 'lease') 'Audit122-A: Read-State catches non-numeric Lease ExpiresUtcMs under PS 5.1 precedence'
+
+# 30.7 Acquire-NativeLease refuses state written by newer WriterVersion
+Reset-All
+Initialize-StateDirectory
+[IO.File]::WriteAllText($script:StatePath,'{"Schema":2,"WriterVersion":"9.9.9","Owner":"0123456789abcdef0123456789abcdef","Phase":"Active","Protocol":"DoH","Template":"https://dns.adguard-dns.com/dns-query","Servers":["193.233.112.67"],"Targets":["daily-cloudcode-pa.googleapis.com"],"Rules":[{"Namespace":"daily-cloudcode-pa.googleapis.com","Name":"{11111111-1111-1111-1111-111111111111}","Fingerprint":""}],"Doh":[{"Server":"193.233.112.67","Template":"https://dns.adguard-dns.com/dns-query","Created":true,"Ownership":"Owned"}],"LeaseVersion":1,"LeaseManaged":true,"Leases":[]}',[Text.UTF8Encoding]::new($false))
+$origLeaseId=$LeaseId;$origLeaseOwner=$LeaseOwner;$origLeaseUntil=$LeaseUntilMs;$origTrust=$TrustProxy;$origWriter=$script:WriterVersion
+try{
+ $LeaseId='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';$LeaseOwner='owner-1';$LeaseUntilMs=[DateTimeOffset]::UtcNow.AddMinutes(5).ToUnixTimeMilliseconds();$TrustProxy=$true;$script:WriterVersion='1.2.2'
+ $newerLeaseErr='';try{$null=Acquire-NativeLease}catch{$newerLeaseErr=$_.Exception.Message}
+ Check ($newerLeaseErr -match 'JOURNAL_FROM_NEWER_VERSION') 'Audit122-A: Acquire-NativeLease refuses state written by newer WriterVersion'
+}finally{
+ $LeaseId=$origLeaseId;$LeaseOwner=$origLeaseOwner;$LeaseUntilMs=$origLeaseUntil;$TrustProxy=$origTrust;$script:WriterVersion=$origWriter
+}
+
+# 31. Final Hardening 1.2.2: HasDisconnectRollbackPending distinguishes PermanentCleanup-only backups from pending disconnect rollbacks
+Reset-All
+$script:FakeRules=@([pscustomobject]@{Name='{ffffffff-0000-0000-0000-000000000001}';Namespace=@('daily-cloudcode-pa.googleapis.com');NameServers='127.0.0.53';DisplayName='AG';Comment='AG_UNLOCKER_NRPT_V2'})
+$script:ResolveNrpt=$true;$script:PermanentCleanup=$true
+$null=Invoke-ResolveConflicts
+$script:ResolveNrpt=$false;$script:PermanentCleanup=$false
+$stPerm=Get-Status
+Check ($stPerm.HasConflictBackup -and !$stPerm.HasDisconnectRollbackPending) 'Hardening122-FH: PermanentCleanup-only backup sets HasConflictBackup=true and HasDisconnectRollbackPending=false'
+
+Reset-All
+$script:FakeRules=@([pscustomobject]@{Name='{ffffffff-0000-0000-0000-000000000002}';Namespace=@('daily-cloudcode-pa.googleapis.com');NameServers='127.0.0.53';DisplayName='AG';Comment='AG_UNLOCKER_NRPT_V2'})
+$script:ResolveNrpt=$true;$script:PermanentCleanup=$false
+$null=Invoke-ResolveConflicts
+$script:ResolveNrpt=$false
+$stRest=Get-Status
+Check ($stRest.HasConflictBackup -and $stRest.HasDisconnectRollbackPending) 'Hardening122-FH: RestoreOnDisconnect backup sets HasDisconnectRollbackPending=true'
+$null=Invoke-RollbackConflicts
+
+Reset-All
+Initialize-StateDirectory
+[IO.File]::WriteAllText($script:ConflictBackupPath,'{ corrupt-json',[Text.UTF8Encoding]::new($false))
+$stBadCb=Get-Status
+Check ($stBadCb.HasConflictBackup -and $stBadCb.HasDisconnectRollbackPending) 'Hardening122-FH: Corrupt conflict-backup.json fails closed with HasDisconnectRollbackPending=true'
 
 Write-Output ('CONFLICT_RESOLUTION_PASS '+$script:Pass)

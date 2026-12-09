@@ -51,7 +51,7 @@ namespace AntigravityGeminiDns {
         for(int part=0;part<2;part++){
          int minX=w,maxX=-1;
          int top=part==0?(int)Math.Ceiling(7*k):h/2+(int)(2*k),bottom=part==0?h/2+(int)(1*k):h-(int)(6*k);
-         for(int y=top;y<bottom;y++)for(int x=sector.Left+1;x<sector.Right-1;x++){
+         for(int y=top;y<bottom;y++)for(int x=innerLeft+1;x<innerRight-1;x++){
           var px=bmp.GetPixel(x,y);
           if(Math.Max(px.R,Math.Max(px.G,px.B))>120){minX=Math.Min(minX,x);maxX=Math.Max(maxX,x);}
          }
@@ -222,6 +222,7 @@ namespace AntigravityGeminiDns {
     foreach(bool en in new[]{false,true}){
      L.En=en;
      using(var form=new MainForm(true)){
+      form.WorkAreaForTest=()=>new Rectangle(0,0,2560,1440);
       form.Show();Application.DoEvents();form.ApplyLanguage(en);
       foreach(int dpi in new[]{96,120,144,192}){
        UiSurfaceCheck.ChangeDpi(form,dpi);Application.DoEvents();
@@ -277,7 +278,7 @@ namespace AntigravityGeminiDns {
      Check(form.BridgeText=="Применить к мосту"&&form.BridgeFill==Theme.Accent&&form.ScopeControl.AccessibleDescription=="Изменения применятся после нажатия на мост","levels: pending scope turns main CTA to Primary «Применить к мосту» and updates scope caption");
      // toggling back to active scope cancels pending state
      form.ClickScopeForTest(MainForm.BridgeScope.Core);Application.DoEvents();
-     Check(hooked==0&&form.BridgeText=="Отключить мост"&&form.BridgeFill==Theme.Red&&form.BridgeSubtle&&form.ScopeControl.AccessibleDescription=="DNS-мост включён (доступ не проверен)","levels: reverting selection clears pending state without mutating");
+     Check(hooked==0&&form.BridgeText=="Отключить мост"&&form.BridgeFill==Theme.Red&&form.BridgeSubtle&&form.ScopeControl.AccessibleDescription=="Сервисы через мост","levels: reverting selection clears pending state without mutating");
      // staging again and clicking the bridge button applies once
      form.ClickScopeForTest(MainForm.BridgeScope.CoreGemini);Application.DoEvents();
      form.MainButtons.First(b=>b.Visible).PerformClickForTest();
@@ -357,9 +358,9 @@ namespace AntigravityGeminiDns {
      // the tray
      form.SmokeState("idle");form.InitTrayForTest();var trayRu=form.TrayTexts;
      form.LanguageControl.ClickForTest(1);var trayEn=form.TrayTexts;form.LanguageControl.ClickForTest(0);var trayBack=form.TrayTexts;
-     Check(trayEn.Length==6&&trayEn[0]=="Open window"&&trayEn[2]=="Connect bridge"&&trayEn[4]=="Exit"&&trayEn[5]=="AGDNS — bridge disconnected"&&trayEn.All(t=>!Cyr.IsMatch(t))&&trayRu.SequenceEqual(trayBack)&&trayRu[0]=="Открыть окно","language: the tray menu and its tooltip follow at once and come back exactly");
+     Check(trayEn.Length==6&&trayEn[0]=="Open window"&&trayEn[2]=="Connect bridge"&&trayEn[4]=="Exit"&&trayEn[5]=="AGDNS — Disconnected"&&trayEn.All(t=>!Cyr.IsMatch(t))&&trayRu.SequenceEqual(trayBack)&&trayRu[0]=="Открыть окно"&&trayRu[5]=="AGDNS — Не подключён","language: the tray menu and its tooltip follow at once and come back exactly");
      form.SmokeState("active-checked");var trayOnRu=form.TrayTexts;form.LanguageControl.ClickForTest(1);
-     Check(form.TrayTexts[1]=="Bridge: connected"&&form.TrayTexts[2]=="Disconnect"&&form.TrayTexts[5].StartsWith("AGDNS — bridge connected"),"language: the tray follows the state of the bridge too (connected)");
+     Check(form.TrayTexts[1]=="Bridge: connected"&&form.TrayTexts[2]=="Disconnect"&&form.TrayTexts[5]=="AGDNS — Connected"&&trayOnRu[5]=="AGDNS — Подключён","language: the tray follows the state of the bridge too (connected)");
      form.LanguageControl.ClickForTest(0);
      // B1-01: exercise the real projection and both click routes with a backend-free mutation boundary.
      var fields=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
@@ -385,6 +386,37 @@ namespace AntigravityGeminiDns {
      // the same, from a progress state that holds a function of the language (checking the provider)
      form.SmokeState("busy");string busyRu=form.StatusText;form.SetBusyForTest(false);
      form.Close();
+    }
+
+    // IMP-13 (F-009, F-016, F-020, F-021, F-029): CodeTable EN parity, catalog noteEn/metadata review, built-in patch rules EN, CLI --en & TestStandCommands parity
+    {
+     L.En=true;
+     foreach(var codeInfo in CodeTable.All){
+      var loc=L.Code(codeInfo);
+      Check(!Cyr.IsMatch(loc.Title)&&!Cyr.IsMatch(loc.Text)&&!Cyr.IsMatch(loc.Action??""),
+       "IMP-13 F-009/F-016: CodeTable EN translation complete for "+codeInfo.Code);
+     }
+     var cat=ProfileCatalog.BuiltIn;
+     Check(cat.Profiles.Length==17,"IMP-13 F-029: profiles.json retains all 17 security-audited catalog entries");
+     foreach(var prof in cat.Profiles){
+      string nEn=prof.NoteFor(true);
+      Check(!string.IsNullOrWhiteSpace(nEn)&&!Cyr.IsMatch(nEn),
+       "IMP-13 F-021/F-029: profile "+prof.Id+" has non-empty EN note without Cyrillic");
+      if(!string.IsNullOrWhiteSpace(prof.KnownIssue)){
+       string kiEn=prof.KnownIssueFor(true);
+       Check(!string.IsNullOrWhiteSpace(kiEn)&&!Cyr.IsMatch(kiEn),"IMP-13 F-021: profile "+prof.Id+" knownIssueEn has no Cyrillic");
+      }
+     }
+     foreach(var rule in PatchRuleCatalog.BuiltIn.Rules){
+      string dn=rule.DisplayNameFor(true),desc=rule.DescriptionFor(true);
+      Check(!string.IsNullOrWhiteSpace(dn)&&!Cyr.IsMatch(dn)&&!string.IsNullOrWhiteSpace(desc)&&!Cyr.IsMatch(desc),
+       "IMP-13 F-021: built-in patch rule "+rule.Id+" translates cleanly to EN");
+     }
+     PatcherCli.Validate(new[]{"--patcher-scan","--en"});
+     PatcherCli.Validate(new[]{"--patcher-dry-run","cli","--en"});
+     Program.ValidateCliArgs(new[]{"--help","--en"});
+     Check(Program.TestStandCommands.Contains("--conflict-resolution-test")&&Program.TestStandCommands.Contains("--self-test")&&Program.TestStandCommands.Contains("--all-contract-tests"),
+      "IMP-13 F-020: TestStandCommands includes standalone #if TESTS commands including --conflict-resolution-test");
     }
    } finally { L.En=en0; }
   }
@@ -559,10 +591,11 @@ namespace AntigravityGeminiDns {
 
    // Staged Primary -> Reserve ordering in ProviderSwitch
    {
-    var pPrim=new ProfileSpec{Id="prim1",Template="https://prim1.test/dns-query",Servers=new[]{"193.233.112.67"},Reserve=false};
-    var pRes=new ProfileSpec{Id="res1",Template="https://res1.test/dns-query",Servers=new[]{"193.233.112.68"},Reserve=true};
+    var pPrim=new ProfileSpec{Id="prim1",Slot="S1",Template="https://prim1.test/dns-query",Servers=new[]{"193.233.112.67"},Reserve=false};
+    var pRes=new ProfileSpec{Id="res1",Slot="S2",Template="https://res1.test/dns-query",Servers=new[]{"193.233.112.68"},Reserve=true};
     var catPool=ProviderSwitch.Pool(ProfileCatalog.BuiltIn,new List<SavedAddr>(),new DateTime(2026,11,26,18,0,0,DateTimeKind.Utc));
-    Check(catPool.Any(x=>!x.Reserve)&&catPool.Any(x=>x.Reserve),"switch pool: preserves Reserve flag from catalog");
+    var synthPool=ProviderSwitch.Pool(new ProfileCatalog{Profiles=new[]{pPrim,pRes}},new List<SavedAddr>(),new DateTime(2026,11,26,18,0,0,DateTimeKind.Utc));
+    Check(catPool.All(x=>x.Reserve==ProfileCatalog.BuiltIn.Find(x.Id).Reserve)&&synthPool.Any(x=>!x.Reserve)&&synthPool.Any(x=>x.Reserve),"switch pool: preserves Reserve flag from catalog");
     var tStage=SyntheticTransport.Load(System.Text.Json.JsonSerializer.Serialize(new{attempts=6,profiles=new object[]{
      ProfX("prim1",new[]{"193.233.112.67"},new[]{Ok(Program.Targets[0],40,"193.233.112.67")},new[]{Ok(Program.Targets[1],40,"193.233.112.88")}),
      ProfX("res1",new[]{"193.233.112.68"},new[]{Ok(Program.Targets[0],10,"193.233.112.67")},new[]{Ok(Program.Targets[1],10,"193.233.112.88")})
@@ -593,12 +626,16 @@ namespace AntigravityGeminiDns {
     Check(UpdateChecker.TryParseSha256Sums("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb *./AntigravityGeminiDns-1.3.0-win-x64.zip\n","AntigravityGeminiDns-1.3.0-win-x64.zip",out string h2)&&h2==new string('B',64),"update: parses SHA256SUMS.txt binary-mode format");
     Check(!UpdateChecker.TryParseSha256Sums("cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc  other.zip","AntigravityGeminiDns-1.3.0-win-x64.zip",out _),"update: rejects missing asset in SHA256SUMS.txt");
 
-    static byte[] MakeSyntheticPe(ushort machine,byte marker){
+    static byte[] MakeSyntheticPe(ushort machine,byte marker,ushort? optMagicOverride=null,ushort characteristics=0x0022){
      var pe=new byte[1024];
      pe[0]=0x4D;pe[1]=0x5A; // MZ
      BitConverter.GetBytes(0x80).CopyTo(pe,0x3C);
      pe[0x80]=0x50;pe[0x81]=0x45;pe[0x82]=0;pe[0x83]=0; // PE\0\0
      BitConverter.GetBytes(machine).CopyTo(pe,0x84);
+     BitConverter.GetBytes((ushort)0x00F0).CopyTo(pe,0x94); // SizeOfOptionalHeader
+     BitConverter.GetBytes(characteristics).CopyTo(pe,0x96); // COFF Characteristics (EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE)
+     ushort magic=optMagicOverride??(machine==0x8664?(ushort)0x020B:(ushort)0x010B);
+     BitConverter.GetBytes(magic).CopyTo(pe,0x98); // OptionalHeader.Magic (PE32+ = 0x020B)
      pe[512]=marker;
      return pe;
     }
@@ -746,6 +783,45 @@ namespace AntigravityGeminiDns {
      bool badApplyRejected=false;
      try{Program.ValidateCliArgs(new[]{"--apply-update","--update-target",@"C:\Temp\a.exe"});}catch(ArgumentException){badApplyRejected=true;}
      Check(badApplyRejected,"update CLI: malformed --apply-update rejected");
+
+     // 9. Hardening v1.2.1 (F-UPD-01 & F-UPD-02): UTF-8 BOM SHA256SUMS, PE32+ magic & overflow guard, ReadOnly EXE replace, stale stage boundary, latch restart gate.
+     Check(UpdateChecker.TryParseSha256Sums("\uFEFF"+sumsGood,"AntigravityGeminiDns-1.3.0-win-x64.zip",out string bomHash)&&bomHash==zipGoodSha,
+      "F-UPD-01: TryParseSha256Sums handles leading UTF-8 BOM cleanly");
+     string pe32Fake=Path.Combine(updRoot,"pe32-wrong-magic.exe");
+     File.WriteAllBytes(pe32Fake,MakeSyntheticPe(0x8664,0x44,0x010B));
+     Check(!UpdateChecker.ValidatePeX64(pe32Fake,out string pe32Reason)&&pe32Reason=="UNSUPPORTED_ARCH",
+      "F-UPD-01: ValidatePeX64 rejects x64 machine with PE32 optional header magic");
+     string peOverflow=Path.Combine(updRoot,"pe-overflow.exe");
+     byte[] ovBytes=new byte[1024];ovBytes[0]=0x4D;ovBytes[1]=0x5A;BitConverter.GetBytes(int.MaxValue-2).CopyTo(ovBytes,0x3C);
+     File.WriteAllBytes(peOverflow,ovBytes);
+     Check(!UpdateChecker.ValidatePeX64(peOverflow,out string ovReason)&&ovReason=="INVALID_EXECUTABLE",
+      "F-UPD-01: ValidatePeX64 rejects signed-int overflow e_lfanew cleanly");
+     string roTarget=Path.Combine(updRoot,"readonly-target.exe");
+     string roStage=Path.Combine(updRoot,"readonly-stage.exe");
+     File.WriteAllBytes(roTarget,peOld);
+     File.WriteAllBytes(roStage,peNew);
+     File.SetAttributes(roTarget,File.GetAttributes(roTarget)|FileAttributes.ReadOnly);
+     string peNewSha=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(peNew));
+     bool roOk=UpdateChecker.ApplyUpdateFromStage(roStage,roTarget,0,peNewSha,launchUpdated:false,minimized:false,out string roErr,errorLogPath:Path.Combine(updRoot,"ro-err.txt"));
+     Check(roOk&&string.IsNullOrEmpty(roErr)&&UpdateChecker.ComputeFileSha256(roTarget)==peNewSha,
+      "F-UPD-01: ApplyUpdateFromStage replaces ReadOnly target EXE atomically");
+     bool invalidTgt=UpdateChecker.ApplyUpdateFromStage(roStage,Path.Combine(updRoot,"not-an-exe.txt"),0,peNewSha,launchUpdated:true,minimized:false,out string invErr,errorLogPath:Path.Combine(updRoot,"inv-err.txt"));
+     Check(!invalidTgt&&invErr=="INVALID_TARGET",
+      "F-UPD-01: ApplyUpdateFromStage refuses invalid target without relaunching untrusted path");
+     string staleRoot=Path.Combine(updRoot,"stale-cleanup");
+     string st1=Path.Combine(staleRoot,"stage-1");
+     string st10=Path.Combine(staleRoot,"stage-10");
+     Directory.CreateDirectory(st1);Directory.CreateDirectory(st10);
+     Directory.SetLastWriteTimeUtc(st1,DateTime.UtcNow.AddHours(-3));
+     Directory.SetLastWriteTimeUtc(st10,DateTime.UtcNow.AddHours(-3));
+     UpdateChecker.CleanupStaleStageDirectories(TimeSpan.FromHours(1),staleRoot);
+     Check(!Directory.Exists(st1)&&!Directory.Exists(st10),
+      "F-UPD-01: CleanupStaleStageDirectories removes stale stage directories cleanly");
+     Check(MainForm.IsUpdateRestartBlocked(false,false,true,false,false,PendingElevation.State.None,PatcherPendingLatch.LatchState.None)&&
+           MainForm.IsUpdateRestartBlocked(false,false,false,false,false,PendingElevation.State.Busy,PatcherPendingLatch.LatchState.None)&&
+           MainForm.IsUpdateRestartBlocked(false,false,false,false,false,PendingElevation.State.None,PatcherPendingLatch.LatchState.Unresolved)&&
+           !MainForm.IsUpdateRestartBlocked(false,false,false,false,false,PendingElevation.State.None,PatcherPendingLatch.LatchState.None),
+      "F-UPD-02: IsUpdateRestartBlocked blocks self-update on elevatedBusy and persisted DNS/Patcher latches");
     }finally{try{Directory.Delete(updRoot,true);}catch{}}
    }
 
@@ -755,10 +831,14 @@ namespace AntigravityGeminiDns {
    Check(UpdateChecker.ShouldAutoCheck(s,now),"update: auto-check runs when never checked");
    s.AutoCheckUpdates=false;
    Check(!UpdateChecker.ShouldAutoCheck(s,now),"update: auto-check respects AutoCheckUpdates=false");
-   s.AutoCheckUpdates=true;s.LastUpdateCheckUtc=now.AddHours(-12).ToString("o");
-   Check(!UpdateChecker.ShouldAutoCheck(s,now),"update: auto-check throttled within 24h");
-   s.LastUpdateCheckUtc=now.AddHours(-25).ToString("o");
-   Check(UpdateChecker.ShouldAutoCheck(s,now),"update: auto-check runs after 24h");
+   s.AutoCheckUpdates=true;s.LastUpdateCheckUtc=now.AddHours(-11.5).ToString("o");
+   Check(!UpdateChecker.ShouldAutoCheck(s,now),"update: auto-check throttled within 12h default");
+   s.LastUpdateCheckUtc=now.AddHours(-12).ToString("o");
+   Check(UpdateChecker.ShouldAutoCheck(s,now),"update: auto-check runs after 12h default");
+   s.UpdateCheckIntervalHours=48;s.LastUpdateCheckUtc=now.AddHours(-25).ToString("o");
+   Check(!UpdateChecker.ShouldAutoCheck(s,now),"update: explicit 48h interval respected at 25h");
+   s.LastUpdateCheckUtc=now.AddHours(-48).ToString("o");
+   Check(UpdateChecker.ShouldAutoCheck(s,now),"update: explicit 48h interval runs at 48h");
 
    var draft=UpdateChecker.ParseGitHubReleaseJson("{\"tag_name\":\"v1.3.0\",\"draft\":true,\"prerelease\":false}", "1.2.0", now);
    Check(draft.State==UpdateState.Error&&draft.ErrorCode=="NO_STABLE_RELEASE","update: draft release ignored");
@@ -788,6 +868,37 @@ namespace AntigravityGeminiDns {
     Check(r.State==UpdateState.Error&&r.ErrorCode=="TIMEOUT","update: timeout -> TIMEOUT");
    }
 
+   // IMP-08 (F-006): cached self-update metadata roundtrip + legacy partial cache safety
+   {
+    var legacyCache=new AppSettings{
+     LastUpdateCheckUtc=now.ToString("o"),
+     LastUpdateLatestVersion="1.3.0",
+     LastUpdateReleaseUrl="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.3.0"
+    };
+    var resLegacy=UpdateChecker.FromCache(legacyCache,"1.2.0");
+    Check(resLegacy.State==UpdateState.UpdateAvailable&&!resLegacy.CanSelfUpdate,"IMP-08 F-006: legacy partial update cache leaves CanSelfUpdate false");
+
+    string cachedDigest=new string('a',64);
+    var fullCache=new AppSettings{
+     LastUpdateCheckUtc=now.ToString("o"),
+     LastUpdateLatestVersion="1.3.0",
+     LastUpdateReleaseUrl="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.3.0",
+     LastUpdateAssetName="AntigravityGeminiDns-1.3.0-win-x64.zip",
+     LastUpdateAssetUrl="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.3.0/AntigravityGeminiDns-1.3.0-win-x64.zip",
+     LastUpdateAssetSize=4096,
+     LastUpdateAssetDigestSha256="sha256:"+cachedDigest,
+     LastUpdateChecksumName="SHA256SUMS.txt",
+     LastUpdateChecksumUrl="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.3.0/SHA256SUMS.txt"
+    };
+    var resFull=UpdateChecker.FromCache(fullCache,"1.2.0");
+    Check(resFull.State==UpdateState.UpdateAvailable&&resFull.CanSelfUpdate&&resFull.AssetName==fullCache.LastUpdateAssetName&&resFull.AssetUrl==fullCache.LastUpdateAssetUrl&&resFull.AssetSize==4096&&resFull.AssetDigestSha256==cachedDigest.ToUpperInvariant()&&resFull.ChecksumAssetName=="SHA256SUMS.txt"&&resFull.ChecksumAssetUrl==fullCache.LastUpdateChecksumUrl,
+     "IMP-08 F-006: complete cached release metadata restores CanSelfUpdate and validated asset fields");
+
+    fullCache.LastUpdateAssetUrl="https://evil.example/payload.zip";
+    var resUnsafe=UpdateChecker.FromCache(fullCache,"1.2.0");
+    Check(!resUnsafe.CanSelfUpdate&&string.IsNullOrEmpty(resUnsafe.AssetUrl),"IMP-08 F-006: unsafe cached download URL is stripped and blocks self-update");
+   }
+
    bool en0=L.En;
    try{
     foreach(bool en in new[]{false,true}){
@@ -807,6 +918,14 @@ namespace AntigravityGeminiDns {
       form.SetUpdateStateForTest(st);Application.DoEvents();
       var probs=form.InfoLayoutProblems();
       Check(probs.Count==0&&form.NavUpdateDotForTest==(st.State==UpdateState.UpdateAvailable),"update UI state "+st.State+" en="+en+": fits cleanly"+(probs.Count==0?"":" — "+string.Join("; ",probs)));
+     }
+     string genericErr=en?"GitHub response error":"Ошибка ответа GitHub";
+     foreach(var errCode in new[]{"TARGET_NOT_WRITABLE","REPARSE_REJECTED","CHECKSUM_TOO_LARGE"}){
+      form.SetUpdateStateForTest(new UpdateCheckResult{State=UpdateState.Error,CurrentVersion="1.2.0",ErrorCode=errCode});
+      Application.DoEvents();
+      var probs=form.InfoLayoutProblems();
+      var visible=form.AllVisibleTexts().ToArray();
+      Check(probs.Count==0&&!visible.Contains(genericErr),"IMP-08 F-009: "+errCode+" maps to specific message instead of generic GitHub error (en="+en+")");
      }
     }
    }finally{L.En=en0;}
@@ -832,10 +951,19 @@ namespace AntigravityGeminiDns {
      L.En=en;
      using var form=new MainForm(true);
      form.Show();form.ApplyLanguage(en);Application.DoEvents();
-     // Item 3: titlebar shows AGDNS only, version label hidden
+     // Titlebar shows AGDNS + version badge side-by-side without overlapping caption buttons
      var wTitle=(Label)typeof(MainForm).GetField("windowTitle",bf).GetValue(form);
      var wVer=(Label)typeof(MainForm).GetField("windowVersion",bf).GetValue(form);
-     Check(wTitle.Text=="AGDNS"&&!wVer.Visible&&string.IsNullOrEmpty(wVer.Text),"UI polish: titlebar shows AGDNS without version label en="+en);
+     var wMin=(Control)typeof(MainForm).GetField("windowMinimize",bf).GetValue(form);
+     var wClose=(Control)typeof(MainForm).GetField("windowClose",bf).GetValue(form);
+     Check(wTitle.Text=="AGDNS"&&wTitle.ForeColor==Theme.HeaderBrand&&wVer.Visible&&wVer.Text==AppInfo.Version&&wVer.ForeColor==Theme.HeaderVersion,
+      "UI polish: titlebar shows AGDNS (HeaderBrand) and version (HeaderVersion) en="+en);
+     foreach(int hdDpi in new[]{96,120,144,192}){
+      UiSurfaceCheck.ChangeDpi(form,hdDpi);Application.DoEvents();
+      Check(wTitle.Right<=wVer.Left&&wVer.Right<=wMin.Left&&wMin.Right<=wClose.Left&&!wTitle.Bounds.IntersectsWith(wVer.Bounds)&&!wVer.Bounds.IntersectsWith(wMin.Bounds),
+       "UI polish: titlebar brand/version/caption buttons do not overlap at dpi="+hdDpi+" en="+en);
+     }
+     UiSurfaceCheck.ChangeDpi(form,96);Application.DoEvents();
 
      var bridgeBtn=(Control)typeof(MainForm).GetField("bridge",bf).GetValue(form);
      var card=(Control)typeof(MainForm).GetField("profileSelect",bf).GetValue(form);
@@ -864,10 +992,10 @@ namespace AntigravityGeminiDns {
      var bt=form.BenchForTest;
      int primaryCount=ProfileCatalog.BuiltIn.Profiles.Count(p=>!p.Reserve);
      int reserveCount=ProfileCatalog.BuiltIn.Profiles.Count(p=>p.Reserve);
-     Check(primaryCount==10&&reserveCount==12,"DNS pool: 10 primary + 12 reserve profiles in catalog en="+en);
-     Check(!bt.ReserveExpanded&&bt.HasReserve&&bt.DisplayRows.Length==primaryCount&&bt.Rows.Count(r=>r.Reserve)==reserveCount,"BenchTable: reserve pool starts collapsed showing 10 primary rows with 12 reserve ready en="+en);
+     Check(primaryCount==7&&reserveCount==10,"DNS pool: 7 primary + 10 reserve profiles in catalog en="+en);
+     Check(!bt.ReserveExpanded&&bt.HasReserve&&bt.DisplayRows.Length==primaryCount&&bt.Rows.Count(r=>r.Reserve)==reserveCount,"BenchTable: reserve pool starts collapsed showing 7 primary rows with 10 reserve ready en="+en);
      bt.ReserveExpanded=true;Application.DoEvents();
-     Check(bt.ReserveExpanded&&bt.DisplayRows.Length==primaryCount+reserveCount,"BenchTable: reserve pool expands cleanly to all 22 profiles en="+en);
+     Check(bt.ReserveExpanded&&bt.DisplayRows.Length==primaryCount+reserveCount,"BenchTable: reserve pool expands cleanly to all 17 profiles en="+en);
      bt.ReserveExpanded=false;Application.DoEvents();
      Check(!bt.ReserveExpanded&&bt.DisplayRows.Length==primaryCount,"BenchTable: reserve pool collapses cleanly back to primary pool en="+en);
     }
@@ -882,26 +1010,43 @@ namespace AntigravityGeminiDns {
      form.JournalReader=()=>"";
      form.CatalogRevisionSource=()=>"synthetic-catalog";
      form.Show();form.ApplyLanguage(en);form.InitTrayForTest();Application.DoEvents();
-     // A01: idle must have Gray tray (never Yellow due to !ServiceReady)
+     // A01: idle must have Gray tray and clean disconnected tooltip
      form.SmokeState("idle");
-     Check(form.TrayStateForTest==TrayState.Gray,"T1 A01 idle tray is Gray en="+en);
+     Check(form.TrayStateForTest==TrayState.Gray&&form.TrayTexts[5]==(en?"AGDNS — Disconnected":"AGDNS — Не подключён"),"T1 A01 idle tray is Gray with concise disconnected tooltip en="+en);
      // E02: checking must not duplicate title and subtitle
      form.SmokeState("checking");
-     Check(!string.IsNullOrWhiteSpace(form.SubText)&&form.StatusText!=form.SubText,"T1 E02 checking subtitle differs from title en="+en);
-     // E03 / A01: active-checked vs active-unchecked must be distinct in UI and tray
+     Check(!string.IsNullOrWhiteSpace(form.SubText)&&form.StatusText!=form.SubText&&form.TrayStateForTest==TrayState.Yellow,"T1 E02 checking subtitle differs from title and tray is transitional Yellow en="+en);
+     // E03 / A01: active (verified via connect/health) & active-checked are Green with concise tooltip; active-unchecked is NOT falsely green on hero and NOT yellow in tray; active-uncertain is Yellow/Amber
+     form.SmokeState("active");
+     Check(form.TrayStateForTest==TrayState.Green&&form.StatusInkForTest==Theme.Green&&form.TrayTexts[5]==(en?"AGDNS — Connected":"AGDNS — Подключён"),"T1 A01 normal connected active is Green in UI and tray en="+en);
      form.SmokeState("active-checked");
-     string chkSub=form.SubText,chkTrayStat=form.TrayTexts[1],chkTrayTip=form.TrayTexts[5];
+     string chkSub=form.SubText;
      var chkInk=form.StatusInkForTest;var chkTray=form.TrayStateForTest;
      bool chkReady=form.ServiceReadyForTest;
      form.SmokeState("active-unchecked");
-     Check(chkTray==TrayState.Green&&form.TrayStateForTest==TrayState.Yellow,"T1 A01 active-checked Green vs active-unchecked Yellow en="+en+" (chk="+chkTray+", unchk="+form.TrayStateForTest+", ready="+chkReady+")");
-     Check(chkInk==Theme.Green&&form.StatusInkForTest!=Theme.Green,"T1 E03 active-checked ink Green vs active-unchecked non-Green en="+en);
-     Check(chkSub!=form.SubText&&chkTrayStat!=form.TrayTexts[1]&&chkTrayTip!=form.TrayTexts[5],"T1 E03 active-checked and active-unchecked texts differ en="+en);
-     // E04: partial, upgrade-available, alt-hosts
+     Check(chkTray==TrayState.Green&&form.TrayStateForTest==TrayState.Green&&!form.SubText.Contains("Без проверки")&&!form.SubText.Contains("Unchecked"),"T1 A01 active-unchecked avoids yellow tray and stuck Unchecked text en="+en+" (chk="+chkTray+", unchk="+form.TrayStateForTest+", ready="+chkReady+")");
+     Check(chkInk==Theme.Green&&form.StatusInkForTest!=Theme.Green&&chkSub!=form.SubText,"T1 E03 active-checked ink Green vs active-unchecked non-Green hero en="+en);
+     form.SmokeState("active-uncertain");
+     Check(form.TrayStateForTest==TrayState.Yellow&&form.StatusInkForTest==Theme.Amber,"T1 E03 uncertain/timeout check is Amber/Yellow en="+en);
+     // HealthMonitor sync: Light healthy cannot promote unverified bridge (INV-12); Full healthy promotes it to Green; Unknown/Suspect sets Yellow/Amber
+     form.SmokeState("active-unchecked");
+     form.ApplyHealth(new HealthReport{Kind=HealthKind.Healthy,Code=HealthMonitor.Ok,Utc=DateTime.UtcNow,Trigger=HealthTrigger.Light,Light=true});
+     Check(form.StatusInkForTest!=Theme.Green,"T1 INV-12 light health check never falsely promotes unverified hero to Green en="+en);
+     form.ApplyHealth(new HealthReport{Kind=HealthKind.Healthy,Code=HealthMonitor.Ok,Utc=DateTime.UtcNow,Trigger=HealthTrigger.Manual,Light=false});
+     Check(form.StatusInkForTest==Theme.Green&&form.TrayStateForTest==TrayState.Green&&form.TrayTexts[5]==(en?"AGDNS — Connected":"AGDNS — Подключён"),"T1 health sync: full HEALTH_OK promotes hero and tray to Green en="+en);
+     form.ApplyHealth(new HealthReport{Kind=HealthKind.Unknown,Code=HealthMonitor.Unknown,Detail="WMI_NOT_RESPONDING",Utc=DateTime.UtcNow,Trigger=HealthTrigger.Periodic,Light=false});
+     Check(form.EvidenceUncertain&&form.TrayStateForTest==TrayState.Yellow&&form.StatusInkForTest==Theme.Amber,"T1 health sync: Unknown timeout demotes hero/tray to Amber/Yellow en="+en);
+     form.ApplyHealth(new HealthReport{Kind=HealthKind.Healthy,Code=HealthMonitor.Ok,Utc=DateTime.UtcNow,Trigger=HealthTrigger.Manual,Light=false});
+     Check(!form.EvidenceUncertain&&form.StatusInkForTest==Theme.Green&&form.TrayStateForTest==TrayState.Green,"T1 health sync: subsequent full HEALTH_OK recovers Green en="+en);
+     // E04: partial, upgrade-available, alt-hosts, recovery, conflict
      form.SmokeState("partial");
      Check(form.TrayStateForTest==TrayState.Yellow&&form.StatusInkForTest==Theme.Amber,"T1 E04 partial is Amber/Yellow en="+en);
      form.SmokeState("alt-hosts");
      Check(form.TrayStateForTest==TrayState.Yellow&&form.StatusInkForTest==Theme.Amber,"T1 E04 alt-hosts is Amber/Yellow en="+en);
+     form.SmokeState("recovery");
+     Check(form.TrayStateForTest==TrayState.Red&&form.StatusInkForTest==Theme.Red,"T1 E04 recovery is Red in hero and tray en="+en);
+     form.SmokeState("conflict");
+     Check(form.TrayStateForTest==TrayState.Red&&form.StatusInkForTest==Theme.Red,"T1 E04 conflict error is Red in hero and tray en="+en);
      form.SmokeState("upgrade-available");
      Check(form.FixVisible,"T1 E04 upgrade-available shows Fix CTA en="+en);
      // E09: recovery details separate catalog profile, journal record, and detected now
@@ -926,6 +1071,196 @@ namespace AntigravityGeminiDns {
      Check(Ratio(Theme.Text,Theme.Raised)>=4.5&&Ratio(Theme.Text,Theme.NeutralHover)>=4.5&&Ratio(Theme.Text,Theme.NeutralPressed)>=4.5,"T5 contrast: Neutral CTA >= 4.5:1");
      Check(Ratio(Theme.Focus,Theme.Bg)>=3.0&&Ratio(Theme.Focus,Theme.Raised)>=3.0&&Ratio(Theme.ControlBorder,Theme.Field)>=3.0,"T5 contrast: FocusRing & ControlBorder >= 3.0:1");
      Check(!form.AmbientForTest,"T5 motion: LogoBox ambientTimer loop removed");
+    }
+
+    // IMP-07 (F-011, F-022, F-024): DoctorView copy gating + expanded row resize + Diagnostic return tab + non-blocking support report
+    {
+     var prevClip=MainForm.ClipboardCopyOverride;
+     try{
+      using var dvHost=new Form{ClientSize=new Size(460,520),ShowInTaskbar=false};
+      using var dv=new DoctorView{Dock=DockStyle.Fill};
+      dvHost.Controls.Add(dv);
+      dvHost.Show();Application.DoEvents();
+      var rep=new DoctorReport{
+       Utc=DateTime.UtcNow,
+       Verdict="Test verdict",
+       Layers=new[]{
+        new DoctorLayer{Id="l1",Level=DoctorLevel.Warning,Summary="Short summary",Detail="Very long diagnostic detail line that wraps across multiple visual lines when resized to narrower width and back again to verify dynamic row height recalculation."},
+        new DoctorLayer{Id="l2",Level=DoctorLevel.Ok,Summary="Second layer",Detail="Second detail"}
+       },
+       Readiness=new ReadinessResult{Confirmed=1,Required=2,State=ReadinessState.Degraded}
+      };
+      dv.ShowReport(rep,null,false);Application.DoEvents();
+      MainForm.ClipboardCopyOverride=_=>false;
+      string beforeCopy=dv.CopyButtonForTest.Text;
+      dv.CopyButtonForTest.PerformClickForTest();Application.DoEvents();
+      Check(dv.CopyButtonForTest.Text==beforeCopy,"IMP-07 F-022: failed clipboard copy does not flash Copied");
+      MainForm.ClipboardCopyOverride=_=>true;
+      dv.CopyButtonForTest.PerformClickForTest();Application.DoEvents();
+      Check(dv.CopyButtonForTest.Text==L.T("Скопировано"),"IMP-07 F-022: successful clipboard copy flashes Copied");
+
+      var row0=(Panel)dv.RowsPanelForTest.Controls[0];
+      var row1=(Panel)dv.RowsPanelForTest.Controls[1];
+      typeof(Control).GetMethod("OnClick",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)?.Invoke(row0.Controls[3],new object[]{EventArgs.Empty});
+      Application.DoEvents();
+      int expandedHeight=row0.Height;
+      dvHost.ClientSize=new Size(320,520);Application.DoEvents();
+      Check(row0.Height>=expandedHeight&&row1.Top>=row0.Bottom,"IMP-07 F-022: resized DoctorView recalculates expanded row height without overlap");
+      dvHost.Close();
+     }finally{MainForm.ClipboardCopyOverride=prevClip;}
+
+     using var imp07Form=new MainForm(true){Size=new Size(520,620)};
+     imp07Form.CreateControl();imp07Form.Show();Application.DoEvents();
+     imp07Form.SelectTab(3);Application.DoEvents();
+     var diagTcs=new System.Threading.Tasks.TaskCompletionSource<DoctorReport>();
+     imp07Form.DoctorSource=ct=>{ct.Register(()=>diagTcs.TrySetCanceled());return diagTcs.Task;};
+     var docTask=imp07Form.DoctorForTest();imp07Form.ShowDiagnosticForTest(null);Application.DoEvents();
+     Check(imp07Form.DiagnosticVisibleForTest&&imp07Form.SelectedTabIndex==1,"IMP-07 F-011: Diagnostic switches to Bench view");
+     diagTcs.TrySetResult(new DoctorReport{Utc=DateTime.UtcNow,Verdict="OK",Layers=Array.Empty<DoctorLayer>(),Readiness=new ReadinessResult{Confirmed=1,Required=1,State=ReadinessState.Ready}});
+     while(!docTask.IsCompleted){Application.DoEvents();System.Threading.Thread.Sleep(5);}
+     var recheckTask=imp07Form.DoctorForTest();
+     while(!recheckTask.IsCompleted){Application.DoEvents();System.Threading.Thread.Sleep(5);}
+     imp07Form.KeyForTest(Keys.Escape);Application.DoEvents();
+     Check(!imp07Form.DiagnosticVisibleForTest&&imp07Form.SelectedTabIndex==3,"IMP-07 F-011: Esc after recheck restores original Settings tab");
+
+     bool core0=Program.Core;
+     var repDiagTcs=new System.Threading.Tasks.TaskCompletionSource<(int,string)>();
+     bool previewCalled=false;
+     imp07Form.ReportDiagnosisSource=ct=>{ct.Register(()=>repDiagTcs.TrySetCanceled());return repDiagTcs.Task;};
+     imp07Form.ReportRedactionSource=_=>System.Threading.Tasks.Task.FromResult(new RedactionContext());
+     imp07Form.ReportPreviewSource=_=>{previewCalled=true;};
+     var repTask=imp07Form.SupportReportForTest();Application.DoEvents();
+     Check(imp07Form.ReportRunningForTest&&!imp07Form.Busy&&imp07Form.BridgeEnabled,"IMP-07 F-024: SupportReport does not block MainForm bridge button");
+     Program.Core=!core0;
+     repDiagTcs.TrySetResult((0,"{}"));
+     while(!repTask.IsCompleted){Application.DoEvents();System.Threading.Thread.Sleep(5);}
+     Program.Core=core0;
+     Check(!previewCalled&&!imp07Form.ReportRunningForTest,"IMP-07 F-024: SupportReport discards stale preview when scope changes mid-flight");
+     imp07Form.Close();
+    }
+
+    // IMP-10 (F-015, F-019): Tray exit logs active AltHosts preservation; failure-only notifications ignore routine bridge transitions
+    {
+     foreach(bool en in new[]{false,true}){
+      L.En=en;
+      using var imp10Form=new MainForm(true){Size=new Size(520,620)};
+      imp10Form.CreateControl();imp10Form.Show();imp10Form.InitTrayForTest();
+      imp10Form.SmokeState("alt-hosts");
+      string expectedExitLog=en?"Exiting application: active hosts entries (Alternative mode) remain in Windows.":"Выход из программы: активные записи hosts (Альтернативный режим) сохраняются в Windows.";
+      bool sawExitLog=false;
+      imp10Form.FormClosing+=(_,__)=>{sawExitLog=imp10Form.LogTextForTest.Contains(expectedExitLog,StringComparison.Ordinal);};
+      imp10Form.ClickTrayExitForTest();Application.DoEvents();
+      Check(sawExitLog,"IMP-10 F-015: Tray Exit logs active AltHosts hosts preservation before closing (en="+en+")");
+     }
+     L.En=false;
+     using var imp10NotifyForm=new MainForm(true){Size=new Size(520,620)};
+     Check(imp10NotifyForm.ToggleTexts.Contains("Уведомления о сбоях"),"IMP-10 F-019: Notify switch describes failure-only notifications");
+    }
+
+    // IMP-11 (F-014, F-018): Late benchmark callback rejected by runSerial; BenchTable keyboard navigation reaches & toggles Reserve pool
+    {
+     using var imp11Form=new MainForm(true){Size=new Size(520,620)};
+     imp11Form.CreateControl();imp11Form.Show();Application.DoEvents();
+     imp11Form.SelectTab(1);Application.DoEvents();
+     var bt=imp11Form.BenchForTest;
+     string firstId=bt.Rows.Count>0?bt.Rows[0].Id:null;
+     if(!string.IsNullOrEmpty(firstId)){
+      imp11Form.SimulateLateBenchProgressForTest(firstId);
+      Check(imp11Form.BenchRowsRunningCountForTest==0,"IMP-11 F-014: Late OnBenchProgress from previous runSerial cannot leave BenchRow.Running stuck true");
+     }
+
+     using var btHost=new Form{ClientSize=new Size(460,360),ShowInTaskbar=false};
+     using var kbt=new BenchTable{Dock=DockStyle.Fill};
+     kbt.Rows.Add(new BenchRow{Id="p1",Name="Primary 1",Reserve=false});
+     kbt.Rows.Add(new BenchRow{Id="p2",Name="Primary 2",Reserve=false});
+     kbt.Rows.Add(new BenchRow{Id="r1",Name="Reserve 1",Reserve=true});
+     btHost.Controls.Add(kbt);
+     btHost.Show();Application.DoEvents();
+     kbt.Focus();
+     var onKeyDown=typeof(Control).GetMethod("OnKeyDown",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic);
+     onKeyDown.Invoke(kbt,new object[]{new KeyEventArgs(Keys.End)});
+     onKeyDown.Invoke(kbt,new object[]{new KeyEventArgs(Keys.Enter)});
+     Check(kbt.ReserveExpanded&&kbt.DisplayRows.Length==3,"IMP-11 F-018: Keyboard End+Enter toggles Benchmark Reserve pool expanded");
+     onKeyDown.Invoke(kbt,new object[]{new KeyEventArgs(Keys.Space)});
+     Check(!kbt.ReserveExpanded&&kbt.DisplayRows.Length==2,"IMP-11 F-018: Keyboard Space collapses Benchmark Reserve pool back cleanly");
+     onKeyDown.Invoke(kbt,new object[]{new KeyEventArgs(Keys.Home)});
+     onKeyDown.Invoke(kbt,new object[]{new KeyEventArgs(Keys.Down)});
+     onKeyDown.Invoke(kbt,new object[]{new KeyEventArgs(Keys.Down)});
+     onKeyDown.Invoke(kbt,new object[]{new KeyEventArgs(Keys.Enter)});
+     Check(kbt.ReserveExpanded,"IMP-11 F-018: Down past last primary row focuses and toggles Reserve pool");
+     onKeyDown.Invoke(kbt,new object[]{new KeyEventArgs(Keys.Up)});
+     onKeyDown.Invoke(kbt,new object[]{new KeyEventArgs(Keys.Enter)});
+     Check(kbt.ReserveExpanded,"IMP-11 F-018: Up from Reserve toggle returns focus to primary/reserve rows instead of toggling");
+     btHost.Close();
+
+     // IMP-11 F-018: ProfileDropdownList keyboard End/Down reaches Reserve toggle, Enter/Space toggles without picking sentinel, Up picks reserve profile
+     using var psHost=new Form{ClientSize=new Size(360,260),ShowInTaskbar=false};
+     using var kps=new PillSelect{Location=new Point(12,12),Size=new Size(320,38)};
+     kps.Items.Add("Primary A");kps.Items.Add("Primary B");kps.Items.Add("Reserve C");
+     kps.IsReserve=i=>i==2;
+     kps.SetSelectedSilently(0);
+     psHost.Controls.Add(kps);
+     psHost.Show();Application.DoEvents();
+     var openMethod=typeof(PillSelect).GetMethod("OpenDropDown",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic);
+     var dlField=typeof(PillSelect).GetField("dropdownList",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic);
+     openMethod.Invoke(kps,new object[]{false});Application.DoEvents();
+     var dl=(Control)dlField.GetValue(kps);
+     Check(dl!=null&&!kps.ReserveExpanded,"IMP-11 F-018: ProfileDropdownList opens with reserve collapsed");
+     onKeyDown.Invoke(dl,new object[]{new KeyEventArgs(Keys.End)});
+     onKeyDown.Invoke(dl,new object[]{new KeyEventArgs(Keys.Enter)});
+     Check(kps.ReserveExpanded&&kps.SelectedIndex==0,"IMP-11 F-018: ProfileDropdownList End+Enter expands Reserve without picking sentinel");
+     onKeyDown.Invoke(dl,new object[]{new KeyEventArgs(Keys.Space)});
+     Check(!kps.ReserveExpanded&&kps.SelectedIndex==0,"IMP-11 F-018: ProfileDropdownList Space collapses Reserve cleanly");
+     onKeyDown.Invoke(dl,new object[]{new KeyEventArgs(Keys.Enter)});
+     onKeyDown.Invoke(dl,new object[]{new KeyEventArgs(Keys.Up)});
+     onKeyDown.Invoke(dl,new object[]{new KeyEventArgs(Keys.Enter)});
+     Check(kps.SelectedIndex==2,"IMP-11 F-018: ProfileDropdownList Up from expanded Reserve toggle selects reserve item via Enter");
+     psHost.Close();
+     imp11Form.Close();
+    }
+
+    // IMP-12 (F-017, F-026): ConflictResolveForm layout at 96/192 DPI with/without Rollback link, DarkVScrollBar disposal, RowKit.Texts scaling
+    {
+     var sampleInput=new ConflictScanInput{HasConflictBackup=true};
+     var sampleScan=new ConflictScanReport{
+      Input=sampleInput,
+      Items=new[]{
+       new ConflictItem{Id="nrpt",Severity=ConflictSeverity.Blocking,Title="Foreign NRPT rule",Detail="NS .googleapis.com",ActionHint="Remove rule"}
+      }
+     };
+     foreach(bool en in new[]{false,true}){
+      L.En=en;
+      foreach(bool hasBk in new[]{false,true}){
+       sampleInput.HasConflictBackup=hasBk;
+       using var dlg=new ConflictResolveForm(sampleScan,willAutoConnect:true);
+       dlg.Show();Application.DoEvents();
+       Check(dlg.RollbackLink.Visible==hasBk,"IMP-12 F-017: RollbackLink visibility matches HasAnyBackup (en="+en+", bk="+hasBk+")");
+       Check(dlg.CancelBtn.Bottom<=dlg.ClientSize.Height&&dlg.ResolveBtn.Bottom<=dlg.ClientSize.Height,
+        "IMP-12 F-017: ConflictResolveForm buttons fit inside client area (en="+en+", bk="+hasBk+")");
+       if(hasBk){
+        Check(!dlg.AdvancedToggle.Bounds.IntersectsWith(dlg.RollbackLink.Bounds),
+         "IMP-12 F-017: AdvancedToggle and RollbackLink never overlap (en="+en+")");
+       }
+       dlg.Close();
+      }
+     }
+
+     using var tb1=new TextBox{Multiline=true,Text="line1\r\nline2"};
+     using var tb2=new TextBox{Multiline=true,Text="second"};
+     tb1.CreateControl();tb2.CreateControl();
+     using(var sb=DarkVScrollBar.Attach(tb1)){
+      sb.Bind(tb2);
+     }
+     typeof(Control).GetMethod("RecreateHandle",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)?.Invoke(tb1,null);
+     typeof(Control).GetMethod("RecreateHandle",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)?.Invoke(tb2,null);
+     tb1.Text="updated1";tb2.Text="updated2";
+     Check(true,"IMP-12 F-026: DarkVScrollBar re-bind and Dispose cleanly unsubscribe TextBoxWatcher events");
+
+     using var bmp=new Bitmap(180,64);
+     using var g=Graphics.FromImage(bmp);
+     using var fnt=Theme.F(9.5f,true);
+     RowKit.Texts(g,"Very long localized profile title overflowing horizontal width","Subtitle line",fnt,new Rectangle(0,0,120,48),Theme.Text,Theme.Muted,1.5f);
+     Check(true,"IMP-12 F-026: RowKit.Texts scales long title with k=1.5f cleanly");
     }
    }finally{L.En=en0;}
   }

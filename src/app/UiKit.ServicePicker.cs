@@ -1,12 +1,9 @@
 using System;
-using System.Collections.Generic;
 using System.ComponentModel;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
-using System.IO;
 using System.Linq;
-using System.Text.Json;
 using System.Windows.Forms;
 
 namespace AntigravityGeminiDns {
@@ -45,8 +42,17 @@ namespace AntigravityGeminiDns {
   [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public string[] Tips{get=>tips;set{tips=value??new string[0];}}
   [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public int SelectedIndex{get=>sel;set{if(value<0||value>=items.Length)return;sel=value;pos.To(value);AccessibilityNotifyClients(AccessibleEvents.Selection,-1);AccessibilityNotifyClients(AccessibleEvents.ValueChange,-1);}}
   int At(int x)=>items.Length==0?-1:Math.Max(0,Math.Min(items.Length-1,x*items.Length/Math.Max(1,Width)));
-  protected override void OnMouseMove(MouseEventArgs e){base.OnMouseMove(e);int i=At(e.X);if(i!=hot){hot=i;Invalidate();}}
-  protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);hot=-1;Invalidate();}
+  protected override void OnMouseMove(MouseEventArgs e){
+   base.OnMouseMove(e);
+   int i=At(e.X);
+   if(i!=hot){
+    hot=i;
+    if(i>=0&&i<tips.Length&&!string.IsNullOrEmpty(tips[i])&&IsHandleCreated)try{tip.SetToolTip(this,tips[i]);}catch{}
+    else if(IsHandleCreated)try{tip.SetToolTip(this,"");}catch{}
+    Invalidate();
+   }
+  }
+  protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);hot=-1;if(IsHandleCreated)try{tip.SetToolTip(this,"");}catch{}Invalidate();}
   protected override void OnEnabledChanged(EventArgs e){Invalidate();base.OnEnabledChanged(e);}
   protected override void OnMouseClick(MouseEventArgs e){Focus();base.OnMouseClick(e);if(!Enabled||Busy)return;int i=At(e.X);if(i>=0&&i!=sel){SelectedIndex=i;SelectedIndexChanged?.Invoke(this,EventArgs.Empty);}}
   protected override bool IsInputKey(Keys key)=>key==Keys.Left||key==Keys.Right||base.IsInputKey(key);
@@ -62,7 +68,14 @@ namespace AntigravityGeminiDns {
    float w=(Width-6*k)/items.Length;
    var pill=PillRect(pos.Value);
    float bp=BusyPhase;
-   using(var p=Theme.Round(pill,Theme.RadiusSm*k))using(var b=new SolidBrush(Enabled?Theme.Mix(Theme.NavSel,Theme.Accent,.30f*bp):Theme.Soft))using(var pen=new Pen(Enabled?Theme.Mix(Theme.SegmentRim,Theme.AccentHover,.8f*bp):Theme.Line)){g.FillPath(b,p);g.DrawPath(pen,p);}
+   using(var p=Theme.Round(pill,Theme.RadiusSm*k)){
+    if(Enabled){
+     Color top=Theme.Mix(Theme.AccentHover,Theme.Accent,.35f+.35f*bp);
+     Color bot=Theme.Mix(Theme.NavSel,Theme.Accent,.45f+.30f*bp);
+     Theme.FillGradientCard(g,p,pill,top,bot);
+    }else using(var b=new SolidBrush(Theme.Soft))g.FillPath(b,p);
+    using(var pen=new Pen(Enabled?Theme.Mix(Theme.SegmentRim,Theme.AccentHover,.8f*bp):Theme.Line))g.DrawPath(pen,p);
+   }
    for(int i=0;i<items.Length;i++){
     float near=Math.Max(0f,1f-Math.Abs(i-pos.Value));
     Color c=!Enabled?Theme.Muted:Theme.Mix(i==hot?Theme.Text:Theme.Muted,Color.White,near);
@@ -82,8 +95,8 @@ namespace AntigravityGeminiDns {
 
  internal sealed partial class ServicePicker:Surface{
   public const int Count=5;
-  static readonly float[] Row0Splits={0f,0.36f,0.81f,1f},Row1Splits={0f,0.50f,1f};
-  string[] items=new string[Count],tips=new string[Count];readonly bool[] on=new bool[Count];readonly Anim[] fill=new Anim[Count];readonly Anim hoverAll;int hot=-1,focus;
+  static readonly float[] Row0Splits={0f,0.35f,0.77f,1f},Row1Splits={0f,0.50f,1f};
+  string[] items=new string[Count],tips=new string[Count];readonly bool[] on=new bool[Count];readonly Anim[] fill=new Anim[Count],tileHover=new Anim[Count];readonly Anim hoverAll;int hot=-1,focus;
   readonly ServiceTileState[] states=new ServiceTileState[Count];
   readonly bool?[] installed=new bool?[Count];
   readonly ToolTip tip=Theme.CreateToolTip(10000);
@@ -92,7 +105,7 @@ namespace AntigravityGeminiDns {
   readonly BusyPulse busyPulse;
   public Image BrowserIcon;
   public event EventHandler SelectionChanged;   // raised by the user's click only
-  public ServicePicker(){AccessibleRole=AccessibleRole.Grouping;Cursor=Cursors.Hand;Font=Theme.F(8f,true);for(int i=0;i<Count;i++)fill[i]=new Anim(this,0f,180);hoverAll=new Anim(this,0f,Theme.HoverMs);busyPulse=new BusyPulse(this);hoverTipTimer.Tick+=OnHoverTipTick;}
+  public ServicePicker(){AccessibleRole=AccessibleRole.Grouping;Cursor=Cursors.Hand;Font=Theme.F(8f,true);for(int i=0;i<Count;i++){fill[i]=new Anim(this,0f,180);tileHover[i]=new Anim(this,0f,100);}hoverAll=new Anim(this,0f,Theme.HoverMs);busyPulse=new BusyPulse(this);hoverTipTimer.Tick+=OnHoverTipTick;}
   protected override void Dispose(bool disposing){if(disposing){hoverTipTimer.Stop();hoverTipTimer.Dispose();tip.Dispose();}base.Dispose(disposing);}
   [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public string[] Items{get=>items;set{items=value??new string[Count];AccessibilityNotifyClients(AccessibleEvents.NameChange,-1);Invalidate();}}
   [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public string[] Tips{get=>tips;set{tips=value??new string[Count];if(tipPending>=0&&tipPending<Count&&IsHandleCreated&&string.IsNullOrEmpty(tips[tipPending])){hoverTipTimer.Stop();tip.Hide(this);}}}
@@ -133,7 +146,6 @@ namespace AntigravityGeminiDns {
   // The state the program decided on (not a click): no event, the highlight settles at once.
   public void SetOn(bool core,bool gemini,bool cli,bool ide,bool google){on[0]=core;on[1]=ide;on[2]=cli;on[3]=gemini;on[4]=google;for(int i=0;i<Count;i++)fill[i].To(on[i]?1f:0f,true);AccessibilityNotifyClients(AccessibleEvents.Selection,-1);AccessibilityNotifyClients(AccessibleEvents.ValueChange,-1);Invalidate();}
   public void SetOn(bool core,bool gemini,bool google)=>SetOn(core,gemini,core,core,google);
-  int At(int x)=>At(x,(int)(Height*0.25f));
   int At(int x,int y){
    float k=K,y0=3*k,rowGap=4*k,rowH=Math.Max(1f,(Height-6*k-1-rowGap)/2f);
    int row=y>=y0+rowH+rowGap*0.5f?1:0;
@@ -166,9 +178,9 @@ namespace AntigravityGeminiDns {
 
   // The whole selection at once, as one change (tests; a user changes one switch per click).
 
-  protected override void OnMouseMove(MouseEventArgs e){base.OnMouseMove(e);int i=At(e.X,e.Y);if(i!=hot){hot=i;ScheduleHoverTip(i);Invalidate();}}
+  protected override void OnMouseMove(MouseEventArgs e){base.OnMouseMove(e);int i=At(e.X,e.Y);if(i!=hot){hot=i;for(int j=0;j<Count;j++)tileHover[j].To(j==hot&&Enabled&&!Busy?1f:0f);ScheduleHoverTip(i);Invalidate();}}
   protected override void OnMouseEnter(EventArgs e){base.OnMouseEnter(e);hoverAll.To(1f);}
-  protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);hot=-1;CancelHoverTip();hoverAll.To(0f);Invalidate();}
+  protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);hot=-1;for(int j=0;j<Count;j++)tileHover[j].To(0f);CancelHoverTip();hoverAll.To(0f);Invalidate();}
   protected override void OnEnabledChanged(EventArgs e){if(!Enabled)CancelHoverTip();Invalidate();base.OnEnabledChanged(e);}
   protected override void OnMouseClick(MouseEventArgs e){CancelHoverTip();Focus();base.OnMouseClick(e);if(e.Button!=MouseButtons.Left)return;focus=At(e.X,e.Y);Toggle(focus);}
   protected override bool IsInputKey(Keys key)=>key==Keys.Left||key==Keys.Right||key==Keys.Up||key==Keys.Down||key==Keys.Space||key==Keys.Enter||base.IsInputKey(key);
@@ -212,7 +224,7 @@ namespace AntigravityGeminiDns {
    if(!enabled)ink=Theme.MutedDim;
    Color bg=Theme.Mix(Theme.Field,ink,isOn||st==ServiceTileState.Unavailable?.18f:.08f);
    Color edge=Theme.Mix(Theme.Field,ink,isOn||st==ServiceTileState.Unavailable?.55f:.30f);
-   using(var p=Theme.Round(r,3.5f*k))using(var b=new SolidBrush(bg))using(var pen=new Pen(edge,1f)){g.FillPath(b,p);g.DrawPath(pen,p);}
+   using(var b=new SolidBrush(bg))using(var pen=new Pen(edge,1f)){g.FillEllipse(b,r);g.DrawEllipse(pen,r);}
    float cx=r.X+r.Width/2f,cy=r.Y+r.Height/2f;
    using var gp=new Pen(ink,1.35f*k){StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round};
    if(isInstalled==false&&st!=ServiceTileState.Verified){
@@ -258,24 +270,28 @@ namespace AntigravityGeminiDns {
    Color rim=Enabled?Theme.Mix(Theme.Mix(Theme.Field,Theme.AccentHover,.34f),Theme.AccentHover,.6f*bp):Theme.Line;
    float inner=Theme.RadiusSm*k;
    for(int i=0;i<Count;i++){
-    var cell=CellRect(i);float a=fill[i].Value;bool hovering=i==hot&&Enabled&&!Busy;
+    var cell=CellRect(i);float a=fill[i].Value;float th=Enabled&&!Busy?tileHover[i].Value:0f;
     var st=states[i];
     Color stateRim=st==ServiceTileState.Verified?Theme.Green:st==ServiceTileState.Pending?Theme.Amber:st==ServiceTileState.Unavailable?Theme.Red:rim;
     if(a<=0.01f){
-     Color offFill=Theme.Mix(Theme.Field,Theme.Soft,hovering?.85f:.22f);
-     Color offRim=st==ServiceTileState.Pending||st==ServiceTileState.Unavailable?Theme.Mix(Theme.Field,stateRim,.55f):Theme.Mix(Theme.Field,Theme.Line,hovering?.65f:.32f);
+     Color offFill=Theme.Mix(Theme.Field,Theme.Soft,.22f+.63f*th);
+     Color offRim=st==ServiceTileState.Pending||st==ServiceTileState.Unavailable?Theme.Mix(Theme.Field,stateRim,.55f):Theme.Mix(Theme.Field,Theme.Line,.32f+.33f*th);
      using(var p=Theme.Round(cell,inner))using(var b=new SolidBrush(offFill))using(var pen=new Pen(offRim,k)){g.FillPath(b,p);g.DrawPath(pen,p);}
      continue;
     }
-    Color c=Theme.Mix(Theme.Field,hovering?Theme.Mix(lit,Theme.AccentHover,.10f):lit,a);
+    Color c=Theme.Mix(Theme.Field,Theme.Mix(lit,Theme.AccentHover,.12f*th),a);
     Color effectiveRim=st==ServiceTileState.Verified||st==ServiceTileState.Pending||st==ServiceTileState.Unavailable?Theme.Mix(rim,stateRim,.65f):rim;
-    using(var p=Theme.Round(cell,inner))using(var b=new LinearGradientBrush(RectangleF.Inflate(cell,0,1),Theme.Mix(c,Color.White,.07f*a),c,90f))using(var pen=new Pen(Theme.Mix(Theme.Field,effectiveRim,a),k)){g.FillPath(b,p);g.DrawPath(pen,p);}
+    using(var p=Theme.Round(cell,inner)){
+     Theme.FillGradientCard(g,p,cell,Theme.Mix(c,Color.White,.08f*a+.04f*th),c);
+     using(var sheen=new Pen(Color.FromArgb((int)(24*a+10*th),Color.White),k))g.DrawLine(sheen,cell.Left+inner*.6f,cell.Top+0.8f*k,cell.Right-inner*.6f,cell.Top+0.8f*k);
+     using(var pen=new Pen(Theme.Mix(Theme.Field,effectiveRim,a),k))g.DrawPath(pen,p);
+    }
    }
    for(int i=0;i<Count;i++){
-    var cell=CellRect(i);float a=fill[i].Value;
+    var cell=CellRect(i);float a=fill[i].Value;float th=Enabled&&!Busy?tileHover[i].Value:0f;
     string label=i<items.Length?items[i]??"":"";
-    Color c=!Enabled?Theme.Muted:Theme.Mix(i==hot?Theme.Mix(Theme.Muted,Theme.Text,.7f):Theme.Muted,Color.White,a);
-    float badgeW=14*k,badgeH=13*k,padL=5*k,padR=4*k,iconSz=14*k,gap=3*k,badgeGap=3*k;
+    Color c=!Enabled?Theme.Muted:Theme.Mix(Theme.Mix(Theme.Muted,Theme.Text,.7f*th),Color.White,a);
+    float badgeW=15*k,badgeH=15*k,padL=5*k,padR=4*k,iconSz=14*k,gap=3*k,badgeGap=3*k;
     float cy=cell.Top+cell.Height/2f;
     float bx=cell.Right-padR-badgeW;
     int maxTextW=Math.Max(1,(int)Math.Floor(bx-badgeGap-(cell.Left+padL+iconSz+gap)));
@@ -287,7 +303,7 @@ namespace AntigravityGeminiDns {
     float groupW=iconSz+gap+textWidth+badgeGap+badgeW;
     float x=Math.Max(cell.Left+padL,cell.Left+(cell.Width-groupW)/2f);
     var iconBox=new RectangleF(x,cy-iconSz/2f,iconSz,iconSz);
-    float strength=Enabled?.58f+.42f*Math.Max(a,i==hot?.35f:0f):.42f;
+    float strength=Enabled?.58f+.42f*Math.Max(a,.35f*th):.42f;
     if(i==0)DrawArtwork(g,ServiceArtwork.Antigravity,iconBox,strength);
     else if(i==1)DrawArtwork(g,ServiceArtwork.AntigravityIde,iconBox,strength);
     else if(i==2)Icons.Draw(g,IconKind.Cli,iconBox,c);
@@ -305,7 +321,8 @@ namespace AntigravityGeminiDns {
    if(strength>=.999f){g.DrawImage(image,r);return;}
    float s=Math.Clamp(strength,0f,1f),gray=1f-s,lift=1f+.22f*gray,lr=.299f*gray*lift,lg=.587f*gray*lift,lb=.114f*gray*lift,sl=s*lift;
    var m=new ColorMatrix(new[]{new[]{sl+lr,lr,lr,0f,0f},new[]{lg,sl+lg,lg,0f,0f},new[]{lb,lb,sl+lb,0f,0f},new[]{0f,0f,0f,.68f+.32f*s,0f},new[]{0f,0f,0f,0f,1f}});
-   using(var ia=new ImageAttributes()){ia.SetColorMatrix(m);g.DrawImage(image,Rectangle.Round(r),0,0,image.Width,image.Height,GraphicsUnit.Pixel,ia);}
+   var dest=new[]{new PointF(r.Left,r.Top),new PointF(r.Right,r.Top),new PointF(r.Left,r.Bottom)};
+   using(var ia=new ImageAttributes()){ia.SetColorMatrix(m);g.DrawImage(image,dest,new RectangleF(0,0,image.Width,image.Height),GraphicsUnit.Pixel,ia);}
   }
  }
 }

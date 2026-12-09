@@ -8,7 +8,7 @@ using System.Windows.Forms;
 
 namespace AntigravityGeminiDns {
  // ui-surfaces: the Windows surfaces the window uses that the self-test does not open (tray menu, tray icon, message box, save dialog, tooltip,
- // clipboard). Each surface is opened once for real in the canonical untrimmed release.
+ // clipboard). Each surface is opened once for real in the canonical release configuration.
  // Dialogs are closed by a timer; clipboard restoration also runs when the round-trip throws.
  public static partial class UiSurfaceCheck {
   delegate bool EnumProc(IntPtr hwnd,IntPtr lParam);

@@ -16,6 +16,7 @@ namespace AntigravityGeminiDns {
   public HealthKind Kind;public string Code;public string Detail;public DateTime Utc;public HealthTrigger Trigger;
   public bool Light;    // produced by the light check: it says nothing about the rules, so a healthy light report never clears a failure of the full check
   public bool CanFix;   // Tray repair: one UAC request, address resolution and compensated profile switch.
+  public bool AltHostsActive;
  }
 
  public sealed class ProviderProbe {
@@ -28,10 +29,13 @@ namespace AntigravityGeminiDns {
  // Everything the health check touches, so tests replace it. The live implementation reaches CIM only through Program.Engine("status") with a short deadline.
  public interface IHealthProbe {
   string Journal();
+  string ConflictBackup()=>null;
   Task<(int Code,string Output)> Status(TimeSpan deadline,CancellationToken ct);
   Task<ProviderProbe> Provider(string[] servers,string template,CancellationToken ct);
   Task<ProviderProbe> Provider(string[] servers,string template,bool includePlain,CancellationToken ct)=>Provider(servers,template,ct);
   Task<string[]> SystemAnswers(string host,CancellationToken ct);
+  Task<string[]> SystemHostsAnswers(string host,CancellationToken ct)=>SystemAnswers(host,ct);
+  Task<bool?> VerifyAltHostTlsAsync(string ip,string host,CancellationToken ct)=>Task.FromResult<bool?>(null);
  }
 
  public sealed class HealthOptions {
@@ -75,7 +79,7 @@ namespace AntigravityGeminiDns {
    lock(gate) {
     trigger=default;var n=clock();
     if(running)return false;
-    // AG-P2-09: Clamp timers on backward system-clock jumps so HealthScheduler cannot stall for hours.
+    // Clamp timers on backward system-clock jumps so HealthScheduler cannot stall.
     if(lastStart>n)lastStart=n;
     if(nextPeriodic>n+o.Period)nextPeriodic=n+o.Period;
     if(nextLight>n+o.LightPeriod)nextLight=n+o.LightPeriod;
@@ -143,25 +147,92 @@ namespace AntigravityGeminiDns {
     return true;
    }).ToArray();
   }
-  HealthReport R(HealthKind kind,string code,string detail,HealthTrigger t,bool canFix=false)=>new HealthReport{Kind=kind,Code=code,Detail=detail,Utc=clock(),Trigger=t,CanFix=canFix,Light=t==HealthTrigger.Light};
-  HealthReport ChangedContext(string journal,HealthTrigger trigger) {
+  HealthReport R(HealthKind kind,string code,string detail,HealthTrigger t,bool canFix=false,bool altHosts=false)=>new HealthReport{Kind=kind,Code=code,Detail=detail,Utc=clock(),Trigger=t,CanFix=canFix,Light=t==HealthTrigger.Light,AltHostsActive=altHosts};
+  static List<(string Host,string Address)> ParseAltHostsApplied(string json,bool fromStatus=false){
+   var list=new List<(string,string)>();
+   if(string.IsNullOrWhiteSpace(json))return list;
+   try{
+    using var doc=JsonDocument.Parse(json);
+    var root=doc.RootElement;
+    if(fromStatus){
+     if(!root.TryGetProperty("AltHostsEntries",out var arr)||arr.ValueKind!=JsonValueKind.Array)return list;
+     foreach(var row in arr.EnumerateArray()){
+      string h=row.TryGetProperty("Host",out var hp)&&hp.ValueKind==JsonValueKind.String?hp.GetString():null;
+      string a=row.TryGetProperty("Address",out var ap)&&ap.ValueKind==JsonValueKind.String?ap.GetString():null;
+      if(!string.IsNullOrWhiteSpace(h)&&!string.IsNullOrWhiteSpace(a))list.Add((h,a));
+     }
+     return list;
+    }
+    if(!root.TryGetProperty("AltHosts",out var ah)||ah.ValueKind!=JsonValueKind.Object)return list;
+    if(!ah.TryGetProperty("Active",out var act)||act.ValueKind!=JsonValueKind.True)return list;
+    if(!ah.TryGetProperty("Applied",out var entries)||entries.ValueKind!=JsonValueKind.Array)return list;
+    foreach(var row in entries.EnumerateArray()){
+     string h=row.TryGetProperty("Host",out var hp)&&hp.ValueKind==JsonValueKind.String?hp.GetString():null;
+     string a=row.TryGetProperty("Address",out var ap)&&ap.ValueKind==JsonValueKind.String?ap.GetString():null;
+     if(!string.IsNullOrWhiteSpace(h)&&!string.IsNullOrWhiteSpace(a))list.Add((h,a));
+    }
+   }catch{}
+   return list;
+  }
+  static bool IsAltHostsActiveInBackup(string backupJson){
+   if(string.IsNullOrWhiteSpace(backupJson))return false;
+   try{
+    using var doc=JsonDocument.Parse(backupJson);
+    return doc.RootElement.TryGetProperty("AltHosts",out var ah)&&ah.ValueKind==JsonValueKind.Object&&
+           ah.TryGetProperty("Active",out var act)&&act.ValueKind==JsonValueKind.True;
+   }catch{return false;}
+  }
+  HealthReport ChangedContext(string journal,HealthTrigger trigger,string expectedBackup=null,bool altHostsExpected=false) {
    string current=probe.Journal();
-   if(string.Equals(current,journal,StringComparison.Ordinal))return null;
-   softCode=null;softJournal=null;
-   string phase=Recovery.PhaseOfJournal(current);
-   if(phase==null||phase=="Restored")return R(HealthKind.Off,"NOT_CONFIGURED","switched off during the check",trigger);
-   return phase=="Active"?R(HealthKind.Unknown,Unknown,"ACTIVE_CONFIGURATION_CHANGED",trigger)
-    :R(HealthKind.Drift,"RECOVERY_REQUIRED","journal phase "+phase,trigger);
+   if(!string.Equals(current,journal,StringComparison.Ordinal)){
+    softCode=null;softJournal=null;
+    string phase=Recovery.PhaseOfJournal(current);
+    if(!string.IsNullOrWhiteSpace(current)&&phase==null)return R(HealthKind.Unknown,Unknown,"STATE_INVALID",trigger);
+    if(phase==null||phase=="Restored")return R(HealthKind.Off,"NOT_CONFIGURED","switched off during the check",trigger);
+    return phase=="Active"?R(HealthKind.Unknown,Unknown,"ACTIVE_CONFIGURATION_CHANGED",trigger)
+     :R(HealthKind.Drift,"RECOVERY_REQUIRED","journal phase "+phase,trigger);
+   }
+   if(altHostsExpected){
+    string curBk=probe.ConflictBackup();
+    if(!string.Equals(curBk,expectedBackup,StringComparison.Ordinal)){
+     softCode=null;softJournal=null;
+     return IsAltHostsActiveInBackup(curBk)?R(HealthKind.Unknown,Unknown,"ACTIVE_CONFIGURATION_CHANGED",trigger):R(HealthKind.Off,"NOT_CONFIGURED","switched off during the check",trigger);
+    }
+   }
+   return null;
   }
 
   // The light check: the same journal gate as the full one, then only the provider: the addresses the journal says are active get DoH + TLS for both domains.
-  static Task<T> InAppliedScope<T>(string[] targets,Func<Task<T>> check)=>Program.IsKnownScope(targets)
-   ?Program.InScopeAsync(Program.HasCore(targets),Program.HasGemini(targets),Program.HasGoogle(targets),check):check();
+  internal static Task<T> InAppliedScope<T>(string[] targets,Func<Task<T>> check) {
+   if(Program.IsKnownScope(targets))return Program.InScopeAsync(Program.HasCore(targets),Program.HasGemini(targets),Program.HasGoogle(targets),check);
+   var flags=Program.ScopeFlagsCovering(targets);
+   return (flags.Core||flags.Gemini||flags.Google)?Program.InScopeAsync(flags.Core,flags.Gemini,flags.Google,check):check();
+  }
   // No engine, no CIM, no Windows-resolver comparison. A failure goes through the same Suspect and Drift confirmation; a success only withdraws an earlier provider failure.
   async Task<HealthReport> LightAsync(CancellationToken ct) {
    const HealthTrigger t=HealthTrigger.Light;
    string journal=probe.Journal();string phase=Recovery.PhaseOfJournal(journal);
-   if(phase==null||phase=="Restored"){softCode=null;return R(HealthKind.Off,"NOT_CONFIGURED",null,t);}
+   if(phase==null||phase=="Restored"){
+    string backup=probe.ConflictBackup();
+    if(!IsAltHostsActiveInBackup(backup)){softCode=null;return R(HealthKind.Off,"NOT_CONFIGURED",null,t);}
+    var altEntries=ParseAltHostsApplied(backup,fromStatus:false);
+    if(altEntries.Count==0)return R(HealthKind.Unknown,Unknown,"ALT_HOSTS_WITHOUT_ENTRIES",t);
+    using var altSession=probe is Live?NetworkLifetime.OpenSession():null;
+    foreach(var (host,ip) in altEntries){
+     bool? tlsOk=null;
+     try{tlsOk=await probe.VerifyAltHostTlsAsync(ip,host,ct);}
+     catch(NetworkAdmissionTimeoutException) when(!ct.IsCancellationRequested){softCode=null;return R(HealthKind.Unknown,Unknown,"NETWORK_ADMISSION_TIMEOUT",t);}
+     catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}
+     catch(OperationCanceledException){softCode=null;return R(HealthKind.Unknown,Unknown,"TLS_TIMEOUT",t);}
+     catch{tlsOk=false;}
+     ct.ThrowIfCancellationRequested();
+     var altChanged=ChangedContext(journal,t,backup,altHostsExpected:true);if(altChanged!=null)return altChanged;
+     if(tlsOk==null){softCode=null;return R(HealthKind.Unknown,Unknown,"NETWORK_ADMISSION_TIMEOUT",t);}
+     if(tlsOk==false)return Soft(ProviderDown,"TLS verification failed for hosts entry "+host+" ("+ip+")",t,journal,allowFix:false,altHosts:true,expectedBackup:backup);
+    }
+    if(softCode==ProviderDown)softCode=null;
+    return R(HealthKind.Healthy,"ALT_HOSTS_ACTIVE",null,t,canFix:false,altHosts:true);
+   }
    if(phase!="Active"){softCode=null;return R(HealthKind.Drift,"RECOVERY_REQUIRED","journal phase "+phase,t);}
    string[] servers=new string[0],targets=null;string template=null;bool plainMode=false;
    try{using(var doc=JsonDocument.Parse(journal)){
@@ -188,10 +259,15 @@ namespace AntigravityGeminiDns {
    ct.ThrowIfCancellationRequested();
    if(trigger==HealthTrigger.Light)return await LightAsync(ct);
    string journal=probe.Journal();string phase=Recovery.PhaseOfJournal(journal);
-   // Nothing configured, or the user switched the bridge off: this is the user's decision and nothing here may suggest otherwise. No CIM, no network.
-   if(phase==null||phase=="Restored"){softCode=null;return R(HealthKind.Off,"NOT_CONFIGURED",null,trigger);}
+   string backup=null;
+   bool altHostsMode=false;
+   if(phase==null||phase=="Restored"){
+    backup=probe.ConflictBackup();
+    altHostsMode=IsAltHostsActiveInBackup(backup);
+    if(!altHostsMode){softCode=null;return R(HealthKind.Off,"NOT_CONFIGURED",null,trigger);}
+   }
    // An unfinished operation is the recovery state of the main page (its own "Восстановить" button); no CIM call is needed to know it.
-   if(phase!="Active"){softCode=null;return R(HealthKind.Drift,"RECOVERY_REQUIRED","journal phase "+phase,trigger);}
+   if(!altHostsMode&&phase!="Active"){softCode=null;return R(HealthKind.Drift,"RECOVERY_REQUIRED","journal phase "+phase,trigger);}
 
    (int Code,string Output) st=await probe.Status(o.CimDeadline,ct);
    ct.ThrowIfCancellationRequested();
@@ -200,7 +276,44 @@ namespace AntigravityGeminiDns {
    if(parsed&&status.ValueKind==JsonValueKind.Object&&status.TryGetProperty("Code",out var cp)&&cp.ValueKind==JsonValueKind.String)code=cp.GetString();
    if(st.Code==1460||code=="ENGINE_TIMEOUT"){softCode=null;return R(HealthKind.Unknown,Unknown,"WMI_NOT_RESPONDING",trigger);}
    if(st.Code!=0||!parsed){softCode=null;return R(HealthKind.Unknown,Unknown,code??"ENGINE_ERROR",trigger);}
-   var changed=ChangedContext(journal,trigger);if(changed!=null)return changed;
+   var changed=ChangedContext(journal,trigger,backup,altHostsMode);if(changed!=null)return changed;
+
+   if(altHostsMode){
+    bool altVerified=status.TryGetProperty("AltHostsActive",out var ahProp)&&ahProp.ValueKind==JsonValueKind.True&&code=="ALT_HOSTS_ACTIVE";
+    if(!altVerified){
+     softCode=null;
+     string why=code??"HOSTS_CONFLICT";
+     return R(HealthKind.Drift,NeedsManual,why,trigger,canFix:false,altHosts:true);
+    }
+    var altEntries=ParseAltHostsApplied(st.Output,fromStatus:true);
+    if(altEntries.Count==0)altEntries=ParseAltHostsApplied(backup,fromStatus:false);
+    if(altEntries.Count==0)return R(HealthKind.Unknown,Unknown,"ALT_HOSTS_WITHOUT_ENTRIES",trigger);
+    var altScope=altEntries.Select(e=>e.Host).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+    using var altSession=probe is Live?NetworkLifetime.OpenSession():null;
+    foreach(var (host,expectedIp) in altEntries){
+     bool? tlsOk=null;
+     try{tlsOk=await probe.VerifyAltHostTlsAsync(expectedIp,host,ct);}
+     catch(NetworkAdmissionTimeoutException) when(!ct.IsCancellationRequested){softCode=null;return R(HealthKind.Unknown,Unknown,"NETWORK_ADMISSION_TIMEOUT",trigger);}
+     catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}
+     catch(OperationCanceledException){softCode=null;return R(HealthKind.Unknown,Unknown,"TLS_TIMEOUT",trigger);}
+     catch{tlsOk=false;}
+     ct.ThrowIfCancellationRequested();
+     changed=ChangedContext(journal,trigger,backup,altHostsExpected:true);if(changed!=null)return changed;
+     if(tlsOk==null){softCode=null;return R(HealthKind.Unknown,Unknown,"NETWORK_ADMISSION_TIMEOUT",trigger);}
+     if(tlsOk==false)return Soft(ProviderDown,"TLS verification failed for hosts entry "+host+" ("+expectedIp+")",trigger,journal,allowFix:false,altHosts:true,expectedBackup:backup);
+     string[] sys;
+     try{sys=await InAppliedScope(altScope,()=>probe.SystemHostsAnswers(host,ct))??Array.Empty<string>();}
+     catch(NetworkAdmissionTimeoutException) when(!ct.IsCancellationRequested){softCode=null;return R(HealthKind.Unknown,Unknown,"NETWORK_ADMISSION_TIMEOUT",trigger);}
+     catch(OperationCanceledException) when(!ct.IsCancellationRequested){softCode=null;return R(HealthKind.Unknown,Unknown,"SYSTEM_DNS_TIMEOUT",trigger);}
+     catch(OperationCanceledException){throw;}
+     catch{softCode=null;return R(HealthKind.Unknown,Unknown,"SYSTEM_DNS_PROBE_FAILED",trigger);}
+     if(sys.Length==0||sys.Any(x=>!string.Equals(x,expectedIp,StringComparison.Ordinal))||sys.Any(x=>!Program.PublicIp(x))){
+      return Soft(ResolverMismatch,"Windows resolver answer for "+host+" does not match pinned hosts IP "+expectedIp,trigger,journal,allowFix:false,altHosts:true,expectedBackup:backup);
+     }
+    }
+    softCode=null;
+    return R(HealthKind.Healthy,"ALT_HOSTS_ACTIVE",null,trigger,canFix:false,altHosts:true);
+   }
 
    string stateStr=status.TryGetProperty("State",out var sp)?sp.GetString():null;
    bool active=status.TryGetProperty("Active",out var a)&&a.ValueKind==JsonValueKind.True&&(stateStr=="DNS active"||stateStr=="Partial active");
@@ -225,9 +338,10 @@ namespace AntigravityGeminiDns {
    bool plainMode=status.TryGetProperty("Protocol",out var pr)&&pr.ValueKind==JsonValueKind.String&&string.Equals(pr.GetString(),"Plain DNS",StringComparison.OrdinalIgnoreCase);
    if(servers.Length==0||(!plainMode&&string.IsNullOrEmpty(template)))return R(HealthKind.Unknown,Unknown,"STATUS_WITHOUT_ADDRESSES",trigger);
    var probeTargets=(stateStr=="Partial active"&&appliedTargets.Length>0)?appliedTargets:activeTargets;
+   var scopeTargets=activeTargets.Length>0?activeTargets:probeTargets;
    ProviderProbe pp=null;
    try{
-    pp=await InAppliedScope(probeTargets,()=>probe.Provider(servers,template,plainMode,ct));
+    pp=await InAppliedScope(scopeTargets,()=>probe.Provider(servers,template,plainMode,ct));
    }catch(NetworkAdmissionTimeoutException) when(!ct.IsCancellationRequested){softCode=null;return R(HealthKind.Unknown,Unknown,"NETWORK_ADMISSION_TIMEOUT",trigger);}
    catch(OperationCanceledException){throw;}catch{pp=null;}
    ct.ThrowIfCancellationRequested();
@@ -239,13 +353,16 @@ namespace AntigravityGeminiDns {
    ProviderProbe freshPp=null;
    using var netSession=probe is Live?NetworkLifetime.OpenSession():null;
    foreach(string host in checkHosts) {
-    string[] sys;try{sys=await InAppliedScope(probeTargets,()=>probe.SystemAnswers(host,ct))??new string[0];}catch(NetworkAdmissionTimeoutException) when(!ct.IsCancellationRequested){softCode=null;return R(HealthKind.Unknown,Unknown,"NETWORK_ADMISSION_TIMEOUT",trigger);}catch(OperationCanceledException) when(!ct.IsCancellationRequested){softCode=null;return R(HealthKind.Unknown,Unknown,"SYSTEM_DNS_TIMEOUT",trigger);}catch(OperationCanceledException){throw;}catch{softCode=null;return R(HealthKind.Unknown,Unknown,"SYSTEM_DNS_PROBE_FAILED",trigger);}
+    string[] sys;try{sys=await InAppliedScope(scopeTargets,()=>probe.SystemAnswers(host,ct))??new string[0];}catch(NetworkAdmissionTimeoutException) when(!ct.IsCancellationRequested){softCode=null;return R(HealthKind.Unknown,Unknown,"NETWORK_ADMISSION_TIMEOUT",trigger);}catch(OperationCanceledException) when(!ct.IsCancellationRequested){softCode=null;return R(HealthKind.Unknown,Unknown,"SYSTEM_DNS_TIMEOUT",trigger);}catch(OperationCanceledException){throw;}catch{softCode=null;return R(HealthKind.Unknown,Unknown,"SYSTEM_DNS_PROBE_FAILED",trigger);}
     pp.Answers.TryGetValue(host,out var expected);expected=expected??new string[0];
     if(sys.Length==0)return Soft(ResolverMismatch,"Windows resolver answer for "+host+" is empty",trigger,journal);
     if(sys.Any(x=>!expected.Contains(x))) {
      if(sys.Any(x=>!Program.PublicIp(x)))return Soft(ResolverMismatch,"Windows resolver answer for "+host+" is non-public",trigger,journal);
      if(freshPp==null) {
-      try{freshPp=await InAppliedScope(probeTargets,()=>probe.Provider(servers,template,plainMode,ct));}catch(OperationCanceledException){throw;}catch{freshPp=null;}
+      try{freshPp=await InAppliedScope(scopeTargets,()=>probe.Provider(servers,template,plainMode,ct));}
+      catch(NetworkAdmissionTimeoutException) when(!ct.IsCancellationRequested){softCode=null;return R(HealthKind.Unknown,Unknown,"NETWORK_ADMISSION_TIMEOUT",trigger);}
+      catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}
+      catch{freshPp=null;}
       ct.ThrowIfCancellationRequested();
       changed=ChangedContext(journal,trigger);if(changed!=null)return changed;
      }
@@ -259,25 +376,31 @@ namespace AntigravityGeminiDns {
   }
 
   // Network-dependent failures are confirmed by one more check a minute later before they are reported as drift (waking up, Wi-Fi reconnecting).
-  HealthReport Soft(string code,string detail,HealthTrigger t,string journal) {
-   var changed=ChangedContext(journal,t);if(changed!=null)return changed;
-   if(!string.Equals(softJournal,journal,StringComparison.Ordinal))softCode=null;
-   softJournal=journal;
-   // ResolverMismatch is not repairable here: when the addresses match, Engine -Repair changes nothing and still reports success.
-   if(softCode==code){softCode=null;return R(HealthKind.Drift,code,detail,t,code==ProviderDown);}
-   softCode=code;return R(HealthKind.Suspect,code,detail,t);
+  HealthReport Soft(string code,string detail,HealthTrigger t,string journal,bool allowFix=true,bool altHosts=false,string expectedBackup=null) {
+   var changed=ChangedContext(journal,t,expectedBackup,altHosts);if(changed!=null)return changed;
+   string contextKey=altHosts?(expectedBackup??journal):journal;
+   if(!string.Equals(softJournal,contextKey,StringComparison.Ordinal))softCode=null;
+   softJournal=contextKey;
+   // ResolverMismatch (and AltHosts mode where NRPT is blocked) is not repairable via NRPT -Repair.
+   if(softCode==code){softCode=null;return R(HealthKind.Drift,code,detail,t,allowFix&&code==ProviderDown,altHosts);}
+   softCode=code;return R(HealthKind.Suspect,code,detail,t,altHosts:altHosts);
   }
 
   // The live probe: unelevated, read-only. CIM only through the engine's status with the short deadline; DoH and resolver checks are plain network reads.
   public sealed class Live:IHealthProbe {
    public string Journal()=>Recovery.ReadJournal();
+   public string ConflictBackup()=>Recovery.ReadConflictBackup();
+   public async Task<bool?> VerifyAltHostTlsAsync(string ip,string host,CancellationToken ct){
+    var tls=await Probing.TlsAsync(ip,443,host,5000,ct);
+    if(tls.Error=="NETWORK_ADMISSION_TIMEOUT")return null;
+    return tls.Ok;
+   }
    public Task<(int Code,string Output)> Status(TimeSpan deadline,CancellationToken ct)=>Program.Engine("status",false,false,null,null,null,ct,deadline);
    public Task<ProviderProbe> Provider(string[] servers,string template,CancellationToken ct)=>Provider(servers,template,null,false,ct);
    public Task<ProviderProbe> Provider(string[] servers,string template,bool includePlain,CancellationToken ct)=>Provider(servers,template,null,includePlain,ct);
    public Task<ProviderProbe> Provider(string[] servers,string template,string[] targets,CancellationToken ct)=>Provider(servers,template,targets,false,ct);
    public async Task<ProviderProbe> Provider(string[] servers,string template,string[] targets,bool includePlain,CancellationToken ct) {
-    bool scoped=targets!=null&&targets.Length>0&&Program.IsKnownScope(targets);
-    return scoped?await Program.InScopeAsync(Program.HasCore(targets),Program.HasGemini(targets),Program.HasGoogle(targets),()=>ProviderCore(servers,template,includePlain,ct)):await ProviderCore(servers,template,includePlain,ct);
+    return await InAppliedScope(targets,()=>ProviderCore(servers,template,includePlain,ct));
    }
    async Task<ProviderProbe> ProviderCore(string[] servers,string template,bool includePlain,CancellationToken ct) {
     var res=new ProviderProbe();if(servers==null||servers.Length==0)return res;
@@ -294,6 +417,11 @@ namespace AntigravityGeminiDns {
    public async Task<string[]> SystemAnswers(string host,CancellationToken ct) {
     ct.ThrowIfCancellationRequested();
     using var doc=JsonDocument.Parse(JsonSerializer.Serialize(await Wire.SystemQueryAsync(host,1,ct)));
+    return doc.RootElement.TryGetProperty("Addresses",out var ad)&&ad.ValueKind==JsonValueKind.Array?ad.EnumerateArray().Select(x=>x.GetString()).ToArray():Array.Empty<string>();
+   }
+   public async Task<string[]> SystemHostsAnswers(string host,CancellationToken ct) {
+    ct.ThrowIfCancellationRequested();
+    using var doc=JsonDocument.Parse(JsonSerializer.Serialize(await Wire.SystemHostsQueryAsync(host,1,ct)));
     return doc.RootElement.TryGetProperty("Addresses",out var ad)&&ad.ValueKind==JsonValueKind.Array?ad.EnumerateArray().Select(x=>x.GetString()).ToArray():Array.Empty<string>();
    }
   }

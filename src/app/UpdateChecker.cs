@@ -37,6 +37,13 @@ namespace AntigravityGeminiDns {
   public string AssetDigestSha256="";
   public string ChecksumAssetName="";
   public string ChecksumAssetUrl="";
+  public string ETag="";
+  public string ReleaseName="";
+  public string ReleaseNotes="";
+  public string PublishedUtc="";
+  public string RateLimitResetUtc="";
+  public bool NotModified;
+  public bool FromCache;
   public bool CanSelfUpdate=>
    State==UpdateState.UpdateAvailable&&
    !string.IsNullOrWhiteSpace(AssetUrl)&&
@@ -66,13 +73,18 @@ namespace AntigravityGeminiDns {
   public const string ReleasesPageUrl="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases";
   public const string LatestReleaseApiUrl="https://api.github.com/repos/narechiyaprincess/Antigravity-Gemini-DNS/releases/latest";
   public const string TelegramNewsUrl="https://t.me/sexelysium";
-  public static readonly TimeSpan AutoCheckInterval=TimeSpan.FromHours(24);
+  public const int DefaultAutoCheckIntervalHours=12;
+  public const int MinAutoCheckIntervalHours=1,MaxAutoCheckIntervalHours=168;
+  public static readonly TimeSpan AutoCheckInterval=TimeSpan.FromHours(DefaultAutoCheckIntervalHours);
   public static readonly TimeSpan RequestTimeout=TimeSpan.FromSeconds(10);
   public static readonly TimeSpan DownloadTimeout=TimeSpan.FromMinutes(3);
   public const int MaxResponseBytes=256*1024;
   public const int MaxChecksumBytes=64*1024;
+  public const int MaxReleaseNotesBytes=64*1024;
   public const long MaxPackageBytes=150L*1024*1024;
   const int MaxRedirects=5;
+  const int MaxApiRedirects=3;
+  const string AllowedApiHost="api.github.com";
 
   const string AllowedReleaseHost="github.com";
   const string AllowedReleasePathPrefix="/narechiyaprincess/Antigravity-Gemini-DNS/releases/";
@@ -84,6 +96,7 @@ namespace AntigravityGeminiDns {
    "github-releases.githubusercontent.com"
   };
   static readonly Regex Sha256HexRx=new Regex("^[a-fA-F0-9]{64}$",RegexOptions.Compiled);
+  static readonly Regex StageDirNameRx=new Regex("^stage-[a-f0-9]{32}$",RegexOptions.Compiled|RegexOptions.IgnoreCase);
   static readonly Regex TrailingNumRx=new Regex("^([^0-9]+)([0-9]+)$",RegexOptions.Compiled);
 
   public static string UpdatesRootDir=>Path.Combine(AppSettings.UserDataDir,"updates");
@@ -162,13 +175,37 @@ namespace AntigravityGeminiDns {
    return ComparePrerelease(preA,preB);
   }
 
-  public static bool ShouldAutoCheck(AppSettings settings,DateTime utcNow) {
+  public static TimeSpan EffectiveAutoCheckInterval(AppSettings settings) {
+   if(settings==null||settings.UpdateCheckIntervalHours<=0)return AutoCheckInterval;
+   return TimeSpan.FromHours(Math.Clamp(settings.UpdateCheckIntervalHours,MinAutoCheckIntervalHours,MaxAutoCheckIntervalHours));
+  }
+
+  static bool IsInRateLimitBackoff(AppSettings settings,DateTime utcNow) {
+   if(settings==null||string.IsNullOrWhiteSpace(settings.LastUpdateRateLimitResetUtc))return false;
+   if(!DateTime.TryParse(settings.LastUpdateRateLimitResetUtc,CultureInfo.InvariantCulture,DateTimeStyles.RoundtripKind,out DateTime resetUtc))return false;
+   if(resetUtc.Kind!=DateTimeKind.Utc)resetUtc=resetUtc.ToUniversalTime();
+   if(resetUtc>utcNow.AddHours(2).AddMinutes(1))return false;
+   return utcNow<resetUtc;
+  }
+
+  public static bool ShouldCheckOnLaunch(AppSettings settings,DateTime utcNow) {
    if(settings==null||!settings.AutoCheckUpdates)return false;
+   return !IsInRateLimitBackoff(settings,utcNow);
+  }
+
+  public static bool ShouldAutoCheck(AppSettings settings,DateTime utcNow,string currentVersion=null) {
+   if(settings==null||!settings.AutoCheckUpdates)return false;
+   if(IsInRateLimitBackoff(settings,utcNow))return false;
    if(string.IsNullOrWhiteSpace(settings.LastUpdateCheckUtc))return true;
    if(!DateTime.TryParse(settings.LastUpdateCheckUtc,CultureInfo.InvariantCulture,DateTimeStyles.RoundtripKind,out DateTime last))return true;
    if(last.Kind!=DateTimeKind.Utc)last=last.ToUniversalTime();
    if(last>utcNow.AddMinutes(5))return true;
-   return utcNow-last>=AutoCheckInterval;
+   if(!string.IsNullOrWhiteSpace(settings.LastUpdateLatestVersion)){
+    var cached=FromCache(settings,currentVersion??AppInfo.Version);
+    // Refresh legacy caches (no ETag) promptly when asset metadata is missing, while throttling live releases without self-update assets to avoid 15-min polling storms.
+    if(cached.State==UpdateState.UpdateAvailable&&!cached.CanSelfUpdate&&(string.IsNullOrWhiteSpace(settings.LastUpdateETag)||utcNow-last>=TimeSpan.FromHours(1)))return true;
+   }
+   return utcNow-last>=EffectiveAutoCheckInterval(settings);
   }
 
   public static UpdateCheckResult FromCache(AppSettings settings,string currentVersion) {
@@ -179,7 +216,19 @@ namespace AntigravityGeminiDns {
     return new UpdateCheckResult{State=UpdateState.NotChecked,CurrentVersion=cur};
    if(checkedUtc.Kind!=DateTimeKind.Utc)checkedUtc=checkedUtc.ToUniversalTime();
    var evaluated=EvaluateVersions(cur,settings.LastUpdateLatestVersion,settings.LastUpdateReleaseUrl,checkedUtc);
-   return evaluated.State==UpdateState.Error?new UpdateCheckResult{State=UpdateState.NotChecked,CurrentVersion=cur}:evaluated;
+   if(evaluated.State==UpdateState.Error)return new UpdateCheckResult{State=UpdateState.NotChecked,CurrentVersion=cur};
+   evaluated.AssetName=(settings.LastUpdateAssetName??"").Trim();
+   evaluated.AssetUrl=SafeDownloadUrl(settings.LastUpdateAssetUrl);
+   evaluated.AssetSize=settings.LastUpdateAssetSize>0&&settings.LastUpdateAssetSize<=MaxPackageBytes?settings.LastUpdateAssetSize:0;
+   evaluated.AssetDigestSha256=NormalizeDigestSha256(settings.LastUpdateAssetDigestSha256);
+   evaluated.ChecksumAssetName=(settings.LastUpdateChecksumName??"").Trim();
+   evaluated.ChecksumAssetUrl=SafeDownloadUrl(settings.LastUpdateChecksumUrl);
+   evaluated.ETag=(settings.LastUpdateETag??"").Trim();
+   evaluated.ReleaseName=(settings.LastUpdateReleaseName??"").Trim();
+   evaluated.ReleaseNotes=NormalizeReleaseNotes(settings.LastUpdateReleaseNotes);
+   evaluated.PublishedUtc=NormalizePublishedUtc(settings.LastUpdatePublishedUtc);
+   evaluated.FromCache=true;
+   return evaluated;
   }
 
   public static UpdateCheckResult EvaluateVersions(string currentVersion,string latestTag,string releaseUrl,DateTime? checkedUtc) {
@@ -249,6 +298,29 @@ namespace AntigravityGeminiDns {
    }
   }
 
+  static string NormalizeReleaseNotes(string raw) {
+   if(string.IsNullOrEmpty(raw))return "";
+   string s=raw.Replace("\r\n","\n").Replace("\r","\n").Replace("\n","\r\n").Trim();
+   if(s.Length==0)return "";
+   if(Encoding.UTF8.GetByteCount(s)<=MaxReleaseNotesBytes)return s;
+   int len=s.Length;
+   int lo=0,hi=len;
+   while(lo<hi){
+    int mid=(lo+hi+1)/2;
+    if(Encoding.UTF8.GetByteCount(s.AsSpan(0,mid))<=MaxReleaseNotesBytes)lo=mid;
+    else hi=mid-1;
+   }
+   if(lo>0&&lo<s.Length&&char.IsHighSurrogate(s[lo-1])&&char.IsLowSurrogate(s[lo]))lo--;
+   return s.Substring(0,lo).TrimEnd();
+  }
+
+  static string NormalizePublishedUtc(string raw) {
+   if(string.IsNullOrWhiteSpace(raw))return "";
+   if(!DateTime.TryParse(raw.Trim(),CultureInfo.InvariantCulture,DateTimeStyles.RoundtripKind,out DateTime dt))return "";
+   if(dt.Kind!=DateTimeKind.Utc)dt=dt.ToUniversalTime();
+   return dt.ToString("O",CultureInfo.InvariantCulture);
+  }
+
   public static UpdateCheckResult ParseGitHubReleaseJson(string json,string currentVersion,DateTime utcNow) {
    string cur=NormalizeVersion(currentVersion);
    if(string.IsNullOrWhiteSpace(json))
@@ -267,7 +339,12 @@ namespace AntigravityGeminiDns {
      return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="INVALID_RESPONSE"};
     string htmlUrl=root.TryGetProperty("html_url",out var u)&&u.ValueKind==JsonValueKind.String?u.GetString():null;
     var evaluated=EvaluateVersions(cur,tag,htmlUrl,utcNow);
-    if(evaluated.State!=UpdateState.Error)PopulateReleaseAssets(root,evaluated);
+    if(evaluated.State!=UpdateState.Error){
+     PopulateReleaseAssets(root,evaluated);
+     evaluated.ReleaseName=root.TryGetProperty("name",out var nm)&&nm.ValueKind==JsonValueKind.String?(nm.GetString()??"").Trim():"";
+     evaluated.ReleaseNotes=root.TryGetProperty("body",out var bd)&&bd.ValueKind==JsonValueKind.String?NormalizeReleaseNotes(bd.GetString()):"";
+     evaluated.PublishedUtc=root.TryGetProperty("published_at",out var pa)&&pa.ValueKind==JsonValueKind.String?NormalizePublishedUtc(pa.GetString()):"";
+    }
     return evaluated;
    }catch(JsonException){
     return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="INVALID_RESPONSE"};
@@ -302,8 +379,8 @@ namespace AntigravityGeminiDns {
    sha256="";
    if(string.IsNullOrWhiteSpace(text)||string.IsNullOrWhiteSpace(assetName))return false;
    string target=Path.GetFileName(assetName.Trim());
-   foreach(string rawLine in text.Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries)){
-    string line=rawLine.Trim();
+   foreach(string rawLine in text.TrimStart('\uFEFF').Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries)){
+    string line=rawLine.Trim().TrimStart('\uFEFF');
     if(line.Length<66||line.StartsWith("#",StringComparison.Ordinal))continue;
     int sp=0;
     while(sp<line.Length&&!char.IsWhiteSpace(line[sp]))sp++;
@@ -338,17 +415,28 @@ namespace AntigravityGeminiDns {
      }
      if(got<0x40||head[0]!=0x4D||head[1]!=0x5A){reasonCode="INVALID_EXECUTABLE";return false;}
      int peOff=BitConverter.ToInt32(head,0x3C);
-     if(peOff<0x40||peOff+6>fi.Length){reasonCode="INVALID_EXECUTABLE";return false;}
-     byte[] sig=new byte[6];
-     if(peOff+6<=got){
-      Buffer.BlockCopy(head,peOff,sig,0,6);
+     if(peOff<0x40||peOff>fi.Length-26){reasonCode="INVALID_EXECUTABLE";return false;}
+     byte[] hdr=new byte[26];
+     if(peOff<=got-26){
+      Buffer.BlockCopy(head,peOff,hdr,0,26);
      }else{
       fs.Seek(peOff,SeekOrigin.Begin);
-      if(fs.Read(sig,0,6)!=6){reasonCode="INVALID_EXECUTABLE";return false;}
+      int hGot=0;
+      while(hGot<26){
+       int n=fs.Read(hdr,hGot,26-hGot);
+       if(n<=0)break;
+       hGot+=n;
+      }
+      if(hGot!=26){reasonCode="INVALID_EXECUTABLE";return false;}
      }
-     if(sig[0]!=0x50||sig[1]!=0x45||sig[2]!=0||sig[3]!=0){reasonCode="INVALID_EXECUTABLE";return false;}
-     ushort machine=BitConverter.ToUInt16(sig,4);
+     if(hdr[0]!=0x50||hdr[1]!=0x45||hdr[2]!=0||hdr[3]!=0){reasonCode="INVALID_EXECUTABLE";return false;}
+     ushort machine=BitConverter.ToUInt16(hdr,4);
      if(machine!=0x8664){reasonCode="UNSUPPORTED_ARCH";return false;}
+     ushort optSize=BitConverter.ToUInt16(hdr,20);
+     ushort characteristics=BitConverter.ToUInt16(hdr,22);
+     ushort optMagic=BitConverter.ToUInt16(hdr,24);
+     if((characteristics&0x0002)==0||(characteristics&0x2000)!=0){reasonCode="INVALID_EXECUTABLE";return false;}
+     if(optSize<0x70||(long)peOff+24L+optSize>fi.Length||optMagic!=0x020B){reasonCode=optMagic==0x010B?"UNSUPPORTED_ARCH":"INVALID_EXECUTABLE";return false;}
      return true;
     }
    }catch{reasonCode="INVALID_EXECUTABLE";return false;}
@@ -376,7 +464,122 @@ namespace AntigravityGeminiDns {
    throw new InvalidOperationException("TOO_MANY_REDIRECTS");
   }
 
-  public static async Task<UpdateCheckResult> CheckAsync(string currentVersion,CancellationToken ct,HttpMessageHandler handlerOverride=null,TimeSpan? timeout=null) {
+  public static bool IsSafeApiRedirectUri(Uri uri) {
+   return uri!=null&&uri.IsAbsoluteUri&&uri.Scheme==Uri.UriSchemeHttps&&string.IsNullOrEmpty(uri.UserInfo)&&uri.Port==443&&
+    uri.Host.Equals(AllowedApiHost,StringComparison.OrdinalIgnoreCase);
+  }
+
+  static string ExtractETag(HttpResponseMessage resp) {
+   if(resp?.Headers==null)return "";
+   if(resp.Headers.ETag!=null)return resp.Headers.ETag.ToString().Trim();
+   if(resp.Headers.TryGetValues("ETag",out var vals)){
+    foreach(string v in vals)if(!string.IsNullOrWhiteSpace(v))return v.Trim();
+   }
+   return "";
+  }
+
+  static string ParseRateLimitResetUtc(HttpResponseMessage resp,DateTime utcNow) {
+   if(resp?.Headers==null)return "";
+   DateTime? reset=null;
+   if(resp.Headers.RetryAfter!=null){
+    if(resp.Headers.RetryAfter.Delta.HasValue)reset=utcNow.Add(resp.Headers.RetryAfter.Delta.Value);
+    else if(resp.Headers.RetryAfter.Date.HasValue)reset=resp.Headers.RetryAfter.Date.Value.UtcDateTime;
+   }
+   if(!reset.HasValue&&resp.Headers.TryGetValues("X-RateLimit-Reset",out var vals)){
+    foreach(string v in vals){
+     if(long.TryParse((v??"").Trim(),NumberStyles.Integer,CultureInfo.InvariantCulture,out long epoch)&&epoch>0){
+      reset=DateTimeOffset.FromUnixTimeSeconds(epoch).UtcDateTime;
+      break;
+     }
+    }
+   }
+   if(!reset.HasValue)return "";
+   DateTime minReset=utcNow.AddMinutes(1);
+   DateTime maxReset=utcNow.AddHours(2);
+   DateTime clamped=reset.Value<minReset?minReset:(reset.Value>maxReset?maxReset:reset.Value);
+   return clamped.ToString("O",CultureInfo.InvariantCulture);
+  }
+
+  static async Task<HttpResponseMessage> SendApiGetWithSafeRedirectsAsync(HttpClient client,string initialUrl,string userAgent,string ifNoneMatch,CancellationToken ct) {
+   Uri current=new Uri(initialUrl,UriKind.Absolute);
+   for(int hop=0;hop<=MaxApiRedirects;hop++){
+    using var req=new HttpRequestMessage(HttpMethod.Get,current);
+    req.Headers.TryAddWithoutValidation("User-Agent",userAgent);
+    req.Headers.TryAddWithoutValidation("Accept","application/vnd.github+json");
+    req.Headers.TryAddWithoutValidation("X-GitHub-Api-Version","2022-11-28");
+    if(!string.IsNullOrWhiteSpace(ifNoneMatch))
+     req.Headers.TryAddWithoutValidation("If-None-Match",ifNoneMatch.Trim());
+    var resp=await client.SendAsync(req,HttpCompletionOption.ResponseHeadersRead,ct).ConfigureAwait(false);
+    int code=(int)resp.StatusCode;
+    if(code==301||code==302||code==303||code==307||code==308){
+     var loc=resp.Headers.Location;
+     resp.Dispose();
+     if(loc==null)throw new InvalidOperationException("UNSAFE_REDIRECT");
+     Uri next=loc.IsAbsoluteUri?loc:new Uri(current,loc);
+     if(!IsSafeApiRedirectUri(next))throw new InvalidOperationException("UNSAFE_REDIRECT");
+     current=next;
+     continue;
+    }
+    return resp;
+   }
+   throw new InvalidOperationException("TOO_MANY_REDIRECTS");
+  }
+
+  public sealed class UpdateCheckFlight {
+   internal readonly object Gate=new object();
+   internal Task<UpdateCheckResult> InFlight;
+  }
+
+  static readonly UpdateCheckFlight DefaultCheckFlight=new UpdateCheckFlight();
+
+  public static Task<UpdateCheckResult> CheckSingleFlightAsync(
+   string currentVersion,
+   CancellationToken ct,
+   HttpMessageHandler handlerOverride=null,
+   TimeSpan? timeout=null,
+   string ifNoneMatch=null,
+   UpdateCheckResult cachedOnNotModified=null
+  ) {
+   if(handlerOverride!=null)
+    return CheckAsync(currentVersion,ct,handlerOverride,timeout,ifNoneMatch,cachedOnNotModified);
+   return CheckDeduplicatedAsync(
+    DefaultCheckFlight,
+    token=>CheckAsync(currentVersion,token,null,timeout,ifNoneMatch,cachedOnNotModified),
+    ct);
+  }
+
+  public static async Task<UpdateCheckResult> CheckDeduplicatedAsync(
+   UpdateCheckFlight flight,
+   Func<CancellationToken,Task<UpdateCheckResult>> checkFactory,
+   CancellationToken ct
+  ) {
+   if(checkFactory==null)throw new ArgumentNullException(nameof(checkFactory));
+   flight??=DefaultCheckFlight;
+   Task<UpdateCheckResult> shared;
+   lock(flight.Gate){
+    shared=flight.InFlight;
+    if(shared==null||shared.IsCompleted){
+     shared=RunFlightAndClearAsync(flight,checkFactory);
+     flight.InFlight=shared;
+    }
+   }
+   return await shared.WaitAsync(ct).ConfigureAwait(false);
+  }
+
+  static async Task<UpdateCheckResult> RunFlightAndClearAsync(UpdateCheckFlight flight,Func<CancellationToken,Task<UpdateCheckResult>> checkFactory) {
+   try{
+    return await checkFactory(CancellationToken.None).ConfigureAwait(false);
+   }finally{
+    lock(flight.Gate){
+     if(flight.InFlight!=null&&flight.InFlight.IsCompleted)flight.InFlight=null;
+    }
+   }
+  }
+
+  public static Task<UpdateCheckResult> CheckAsync(string currentVersion,CancellationToken ct,HttpMessageHandler handlerOverride=null,TimeSpan? timeout=null)=>
+   CheckAsync(currentVersion,ct,handlerOverride,timeout,null,null);
+
+  public static async Task<UpdateCheckResult> CheckAsync(string currentVersion,CancellationToken ct,HttpMessageHandler handlerOverride,TimeSpan? timeout,string ifNoneMatch,UpdateCheckResult cachedOnNotModified=null) {
    string cur=NormalizeVersion(currentVersion);
    var callerToken=ct;
    using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -386,35 +589,73 @@ namespace AntigravityGeminiDns {
    try {
     HttpMessageHandler handler=handlerOverride;
     if(handler==null){
-     ownedHandler=new HttpClientHandler{AllowAutoRedirect=false};
+     ownedHandler=new HttpClientHandler{AllowAutoRedirect=false,UseCookies=false,ServerCertificateCustomValidationCallback=CertRevocation.Callback};
      handler=ownedHandler;
     }
     using var client=new HttpClient(handler,disposeHandler:false){Timeout=Timeout.InfiniteTimeSpan};
-    using var req=new HttpRequestMessage(HttpMethod.Get,LatestReleaseApiUrl);
-    req.Headers.TryAddWithoutValidation("User-Agent","AGDNS/"+(string.IsNullOrEmpty(cur)?"1.0":cur));
-    req.Headers.TryAddWithoutValidation("Accept","application/vnd.github+json");
-    using var resp=await client.SendAsync(req,HttpCompletionOption.ResponseHeadersRead,ct).ConfigureAwait(false);
-    if(resp.StatusCode==HttpStatusCode.NotFound)
-     return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="NO_RELEASE"};
-    if(resp.StatusCode==HttpStatusCode.Forbidden||resp.StatusCode==(HttpStatusCode)429)
-     return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="RATE_LIMIT"};
-    if(!resp.IsSuccessStatusCode)
-     return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="HTTP_"+(int)resp.StatusCode};
-    if(resp.Content.Headers.ContentLength.HasValue&&resp.Content.Headers.ContentLength.Value>MaxResponseBytes)
-     return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="RESPONSE_TOO_LARGE"};
-    using var stream=await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-    using var ms=new MemoryStream();
-    var buf=new byte[8192];int read;
-    while((read=await stream.ReadAsync(buf,0,buf.Length,ct).ConfigureAwait(false))>0){
-     if(ms.Length+read>MaxResponseBytes)return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="RESPONSE_TOO_LARGE"};
-     ms.Write(buf,0,read);
+    string userAgent="AGDNS/"+(string.IsNullOrEmpty(cur)?"1.0":cur);
+    string sendETag=string.IsNullOrWhiteSpace(ifNoneMatch)?null:ifNoneMatch.Trim();
+    for(int attempt=0;attempt<2;attempt++){
+     using var resp=await SendApiGetWithSafeRedirectsAsync(client,LatestReleaseApiUrl,userAgent,sendETag,ct).ConfigureAwait(false);
+     if(resp.StatusCode==HttpStatusCode.NotModified){
+      bool hasValidCache=cachedOnNotModified!=null&&
+       cachedOnNotModified.State!=UpdateState.Error&&
+       cachedOnNotModified.State!=UpdateState.NotChecked&&
+       !string.IsNullOrWhiteSpace(cachedOnNotModified.LatestVersion)&&
+       TryParseVersion(cur,out _,out _)&&
+       TryParseVersion(cachedOnNotModified.LatestVersion,out _,out _);
+      if(hasValidCache){
+       var evaluated=EvaluateVersions(cur,cachedOnNotModified.LatestVersion,cachedOnNotModified.ReleaseUrl,DateTime.UtcNow);
+       string respETag=ExtractETag(resp);
+       evaluated.ETag=!string.IsNullOrWhiteSpace(respETag)?respETag:(cachedOnNotModified.ETag??"").Trim();
+       if(string.IsNullOrWhiteSpace(evaluated.ETag)&&!string.IsNullOrWhiteSpace(sendETag))evaluated.ETag=sendETag;
+       evaluated.ReleaseName=(cachedOnNotModified.ReleaseName??"").Trim();
+       evaluated.ReleaseNotes=NormalizeReleaseNotes(cachedOnNotModified.ReleaseNotes);
+       evaluated.PublishedUtc=NormalizePublishedUtc(cachedOnNotModified.PublishedUtc);
+       evaluated.AssetName=(cachedOnNotModified.AssetName??"").Trim();
+       evaluated.AssetUrl=SafeDownloadUrl(cachedOnNotModified.AssetUrl);
+       evaluated.AssetSize=cachedOnNotModified.AssetSize>0&&cachedOnNotModified.AssetSize<=MaxPackageBytes?cachedOnNotModified.AssetSize:0;
+       evaluated.AssetDigestSha256=NormalizeDigestSha256(cachedOnNotModified.AssetDigestSha256);
+       evaluated.ChecksumAssetName=(cachedOnNotModified.ChecksumAssetName??"").Trim();
+       evaluated.ChecksumAssetUrl=SafeDownloadUrl(cachedOnNotModified.ChecksumAssetUrl);
+       evaluated.NotModified=true;
+       return evaluated;
+      }
+      if(!string.IsNullOrWhiteSpace(sendETag)&&attempt==0){
+       sendETag=null;
+       continue;
+      }
+      return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="HTTP_304"};
+     }
+     if(resp.StatusCode==HttpStatusCode.NotFound)
+      return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="NO_RELEASE"};
+     if(resp.StatusCode==HttpStatusCode.Forbidden||resp.StatusCode==(HttpStatusCode)429){
+      string resetUtc=ParseRateLimitResetUtc(resp,DateTime.UtcNow);
+      return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="RATE_LIMIT",RateLimitResetUtc=resetUtc};
+     }
+     if(!resp.IsSuccessStatusCode)
+      return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="HTTP_"+(int)resp.StatusCode};
+     if(resp.Content.Headers.ContentLength.HasValue&&resp.Content.Headers.ContentLength.Value>MaxResponseBytes)
+      return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="RESPONSE_TOO_LARGE"};
+     using var stream=await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+     using var ms=new MemoryStream();
+     var buf=new byte[8192];int read;
+     while((read=await stream.ReadAsync(buf,0,buf.Length,ct).ConfigureAwait(false))>0){
+      if(ms.Length+read>MaxResponseBytes)return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="RESPONSE_TOO_LARGE"};
+      ms.Write(buf,0,read);
+     }
+     string body=Encoding.UTF8.GetString(ms.ToArray());
+     var parsed=ParseGitHubReleaseJson(body,cur,DateTime.UtcNow);
+     if(parsed.State!=UpdateState.Error)parsed.ETag=ExtractETag(resp);
+     return parsed;
     }
-    string body=Encoding.UTF8.GetString(ms.ToArray());
-    return ParseGitHubReleaseJson(body,cur,DateTime.UtcNow);
+    return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="UNKNOWN"};
    }catch(OperationCanceledException) when(callerToken.IsCancellationRequested){
     throw;
    }catch(OperationCanceledException){
     return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="TIMEOUT"};
+   }catch(InvalidOperationException ex) when(ex.Message=="UNSAFE_REDIRECT"||ex.Message=="TOO_MANY_REDIRECTS"){
+    return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode=ex.Message};
    }catch(HttpRequestException){
     return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="NETWORK"};
    }catch{
@@ -434,6 +675,9 @@ namespace AntigravityGeminiDns {
    TimeSpan? timeout=null
   ) {
    if(release==null||release.State!=UpdateState.UpdateAvailable)
+    return new UpdateStageResult{Ok=false,ErrorCode="NO_UPDATE_AVAILABLE"};
+   if(string.IsNullOrWhiteSpace(release.LatestVersion)||!TryParseVersion(release.LatestVersion,out _,out _)||
+      (!string.IsNullOrWhiteSpace(release.CurrentVersion)&&TryParseVersion(release.CurrentVersion,out _,out _)&&CompareVersions(release.CurrentVersion,release.LatestVersion)>=0))
     return new UpdateStageResult{Ok=false,ErrorCode="NO_UPDATE_AVAILABLE"};
    string safeAssetUrl=SafeDownloadUrl(release.AssetUrl);
    if(string.IsNullOrEmpty(safeAssetUrl)||string.IsNullOrWhiteSpace(release.AssetName))
@@ -465,10 +709,14 @@ namespace AntigravityGeminiDns {
      Directory.CreateDirectory(stageDir);
      PatcherNativeIo.VerifyNoReparseInPath(stageDir,allowMissingTail:false);
     }
+    long estSize=release.AssetSize>0?release.AssetSize:(24L*1024*1024);
+    long requiredStageBytes=Math.Max(64L*1024*1024,Math.Min(MaxPackageBytes*2,estSize*3));
+    if(!HasSufficientDiskSpace(stageDir,requiredStageBytes))
+     return new UpdateStageResult{Ok=false,ErrorCode="INSUFFICIENT_DISK_SPACE"};
 
     HttpMessageHandler handler=handlerOverride;
     if(handler==null){
-     ownedHandler=new HttpClientHandler{AllowAutoRedirect=false};
+     ownedHandler=new HttpClientHandler{AllowAutoRedirect=false,UseCookies=false,ServerCertificateCustomValidationCallback=CertRevocation.Callback};
      handler=ownedHandler;
     }
     string ua="AGDNS/"+(string.IsNullOrEmpty(release.CurrentVersion)?AppInfo.Version:release.CurrentVersion);
@@ -621,6 +869,18 @@ namespace AntigravityGeminiDns {
    }
   }
 
+  static async Task<string> ReadBoundedAsync(StreamReader reader,int maxChars,CancellationToken ct) {
+   var sb=new StringBuilder();
+   var buf=new char[512];
+   while(true){
+    int n=await reader.ReadAsync(buf.AsMemory(0,buf.Length),ct).ConfigureAwait(false);
+    if(n<=0)break;
+    int take=Math.Min(n,Math.Max(0,maxChars-sb.Length));
+    if(take>0)sb.Append(buf,0,take);
+   }
+   return sb.ToString();
+  }
+
   static async Task<string> ProbeExeVersionAsync(string exePath,CancellationToken ct) {
    try{
     var psi=new ProcessStartInfo(exePath){
@@ -632,21 +892,45 @@ namespace AntigravityGeminiDns {
     if(proc==null)return "";
     using var timeoutCts=CancellationTokenSource.CreateLinkedTokenSource(ct);
     timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
-    var outTask=proc.StandardOutput.ReadToEndAsync();
-    var errTask=proc.StandardError.ReadToEndAsync();
-    try{await proc.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);}
-    catch{try{if(!proc.HasExited)proc.Kill(true);}catch{}return "";}
-    if(proc.ExitCode!=0)return "";
-    string text=(await outTask.ConfigureAwait(false)??"").Trim();
-    try{await errTask.ConfigureAwait(false);}catch{}
-    return text;
+    var outTask=ReadBoundedAsync(proc.StandardOutput,4096,timeoutCts.Token);
+    var errTask=ReadBoundedAsync(proc.StandardError,4096,timeoutCts.Token);
+    try{
+     await proc.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
+     if(proc.ExitCode!=0)return "";
+     string text=(await outTask.ConfigureAwait(false)??"").Trim();
+     try{await errTask.ConfigureAwait(false);}catch{}
+     return text;
+    }catch{
+     try{if(!proc.HasExited){proc.Kill(true);proc.WaitForExit(500);}}catch{}
+     return "";
+    }
    }catch{return "";}
   }
 
   public static string ComputeFileSha256(string path) {
-   using var fs=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
+   using var fs=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
    using var sha=SHA256.Create();
    return Convert.ToHexString(sha.ComputeHash(fs));
+  }
+
+  internal static Func<string,long?> AvailableFreeSpaceOverride { get; set; }
+  internal static bool HasSufficientDiskSpace(string path,long requiredBytes) {
+   if(requiredBytes<=0)return true;
+   try{
+    string full=Path.GetFullPath(path);
+    long? avail=AvailableFreeSpaceOverride!=null?AvailableFreeSpaceOverride(full):null;
+    if(!avail.HasValue){
+     string rootPath=Path.GetPathRoot(full);
+     if(string.IsNullOrEmpty(rootPath))return true;
+     var di=new DriveInfo(rootPath);
+     if(!di.IsReady)return true;
+     avail=di.AvailableFreeSpace;
+    }
+    return avail.Value>=requiredBytes;
+   }catch{
+    // If drive geometry cannot be queried (e.g. UNC/virtual FS), let the actual write decide rather than false-blocking.
+    return true;
+   }
   }
 
   public static bool CanReplaceInPlace(string targetExePath,out string reasonCode) {
@@ -718,10 +1002,11 @@ namespace AntigravityGeminiDns {
    errorCode="";
    string opId=Guid.NewGuid().ToString("N").Substring(0,12);
    string targetFull=null,stagedFull=null,backupPath=null,newTmpPath=null,origSha=null;
+   bool targetSafeToRelaunch=false,targetWasReadOnly=false;
    errorLogPath??=LastUpdateErrorLog;
    string FailEarly(string code,string detail) {
     WriteUpdateErrorLog(errorLogPath,code,detail);
-    if(launchUpdated&&parentPid>0&&!string.IsNullOrWhiteSpace(targetFull)&&File.Exists(targetFull)&&WaitForProcessExit(parentPid,20000,parentStartUtcTicks)){
+    if(targetSafeToRelaunch&&launchUpdated&&parentPid>0&&!string.IsNullOrWhiteSpace(targetFull)&&File.Exists(targetFull)&&WaitForProcessExit(parentPid,20000,parentStartUtcTicks)){
      TryStartOriginalExe(targetFull,minimized);
     }
     return code;
@@ -733,6 +1018,7 @@ namespace AntigravityGeminiDns {
     stagedFull=Path.GetFullPath(stagedExePath);
     targetFull=Path.GetFullPath(targetExePath);
     if(!CanReplaceInPlace(targetFull,out string replaceErr)){errorCode=FailEarly(replaceErr,"Target executable cannot be replaced in place.");return false;}
+    targetSafeToRelaunch=true;
     try{PatcherNativeIo.VerifyNoReparseInPath(stagedFull,allowMissingTail:false);}
     catch{errorCode=FailEarly("REPARSE_REJECTED","Staged path contains a reparse point.");return false;}
 
@@ -750,6 +1036,10 @@ namespace AntigravityGeminiDns {
     }
 
     string targetDir=Path.GetDirectoryName(targetFull);
+    long stagedLen=new FileInfo(stagedFull).Length;
+    if(!HasSufficientDiskSpace(targetDir,stagedLen*2+8L*1024*1024)){
+     errorCode=FailEarly("INSUFFICIENT_DISK_SPACE","Insufficient free disk space in target directory.");return false;
+    }
     backupPath=Path.Combine(targetDir,Path.GetFileName(targetFull)+".old-"+opId+".bak");
     newTmpPath=Path.Combine(targetDir,Path.GetFileName(targetFull)+".new-"+opId+".tmp");
 
@@ -762,16 +1052,24 @@ namespace AntigravityGeminiDns {
     beforeReplaceHook?.Invoke();
 
     for(int attempt=0;attempt<15;attempt++){
-     if(!string.Equals(ComputeFileSha256(targetFull),origSha,StringComparison.OrdinalIgnoreCase)){
-      errorCode="TARGET_CHANGED";
-      throw new IOException("The installed executable changed before replacement.");
-     }
      try{
+      if(!string.Equals(ComputeFileSha256(targetFull),origSha,StringComparison.OrdinalIgnoreCase)){
+       errorCode="TARGET_CHANGED";
+       throw new IOException("The installed executable changed before replacement.");
+      }
+      var attrs=File.GetAttributes(targetFull);
+      if((attrs&FileAttributes.ReadOnly)!=0){
+       targetWasReadOnly=true;
+       File.SetAttributes(targetFull,attrs&~FileAttributes.ReadOnly);
+      }
       // Capture the exact file displaced by this replacement for rollback.
       File.Replace(newTmpPath,targetFull,backupPath,ignoreMetadataErrors:true);
       break;
-     }catch(Exception ex) when(ex is IOException||ex is UnauthorizedAccessException){
-      if(attempt==14||File.Exists(backupPath))throw;
+     }catch(Exception ex) when((ex is IOException||ex is UnauthorizedAccessException)&&errorCode!="TARGET_CHANGED"){
+      if(attempt==14||File.Exists(backupPath)){
+       if(targetWasReadOnly&&File.Exists(targetFull)){try{File.SetAttributes(targetFull,File.GetAttributes(targetFull)|FileAttributes.ReadOnly);}catch{}}
+       throw;
+      }
       Thread.Sleep(300);
      }
     }
@@ -802,26 +1100,27 @@ namespace AntigravityGeminiDns {
      errorCode="";
     }
     try{File.Delete(backupPath);}catch{}
-    try{File.Delete(errorLogPath);}catch{}
+    try{PatcherNativeIo.VerifyNoReparseInPath(errorLogPath,allowMissingTail:true);if(File.Exists(errorLogPath))File.Delete(errorLogPath);}catch{}
     return true;
    }catch(Exception ex){
     if(string.IsNullOrEmpty(errorCode))errorCode=ex.Message=="POST_VERIFY_MISMATCH"?"POST_VERIFY_MISMATCH":"REPLACE_FAILED";
     WriteUpdateErrorLog(errorLogPath,errorCode,ex.Message);
     if(backupPath!=null&&File.Exists(backupPath)){
      try{
-      string curTargetSha=File.Exists(targetFull)?ComputeFileSha256(targetFull):"";
+      string curTargetSha=File.Exists(targetFull)?RetryFileFunc(()=>ComputeFileSha256(targetFull)):"";
       if(curTargetSha.Length==0){
        RetryFileOp(()=>File.Move(backupPath,targetFull));
       }else if(string.Equals(curTargetSha,expectedSha256,StringComparison.OrdinalIgnoreCase)){
        RetryFileOp(()=>File.Replace(backupPath,targetFull,null,ignoreMetadataErrors:true));
-      }else if(string.Equals(curTargetSha,ComputeFileSha256(backupPath),StringComparison.OrdinalIgnoreCase)){
+      }else if(string.Equals(curTargetSha,RetryFileFunc(()=>ComputeFileSha256(backupPath)),StringComparison.OrdinalIgnoreCase)){
        File.Delete(backupPath);
       }else{
        throw new IOException("The installed executable changed during rollback.");
       }
+      if(targetWasReadOnly&&File.Exists(targetFull)){try{File.SetAttributes(targetFull,File.GetAttributes(targetFull)|FileAttributes.ReadOnly);}catch{}}
      }catch(Exception rollbackError){
       errorCode="ROLLBACK_FAILED";
-      WriteUpdateErrorLog(errorLogPath,errorCode,rollbackError.Message+" Backup: "+backupPath);
+      WriteUpdateErrorLog(errorLogPath,errorCode,rollbackError.Message+" Backup: "+Path.GetFileName(backupPath));
       return false;
      }
     }
@@ -841,6 +1140,13 @@ namespace AntigravityGeminiDns {
   static void RetryFileOp(Action op) {
    for(int attempt=0;attempt<15;attempt++){
     try{op();return;}
+    catch(Exception ex) when((ex is IOException||ex is UnauthorizedAccessException)&&attempt<14){Thread.Sleep(300);}
+   }
+  }
+
+  static T RetryFileFunc<T>(Func<T> op) {
+   for(int attempt=0;;attempt++){
+    try{return op();}
     catch(Exception ex) when((ex is IOException||ex is UnauthorizedAccessException)&&attempt<14){Thread.Sleep(300);}
    }
   }
@@ -876,30 +1182,44 @@ namespace AntigravityGeminiDns {
    string path=string.IsNullOrWhiteSpace(errorLogPath)?LastUpdateErrorLog:errorLogPath;
    try{
     if(!File.Exists(path))return null;
+    PatcherNativeIo.VerifyNoReparseInPath(path,allowMissingTail:false);
     string text=File.ReadAllText(path,Encoding.UTF8).Trim();
     try{File.Delete(path);}catch{}
     return string.IsNullOrWhiteSpace(text)?null:text;
    }catch{return null;}
   }
 
-  static bool IsUnderUpdatesRoot(string full,string root) {
-   string prefix=Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar)+Path.DirectorySeparatorChar;
-   return full.StartsWith(prefix,StringComparison.OrdinalIgnoreCase);
+  static bool IsDirectStageChildOfRoot(string full,string root,bool strictGuid=true) {
+   string normFull=Path.GetFullPath(full).TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar);
+   string normRoot=Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar);
+   string parent=Path.GetDirectoryName(normFull);
+   string name=Path.GetFileName(normFull);
+   if(string.IsNullOrEmpty(parent)||!string.Equals(parent.TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar),normRoot,StringComparison.OrdinalIgnoreCase))return false;
+   if(string.IsNullOrEmpty(name))return false;
+   return strictGuid?StageDirNameRx.IsMatch(name):Regex.IsMatch(name,@"^stage-[A-Za-z0-9_-]{1,64}$");
   }
 
   public static void SchedulePostUpdateCleanup(string stageDir,string updatesRoot=null) {
    if(string.IsNullOrWhiteSpace(stageDir))return;
    string full;
    try{full=Path.GetFullPath(stageDir);}catch{return;}
-   bool allowed=!string.IsNullOrWhiteSpace(updatesRoot)
-    ?IsUnderUpdatesRoot(full,updatesRoot)
-    :(IsUnderUpdatesRoot(full,UpdatesRootDir)||(Program.IsAdmin()&&IsUnderUpdatesRoot(full,ProtectedUpdatesRootDir)));
-   if(!allowed)return;
-   try{PatcherNativeIo.VerifyNoReparseInPath(full,allowMissingTail:true);}catch{return;}
+   bool elevatedDefault=string.IsNullOrWhiteSpace(updatesRoot)&&Program.IsAdmin();
+   string expectedRoot=!string.IsNullOrWhiteSpace(updatesRoot)
+    ?Path.GetFullPath(updatesRoot)
+    :Path.GetFullPath(elevatedDefault?ProtectedUpdatesRootDir:UpdatesRootDir);
+   if(!IsDirectStageChildOfRoot(full,expectedRoot))return;
+   try{
+    if(elevatedDefault&&Directory.Exists(expectedRoot))PatchJournal.VerifyVaultDirectoryTrust(expectedRoot);
+    PatcherNativeIo.VerifyNoReparseInPath(full,allowMissingTail:true);
+   }catch{return;}
    _ = Task.Run(async()=>{
     for(int i=0;i<15;i++){
      if(!Directory.Exists(full))return;
-     TryDeleteDirectory(full);
+     try{
+      if(elevatedDefault)PatchJournal.VerifyVaultDirectoryTrust(expectedRoot);
+      PatcherNativeIo.VerifyNoReparseInPath(full,allowMissingTail:false);
+      TryDeleteDirectory(full);
+     }catch{return;}
      if(!Directory.Exists(full))return;
      await Task.Delay(400).ConfigureAwait(false);
     }
@@ -910,26 +1230,26 @@ namespace AntigravityGeminiDns {
    var cutoff=DateTime.UtcNow-(maxAge??TimeSpan.FromHours(1));
    string currentProcDir="";
    try{currentProcDir=Path.GetDirectoryName(Path.GetFullPath(Environment.ProcessPath??""))??"";}catch{}
-   var roots=new List<string>();
-   if(!string.IsNullOrWhiteSpace(updatesRoot))roots.Add(Path.GetFullPath(updatesRoot));
-   else{
-    roots.Add(Path.GetFullPath(UpdatesRootDir));
-    if(Program.IsAdmin())roots.Add(Path.GetFullPath(ProtectedUpdatesRootDir));
-   }
-   foreach(string root in roots){
-    try{
-     if(!Directory.Exists(root))continue;
-     PatcherNativeIo.VerifyNoReparseInPath(root,allowMissingTail:false);
-     foreach(string dir in Directory.EnumerateDirectories(root,"stage-*")){
-      try{
-       string full=Path.GetFullPath(dir);
-       if(!string.IsNullOrEmpty(currentProcDir)&&currentProcDir.StartsWith(full,StringComparison.OrdinalIgnoreCase))continue;
-       if((File.GetAttributes(full)&FileAttributes.ReparsePoint)!=0)continue;
-       if(Directory.GetLastWriteTimeUtc(full)<cutoff)TryDeleteDirectory(full);
-      }catch{}
-     }
-    }catch{}
-   }
+   bool elevatedDefault=string.IsNullOrWhiteSpace(updatesRoot)&&Program.IsAdmin();
+   string root=!string.IsNullOrWhiteSpace(updatesRoot)
+    ?Path.GetFullPath(updatesRoot)
+    :Path.GetFullPath(elevatedDefault?ProtectedUpdatesRootDir:UpdatesRootDir);
+   try{
+    if(!Directory.Exists(root))return;
+    PatcherNativeIo.VerifyNoReparseInPath(root,allowMissingTail:false);
+    if(elevatedDefault)PatchJournal.VerifyVaultDirectoryTrust(root);
+    string procNorm=string.IsNullOrEmpty(currentProcDir)?"":(currentProcDir.TrimEnd('\\','/')+Path.DirectorySeparatorChar);
+    foreach(string dir in Directory.EnumerateDirectories(root,"stage-*")){
+     try{
+      string full=Path.GetFullPath(dir);
+      if(!IsDirectStageChildOfRoot(full,root,strictGuid:false))continue;
+      string fullNorm=full.TrimEnd('\\','/')+Path.DirectorySeparatorChar;
+      if(!string.IsNullOrEmpty(procNorm)&&procNorm.StartsWith(fullNorm,StringComparison.OrdinalIgnoreCase))continue;
+      PatcherNativeIo.VerifyNoReparseInPath(full,allowMissingTail:false);
+      if(Directory.GetLastWriteTimeUtc(full)<cutoff)TryDeleteDirectory(full);
+     }catch{}
+    }
+   }catch{}
   }
 
   static void CopyFileDurable(string source,string destination) {
@@ -962,7 +1282,9 @@ namespace AntigravityGeminiDns {
 
   static void WriteUpdateErrorLog(string path,string code,string detail) {
    try{
+    PatcherNativeIo.VerifyNoReparseInPath(path,allowMissingTail:true);
     Directory.CreateDirectory(Path.GetDirectoryName(path));
+    PatcherNativeIo.VerifyNoReparseInPath(path,allowMissingTail:true);
     File.WriteAllText(path,DateTime.UtcNow.ToString("o")+" "+code+": "+(detail??""),new UTF8Encoding(false));
    }catch{}
   }

@@ -16,19 +16,19 @@ namespace AntigravityGeminiDns {
   static readonly PatchTargetId[] PatchTargets={PatchTargetId.Antigravity,PatchTargetId.AntigravityIde,PatchTargetId.CliAgy};
 
   RoundPanel patchStatusCard,patchActionCard,patchOutputCard;
-  readonly Panel patchStatusDot=new Panel();
+  readonly Panel patchStatusDot=new Panel(),patchOutputIcon=new Panel();
   readonly Segmented patchTargetSel=new Segmented();
   readonly Label patchBadge=new Label(),patchPath=new Label(),patchVer=new Label(),patchCompat=new Label(),patchRuleCap=new Label(),patchOutputCap=new Label(),patchNote=new Label();
   readonly LinkLabel patchPathToggle=new LinkLabel();
-  readonly PillSelect patchRuleSelect=new PillSelect(),patchCopySelect=new PillSelect();
-  readonly PillButton patchScanBtn=new PillButton(),patchBrowseBtn=new PillButton(),patchResetPathBtn=new PillButton(),patchCopyPathBtn=new PillButton(),patchDryBtn=new PillButton(),patchApplyBtn=new PillButton(),patchRestoreBtn=new PillButton();
-  readonly TextBox patchOutput=new TextBox();
-  DarkVScrollBar patchOutputScroll;
-  System.Windows.Forms.Timer patchCopyFlashTimer;
+  readonly PillSelect patchRuleSelect=new PillSelect{ShowSignalMeter=false},patchCopySelect=new PillSelect{ShowSignalMeter=false};
+  readonly PillButton patchScanBtn=new PillButton(),patchBrowseBtn=new PillButton(),patchResetPathBtn=new PillButton(),patchCopyPathBtn=new PillButton(),patchCopyDetailsBtn=new PillButton(),patchDryBtn=new PillButton(),patchApplyBtn=new PillButton(),patchRestoreBtn=new PillButton();
+  readonly PatchDetailPanel patchOutput=new PatchDetailPanel();
+  System.Windows.Forms.Timer patchCopyFlashTimer,patchDetailsCopyFlashTimer;
   readonly ToolTip patchPathTip=Theme.CreateToolTip(8000);
 
   readonly Dictionary<PatchTargetId,PatchTargetStatus> patchStatuses=new Dictionary<PatchTargetId,PatchTargetStatus>();
-  readonly Dictionary<PatchTargetId,string> patchSummaries=new Dictionary<PatchTargetId,string>();
+  readonly Dictionary<PatchTargetId,PatchDetailContent> patchSummaries=new Dictionary<PatchTargetId,PatchDetailContent>();
+  readonly Dictionary<PatchTargetId,string> patchViewedCopies=new Dictionary<PatchTargetId,string>();
   readonly List<string> patchCopyPaths=new List<string>();
   PatchTargetId patchTarget=PatchTargetId.Antigravity;
   PatchBusyKind patchBusyKind=PatchBusyKind.None;
@@ -44,11 +44,25 @@ namespace AntigravityGeminiDns {
 
   bool ConfirmPatchConsequences(PatchTargetStatus st,PatchRuleSummary rule,bool isRestore) {
    var lines=new List<string>();
-   lines.Add(isRestore?L.T("Восстановить оригинальный файл из резервной копии?"):L.T("Применить патч к файлу приложения?"));
+   bool syncingCopies=!isRestore&&st.CanSyncCopies;
+   bool restoringCopiesOnly=isRestore&&!st.CanRestore&&st.HasRestorableAdditionalCopy;
+   lines.Add(isRestore
+    ?L.T("Восстановить оригинальный файл из резервной копии?")
+    :(syncingCopies?L.T("Применить патч к непропатченным копиям приложения?"):L.T("Применить патч к файлу приложения?")));
    lines.Add("");
-   lines.Add(L.T("Цель: ")+st.DisplayName+(string.IsNullOrWhiteSpace(st.TargetPath)?"":"\n"+st.TargetPath));
+   if(syncingCopies){
+    var targets=st.AdditionalCopies.Where(c=>c.CanApply).Select(c=>c.Path).ToArray();
+    lines.Add(L.T("Цель: ")+st.DisplayName+(targets.Length==0?"":"\n"+string.Join("\n",targets)));
+   }else if(restoringCopiesOnly){
+    var targets=st.AdditionalCopies.Where(c=>c.CanRestore).Select(c=>c.Path).ToArray();
+    lines.Add(L.T("Цель: ")+st.DisplayName+(targets.Length==0?"":"\n"+string.Join("\n",targets)));
+   }else{
+    lines.Add(L.T("Цель: ")+st.DisplayName+(string.IsNullOrWhiteSpace(st.TargetPath)?"":"\n"+st.TargetPath));
+   }
    if(!isRestore&&rule!=null)lines.Add(L.T("Правило: ")+rule.RuleId);
-   if(!isRestore&&st.SignatureState==PatchSignatureState.Valid)lines.Add(L.T("Цифровая подпись: изменение файла нарушит цифровую подпись Authenticode."));
+   bool isJs=PatchTargetCatalog.Get(st.TargetId).IsElectronJs;
+   if(!isRestore&&!isJs&&(st.SignatureState==PatchSignatureState.Valid||syncingCopies))
+    lines.Add(L.T("Цифровая подпись: изменение файла нарушит цифровую подпись Authenticode."));
    lines.Add(L.T("Права: если файл находится в защищённой папке, Windows запросит UAC."));
    lines.Add(isRestore
     ?L.T("Обратимость: текущий файл будет заменён проверенным оригиналом из хранилища.")
@@ -58,15 +72,24 @@ namespace AntigravityGeminiDns {
    ConfirmPatchActionForTests(isRestore,summary,ref decision);
    if(decision.HasValue)return decision.Value;
    if(!windowSession.Interactive)return true;
-   return MessageBox.Show(this,summary,isRestore?L.T("Восстановить оригинал"):L.T("Применить патч"),MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)==DialogResult.Yes;
+   return CompactDialog.Confirm(this,isRestore?L.T("Восстановить оригинал"):L.T("Применить патч"),summary,L.En?"Yes":"Да",L.En?"No":"Нет",danger:isRestore,defaultNo:true);
   }
 
-  IReadOnlyDictionary<PatchTargetId,string> BuildPatchPathOverrides() {
+  IReadOnlyDictionary<PatchTargetId,string> BuildSavedPatchPathOverrides() {
    var map=new Dictionary<PatchTargetId,string>();
    if(!string.IsNullOrWhiteSpace(settings.PatchAntigravityPath))map[PatchTargetId.Antigravity]=settings.PatchAntigravityPath;
    if(!string.IsNullOrWhiteSpace(settings.PatchIdePath))map[PatchTargetId.AntigravityIde]=settings.PatchIdePath;
    if(!string.IsNullOrWhiteSpace(settings.PatchCliPath))map[PatchTargetId.CliAgy]=settings.PatchCliPath;
    return map;
+  }
+
+  bool NormalizeRedundantSavedPatchPaths() {
+   if(HasPatchScanTestOverride())return false;
+   bool changed=false;
+   if(!string.IsNullOrWhiteSpace(settings.PatchAntigravityPath)&&PatchScanner.IsAutoDiscoveredPath(PatchTargetId.Antigravity,settings.PatchAntigravityPath)){settings.PatchAntigravityPath="";changed=true;}
+   if(!string.IsNullOrWhiteSpace(settings.PatchIdePath)&&PatchScanner.IsAutoDiscoveredPath(PatchTargetId.AntigravityIde,settings.PatchIdePath)){settings.PatchIdePath="";changed=true;}
+   if(!string.IsNullOrWhiteSpace(settings.PatchCliPath)&&PatchScanner.IsAutoDiscoveredPath(PatchTargetId.CliAgy,settings.PatchCliPath)){settings.PatchCliPath="";changed=true;}
+   return changed;
   }
 
   string GetSavedPatchPath(PatchTargetId id)=>id switch{
@@ -96,15 +119,27 @@ namespace AntigravityGeminiDns {
    PatchScanOptions s=null;PatchExecutionOptions e=null;
    ConfigurePatchOptionsForTests(ref s,ref e);
    if(s!=null)return s;
-   var ov=BuildPatchPathOverrides();
-   return ov.Count>0?new PatchScanOptions{TargetPathOverrides=ov}:null;
+   var saved=BuildSavedPatchPathOverrides();
+   var viewed=patchViewedCopies.Count>0?new Dictionary<PatchTargetId,string>(patchViewedCopies):null;
+   if(saved.Count==0&&(viewed==null||viewed.Count==0))return null;
+   return new PatchScanOptions{
+    TargetPathOverrides=saved.Count>0?saved:null,
+    ViewedCopyOverrides=viewed
+   };
   }
 
-  PatchExecutionOptions BuildPatchExecutionOptions() {
+  PatchExecutionOptions BuildPatchExecutionOptions(bool forMutation=false) {
    PatchScanOptions s=null;PatchExecutionOptions e=null;
    ConfigurePatchOptionsForTests(ref s,ref e);
    if(e!=null)return e;
-   var ov=BuildPatchPathOverrides();
+   var ov=BuildSavedPatchPathOverrides();
+   if(!forMutation&&patchViewedCopies.Count>0){
+    var merged=new Dictionary<PatchTargetId,string>(ov);
+    foreach(var kv in patchViewedCopies){
+     if(!string.IsNullOrWhiteSpace(kv.Value)&&!merged.ContainsKey(kv.Key))merged[kv.Key]=kv.Value;
+    }
+    ov=merged;
+   }
    return ov.Count>0?new PatchExecutionOptions{TargetPathOverrides=ov}:null;
   }
 
@@ -127,24 +162,53 @@ namespace AntigravityGeminiDns {
    };
    pg.Controls.Add(patchTargetSel);
 
-   patchStatusCard=Card(pg,pad,46,cw,138);
-   patchStatusDot.Bounds=new Rectangle(pad,16,10,10);patchStatusDot.BackColor=Color.Transparent;
+   patchStatusCard=Card(pg,pad,44,cw,124);
+   patchStatusCard.GradientTop=Theme.CardTop;
+   patchStatusCard.Paint+=(_,e)=>{
+    float k=Theme.ScaleOf(patchStatusCard);
+    var rf=new RectangleF(0,0,patchStatusCard.Width-1,patchStatusCard.Height-1);
+    using var cp=Theme.Round(rf,Theme.SurfaceRadius*k);
+    var st=e.Graphics.Save();
+    e.Graphics.SetClip(cp,CombineMode.Intersect);
+    Theme.DrawAuroraBackdrop(e.Graphics,rf,patchDotColor,0.07f,0.88f,0.12f);
+    e.Graphics.Restore(st);
+   };
+   patchStatusDot.Bounds=new Rectangle(12,12,24,24);patchStatusDot.BackColor=Color.Transparent;
    patchStatusDot.Paint+=(_,e)=>{
-    e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
-    float d=Math.Min(patchStatusDot.Width,patchStatusDot.Height)-2;
-    using(var b=new SolidBrush(patchDotColor))e.Graphics.FillEllipse(b,1,(patchStatusDot.Height-d)/2f,d,d);
+    var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
+    float k=Theme.ScaleOf(patchStatusDot);
+    float sz=Math.Min(patchStatusDot.Width,patchStatusDot.Height)-1.5f*k;
+    var rf=new RectangleF((patchStatusDot.Width-sz)/2f,(patchStatusDot.Height-sz)/2f,sz,sz);
+    Color bg=Theme.Mix(Theme.Field,patchDotColor,.13f);
+    Color bd=Theme.Mix(Theme.Line,patchDotColor,.42f);
+    using(var b=new SolidBrush(bg))using(var pen=new Pen(bd,1f)){g.FillEllipse(b,rf);g.DrawEllipse(pen,rf);}
+    float cx=rf.X+rf.Width/2f,cy=rf.Y+rf.Height/2f;
+    if(patchDotColor==Theme.Green){
+     using var cp=new Pen(patchDotColor,1.55f*k){StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round};
+     g.DrawLines(cp,new[]{new PointF(cx-3.4f*k,cy+0.2f*k),new PointF(cx-0.8f*k,cy+2.8f*k),new PointF(cx+3.8f*k,cy-2.6f*k)});
+    }else{
+     float ib=12*k;
+     IconKind ik=patchDotColor==Theme.Red?IconKind.Wrench:patchDotColor==Theme.Amber?IconKind.Info:IconKind.Patch;
+     Icons.Draw(g,ik,new RectangleF(cx-ib/2f,cy-ib/2f,ib,ib),patchDotColor);
+    }
    };
    patchStatusCard.Controls.Add(patchStatusDot);
-   patchBadge.Bounds=new Rectangle(pad+16,10,iw-142,22);patchBadge.Font=Theme.F(8.8f,true);patchBadge.BackColor=Color.Transparent;patchBadge.TextAlign=ContentAlignment.MiddleLeft;patchBadge.AutoEllipsis=true;patchBadge.UseMnemonic=false;patchStatusCard.Controls.Add(patchBadge);
+   patchBadge.Bounds=new Rectangle(pad+48,10,iw-164,22);patchBadge.Font=Theme.F(9.5f,true);patchBadge.BackColor=Color.Transparent;patchBadge.TextAlign=ContentAlignment.MiddleLeft;patchBadge.AutoEllipsis=true;patchBadge.UseMnemonic=false;patchStatusCard.Controls.Add(patchBadge);
    BtnAsync(patchStatusCard,patchScanBtn,L.T("Проверить"),new Rectangle(pad+iw-108,10,108,28),Theme.Raised,async()=>{await ScanPatchAsync();});
    patchScanBtn.Font=Theme.F(7.8f,true);patchScanBtn.Icon=IconKind.Refresh;
-   patchVer.Bounds=new Rectangle(pad,44,iw,18);patchVer.Font=Theme.FontBody(true);patchVer.ForeColor=Theme.Text;patchVer.BackColor=Color.Transparent;patchVer.UseMnemonic=false;patchStatusCard.Controls.Add(patchVer);
-   patchCompat.Bounds=new Rectangle(pad,64,iw,32);patchCompat.Font=Theme.FontSupport();patchCompat.ForeColor=Theme.Muted;patchCompat.BackColor=Color.Transparent;patchCompat.UseMnemonic=false;patchStatusCard.Controls.Add(patchCompat);
+   patchVer.Bounds=new Rectangle(pad+48,32,iw-164,18);patchVer.Font=Theme.FontBody(true);patchVer.ForeColor=Theme.Text;patchVer.BackColor=Color.Transparent;patchVer.UseMnemonic=false;patchStatusCard.Controls.Add(patchVer);
+   patchCompat.Bounds=new Rectangle(pad,58,iw,32);patchCompat.Font=Theme.FontSupport();patchCompat.ForeColor=Theme.Muted;patchCompat.BackColor=Color.Transparent;patchCompat.UseMnemonic=false;patchStatusCard.Controls.Add(patchCompat);
 
-   patchPathToggle.Text=L.T("Путь и файл ▸");patchPathToggle.AutoSize=false;patchPathToggle.Bounds=new Rectangle(pad,96,iw,20);
+   patchPathToggle.Text=L.T("Путь и файл");patchPathToggle.AutoSize=false;patchPathToggle.Bounds=new Rectangle(pad,96,iw,20);
    patchPathToggle.Font=Theme.FontMeta();patchPathToggle.TextAlign=ContentAlignment.MiddleLeft;
    patchPathToggle.LinkColor=Theme.Muted;patchPathToggle.ActiveLinkColor=Theme.Text;patchPathToggle.VisitedLinkColor=Theme.Muted;
    patchPathToggle.LinkBehavior=LinkBehavior.HoverUnderline;patchPathToggle.BackColor=Color.Transparent;patchPathToggle.UseMnemonic=false;
+   patchPathToggle.Paint+=(_,e)=>{
+    float k=Theme.ScaleOf(patchPathToggle);
+    int tw=TextRenderer.MeasureText(e.Graphics,patchPathToggle.Text,patchPathToggle.Font,Size.Empty,TextFormatFlags.NoPadding|TextFormatFlags.SingleLine).Width;
+    float cx=Math.Min(patchPathToggle.Width-6*k,tw+8*k),cy=patchPathToggle.Height/2f;
+    Icons.DrawChevron(e.Graphics,cx,cy,3.5f*k,patchPathToggle.LinkColor,patchPathExpanded?ChevronDirection.Down:ChevronDirection.Right,1.4f*k);
+   };
    patchPathToggle.LinkClicked+=(_,__)=>{patchPathExpanded=!patchPathExpanded;UpdatePatchButtons();patchLayoutKey=null;if(IsHandleCreated)FitServiceViewport();};
    patchStatusCard.Controls.Add(patchPathToggle);
 
@@ -160,12 +224,12 @@ namespace AntigravityGeminiDns {
    patchBrowseBtn.Font=Theme.FontMeta();patchBrowseBtn.ForeColor=Theme.Text;patchBrowseBtn.Visible=false;
    patchPathTip.SetToolTip(patchBrowseBtn,L.T("Указать файл или папку вручную"));
 
-   BtnAsync(patchStatusCard,patchResetPathBtn,"×",new Rectangle(pad+iw-122,118,24,24),Theme.Raised,async()=>{await ResetPatchTargetPathAsync();});
-   patchResetPathBtn.Font=Theme.FontSecondary();patchResetPathBtn.ForeColor=Theme.Muted;patchResetPathBtn.Visible=false;
+   BtnAsync(patchStatusCard,patchResetPathBtn,"",new Rectangle(pad+iw-122,118,26,26),Theme.Raised,async()=>{await ResetPatchTargetPathAsync();});
+   patchResetPathBtn.Icon=IconKind.Close;patchResetPathBtn.Font=Theme.FontSecondary();patchResetPathBtn.ForeColor=Theme.Muted;patchResetPathBtn.Visible=false;
    patchResetPathBtn.AccessibleName=L.T("Вернуть автопоиск");
    patchPathTip.SetToolTip(patchResetPathBtn,L.T("Вернуть автопоиск"));
 
-   Btn(patchStatusCard,patchCopyPathBtn,"",new Rectangle(pad+iw-24,118,24,24),Theme.Raised,CopyPatchPath);
+   Btn(patchStatusCard,patchCopyPathBtn,"",new Rectangle(pad+iw-26,118,26,26),Theme.Raised,CopyPatchPath);
    patchCopyPathBtn.Icon=IconKind.Copy;patchCopyPathBtn.Font=Theme.FontMeta();patchCopyPathBtn.ForeColor=Theme.Text;patchCopyPathBtn.Visible=false;
    patchCopyPathBtn.AccessibleName=L.T("Копировать путь");
    patchPathTip.SetToolTip(patchCopyPathBtn,L.T("Копировать путь"));
@@ -179,7 +243,7 @@ namespace AntigravityGeminiDns {
    BtnAsync(patchActionCard,patchApplyBtn,L.T("Применить патч"),new Rectangle(pad,12,iw,34),Theme.Accent,async()=>{await ApplyPatchAsync();});
    patchApplyBtn.Font=Theme.FontBody(true);patchApplyBtn.Icon=IconKind.Patch;
    int secW=(iw-8)/2;
-   BtnAsync(patchActionCard,patchDryBtn,L.T("Анализ"),new Rectangle(pad,52,secW,32),Theme.Raised,async()=>{await DryRunPatchAsync();});
+   BtnAsync(patchActionCard,patchDryBtn,L.T("Анализ")+" ›",new Rectangle(pad,52,secW,32),Theme.Raised,async()=>{await DryRunPatchAsync();});
    BtnAsync(patchActionCard,patchRestoreBtn,L.T("Восстановить оригинал"),new Rectangle(pad+secW+8,52,iw-secW-8,32),Theme.Raised,async()=>{await RestorePatchAsync();});
    patchDryBtn.Font=patchRestoreBtn.Font=Theme.FontSecondary();
    patchDryBtn.Icon=IconKind.Search;patchRestoreBtn.Icon=IconKind.Refresh;
@@ -187,22 +251,46 @@ namespace AntigravityGeminiDns {
    patchActionCard.Controls.Add(patchNote);
 
    patchOutputCard=Card(pg,pad,338,cw,120);
-   patchOutputCap.Bounds=new Rectangle(pad,10,iw,14);patchOutputCap.Font=Theme.FontSection();patchOutputCap.ForeColor=Theme.Muted;patchOutputCap.BackColor=Color.Transparent;patchOutputCap.UseMnemonic=false;patchOutputCap.Text=L.T("ТЕХНИЧЕСКИЕ ПОДРОБНОСТИ");patchOutputCard.Controls.Add(patchOutputCap);
-   patchOutput.Multiline=true;patchOutput.ReadOnly=true;patchOutput.ScrollBars=ScrollBars.None;patchOutput.WordWrap=true;patchOutput.BorderStyle=BorderStyle.None;
-   patchOutput.BackColor=Theme.Card;patchOutput.ForeColor=Theme.LogText;var monoFont=Theme.FontMono(8.25f);patchOutput.Font=monoFont;patchOutput.Disposed+=(_,__)=>monoFont.Dispose();
-   patchOutput.HandleCreated+=(_,__)=>{SendMessage(patchOutput.Handle,0x00D3,(IntPtr)3,(IntPtr)((4<<16)|4));};
-   patchOutput.Bounds=new Rectangle(pad,28,iw,78);patchOutput.TabStop=false;
+   patchOutputIcon.Bounds=new Rectangle(pad,10,16,16);patchOutputIcon.BackColor=Color.Transparent;
+   patchOutputIcon.Paint+=(_,e)=>{
+    e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
+    float k=Theme.ScaleOf(patchOutputIcon),sz=15*k;
+    Icons.Draw(e.Graphics,IconKind.Layers,new RectangleF((patchOutputIcon.Width-sz)/2f,(patchOutputIcon.Height-sz)/2f,sz,sz),Theme.IconInk);
+   };
+   patchOutputCard.Controls.Add(patchOutputIcon);
+   patchOutputCap.Bounds=new Rectangle(pad+22,10,iw-50,16);patchOutputCap.Font=Theme.FontSection();patchOutputCap.ForeColor=Theme.Muted;patchOutputCap.BackColor=Color.Transparent;patchOutputCap.TextAlign=ContentAlignment.MiddleLeft;patchOutputCap.UseMnemonic=false;patchOutputCap.Text=L.T("ТЕХНИЧЕСКИЕ ПОДРОБНОСТИ");patchOutputCard.Controls.Add(patchOutputCap);
+   Btn(patchOutputCard,patchCopyDetailsBtn,"",new Rectangle(pad+iw-26,6,26,26),Theme.Raised,CopyPatchDetails);
+   patchCopyDetailsBtn.Icon=IconKind.Copy;patchCopyDetailsBtn.Font=Theme.FontMeta();patchCopyDetailsBtn.ForeColor=Theme.Muted;
+   patchCopyDetailsBtn.AccessibleName=L.T("Копировать подробности");
+   patchPathTip.SetToolTip(patchCopyDetailsBtn,L.T("Копировать подробности"));
+   patchCopyDetailsBtn.Disposed+=(_,__)=>{patchDetailsCopyFlashTimer?.Stop();patchDetailsCopyFlashTimer?.Dispose();patchDetailsCopyFlashTimer=null;};
+   patchOutput.Bounds=new Rectangle(pad,30,iw,80);patchOutput.TabStop=false;
    patchOutputCard.Controls.Add(patchOutput);
-   patchOutputScroll=DarkVScrollBar.Attach(patchOutput);
-   patchOutput.HandleCreated+=(_,__)=>patchOutputScroll?.SyncFromTarget();
-   patchOutputCard.Controls.Add(patchOutputScroll);
 
    RenderPatchTarget();
   }
 
+  void CopyPatchDetails() {
+   string txt=patchOutput.Text;
+   if(string.IsNullOrWhiteSpace(txt)||!TryCopyText(txt))return;
+   patchCopyDetailsBtn.SetFill(Theme.StatusGoodBg);
+   patchCopyDetailsBtn.ForeColor=Theme.Green;
+   patchPathTip.SetToolTip(patchCopyDetailsBtn,L.T("Скопировано"));
+   patchDetailsCopyFlashTimer?.Stop();patchDetailsCopyFlashTimer?.Dispose();
+   patchDetailsCopyFlashTimer=new System.Windows.Forms.Timer{Interval=1400};
+   patchDetailsCopyFlashTimer.Tick+=(_,__)=>{
+    patchDetailsCopyFlashTimer?.Stop();patchDetailsCopyFlashTimer?.Dispose();patchDetailsCopyFlashTimer=null;
+    if(!patchCopyDetailsBtn.IsDisposed){
+     patchCopyDetailsBtn.SetFill(Theme.Raised);
+     patchCopyDetailsBtn.ForeColor=Theme.Muted;
+     patchPathTip.SetToolTip(patchCopyDetailsBtn,L.T("Копировать подробности"));
+    }
+   };
+   patchDetailsCopyFlashTimer.Start();
+  }
+
   void CopyPatchPath() {
-   if(string.IsNullOrWhiteSpace(patchFullPath))return;
-   try{Clipboard.SetText(patchFullPath);}catch{return;}
+   if(string.IsNullOrWhiteSpace(patchFullPath)||!TryCopyText(patchFullPath))return;
    patchCopyPathBtn.SetFill(Theme.StatusGoodBg);
    patchCopyPathBtn.ForeColor=Theme.Green;
    patchPathTip.SetToolTip(patchCopyPathBtn,L.T("Скопировано"));
@@ -211,7 +299,7 @@ namespace AntigravityGeminiDns {
    patchCopyFlashTimer.Tick+=(_,__)=>{
     patchCopyFlashTimer?.Stop();patchCopyFlashTimer?.Dispose();patchCopyFlashTimer=null;
     if(!patchCopyPathBtn.IsDisposed){
-     patchCopyPathBtn.SetFill(Theme.Soft);
+     patchCopyPathBtn.SetFill(Theme.Raised);
      patchCopyPathBtn.ForeColor=Theme.Text;
      patchPathTip.SetToolTip(patchCopyPathBtn,L.T("Копировать путь"));
     }
@@ -241,21 +329,30 @@ namespace AntigravityGeminiDns {
    }
    if(dlg.ShowDialog(this)!=DialogResult.OK)return;
    if(!PatchScanner.ResolveUserTargetPath(patchTarget,dlg.FileName,out string resolved,out string err)){
-    patchSummaries[patchTarget]=err;
+    patchSummaries[patchTarget]=PatchDetailContent.Notice(err,Theme.Amber,PatcherMessages.ServerLimitationNote);
     RenderPatchTarget();
     return;
    }
    patchSummaries.Remove(patchTarget);
-   SetSavedPatchPath(patchTarget,resolved);
-   Log("Patch custom target ("+patchTarget+"): "+resolved);
+   if(PatchScanner.IsAutoDiscoveredPath(patchTarget,resolved)){
+    SetSavedPatchPath(patchTarget,"");
+    patchViewedCopies[patchTarget]=resolved;
+   }else{
+    patchViewedCopies.Remove(patchTarget);
+    SetSavedPatchPath(patchTarget,resolved);
+   }
+   string targetLabel=PatchTargetCatalog.Get(patchTarget).DisplayName;
+   LogEvent(L.F("Патч ({0}): выбран файл {1}",targetLabel,PatchExecutor.FormatCopyShortLabel(resolved)),"Patch custom target ("+patchTarget+"): "+resolved,"PATCH");
    _=ScanPatchTargetAsync(patchTarget);
   }
 
   async Task ResetPatchTargetPathAsync() {
    if(patchBusy||IsDisposed)return;
    patchSummaries.Remove(patchTarget);
+   patchViewedCopies.Remove(patchTarget);
    SetSavedPatchPath(patchTarget,"");
-   Log("Patch target reset to auto ("+patchTarget+")");
+   string targetLabel=PatchTargetCatalog.Get(patchTarget).DisplayName;
+   LogEvent(L.F("Патч ({0}): возвращён автопоиск",targetLabel),"Patch target reset to auto ("+patchTarget+")","PATCH");
    await ScanPatchTargetAsync(patchTarget);
   }
 
@@ -266,8 +363,9 @@ namespace AntigravityGeminiDns {
    string chosen=patchCopyPaths[idx];
    if(string.Equals(chosen,CurrentPatchStatus?.TargetPath,StringComparison.OrdinalIgnoreCase))return;
    patchSummaries.Remove(patchTarget);
-   SetSavedPatchPath(patchTarget,chosen);
-   Log("Patch target switched ("+patchTarget+"): "+chosen);
+   patchViewedCopies[patchTarget]=chosen;
+   string targetLabel=PatchTargetCatalog.Get(patchTarget).DisplayName;
+   LogEvent(L.F("Патч ({0}): выбрана копия {1}",targetLabel,PatchExecutor.FormatCopyShortLabel(chosen)),"Patch target switched ("+patchTarget+"): "+chosen,"PATCH");
    await ScanPatchTargetAsync(patchTarget);
   }
 
@@ -282,7 +380,7 @@ namespace AntigravityGeminiDns {
    var page=pages[TabPatch];
    int margin=R(Theme.ContentInset);
    int cardW=Math.Max(1,patchStatusCard.Width);
-   int pad=R(Theme.ContentInset);
+   int pad=R(12);
    int iw=Math.Max(1,cardW-2*pad);
    bool showRule=patchRuleSelect.Visible;
    bool showPathBlock=patchPathExpanded;
@@ -294,35 +392,39 @@ namespace AntigravityGeminiDns {
    string key=cardW+"|"+page.ClientSize.Height+"|"+scroll+"|"+s+"|"+(showRule?1:0)+"|"+(showPathBlock?1:0)+"|"+(showCopy?1:0)+"|"+(showReset?1:0)+"|"+(showCopyDrop?1:0)+"|"+(patchApplyBtn.Visible?1:0)+"|"+(showNote?1:0)+"|"+patchScanBtn.Text.GetHashCode()+"|"+patchBrowseBtn.Text.GetHashCode()+"|"+patchDryBtn.Text.GetHashCode()+"|"+patchRestoreBtn.Text.GetHashCode()+"|"+patchVer.Text.GetHashCode()+"|"+patchCompat.Text.GetHashCode()+"|"+patchNote.Text.GetHashCode()+"|"+patchOutput.Text.GetHashCode();
    if(key==patchLayoutKey)return patchLayoutNeed;
 
-   int Fit(Label l,int width,int minH)=>Math.Max(minH,Math.Max(l.GetPreferredSize(new Size(Math.Max(1,width),0)).Height,TextRenderer.MeasureText(l.Text??"",l.Font,new Size(Math.Max(1,width),int.MaxValue/4),TextFormatFlags.WordBreak).Height+2));
+   int Fit(Label l,int width,int minH)=>FitWrappedLabelHeight(l,width,minH,s);
    int scanPref=patchScanBtn.PreferredWidth()-R(24);
-   int scanW=Math.Max(R(96),Math.Min(Math.Max(R(96),iw/2),scanPref));
-   int scanH=R(28);
-   int dotSz=R(8);
+   int scanW=Math.Max(R(92),Math.Min(Math.Max(R(92),iw/2),scanPref));
+   int scanH=R(26);
+   int dotSz=R(24);
    int copySz=R(24);
    int resetSz=R(24);
    int browseTextW=TextRenderer.MeasureText(patchBrowseBtn.Text??"",patchBrowseBtn.Font,Size.Empty,TextFormatFlags.SingleLine|TextFormatFlags.NoPadding).Width;
    int browseW=Math.Max(R(56),Math.Min(R(88),browseTextW+R(18)));
    int rightBtnsW=browseW+(showCopy?copySz+R(4):0)+(showReset?resetSz+R(4):0)+R(6);
    int pathAvailW=Math.Max(R(60),iw-rightBtnsW);
-   int pathRowH=showCopyDrop?R(28):Math.Max(R(22),copySz);
-   int verH=Fit(patchVer,iw,R(18));
-   int compatH=Fit(patchCompat,iw,R(18));
-   int noteH=showNote?Fit(patchNote,iw,R(18)):0;
+   int pathRowH=showCopyDrop?R(26):Math.Max(R(22),copySz);
+   int headerTextX=pad+dotSz+R(9),headerTextW=Math.Max(1,iw-dotSz-R(15)-scanW);
+   int verH=Fit(patchVer,headerTextW,R(15));
+   int titleBlockH=R(19)+verH;
+   int headerH=Math.Max(dotSz,titleBlockH);
+   int compatH=Fit(patchCompat,iw,R(16));
+   int noteH=showNote?Fit(patchNote,iw,R(16)):0;
 
-   patchTargetSel.SetBounds(margin,R(4)+scroll,cardW,R(34));
-   int verY=R(10)+scanH+R(6);
-   int compatY=verY+verH+R(3);
+   int segH=R(32);
+   patchTargetSel.SetBounds(margin,R(4)+scroll,cardW,segH);
+   int statusTop=R(4)+segH+R(8);
+   int compatY=R(10)+headerH+R(5);
    int toggleY=compatY+compatH+R(4),toggleH=R(18);
    int pathY=toggleY+toggleH+R(4);
    int statusH=showPathBlock?pathY+pathRowH+R(10):toggleY+toggleH+R(8);
-   patchStatusCard.SetBounds(margin,R(46)+scroll,cardW,statusH);
-   patchStatusDot.SetBounds(pad,R(10)+(scanH-dotSz)/2,dotSz,dotSz);
-   patchBadge.SetBounds(pad+dotSz+R(6),R(10)+(scanH-R(22))/2,Math.Max(1,iw-dotSz-R(10)-scanW),R(22));
-   patchScanBtn.SetBounds(pad+Math.Max(0,iw-scanW),R(10),scanW,scanH);
-   patchVer.SetBounds(pad,verY,iw,verH);
+   patchStatusCard.SetBounds(margin,statusTop+scroll,cardW,statusH);
+   patchStatusDot.SetBounds(pad,R(10)+Math.Max(0,(headerH-dotSz)/2),dotSz,dotSz);
+   patchBadge.SetBounds(headerTextX,R(9),headerTextW,R(19));
+   patchVer.SetBounds(headerTextX,R(28),headerTextW,verH);
+   patchScanBtn.SetBounds(pad+Math.Max(0,iw-scanW),R(10)+Math.Max(0,(headerH-scanH)/2),scanW,scanH);
    patchCompat.SetBounds(pad,compatY,iw,compatH);
-   patchPathToggle.Text=patchPathExpanded?L.T("Скрыть путь и файл ▾"):L.T("Путь и файл ▸");
+   patchPathToggle.Text=patchPathExpanded?L.T("Скрыть путь и файл"):L.T("Путь и файл");
    patchPathToggle.SetBounds(pad,toggleY,iw,toggleH);
 
    patchPath.Visible=showPathBlock&&!showCopyDrop;
@@ -334,6 +436,11 @@ namespace AntigravityGeminiDns {
    if(showPathBlock){
     if(showCopyDrop){
      patchCopySelect.SetBounds(pad,pathY,pathAvailW,pathRowH);
+     int maxItemW=Math.Max(R(80),pathAvailW-R(46));
+     for(int ci=0;ci<patchCopyPaths.Count&&ci<patchCopySelect.Items.Count;ci++){
+      patchCopySelect.Items[ci]=CompactPatchPath(patchCopyPaths[ci],patchCopySelect.Font,maxItemW);
+     }
+     patchCopySelect.Invalidate();
     }else{
      patchPath.Text=CompactPatchPath(patchFullPath,patchPath.Font,pathAvailW);
      patchPath.SetBounds(pad,pathY,pathAvailW,pathRowH);
@@ -346,48 +453,52 @@ namespace AntigravityGeminiDns {
     if(showReset){rx-=resetSz+R(4);patchResetPathBtn.SetBounds(rx,pathY+(pathRowH-copySz)/2,resetSz,copySz);}
    }
 
-   int y=R(46)+statusH+R(8);
-   int ay=R(12);
+   int y=statusTop+statusH+R(8);
+   int ay=R(10);
    if(showRule){
-    patchRuleCap.SetBounds(pad,R(10),iw,R(14));
-    patchRuleSelect.SetBounds(pad,R(28),iw,R(34));
-    ay=R(28)+R(34)+R(8);
+    patchRuleCap.SetBounds(pad,R(9),iw,R(14));
+    patchRuleSelect.SetBounds(pad,R(26),iw,R(32));
+    ay=R(26)+R(32)+R(8);
    }
-   int applyH=patchApplyBtn.Visible?R(34):0,secH=R(32);
+   int applyH=patchApplyBtn.Visible?R(32):0,secH=R(30);
    int secY=patchApplyBtn.Visible?ay+applyH+R(6):ay;
-   int noteY=secY+secH+R(6);
-   int actionH=showNote?noteY+noteH+R(10):secY+secH+R(10);
+   int dryTextW=TextRenderer.MeasureText(patchDryBtn.Text??"",patchDryBtn.Font,Size.Empty,TextFormatFlags.SingleLine|TextFormatFlags.NoPadding).Width;
+   int restTextW=TextRenderer.MeasureText(patchRestoreBtn.Text??"",patchRestoreBtn.Font,Size.Empty,TextFormatFlags.SingleLine|TextFormatFlags.NoPadding).Width;
+   int dryW=Math.Max(R(106),Math.Min(R(136),dryTextW+R(46)));
+   int restW=iw-dryW-R(8);
+   bool sideBySide=restW>=restTextW+R(46);
+   int secBottom;
+   if(sideBySide){
+    patchRestoreBtn.SetBounds(pad,secY,restW,secH);
+    patchDryBtn.SetBounds(pad+restW+R(8),secY,dryW,secH);
+    secBottom=secY+secH;
+   }else{
+    patchRestoreBtn.SetBounds(pad,secY,iw,secH);
+    int dryY=secY+secH+R(6);
+    patchDryBtn.SetBounds(pad,dryY,iw,R(28));
+    secBottom=dryY+R(28);
+   }
+   int noteY=secBottom+R(6);
+   int actionH=showNote?noteY+noteH+R(9):secBottom+R(10);
    patchActionCard.SetBounds(margin,y+scroll,cardW,actionH);
    patchApplyBtn.SetBounds(pad,ay,iw,applyH);
-   int dryPref=patchDryBtn.PreferredWidth()-R(24);
-   int dryW=Math.Max(R(92),Math.Min(Math.Max(R(92),(int)(iw*0.38f)),dryPref));
-   int restoreW=Math.Max(1,iw-dryW-R(8));
-   patchDryBtn.SetBounds(pad,secY,dryW,secH);
-   patchRestoreBtn.SetBounds(pad+dryW+R(8),secY,restoreW,secH);
    patchNote.Visible=showNote;
    if(showNote)patchNote.SetBounds(pad,noteY,iw,noteH);
 
    y+=actionH+R(8);
-   int minBodyH=R(116);
-   int room=page.ClientSize.Height-y-R(6);
-   int outH=Math.Max(minBodyH,room);
+   int copyDetSz=R(24);
+   int outTop=R(33);
+   int contentH=patchOutput.MeasureHeight(iw,s);
+   int minBodyH=R(84);
+   int outH=Math.Max(minBodyH,outTop+contentH+R(10));
    patchOutputCard.SetBounds(margin,y+scroll,cardW,outH);
-   patchOutputCap.SetBounds(pad,R(10),iw,R(14));
+   patchOutputIcon.SetBounds(pad,R(9),R(14),R(14));
+   patchOutputCap.SetBounds(pad+R(20),R(8),Math.Max(1,iw-copyDetSz-R(26)),R(16));
+   patchCopyDetailsBtn.SetBounds(pad+iw-copyDetSz,R(5),copyDetSz,copyDetSz);
 
-   int outTop=R(28),outBoxH=Math.Max(R(60),outH-outTop-R(10));
+   int outBoxH=Math.Max(R(44),outH-outTop-R(10));
    patchOutput.Visible=true;
    patchOutput.SetBounds(pad,outTop,iw,outBoxH);
-   patchOutputScroll?.SyncFromTarget();
-   if(patchOutputScroll!=null){
-    if(patchOutputScroll.Visible){
-     int sbW=R(10),sbGap=R(4);
-     patchOutput.SetBounds(pad,outTop,Math.Max(1,iw-sbW-sbGap),outBoxH);
-     patchOutputScroll.SetBounds(pad+iw-sbW,outTop,sbW,outBoxH);
-     patchOutputScroll.SyncFromTarget();
-    }else{
-     patchOutputScroll.SetBounds(pad+iw,outTop,R(10),outBoxH);
-    }
-   }
    patchLayoutKey=key;
    return patchLayoutNeed=y+outH+R(6);
   }
@@ -413,18 +524,77 @@ namespace AntigravityGeminiDns {
    _=>Theme.Muted
   };
 
-  static string SignatureLabel(PatchSignatureState sig)=>sig switch{
-   PatchSignatureState.Valid=>L.T("подтверждена"),
-   PatchSignatureState.InvalidOrTampered=>L.T("нарушена"),
-   PatchSignatureState.NotSigned=>L.T("отсутствует"),
-   _=>L.T("не применимо")
-  };
+  static (string Screen,string Copy,Color Color) FormatSignatureDisplay(PatchSignatureState sig,PatchState state,string publisher,bool isJs,string detail=null) {
+   string pubSuffix=string.IsNullOrWhiteSpace(publisher)?"":" ("+publisher+")";
+   string detailSuffix=string.IsNullOrWhiteSpace(detail)?"":" ["+detail+"]";
+   return sig switch{
+    PatchSignatureState.Valid=>(
+     string.IsNullOrWhiteSpace(publisher)?L.T("подтверждена"):L.F("подтверждена ({0})",publisher),
+     L.T("подтверждена")+pubSuffix+detailSuffix,
+     Theme.Green),
+    PatchSignatureState.InvalidatedByPatch=>(
+     string.IsNullOrWhiteSpace(publisher)?L.T("снята патчем AGDNS"):L.F("снята патчем AGDNS ({0})",publisher),
+     L.T("снята патчем AGDNS")+pubSuffix+L.T(" — вернётся при откате")+detailSuffix,
+     Theme.Muted),
+    PatchSignatureState.InvalidOrTampered when state==PatchState.ExternalPatch=>(
+     string.IsNullOrWhiteSpace(publisher)?L.T("изменена внешним патчем"):L.F("изменена внешним патчем ({0})",publisher),
+     L.T("изменена внешним патчем")+pubSuffix+detailSuffix,
+     Theme.Amber),
+    PatchSignatureState.InvalidOrTampered=>(
+     string.IsNullOrWhiteSpace(publisher)?L.T("нарушена"):L.F("нарушена ({0})",publisher),
+     L.T("нарушена")+pubSuffix+detailSuffix,
+     Theme.Amber),
+    PatchSignatureState.NotSigned=>(
+     L.T("отсутствует"),
+     L.T("отсутствует")+detailSuffix,
+     Theme.Muted),
+    _=>isJs
+     ?(L.T("не применимо (JS)"),L.T("не применимо (JS)"),Theme.Muted)
+     :(L.T("не применимо"),L.T("не применимо")+detailSuffix,Theme.Muted)
+   };
+  }
+
+  (bool Found,PatchState State,string Path,string Version,bool IsHubCopy) ResolveIdeLinkedCliStatus() {
+   if(!patchStatuses.TryGetValue(PatchTargetId.CliAgy,out var cliSt)||cliSt==null||cliSt.State==PatchState.NotInstalled){
+    return (false,PatchState.NotInstalled,null,null,false);
+   }
+   if(PatchScanner.IsIdeHubCliPath(PatchTargetId.CliAgy,cliSt.TargetPath)){
+    return (true,cliSt.State,cliSt.TargetPath,cliSt.Version,true);
+   }
+   if(!cliSt.AdditionalCopies.IsDefaultOrEmpty){
+    var hub=cliSt.AdditionalCopies.FirstOrDefault(c=>c.IsIdeHub);
+    if(hub!=null){
+     return (true,hub.State,hub.Path,hub.Version,true);
+    }
+   }
+   if(cliSt.State==PatchState.Patched&&cliSt.HasIncompleteAdditionalCopy){
+    var firstBad=cliSt.AdditionalCopies.FirstOrDefault(c=>c.State!=PatchState.Patched&&c.State!=PatchState.ExternalPatch);
+    return (true,firstBad?.State??PatchState.Unpatched,firstBad?.Path??cliSt.TargetPath,firstBad?.Version??cliSt.Version,false);
+   }
+   return (true,cliSt.State,cliSt.TargetPath,cliSt.Version,false);
+  }
+
+  static string FormatAdditionalCopyLine(PatchCopyStatus copy) {
+   string hubTag=copy.IsIdeHub?" [IDE]":"";
+   string stateStr=copy.State switch{
+    PatchState.Patched=>L.T("патч применён"),
+    PatchState.ExternalPatch=>L.T("патч применён (внешне)"),
+    PatchState.Unpatched=>L.T("без патча"),
+    PatchState.StaleAfterUpdate=>L.T("устарело"),
+    PatchState.RecoveryNeeded=>L.T("требуется восстановление"),
+    PatchState.IncompatibleVersion=>L.T("несовместимо"),
+    _=>PatcherMessages.StateLabel(copy.State)
+   };
+   string ver=string.IsNullOrWhiteSpace(copy.Version)?"":" · v"+copy.Version;
+   return copy.Path+hubTag+" — "+stateStr+ver;
+  }
 
   void SetPatchStatusBadge(string text,Color color){
    patchBadge.Text=text;
    patchBadge.ForeColor=color;
    patchDotColor=color;
    patchStatusDot.Invalidate();
+   patchStatusCard?.Invalidate();
   }
 
   void RenderPatchTarget() {
@@ -460,12 +630,20 @@ namespace AntigravityGeminiDns {
     patchRuleSelect.SetSelectedSilently(0);
     patchCopySelect.Visible=false;patchPath.Visible=patchPathExpanded;
     patchResetPathBtn.Visible=patchPathExpanded&&!string.IsNullOrWhiteSpace(GetSavedPatchPath(patchTarget));
-    patchOutput.Text=patchSummaries.TryGetValue(patchTarget,out string idleSum)&&!string.IsNullOrEmpty(idleSum)
+    patchOutput.SetContent(patchSummaries.TryGetValue(patchTarget,out var idleSum)&&idleSum!=null
      ?idleSum
-     :L.T("Нажмите «Анализ» для предпросмотра смещений и SHA-256 без записи на диск.");
+     :PatchDetailContent.Notice(L.T("Нажмите «Анализ» для предпросмотра без записи на диск."),Theme.Muted,""));
    }else{
     if(patchBusyKind==PatchBusyKind.None){
-     SetPatchStatusBadge(PatcherMessages.StateLabel(st.State),PatchBadgeColor(st.State));
+     var linkedCli=st.TargetId==PatchTargetId.AntigravityIde?ResolveIdeLinkedCliStatus():default;
+     bool ideNeedsCli=st.TargetId==PatchTargetId.AntigravityIde&&st.State==PatchState.Patched&&linkedCli.Found&&linkedCli.State!=PatchState.Patched&&linkedCli.State!=PatchState.ExternalPatch;
+     if(st.State==PatchState.Patched&&st.HasIncompleteAdditionalCopy){
+      SetPatchStatusBadge(L.T("Патч не на всех копиях"),Theme.Amber);
+     }else if(ideNeedsCli){
+      SetPatchStatusBadge(linkedCli.IsHubCopy?L.T("Нужен патч CLI (.gemini)"):L.T("Нужен патч CLI"),Theme.Amber);
+     }else{
+      SetPatchStatusBadge(PatcherMessages.StateLabel(st.State),PatchBadgeColor(st.State));
+     }
     }
     bool hasPath=!string.IsNullOrWhiteSpace(st.TargetPath);
     patchFullPath=hasPath?st.TargetPath:L.T("Путь не найден")+" ("+PatchTargetCatalog.Get(patchTarget).RelativeBinaryHint+")";
@@ -487,31 +665,42 @@ namespace AntigravityGeminiDns {
      foreach(string p in st.AdditionalPaths)if(!patchCopyPaths.Contains(p,StringComparer.OrdinalIgnoreCase))patchCopyPaths.Add(p);
      foreach(string p in patchCopyPaths)patchCopySelect.Items.Add(CompactPatchPath(p,patchCopySelect.Font,200));
      patchCopySelect.SetSelectedSilently(hasPath?0:-1);
-     patchCopySelect.Detail=i=>i==0?(st.Version!=null?"v"+st.Version:"—",Theme.Muted):("",Theme.Muted);
+     patchCopySelect.Detail=i=>{
+      if(i==0)return (!string.IsNullOrWhiteSpace(st.Version)?("v"+st.Version):"",Theme.Muted);
+      if(i>0&&i<patchCopyPaths.Count&&!st.AdditionalCopies.IsDefaultOrEmpty){
+       var ci=st.AdditionalCopies.FirstOrDefault(c=>string.Equals(c.Path,patchCopyPaths[i],StringComparison.OrdinalIgnoreCase));
+       if(ci!=null){
+        string tag=ci.State==PatchState.Patched||ci.State==PatchState.ExternalPatch?(string.IsNullOrWhiteSpace(ci.Version)?"OK":"v"+ci.Version):L.T("без патча");
+        return (tag,ci.State==PatchState.Patched||ci.State==PatchState.ExternalPatch?Theme.Green:Theme.Amber);
+       }
+      }
+      return ("",Color.Empty);
+     };
      patchPathTip.SetToolTip(patchCopySelect,patchFullPath);
     }
     patchCopySelect.Visible=patchPathExpanded&&hasMultiCopies;
     patchPath.Visible=patchPathExpanded&&!hasMultiCopies;
-    patchResetPathBtn.Visible=patchPathExpanded&&(st.IsCustomPath||!string.IsNullOrWhiteSpace(GetSavedPatchPath(patchTarget)));
+    bool hasRealCustomPath=!string.IsNullOrWhiteSpace(GetSavedPatchPath(patchTarget))||(st.IsCustomPath&&!patchViewedCopies.ContainsKey(patchTarget));
+    patchResetPathBtn.Visible=patchPathExpanded&&(hasRealCustomPath||patchViewedCopies.ContainsKey(patchTarget));
 
     if(st.AvailableRules.IsDefaultOrEmpty){
      patchRuleCap.Visible=patchRuleSelect.Visible=false;
      patchRuleSelect.Items.Add(L.T("Нет подтверждённого правила"));
      patchRuleSelect.SetSelectedSilently(0);
     }else{
-     bool showRulePicker=st.AvailableRules.Length>1;
+     bool showRulePicker=st.AvailableRules.Count(r=>r.Compatible)>1;
      patchRuleCap.Visible=patchRuleSelect.Visible=showRulePicker;
      foreach(var r in st.AvailableRules)patchRuleSelect.Items.Add(L.T(r.DisplayName)+(r.Compatible?"":L.T(" · несовместимо")));
-     int activeIdx=!string.IsNullOrWhiteSpace(prevRuleId)?st.AvailableRules.ToList().FindIndex(r=>r.RuleId==prevRuleId):-1;
-     if(activeIdx<0&&!string.IsNullOrWhiteSpace(st.ActiveRuleId))activeIdx=st.AvailableRules.ToList().FindIndex(r=>r.RuleId==st.ActiveRuleId);
+     int activeIdx=!string.IsNullOrWhiteSpace(st.ActiveRuleId)?st.AvailableRules.ToList().FindIndex(r=>r.RuleId==st.ActiveRuleId):-1;
      if(activeIdx<0)activeIdx=st.AvailableRules.ToList().FindIndex(r=>r.Compatible);
+     if(activeIdx<0&&!string.IsNullOrWhiteSpace(prevRuleId))activeIdx=st.AvailableRules.ToList().FindIndex(r=>r.RuleId==prevRuleId);
      patchRuleSelect.SetSelectedSilently(activeIdx<0?0:activeIdx);
     }
 
-    if(patchSummaries.TryGetValue(patchTarget,out string cachedSum)&&!string.IsNullOrEmpty(cachedSum)){
-     patchOutput.Text=cachedSum;
+    if(patchSummaries.TryGetValue(patchTarget,out var cachedSum)&&cachedSum!=null){
+     patchOutput.SetContent(cachedSum);
     }else{
-     patchOutput.Text=FormatLevel3TechnicalDetails(st);
+     patchOutput.SetContent(BuildLevel3TechnicalDetails(st));
     }
    }
    UpdatePatchButtons();
@@ -519,8 +708,21 @@ namespace AntigravityGeminiDns {
    if(IsHandleCreated)FitServiceViewport();
   }
 
-  static string BuildLevel1Explanation(PatchTargetStatus st) {
+  string BuildLevel1Explanation(PatchTargetStatus st) {
    if(st==null)return "";
+   if(st.State==PatchState.Patched&&st.HasIncompleteAdditionalCopy){
+    return st.CanSyncCopies
+     ?L.T("Основная копия пропатчена, но другая копия без патча (нужна для Antigravity IDE). Нажмите «Применить ко всем копиям».")
+     :L.T("Основная копия пропатчена, но другая копия требует проверки (см. подробности ниже).");
+   }
+   if(st.TargetId==PatchTargetId.AntigravityIde&&st.State==PatchState.Patched){
+    var linked=ResolveIdeLinkedCliStatus();
+    if(linked.Found&&linked.State!=PatchState.Patched&&linked.State!=PatchState.ExternalPatch){
+     return linked.IsHubCopy
+      ?L.T("Файл main.js пропатчен, но Antigravity IDE запускает ~/.gemini/bin/agy.exe — эта копия без патча. Перейдите на вкладку «CLI (agy)» и примените патч.")
+      :L.T("Файл main.js пропатчен, но связанный CLI (agy) без патча. Перейдите на вкладку «CLI (agy)» и примените патч.");
+    }
+   }
    return st.State switch{
     PatchState.Unpatched=>st.UpdatedSinceLastPatch
      ?L.T("Приложение обновилось с момента прошлого патча; новая сборка готова к применению.")
@@ -534,15 +736,26 @@ namespace AntigravityGeminiDns {
     PatchState.NotInstalled=>st.IsCustomPath
      ?L.T("Выбранный вручную файл не найден. Укажите другой путь или верните автопоиск.")
      :L.T("Приложение не найдено в стандартных папках. Выберите файл вручную кнопкой «Обзор»."),
-    PatchState.StaleAfterUpdate=>L.T("Файл изменился после прошлого патча (вероятно, обновился). Откат заблокирован во избежание повреждения."),
+    PatchState.StaleAfterUpdate=>L.T("Приложение обновилось после прошлого патча; для текущей сборки нет подтверждённого правила."),
     PatchState.RecoveryNeeded=>L.T("Предыдущая операция не завершилась. Нажмите «Восстановить оригинал»."),
     PatchState.IncompatibleVersion=>L.Swap(string.IsNullOrWhiteSpace(st.Message)?PatcherMessages.NoVerifiedRuleMessage:st.Message,L.En),
     _=>L.Swap(st.Message??"",L.En)
    };
   }
 
-  static string PatchExplanation(PatchTargetStatus st) {
+  string PatchExplanation(PatchTargetStatus st) {
    if(st==null)return PatcherMessages.ServerLimitationNote;
+   if(st.TargetId==PatchTargetId.AntigravityIde){
+    var linked=ResolveIdeLinkedCliStatus();
+    if(linked.Found&&linked.State!=PatchState.Patched&&linked.State!=PatchState.ExternalPatch){
+     return linked.IsHubCopy
+      ?L.T("Antigravity IDE 2.9+ запускает ~/.gemini/bin/agy.exe (--hub). Откройте «CLI (agy)» и нажмите «Применить ко всем копиям».")
+      :L.T("Для работы панели ИИ и входа в Antigravity IDE 2.9+ примените также патч на вкладке «CLI (agy)» (agy.exe --hub).");
+    }
+   }
+   if(st.CanSyncCopies){
+    return L.T("Патч будет применён к непропатченным копиям; оригиналы сохранятся в хранилище AGDNS.");
+   }
    string line=st.State switch{
     PatchState.Unpatched=>st.CanApply
      ?(st.RequiresElevation?L.T("Изменения обратимы; для записи потребуется запрос прав администратора (UAC)."):L.T("Изменения обратимы; исходный файл сохранится в хранилище AGDNS."))
@@ -555,7 +768,7 @@ namespace AntigravityGeminiDns {
      :L.T("Применение и откат недоступны: нет проверенной оригинальной резервной копии."),
     PatchState.NotInstalled=>L.T("Укажите файл вручную кнопкой «Обзор» или установите приложение."),
     PatchState.IncompatibleVersion=>L.T("Применение заблокировано политикой проверки совместимости."),
-    PatchState.StaleAfterUpdate=>L.T("Откат недоступен: резервная копия относится к прежней сборке."),
+    PatchState.StaleAfterUpdate=>L.T("Откат к прежней сборке заблокирован для безопасности."),
     PatchState.RecoveryNeeded=>st.CanRestore
      ?L.T("Доступно безопасное восстановление из проверенной резервной копии.")
      :L.T("Автоматический откат невозможен: резервная копия в хранилище не найдена."),
@@ -577,43 +790,128 @@ namespace AntigravityGeminiDns {
    };
   }
 
-  static string FormatLevel3TechnicalDetails(PatchTargetStatus st) {
-   if(st==null)return L.T("Нажмите «Анализ» для предпросмотра смещений и SHA-256 без записи на диск.");
-   var lines=new List<string>();
-   if(!string.IsNullOrWhiteSpace(st.TargetPath)){
-    lines.Add(L.T("Путь: ")+st.TargetPath+(st.IsCustomPath?L.T(" (выбран вручную)"):L.T(" (автопоиск)")));
-   }else{
-    lines.Add(L.T("Путь: не найден"));
+  static string FormatFileSize(long bytes) {
+   if(bytes<=0)return "0 B";
+   if(bytes>=1024L*1024L)return (bytes/(1024.0*1024.0)).ToString("0.0",System.Globalization.CultureInfo.InvariantCulture)+(L.En?" MB":" МБ");
+   if(bytes>=1024L)return (bytes/1024.0).ToString("0.0",System.Globalization.CultureInfo.InvariantCulture)+(L.En?" KB":" КБ");
+   return bytes+" B";
+  }
+
+  static string FormatSiteSummary(ImmutableArray<PatchSiteDiagnostic> sites) {
+   if(sites.IsDefaultOrEmpty)return null;
+   int total=sites.Length;
+   int ok=sites.Count(s=>s.State==PatchSiteMatchState.Unpatched||s.State==PatchSiteMatchState.Patched);
+   var missing=sites.Where(s=>s.State==PatchSiteMatchState.Missing||s.State==PatchSiteMatchState.Ambiguous||s.State==PatchSiteMatchState.Mixed).Select(s=>s.SiteId).ToArray();
+   if(missing.Length==0)return L.F("{0}/{1} участков подтверждено",ok,total);
+   return L.F("{0}/{1} участков · изменено: {2}",ok,total,string.Join(", ",missing));
+  }
+
+  static string FriendlyPatchReason(string code) {
+   return (code??"").Trim() switch{
+    PatcherCodes.NoVerifiedRuleForBuild=>L.T("Сборка не поддерживается правилом"),
+    PatcherCodes.StaleAfterUpdate=>L.T("Файл обновился"),
+    PatcherCodes.UnknownVersion=>L.T("Версия не определена"),
+    PatcherCodes.AlreadyPatched=>L.T("Уже пропатчено"),
+    PatcherCodes.ExternalPatchDetected=>L.T("Внешний патч"),
+    PatcherCodes.TargetInUse=>L.T("Файл занят процессом"),
+    PatcherCodes.ElevationRequired=>L.T("Нужны права администратора"),
+    PatcherCodes.DryRunReady=>L.T("Готов к применению"),
+    PatcherCodes.SymlinkOrReparseRejected=>L.T("Небезопасная ссылка (reparse)"),
+    PatcherCodes.VersionMismatch=>L.T("Неподдерживаемая версия"),
+    _=>string.IsNullOrWhiteSpace(code)?L.T("Недоступно"):code
+   };
+  }
+
+  PatchDetailContent BuildLevel3TechnicalDetails(PatchTargetStatus st) {
+   if(st==null)return PatchDetailContent.Notice(L.T("Нажмите «Анализ» для предпросмотра без записи на диск."),Theme.Muted,"");
+   var rows=new List<PatchDetailRow>();
+   var copyLines=new List<string>();
+   void Add(string label,string value,Color? color=null,bool mono=false,bool fullWidth=false,string copyValue=null){
+    rows.Add(new PatchDetailRow(label,value,color??Theme.LogText,mono,fullWidth));
+    copyLines.Add(label+": "+(copyValue??value));
    }
-   if(!st.AdditionalPaths.IsDefaultOrEmpty&&st.AdditionalPaths.Length>0){
-    lines.Add(L.F("Другие копии ({0}): ",st.AdditionalPaths.Length)+string.Join("; ",st.AdditionalPaths));
+   void AddCopyOnly(string label,string value){
+    if(!string.IsNullOrWhiteSpace(value))copyLines.Add(label+": "+value);
+   }
+
+   if(!string.IsNullOrWhiteSpace(st.TargetPath)){
+    string srcTag=st.IsCustomPath?L.T("выбран вручную"):L.T("автопоиск");
+    Add(L.T("Файл"),st.TargetPath,Theme.LogText,mono:true,fullWidth:false,copyValue:st.TargetPath+" ("+srcTag+")");
+   }else{
+    Add(L.T("Файл"),L.T("не найден"),Theme.Muted);
+   }
+   if(!st.AdditionalCopies.IsDefaultOrEmpty&&st.AdditionalCopies.Length>0){
+    bool anyBad=st.AdditionalCopies.Any(c=>c.State!=PatchState.Patched&&c.State!=PatchState.ExternalPatch);
+    Color copyCol=anyBad?Theme.Amber:Theme.Green;
+    string copyText=string.Join("\n",st.AdditionalCopies.Select(FormatAdditionalCopyLine));
+    Add(L.F("Другие копии ({0})",st.AdditionalCopies.Length),copyText,copyCol,mono:true,fullWidth:true);
+   }else if(!st.AdditionalPaths.IsDefaultOrEmpty&&st.AdditionalPaths.Length>0){
+    Add(L.F("Другие копии ({0})",st.AdditionalPaths.Length),string.Join("\n",st.AdditionalPaths),Theme.Muted,mono:true,fullWidth:true);
+   }
+   if(st.TargetId==PatchTargetId.AntigravityIde){
+    var linked=ResolveIdeLinkedCliStatus();
+    if(linked.Found){
+     bool linkedOk=linked.State==PatchState.Patched||linked.State==PatchState.ExternalPatch;
+     string linkedLabel=linkedOk
+      ?PatcherMessages.StateLabel(linked.State)
+      :(linked.State==PatchState.Unpatched?L.T("без патча"):PatcherMessages.StateLabel(linked.State))+(linked.IsHubCopy?" (.gemini)":"");
+     Color linkedCol=linkedOk?Theme.Green:Theme.Amber;
+     Add(L.T("Связанный CLI"),linkedLabel,linkedCol,copyValue:linkedLabel+(string.IsNullOrWhiteSpace(linked.Path)?"":" · "+linked.Path));
+    }
    }
    if(st.State!=PatchState.NotInstalled){
-    string ver=string.IsNullOrWhiteSpace(st.Version)?L.T("не определена"):st.Version+(string.IsNullOrWhiteSpace(st.VersionSource)?"":" ("+st.VersionSource+")");
-    lines.Add(L.T("Версия: ")+ver);
-    if(!string.IsNullOrWhiteSpace(st.Architecture))lines.Add(L.T("Архитектура: ")+st.Architecture);
-    lines.Add(L.T("Подпись: ")+SignatureLabel(st.SignatureState));
-    if(!string.IsNullOrWhiteSpace(st.CurrentSha256))lines.Add("SHA-256: "+ShortSha(st.CurrentSha256)+" · "+st.FileSize+" B");
-    lines.Add(L.T("Хранилище AGDNS: ")+(st.HasVaultBackup?L.T("есть (")+ShortSha(st.VaultBackupSha256)+")":L.T("нет")));
-    lines.Add(L.T("Внешняя копия: ")+ExternalBackupDescription(st));
+    string verShort=string.IsNullOrWhiteSpace(st.Version)?L.T("не определена"):"v"+st.Version;
+    string verCopy=string.IsNullOrWhiteSpace(st.Version)?L.T("не определена"):st.Version+(string.IsNullOrWhiteSpace(st.VersionSource)?"":" ("+st.VersionSource+")");
+    bool isJs=PatchTargetCatalog.Get(st.TargetId).IsElectronJs;
+    var sigUi=FormatSignatureDisplay(st.SignatureState,st.State,st.SignaturePublisher,isJs,st.SignatureDetail);
+    Add(L.T("Сборка"),verShort+(string.IsNullOrWhiteSpace(st.Architecture)?"":" · "+st.Architecture)+" · "+FormatFileSize(st.FileSize),string.IsNullOrWhiteSpace(st.Version)?Theme.Amber:Theme.Text,
+     copyValue:verCopy+" · "+(st.Architecture??"—")+" · "+st.FileSize+" B");
+    Add(L.T("Подпись"),sigUi.Screen,sigUi.Color,copyValue:sigUi.Copy);
+    AddCopyOnly("SHA-256",st.CurrentSha256);
+
+    if(st.HasVaultBackup){
+     Add(L.T("Копия"),L.T("есть в хранилище AGDNS"),Theme.Green,copyValue:L.T("хранилище AGDNS (")+st.VaultBackupSha256+")");
+    }else if(st.ExternalBackupState==PatchExternalBackupState.VerifiedOriginal){
+     Add(L.T("Копия"),ExternalBackupDescription(st),Theme.Green);
+    }else if(!string.IsNullOrWhiteSpace(st.StaleVaultBackupSha256)){
+     string oldVer=string.IsNullOrWhiteSpace(st.StaleJournalVersion)?"":("v"+st.StaleJournalVersion+" · ");
+     Add(L.T("Копия"),L.T("от прошлой сборки")+(string.IsNullOrWhiteSpace(st.StaleJournalVersion)?"":" (v"+st.StaleJournalVersion+")"),Theme.Amber,copyValue:oldVer+st.StaleVaultBackupSha256);
+    }else{
+     Add(L.T("Копия"),L.T("нет"),Theme.Muted);
+    }
+    if(st.ExternalBackupState!=PatchExternalBackupState.None&&st.ExternalBackupState!=PatchExternalBackupState.VerifiedOriginal){
+     AddCopyOnly(L.T("Внешняя копия"),ExternalBackupDescription(st));
+    }
+
     if(!st.AvailableRules.IsDefaultOrEmpty){
+     var preferredRule=st.AvailableRules.FirstOrDefault(r=>!string.IsNullOrWhiteSpace(st.ActiveRuleId)&&r.RuleId==st.ActiveRuleId)
+      ??st.AvailableRules.FirstOrDefault(r=>r.Compatible)
+      ??st.AvailableRules.OrderByDescending(r=>r.SiteDiagnostics.IsDefaultOrEmpty?0:r.SiteDiagnostics.Count(s=>s.State==PatchSiteMatchState.Unpatched||s.State==PatchSiteMatchState.Patched)).First();
      foreach(var r in st.AvailableRules){
-      lines.Add(L.T("Правило: ")+r.RuleId+" · "+(r.Compatible?L.T("совместимо"):L.Swap(r.CompatibilityNote,L.En)));
+      string siteStr=FormatSiteSummary(r.SiteDiagnostics);
+      string screenRule=r.Compatible?L.T("совместимо")+(string.IsNullOrEmpty(siteStr)?"":" · "+siteStr):(!string.IsNullOrEmpty(siteStr)?siteStr:L.Swap(r.CompatibilityNote,L.En));
+      string copyRule=r.RuleId+" · "+(r.Compatible?"compatible":L.Swap(r.CompatibilityNote,L.En))+(string.IsNullOrEmpty(siteStr)?"":" ["+siteStr+"]");
+      if(ReferenceEquals(r,preferredRule)){
+       Add(L.T("Правило"),screenRule,r.Compatible?Theme.Green:Theme.Amber,mono:false,fullWidth:false,copyValue:copyRule);
+      }else{
+       AddCopyOnly(L.T("Правило"),copyRule);
+      }
      }
     }
    }
-   if(!string.IsNullOrWhiteSpace(st.ReasonCode))lines.Add(L.T("Код состояния: ")+st.ReasonCode);
-   lines.Add(PatcherMessages.ServerLimitationNote);
-   return string.Join("\r\n",lines);
+   AddCopyOnly(L.T("Код состояния"),st.ReasonCode);
+   copyLines.Add(PatcherMessages.ServerLimitationNote);
+   return new PatchDetailContent(rows,"",string.Join("\r\n",copyLines));
   }
 
   void UpdatePatchButtons() {
    var st=CurrentPatchStatus;
    var rule=SelectedPatchRule;
    bool canPickRule=!patchBusy&&st!=null&&!st.AvailableRules.IsDefaultOrEmpty&&st.AvailableRules.Length>1;
-   bool canApply=!patchBusy&&st!=null&&st.CanApply&&rule!=null&&rule.Compatible;
+   bool canSync=!patchBusy&&st!=null&&st.CanSyncCopies;
+   bool canApply=!patchBusy&&st!=null&&((st.CanApply&&rule!=null&&rule.Compatible)||st.CanSyncCopies);
    bool canInspect=!patchBusy&&st!=null&&st.CanInspect;
-   bool canRestore=!patchBusy&&st!=null&&st.CanRestore;
+   bool canRestore=!patchBusy&&st!=null&&(st.CanRestore||st.HasRestorableAdditionalCopy);
    bool hasPath=st!=null&&!string.IsNullOrWhiteSpace(st.TargetPath)&&st.State!=PatchState.NotInstalled;
 
    patchTargetSel.Enabled=!patchBusy;
@@ -621,13 +919,15 @@ namespace AntigravityGeminiDns {
    patchBrowseBtn.Enabled=!patchBusy&&windowSession.Interactive;
    patchResetPathBtn.Enabled=!patchBusy;
    patchCopySelect.Enabled=!patchBusy;
-   patchCanResetPath=st==null?!string.IsNullOrWhiteSpace(GetSavedPatchPath(patchTarget)):(st.IsCustomPath||!string.IsNullOrWhiteSpace(GetSavedPatchPath(patchTarget)));
+   patchCanResetPath=st==null?!string.IsNullOrWhiteSpace(GetSavedPatchPath(patchTarget)):(st.IsCustomPath||!string.IsNullOrWhiteSpace(GetSavedPatchPath(patchTarget))||patchViewedCopies.ContainsKey(patchTarget));
    patchCanCopyPath=hasPath;
    patchCopyPathBtn.Enabled=hasPath;
    patchRuleSelect.Enabled=canPickRule;
 
-   bool alreadyPatched=st!=null&&(st.State==PatchState.Patched||st.State==PatchState.ExternalPatch);
-   if(st!=null&&st.State==PatchState.Patched){
+   bool alreadyPatched=st!=null&&(st.State==PatchState.Patched||st.State==PatchState.ExternalPatch)&&!st.CanSyncCopies;
+   if(canSync){
+    patchApplyBtn.Text=L.T("Применить ко всем копиям");
+   }else if(st!=null&&st.State==PatchState.Patched){
     patchApplyBtn.Text=L.T("Патч применён");
    }else if(st!=null&&st.State==PatchState.ExternalPatch){
     patchApplyBtn.Text=L.T("Патч применён (внешне)");
@@ -644,7 +944,7 @@ namespace AntigravityGeminiDns {
 
    patchRestoreBtn.Enabled=canRestore;
    bool rec=st!=null&&st.State==PatchState.RecoveryNeeded;
-   patchRestoreBtn.SetFill(canRestore&&rec?Theme.Red:Theme.Raised);
+   patchRestoreBtn.SetFill(canRestore&&rec?Theme.Danger:Theme.Raised);
    patchRestoreBtn.ForeColor=!canRestore?Theme.MutedDim:rec?Theme.ActionOn:Theme.Text;
    patchNote.Text=PatchExplanation(st);
   }
@@ -665,7 +965,9 @@ namespace AntigravityGeminiDns {
    patchPathTip.SetToolTip(patchCopyPathBtn,L.T("Копировать путь"));
    patchRuleCap.Text=L.T("ПРАВИЛО ПАТЧА");
    patchOutputCap.Text=L.T("ТЕХНИЧЕСКИЕ ПОДРОБНОСТИ");
-   patchDryBtn.Text=L.T("Анализ");
+   patchCopyDetailsBtn.AccessibleName=L.T("Копировать подробности");
+   patchPathTip.SetToolTip(patchCopyDetailsBtn,L.T("Копировать подробности"));
+   patchDryBtn.Text=L.T("Анализ")+" ›";
    patchRestoreBtn.Text=L.T("Восстановить оригинал");
    if(patchScanned&&patchScanLang!=L.En&&!patchBusy){
     patchSummaries.Clear();patchScanned=false;
@@ -677,18 +979,28 @@ namespace AntigravityGeminiDns {
   async Task ScanPatchAsync() {
    if(patchBusy||IsDisposed)return;
    patchBusyKind=PatchBusyKind.Scanning;RenderPatchTarget();
-   var opts=BuildPatchScanOptions();
    try{
     patchCts?.Cancel();patchCts?.Dispose();
     patchCts=CancellationTokenSource.CreateLinkedTokenSource(lifeCts.Token);
+    bool normalizedPaths=await Task.Run(()=>NormalizeRedundantSavedPatchPaths(),patchCts.Token);
+    if(IsDisposed)return;
+    if(normalizedPaths)SaveSettings();
+    var opts=BuildPatchScanOptions();
     var results=await Task.Run(()=>PatchScanner.Scan(opts),patchCts.Token);
     if(IsDisposed)return;
     patchStatuses.Clear();
+    patchSummaries.Clear();
     foreach(var s in results)patchStatuses[s.TargetId]=s;
     patchScanned=true;patchScanLang=L.En;
-    Log(L.T("Патч: сканирование завершено"));
+    string brief=string.Join(", ",results.Where(s=>s.State!=PatchState.NotInstalled).Select(s=>{
+     string stLbl=s.State==PatchState.Patched&&s.HasIncompleteAdditionalCopy?L.T("не все копии"):PatcherMessages.StateLabel(s.State);
+     return s.DisplayName+": "+stLbl;
+    }));
+    string screenLine=string.IsNullOrEmpty(brief)?L.T("Патч: приложения не найдены"):L.T("Патч: проверка завершена — ")+brief;
+    string rawLine="Patch scan: "+string.Join(" | ",results.Select(s=>s.TargetId+"="+s.State+(s.HasIncompleteAdditionalCopy?"(incompleteCopies)":"")+" v="+(s.Version??"?")+" sig="+s.SignatureState));
+    LogEvent(screenLine,rawLine,"PATCH");
    }catch(OperationCanceledException){}
-   catch(Exception e){if(!IsDisposed){string errText=L.T("Ошибка сканирования: ")+e.Message;patchSummaries[patchTarget]=errText;patchOutput.Text=errText;Log("Patch scan: "+e.Message);}}
+   catch(Exception e){if(!IsDisposed){var errContent=PatchDetailContent.Notice(L.T("Ошибка сканирования: ")+e.Message,Theme.Red,PatcherMessages.ServerLimitationNote);patchSummaries[patchTarget]=errContent;patchOutput.SetContent(errContent);LogEvent(L.T("Патч: ошибка проверки файлов"),"Patch scan error: "+e.Message,"ERR");}}
    finally{patchBusyKind=PatchBusyKind.None;if(!IsDisposed){RenderPatchTarget();}}
   }
 
@@ -702,9 +1014,10 @@ namespace AntigravityGeminiDns {
     var res=await Task.Run(()=>PatchScanner.ScanTarget(id,opts),patchCts.Token);
     if(IsDisposed)return;
     patchStatuses[id]=res;
+    patchSummaries.Remove(id);
     patchScanLang=L.En;
    }catch(OperationCanceledException){}
-   catch(Exception e){if(!IsDisposed){patchSummaries[id]=L.T("Ошибка сканирования: ")+e.Message;Log("Patch scan: "+e.Message);}}
+   catch(Exception e){if(!IsDisposed){patchSummaries[id]=PatchDetailContent.Notice(L.T("Ошибка сканирования: ")+e.Message,Theme.Red,PatcherMessages.ServerLimitationNote);LogEvent(L.T("Патч: ошибка проверки файлов"),"Patch scan error ("+id+"): "+e.Message,"ERR");}}
    finally{patchBusyKind=PatchBusyKind.None;if(!IsDisposed){RenderPatchTarget();}}
   }
 
@@ -712,68 +1025,102 @@ namespace AntigravityGeminiDns {
    var st=CurrentPatchStatus;var rule=SelectedPatchRule;
    if(patchBusy||st==null||!st.CanInspect||IsDisposed)return;
    patchBusyKind=PatchBusyKind.DryRun;RenderPatchTarget();
-   var opts=BuildPatchExecutionOptions();
+   var opts=BuildPatchExecutionOptions(forMutation:false);
    try{
     patchCts?.Cancel();patchCts?.Dispose();
     patchCts=CancellationTokenSource.CreateLinkedTokenSource(lifeCts.Token);
     var plan=await Task.Run(()=>PatchExecutor.PreviewDryRun(st.TargetId,rule?.RuleId,opts),patchCts.Token);
     if(IsDisposed)return;
-    var lines=new List<string>{
-     L.T("Анализ (без записи на диск): ")+(plan.Success?(plan.IsAlreadyPatched?L.T("уже пропатчено"):L.T("готов к применению")):plan.ReasonCode),
-     L.T("Путь: ")+(plan.TargetPath??"—")+(st.IsCustomPath?L.T(" (выбран вручную)"):L.T(" (автопоиск)")),
-     L.T("Архитектура: ")+(plan.Architecture??"—")+" · "+L.T("Подпись: ")+SignatureLabel(plan.SignatureState),
-     L.T("Правило: ")+(plan.RuleId??rule?.RuleId??"—")+(plan.SignatureMatched?L.T(" (сигнатура найдена)"):L.T(" (сигнатура не найдена)")),
-     "SHA-256 до: "+(plan.OriginalSha256??"—"),
-     string.IsNullOrWhiteSpace(plan.PredictedSha256)||plan.PredictedSha256==plan.OriginalSha256?null:"SHA-256 после: "+plan.PredictedSha256,
-     L.T("Размер: ")+plan.OriginalSize+" -> "+plan.PredictedSize+" B",
-     L.T("Участков замены: ")+(plan.Hunks.IsDefault?0:plan.Hunks.Length)+(plan.RequiresElevation?L.T(" · потребуется UAC"):"")+(plan.TargetInUse?L.T(" · файл занят процессом!"):"")
-    };
-    if(!plan.Hunks.IsDefaultOrEmpty){
-     foreach(var h in plan.Hunks.Take(4)){
-      lines.Add("  @0x"+h.Offset.ToString("X")+": "+h.OriginalPreview+" -> "+h.PatchedPreview);
-     }
+    var rows=new List<PatchDetailRow>();
+    var copyLines=new List<string>();
+    void Add(string label,string value,Color? color=null,bool mono=false,bool fullWidth=false,string copyValue=null){
+     rows.Add(new PatchDetailRow(label,value,color??Theme.LogText,mono,fullWidth));
+     copyLines.Add(label+": "+(copyValue??value));
     }
-    lines.Add(L.T("Хранилище AGDNS: ")+(plan.HasVaultBackup?L.T("есть"):L.T("нет"))+" · "+L.T("Внешняя копия: ")+ExternalBackupDescription(st));
-    if(!plan.CacheDirectoriesToClear.IsDefaultOrEmpty)lines.Add(L.T("Очистка кэша Electron: ")+plan.CacheDirectoriesToClear.Length);
-    if(st.SignatureState==PatchSignatureState.Valid&&!plan.IsAlreadyPatched)lines.Add(L.T("Внимание: изменение файла нарушит цифровую подпись Authenticode."));
-    if(!plan.Success&&!string.IsNullOrWhiteSpace(plan.Message))lines.Add(L.T("Причина: ")+L.Swap(plan.Message,L.En));
-    lines.Add(PatcherMessages.ServerLimitationNote);
-    string sum=string.Join("\r\n",lines.Where(x=>!string.IsNullOrEmpty(x)));
+    void AddCopyOnly(string label,string value){
+     if(!string.IsNullOrWhiteSpace(value))copyLines.Add(label+": "+value);
+    }
+    string statusStr=plan.Success?(plan.IsAlreadyPatched?L.T("уже пропатчено"):L.T("готов к применению")):FriendlyPatchReason(plan.ReasonCode);
+    Add(L.T("Анализ"),statusStr,plan.Success?Theme.Green:Theme.Amber,copyValue:statusStr+(string.IsNullOrWhiteSpace(plan.ReasonCode)?"":" ["+plan.ReasonCode+"]"));
+    Add(L.T("Файл"),plan.TargetPath??"—",Theme.LogText,mono:true,fullWidth:false,copyValue:(plan.TargetPath??"—")+(st.IsCustomPath?L.T(" (выбран вручную)"):L.T(" (автопоиск)")));
+    bool isJs=PatchTargetCatalog.Get(st.TargetId).IsElectronJs;
+    var drySigUi=FormatSignatureDisplay(plan.SignatureState,st.State,plan.SignaturePublisher??st.SignaturePublisher,isJs,plan.SignatureDetail??st.SignatureDetail);
+    string dryVer=string.IsNullOrWhiteSpace(plan.Version)?"":("v"+plan.Version+" · ");
+    Add(L.T("Сборка"),dryVer+(plan.Architecture??"—")+" · "+FormatFileSize(plan.OriginalSize),Theme.LogText,
+     copyValue:dryVer+(plan.Architecture??"—")+" · "+plan.OriginalSize+" -> "+plan.PredictedSize+" B");
+    Add(L.T("Подпись"),drySigUi.Screen,drySigUi.Color,copyValue:drySigUi.Copy);
+    AddCopyOnly(L.T("Правило"),(plan.RuleId??rule?.RuleId??"—")+(plan.SignatureMatched?" (matched)":" (not matched)"));
+    string siteStr=FormatSiteSummary(plan.SiteDiagnostics);
+    if(!string.IsNullOrEmpty(siteStr))Add(L.T("Участки"),siteStr,plan.Success?Theme.Green:Theme.Amber,fullWidth:false);
+    AddCopyOnly("SHA-256",(plan.OriginalSha256??"—")+(string.IsNullOrWhiteSpace(plan.PredictedSha256)||plan.PredictedSha256==plan.OriginalSha256?"":" -> "+plan.PredictedSha256));
+    int hunkCount=plan.Hunks.IsDefault?0:plan.Hunks.Length;
+    if(hunkCount>0||plan.TargetInUse){
+     Add(L.T("Замен"),hunkCount+(plan.RequiresElevation?L.T(" · потребуется UAC"):"")+(plan.TargetInUse?L.T(" · файл занят процессом!"):""),plan.TargetInUse?Theme.Red:Theme.LogText);
+    }else{
+     AddCopyOnly(L.T("Замен"),"0");
+    }
+    if(!plan.Hunks.IsDefaultOrEmpty){
+     var hunkLines=plan.Hunks.Take(4).Select(h=>"@0x"+h.Offset.ToString("X")+": "+h.OriginalPreview+" -> "+h.PatchedPreview);
+     AddCopyOnly(L.T("Смещения"),string.Join("; ",hunkLines));
+    }
+    if(!plan.CacheDirectoriesToClear.IsDefaultOrEmpty)AddCopyOnly(L.T("Кэш Electron"),plan.CacheDirectoriesToClear.Length.ToString());
+    if(plan.Success&&!plan.IsAlreadyPatched&&st.SignatureState==PatchSignatureState.Valid){
+     Add(L.T("Внимание"),L.T("Изменение файла снимет цифровую подпись Authenticode."),Theme.Amber,fullWidth:true);
+    }
+    if(!plan.Success&&!string.IsNullOrWhiteSpace(plan.Message)){
+     string reasonText=L.Swap(plan.Message,L.En);
+     // Do not repeat site drift details already displayed in the "Участки" row.
+     bool redundant=!string.IsNullOrEmpty(siteStr)&&reasonText.Contains("/",StringComparison.Ordinal)&&!plan.SiteDiagnostics.IsDefaultOrEmpty;
+     if(redundant)AddCopyOnly(L.T("Причина"),reasonText);
+     else Add(L.T("Причина"),reasonText,Theme.Amber,fullWidth:true);
+    }
+    copyLines.Add(PatcherMessages.ServerLimitationNote);
+    var sum=new PatchDetailContent(rows,"",string.Join("\r\n",copyLines));
     patchSummaries[st.TargetId]=sum;
-    patchOutput.Text=sum;
-    Log("Patch dry-run ("+st.TargetId+"): "+(plan.Success?"OK":plan.ReasonCode));
+    patchOutput.SetContent(sum);
+    LogEvent(L.T("Патч · Анализ")+" ("+st.DisplayName+"): "+statusStr,"Patch dry-run ("+st.TargetId+", v="+(plan.Version??"?")+", sig="+plan.SignatureState+"): "+(plan.Success?"OK":plan.ReasonCode),plan.Success?"PATCH":"WARN");
    }catch(OperationCanceledException){}
-   catch(Exception e){if(!IsDisposed){patchSummaries[st.TargetId]=e.Message;patchOutput.Text=e.Message;Log("Patch dry-run: "+e.Message);}}
+   catch(Exception e){if(!IsDisposed){var err=PatchDetailContent.Notice(e.Message,Theme.Red,PatcherMessages.ServerLimitationNote);patchSummaries[st.TargetId]=err;patchOutput.SetContent(err);LogEvent(L.T("Патч · Анализ")+" ("+st.DisplayName+"): "+L.T("ошибка"),"Patch dry-run error ("+st.TargetId+"): "+e.Message,"ERR");}}
    finally{patchBusyKind=PatchBusyKind.None;if(!IsDisposed)RenderPatchTarget();}
   }
 
   async Task ApplyPatchAsync() {
    var st=CurrentPatchStatus;var rule=SelectedPatchRule;
-   if(patchBusy||st==null||rule==null||!st.CanApply||!rule.Compatible||IsDisposed)return;
+   bool canRun=st!=null&&((st.CanApply&&rule!=null&&rule.Compatible)||st.CanSyncCopies);
+   if(patchBusy||!canRun||IsDisposed)return;
    if(!ConfirmPatchConsequences(st,rule,false))return;
    patchBusyKind=PatchBusyKind.Applying;RenderPatchTarget();
-   var execOpts=BuildPatchExecutionOptions();
+   var execOpts=BuildPatchExecutionOptions(forMutation:true);
    var scanOpts=BuildPatchScanOptions();
+   bool viewingSibling=patchViewedCopies.ContainsKey(st.TargetId);
+   string applyRuleId=(st.CanSyncCopies&&!string.IsNullOrWhiteSpace(st.ActiveRuleId))?st.ActiveRuleId:rule?.RuleId;
+   string expectedSha=(viewingSibling||st.CanSyncCopies)?null:st.CurrentSha256;
    try{
     patchCts?.Cancel();patchCts?.Dispose();
     patchCts=CancellationTokenSource.CreateLinkedTokenSource(lifeCts.Token);
-    var res=await PatchExecutor.ApplyAsync(st.TargetId,rule.RuleId,st.CurrentSha256,execOpts,patchCts.Token);
+    var res=await PatchExecutor.ApplyAsync(st.TargetId,applyRuleId,expectedSha,execOpts,patchCts.Token);
     if(IsDisposed)return;
     FormatPatchResult(res);
     var updated=await Task.Run(()=>PatchScanner.ScanTarget(st.TargetId,scanOpts),patchCts.Token);
-    if(!IsDisposed&&updated!=null)patchStatuses[st.TargetId]=updated;
-    Log("Patch apply ("+st.TargetId+"): "+(res.Success?"OK":res.ReasonCode));
+    if(!IsDisposed&&updated!=null){
+     patchStatuses[st.TargetId]=updated;
+     if(st.TargetId==PatchTargetId.CliAgy)patchSummaries.Remove(PatchTargetId.AntigravityIde);
+    }
+    LogEvent(
+     L.T("Патч · Применение")+" ("+st.DisplayName+"): "+(res.Success?L.T("выполнено"):FriendlyPatchReason(res.ReasonCode)),
+     "Patch apply ("+st.TargetId+", rule="+(res.RuleId??applyRuleId??"?")+", copies="+(res.CopyResults.IsDefault?1:res.CopyResults.Length)+"): "+(res.Success?"OK ["+res.ReasonCode+"]":res.ReasonCode+" — "+res.Message),
+     res.Success?"OK":"ERR");
    }catch(OperationCanceledException){}
-   catch(Exception e){if(!IsDisposed){patchSummaries[st.TargetId]=e.Message;patchOutput.Text=e.Message;Log("Patch apply: "+e.Message);}}
+   catch(Exception e){if(!IsDisposed){var err=PatchDetailContent.Notice(e.Message,Theme.Red,PatcherMessages.ServerLimitationNote);patchSummaries[st.TargetId]=err;patchOutput.SetContent(err);LogEvent(L.T("Патч · Применение")+" ("+st.DisplayName+"): "+L.T("ошибка"),"Patch apply error ("+st.TargetId+"): "+e.Message,"ERR");}}
    finally{patchBusyKind=PatchBusyKind.None;if(!IsDisposed)RenderPatchTarget();}
   }
 
   async Task RestorePatchAsync() {
    var st=CurrentPatchStatus;
-   if(patchBusy||st==null||!st.CanRestore||IsDisposed)return;
+   if(patchBusy||st==null||!(st.CanRestore||st.HasRestorableAdditionalCopy)||IsDisposed)return;
    if(!ConfirmPatchConsequences(st,null,true))return;
    patchBusyKind=PatchBusyKind.Restoring;RenderPatchTarget();
-   var execOpts=BuildPatchExecutionOptions();
+   var execOpts=BuildPatchExecutionOptions(forMutation:true);
    var scanOpts=BuildPatchScanOptions();
    try{
     patchCts?.Cancel();patchCts?.Dispose();
@@ -782,26 +1129,44 @@ namespace AntigravityGeminiDns {
     if(IsDisposed)return;
     FormatPatchResult(res);
     var updated=await Task.Run(()=>PatchScanner.ScanTarget(st.TargetId,scanOpts),patchCts.Token);
-    if(!IsDisposed&&updated!=null)patchStatuses[st.TargetId]=updated;
-    Log("Patch restore ("+st.TargetId+"): "+(res.Success?"OK":res.ReasonCode));
+    if(!IsDisposed&&updated!=null){
+     patchStatuses[st.TargetId]=updated;
+     if(st.TargetId==PatchTargetId.CliAgy)patchSummaries.Remove(PatchTargetId.AntigravityIde);
+    }
+    LogEvent(
+     L.T("Патч · Откат")+" ("+st.DisplayName+"): "+(res.Success?L.T("выполнено"):FriendlyPatchReason(res.ReasonCode)),
+     "Patch restore ("+st.TargetId+", copies="+(res.CopyResults.IsDefault?1:res.CopyResults.Length)+"): "+(res.Success?"OK ["+res.ReasonCode+"]":res.ReasonCode+" — "+res.Message),
+     res.Success?"OK":"ERR");
    }catch(OperationCanceledException){}
-   catch(Exception e){if(!IsDisposed){patchSummaries[st.TargetId]=e.Message;patchOutput.Text=e.Message;Log("Patch restore: "+e.Message);}}
+   catch(Exception e){if(!IsDisposed){var err=PatchDetailContent.Notice(e.Message,Theme.Red,PatcherMessages.ServerLimitationNote);patchSummaries[st.TargetId]=err;patchOutput.SetContent(err);LogEvent(L.T("Патч · Откат")+" ("+st.DisplayName+"): "+L.T("ошибка"),"Patch restore error ("+st.TargetId+"): "+e.Message,"ERR");}}
    finally{patchBusyKind=PatchBusyKind.None;if(!IsDisposed)RenderPatchTarget();}
   }
 
   void FormatPatchResult(PatchOperationResult res) {
-   var lines=new List<string>{
-    (res.Success?L.T("Операция выполнена: "):L.T("Операция не выполнена: "))+PatcherMessages.StateLabel(res.ResultingState)+" ["+res.ReasonCode+"]",
-    L.Swap(res.Message??"",L.En)
-   };
+   var rows=new List<PatchDetailRow>();
+   var copyLines=new List<string>();
+   void Add(string label,string value,Color? color=null,bool mono=false,bool fullWidth=false,string copyValue=null){
+    rows.Add(new PatchDetailRow(label,value,color??Theme.LogText,mono,fullWidth));
+    copyLines.Add(label+": "+(copyValue??value));
+   }
+   string stTxt=PatcherMessages.StateLabel(res.ResultingState);
+   string stCopy=stTxt+(string.IsNullOrWhiteSpace(res.ReasonCode)?"":" ["+res.ReasonCode+"]");
+   Add(res.Success?L.T("Итог"):L.T("Ошибка"),stTxt,res.Success?Theme.Green:Theme.Red,copyValue:stCopy);
+   if(!string.IsNullOrWhiteSpace(res.Message))Add(L.T("Сообщение"),L.Swap(res.Message,L.En),Theme.LogText,fullWidth:true);
+   if(!res.CopyResults.IsDefaultOrEmpty&&res.CopyResults.Length>1){
+    var copyUi=res.CopyResults.Select(c=>PatchExecutor.FormatCopyShortLabel(c.Path)+" — "+(c.Success?PatcherMessages.StateLabel(c.ResultingState):FriendlyPatchReason(c.ReasonCode)));
+    var copyRaw=res.CopyResults.Select(c=>c.Path+" -> "+(c.Success?"OK":"FAIL")+" ["+c.ReasonCode+"]");
+    Add(L.T("Копии"),string.Join("\n",copyUi),res.CopyResults.All(c=>c.Success)?Theme.Green:Theme.Amber,mono:true,fullWidth:true,copyValue:string.Join("; ",copyRaw));
+   }
    if(!string.IsNullOrWhiteSpace(res.BeforeSha256)||!string.IsNullOrWhiteSpace(res.AfterSha256))
-    lines.Add("SHA-256: "+ShortSha(res.BeforeSha256)+" -> "+ShortSha(res.AfterSha256));
-   if(res.CacheCleared)lines.Add(L.T("Кэш кода Electron очищен."));
-   if(res.Elevated)lines.Add(L.T("Выполнено с подтверждением прав администратора."));
-   if(res.Success)lines.Add(L.T("Перезапустите приложение, чтобы изменения вступили в силу."));
-   string sum=string.Join("\r\n",lines);
+    copyLines.Add("SHA-256: "+(res.BeforeSha256??"—")+" -> "+(res.AfterSha256??"—"));
+   if(res.CacheCleared)Add(L.T("Кэш Electron"),L.T("очищен"),Theme.Green);
+   if(res.Elevated)Add(L.T("Права"),L.T("подтверждены (UAC)"),Theme.Muted);
+   string screenFooter=res.Success?L.T("Перезапустите приложение, чтобы изменения вступили в силу."):"";
+   copyLines.Add(string.IsNullOrEmpty(screenFooter)?PatcherMessages.ServerLimitationNote:(screenFooter+"\r\n"+PatcherMessages.ServerLimitationNote));
+   var sum=new PatchDetailContent(rows,screenFooter,string.Join("\r\n",copyLines));
    patchSummaries[res.TargetId]=sum;
-   patchOutput.Text=sum;
+   patchOutput.SetContent(sum);
   }
 
 #if TESTS
@@ -828,7 +1193,321 @@ namespace AntigravityGeminiDns {
    }
    return fullPath;
   }
+ }
 
-  static string ShortSha(string sha)=>string.IsNullOrWhiteSpace(sha)?"—":sha.Length>16?sha.Substring(0,16)+"…":sha;
+ internal sealed record PatchDetailRow(string Label,string Value,Color ValueColor,bool Mono,bool FullWidth);
+
+ internal sealed class PatchDetailContent {
+  public readonly List<PatchDetailRow> Rows;
+  public readonly string Footer;
+  public readonly string PlainText;
+  public PatchDetailContent(List<PatchDetailRow> rows,string footer,string plainText){Rows=rows??new List<PatchDetailRow>();Footer=footer??"";PlainText=plainText??"";}
+  public static PatchDetailContent Notice(string text,Color color,string footer)=>new PatchDetailContent(
+   new List<PatchDetailRow>{new PatchDetailRow("",text??"",color,false,true)},
+   footer,
+   string.IsNullOrEmpty(footer)?(text??""):((text??"")+"\r\n"+footer));
+ }
+
+ // Structured key-value detail renderer for TabPatch: unified 3-column grid (icon, label, value),
+ // separator-aware path wrapping, semantic status glyphs, hairline dividers, tooltip & copy menu.
+ internal sealed class PatchDetailPanel:Surface {
+  PatchDetailContent content=new PatchDetailContent(new List<PatchDetailRow>(),"","");
+  readonly List<(Rectangle Bounds,PatchDetailRow Row)> rowHits=new List<(Rectangle,PatchDetailRow)>();
+  readonly ToolTip tip=Theme.CreateToolTip(8000);
+  int hoverRow=-1;
+
+  public PatchDetailPanel(){
+   BackColor=Theme.Card;TabStop=false;SetStyle(ControlStyles.Selectable,false);
+   var menu=new ContextMenuStrip();
+   Theme.StyleContextMenu(menu);
+   var copyRow=new ToolStripMenuItem("",null,(_,__)=>{
+    if(hoverRow>=0&&hoverRow<rowHits.Count){
+     var r=rowHits[hoverRow].Row;
+     if(!string.IsNullOrWhiteSpace(r.Value))MainForm.TryCopyText(r.Value);
+    }
+   });
+   var copyAll=new ToolStripMenuItem("",null,(_,__)=>{
+    if(!string.IsNullOrWhiteSpace(Text))MainForm.TryCopyText(Text);
+   });
+   menu.Items.Add(copyRow);
+   menu.Items.Add(copyAll);
+   menu.Opening+=(_,__)=>{
+    copyRow.Text=L.T("Копировать значение");
+    copyAll.Text=L.T("Копировать подробности");
+    copyRow.Visible=hoverRow>=0&&hoverRow<rowHits.Count&&!string.IsNullOrWhiteSpace(rowHits[hoverRow].Row.Value);
+    copyAll.Enabled=!string.IsNullOrWhiteSpace(Text);
+   };
+   ContextMenuStrip=menu;
+  }
+
+  protected override void Dispose(bool disposing){
+   if(disposing){tip.Dispose();var cms=ContextMenuStrip;ContextMenuStrip=null;var cf=cms?.Font;cms?.Dispose();cf?.Dispose();}
+   base.Dispose(disposing);
+  }
+
+  public override string Text{get=>content?.PlainText??"";set{content=PatchDetailContent.Notice(value??"",Theme.LogText,"");Invalidate();}}
+  public void SetContent(PatchDetailContent next){content=next??new PatchDetailContent(new List<PatchDetailRow>(),"","");hoverRow=-1;tip.SetToolTip(this,"");Invalidate();}
+
+  const TextFormatFlags WrapFlags=TextFormatFlags.WordBreak|TextFormatFlags.NoPrefix|TextFormatFlags.NoPadding|TextFormatFlags.TextBoxControl;
+  const TextFormatFlags SingleFlags=TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix|TextFormatFlags.NoPadding|TextFormatFlags.EndEllipsis;
+  const TextFormatFlags MeasureSingle=TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix|TextFormatFlags.NoPadding;
+
+  static int MeasureTextHeight(string text,Font font,int width){
+   if(string.IsNullOrEmpty(text))return font.Height;
+   return Math.Max(font.Height,TextRenderer.MeasureText(text,font,new Size(Math.Max(20,width),int.MaxValue/4),WrapFlags).Height);
+  }
+
+  static int MeasureSingleWidth(string text,Font font)=>string.IsNullOrEmpty(text)?0:TextRenderer.MeasureText(text,font,Size.Empty,MeasureSingle).Width;
+
+  // Breaks long Windows/POSIX file paths cleanly after '\' or '/' separators so folder/file names never split mid-word.
+  internal static string WrapPathForDisplay(string raw,Font font,int maxWidth){
+   if(string.IsNullOrEmpty(raw)||maxWidth<=24)return raw??"";
+   string[] paragraphs=raw.Replace("\r\n","\n").Replace("\r","\n").Split('\n');
+   var outLines=new List<string>();
+   foreach(string para in paragraphs){
+    if(string.IsNullOrEmpty(para)){outLines.Add("");continue;}
+    if(MeasureSingleWidth(para,font)<=maxWidth){outLines.Add(para);continue;}
+    // Tokenize keeping trailing '\' or '/' attached to the segment; spaces also act as break boundaries.
+    var tokens=new List<string>();
+    int start=0;
+    for(int i=0;i<para.Length;i++){
+     char c=para[i];
+     if(c=='\\'||c=='/'||c==' '){
+      tokens.Add(para.Substring(start,i-start+1));
+      start=i+1;
+     }
+    }
+    if(start<para.Length)tokens.Add(para.Substring(start));
+    string line="";
+    foreach(string tok in tokens){
+     if(line.Length==0){
+      if(MeasureSingleWidth(tok,font)<=maxWidth){line=tok;}
+      else{
+       // Single token wider than column: split cleanly at character boundary.
+       string rem=tok;
+       while(rem.Length>0){
+        if(MeasureSingleWidth(rem,font)<=maxWidth){line=rem;break;}
+        int take=Math.Max(1,rem.Length-1);
+        int lo=1,hi=rem.Length-1;
+        while(lo<hi){
+         int mid=(lo+hi+1)/2;
+         if(MeasureSingleWidth(rem.Substring(0,mid),font)<=maxWidth)lo=mid;else hi=mid-1;
+        }
+        take=lo;
+        outLines.Add(rem.Substring(0,take));
+        rem=rem.Substring(take);
+       }
+      }
+     }else{
+      string cand=line+tok;
+      if(MeasureSingleWidth(cand,font)<=maxWidth){line=cand;}
+      else{
+       outLines.Add(line.TrimEnd(' '));
+       string next=tok.TrimStart(' ');
+       if(MeasureSingleWidth(next,font)<=maxWidth){line=next;}
+       else{
+        line="";
+        string rem=next;
+        while(rem.Length>0){
+         if(MeasureSingleWidth(rem,font)<=maxWidth){line=rem;break;}
+         int lo=1,hi=rem.Length-1;
+         while(lo<hi){
+          int mid=(lo+hi+1)/2;
+          if(MeasureSingleWidth(rem.Substring(0,mid),font)<=maxWidth)lo=mid;else hi=mid-1;
+         }
+         outLines.Add(rem.Substring(0,lo));
+         rem=rem.Substring(lo);
+        }
+       }
+      }
+     }
+    }
+    if(line.Length>0)outLines.Add(line.TrimEnd(' '));
+   }
+   return string.Join("\n",outLines);
+  }
+
+  static bool HasStatusGlyph(Color c)=>c==Theme.Green||c==Theme.Amber||c==Theme.Red;
+
+  static void DrawStatusGlyph(Graphics g,Color tone,float x,float y,float sz){
+   float cx=x+sz/2f,cy=y+sz/2f;
+   if(tone==Theme.Green){
+    using var pen=new Pen(Theme.Green,Math.Max(1.3f,sz*0.16f)){StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round};
+    g.DrawLines(pen,new[]{new PointF(cx-sz*0.30f,cy+sz*0.02f),new PointF(cx-sz*0.06f,cy+sz*0.26f),new PointF(cx+sz*0.32f,cy-sz*0.22f)});
+   }else if(tone==Theme.Amber){
+    using var pen=new Pen(Theme.Amber,Math.Max(1.3f,sz*0.16f)){StartCap=LineCap.Round,EndCap=LineCap.Round};
+    g.DrawLine(pen,cx,cy-sz*0.32f,cx,cy+sz*0.06f);
+    using var b=new SolidBrush(Theme.Amber);
+    float d=Math.Max(1.8f,sz*0.18f);
+    g.FillEllipse(b,cx-d/2f,cy+sz*0.20f,d,d);
+   }else if(tone==Theme.Red){
+    using var pen=new Pen(Theme.Red,Math.Max(1.3f,sz*0.16f)){StartCap=LineCap.Round,EndCap=LineCap.Round};
+    float r=sz*0.25f;
+    g.DrawLine(pen,cx-r,cy-r,cx+r,cy+r);
+    g.DrawLine(pen,cx+r,cy-r,cx-r,cy+r);
+   }
+  }
+
+  static IconKind IconForRow(string label){
+   if(string.IsNullOrEmpty(label))return IconKind.Info;
+   if(label.StartsWith("Файл",StringComparison.OrdinalIgnoreCase)||label.StartsWith("File",StringComparison.OrdinalIgnoreCase)||label.StartsWith("Другие",StringComparison.OrdinalIgnoreCase)||label.StartsWith("Other",StringComparison.OrdinalIgnoreCase))return IconKind.Folder;
+   if(label.StartsWith("Сборка",StringComparison.OrdinalIgnoreCase)||label.StartsWith("Build",StringComparison.OrdinalIgnoreCase)||label.StartsWith("Связанный",StringComparison.OrdinalIgnoreCase)||label.StartsWith("Linked",StringComparison.OrdinalIgnoreCase))return IconKind.Layers;
+   if(label.StartsWith("Подпись",StringComparison.OrdinalIgnoreCase)||label.StartsWith("Signature",StringComparison.OrdinalIgnoreCase))return IconKind.Award;
+   if(label.StartsWith("Копия",StringComparison.OrdinalIgnoreCase)||label.StartsWith("Копии",StringComparison.OrdinalIgnoreCase)||label.StartsWith("Backup",StringComparison.OrdinalIgnoreCase)||label.StartsWith("Copies",StringComparison.OrdinalIgnoreCase))return IconKind.Database;
+   if(label.StartsWith("Анализ",StringComparison.OrdinalIgnoreCase)||label.StartsWith("Analysis",StringComparison.OrdinalIgnoreCase))return IconKind.Search;
+   return IconKind.Shield;
+  }
+
+  int ComputeKeyWidth(int contentW,int iconCol,Font keyFont,float k){
+   int minW=(int)Math.Round(74*k);
+   int maxW=Math.Max(minW,Math.Min((int)Math.Round(104*k),(int)Math.Round((contentW-iconCol)*0.34f)));
+   int best=minW;
+   foreach(var r in content.Rows){
+    if(string.IsNullOrEmpty(r.Label)||r.FullWidth)continue;
+    int lw=MeasureSingleWidth(r.Label,keyFont)+(int)Math.Ceiling(4*k);
+    if(lw>best)best=lw;
+   }
+   return Math.Clamp(best,minW,maxW);
+  }
+
+  string PrepareValue(PatchDetailRow r,Font vf,int availW)=>
+   r.Mono?WrapPathForDisplay(r.Value??"",vf,availW):(r.Value??"");
+
+  protected override void OnMouseMove(MouseEventArgs e){
+   base.OnMouseMove(e);
+   int hit=-1;
+   for(int i=0;i<rowHits.Count;i++){
+    if(rowHits[i].Bounds.Contains(e.Location)){hit=i;break;}
+   }
+   if(hit!=hoverRow){
+    hoverRow=hit;
+    if(hit>=0){
+     var row=rowHits[hit].Row;
+     string tipText=row.Mono||(!string.IsNullOrEmpty(row.Value)&&row.Value.Length>36)
+      ?(string.IsNullOrEmpty(row.Label)?row.Value:(row.Label+": "+row.Value))
+      :"";
+     tip.SetToolTip(this,tipText);
+    }else{
+     tip.SetToolTip(this,"");
+    }
+    Invalidate();
+   }
+  }
+
+  protected override void OnMouseLeave(EventArgs e){
+   base.OnMouseLeave(e);
+   if(hoverRow!=-1){hoverRow=-1;tip.SetToolTip(this,"");Invalidate();}
+  }
+
+  public int MeasureHeight(int width,float scale){
+   float k=Math.Max(1f,scale);
+   int padX=(int)Math.Round(9*k),padY=(int)Math.Round(4*k);
+   int w=Math.Max(60,width-2*padX);
+   int iconCol=(int)Math.Round(19*k);
+   var keyFont=Theme.CachedPaintFont(7.75f,k);
+   var valFont=Theme.CachedPaintFont(8f,k);
+   var monoFont=Theme.CachedMonoFont(7.5f,k);
+   var footFont=Theme.CachedPaintFont(7.5f,k);
+   int keyW=ComputeKeyWidth(w,iconCol,keyFont,k);
+   int gap=(int)Math.Round(8*k),valW=Math.Max(48,w-iconCol-keyW-gap),rowPadV=(int)Math.Round(4.5f*k);
+   int iconH=(int)Math.Round(15*k);
+   int y=padY;
+   foreach(var r in content.Rows){
+    Font vf=r.Mono?monoFont:valFont;
+    bool hasLabel=!string.IsNullOrEmpty(r.Label);
+    int glyphW=HasStatusGlyph(r.ValueColor)?(int)Math.Round(13*k):0;
+    if(r.FullWidth||!hasLabel){
+     int colW=hasLabel?w-iconCol:w;
+     int lh=hasLabel?Math.Max(iconH,keyFont.Height)+(int)Math.Round(2*k):0;
+     string valTxt=PrepareValue(r,vf,Math.Max(20,colW-glyphW));
+     int vh=MeasureTextHeight(valTxt,vf,Math.Max(20,colW-glyphW));
+     y+=rowPadV+lh+vh+rowPadV;
+    }else{
+     int lh=Math.Max(iconH,MeasureTextHeight(r.Label,keyFont,keyW));
+     string valTxt=PrepareValue(r,vf,Math.Max(20,valW-glyphW));
+     int vh=MeasureTextHeight(valTxt,vf,Math.Max(20,valW-glyphW));
+     y+=rowPadV+Math.Max(lh,vh)+rowPadV;
+    }
+   }
+   if(!string.IsNullOrWhiteSpace(content.Footer)){
+    y+=(int)Math.Round(6*k)+MeasureTextHeight(content.Footer,footFont,w)+(int)Math.Round(3*k);
+   }
+   return Math.Max((int)Math.Round(40*k),y+padY);
+  }
+
+  protected override void OnPaint(PaintEventArgs e){
+   var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
+   float k=K;
+   rowHits.Clear();
+   var boxRf=new RectangleF(0,0,Math.Max(1,Width-1),Math.Max(1,Height-1));
+   using(var bp=Theme.Round(boxRf,Theme.RadiusMd*k))using(var bg=new SolidBrush(Theme.Field))using(var bpen=new Pen(Theme.Divider,1f)){g.FillPath(bg,bp);g.DrawPath(bpen,bp);}
+   int padX=(int)Math.Round(9*k),padY=(int)Math.Round(4*k);
+   int w=Math.Max(60,Width-2*padX);
+   int iconCol=(int)Math.Round(19*k);
+   var keyFont=Theme.CachedPaintFont(7.75f,k);
+   var valFont=Theme.CachedPaintFont(8f,k);
+   var monoFont=Theme.CachedMonoFont(7.5f,k);
+   var footFont=Theme.CachedPaintFont(7.5f,k);
+   int keyW=ComputeKeyWidth(w,iconCol,keyFont,k);
+   int gap=(int)Math.Round(8*k),valW=Math.Max(48,w-iconCol-keyW-gap),rowPadV=(int)Math.Round(4.5f*k);
+   float ib=12f*k;
+   int iconH=(int)Math.Round(15*k);
+   int y=padY;
+   using var divPen=new Pen(Theme.Divider,1f);
+   for(int i=0;i<content.Rows.Count;i++){
+    var r=content.Rows[i];
+    int rowStartY=y;
+    if(i>0)g.DrawLine(divPen,padX,y,Width-padX,y);
+    Font vf=r.Mono?monoFont:valFont;
+    int top=y+rowPadV;
+    bool hasLabel=!string.IsNullOrEmpty(r.Label);
+    int leftX=padX+(hasLabel?iconCol:0),colW=hasLabel?w-iconCol:w;
+    bool hasGlyph=HasStatusGlyph(r.ValueColor);
+    int glyphW=hasGlyph?(int)Math.Round(13*k):0;
+    int nextY;
+    if(r.FullWidth||!hasLabel){
+     int lh=hasLabel?Math.Max(iconH,keyFont.Height)+(int)Math.Round(2*k):0;
+     string valTxt=PrepareValue(r,vf,Math.Max(20,colW-glyphW));
+     int vh=MeasureTextHeight(valTxt,vf,Math.Max(20,colW-glyphW));
+     nextY=top+lh+vh+rowPadV;
+     var hitRect=new Rectangle(padX/2,rowStartY+1,Math.Max(1,Width-padX),Math.Max(1,nextY-rowStartY-2));
+     rowHits.Add((hitRect,r));
+     if(i==hoverRow)using(var hp=Theme.Round(new RectangleF(hitRect.X,hitRect.Y,hitRect.Width,hitRect.Height),Theme.RadiusSm*k))using(var hb=new SolidBrush(Color.FromArgb(110,Theme.RowHover)))g.FillPath(hb,hp);
+     if(hasLabel){
+      Color iconTint=HasStatusGlyph(r.ValueColor)?r.ValueColor:Theme.Muted;
+      Icons.Draw(g,IconForRow(r.Label),new RectangleF(padX+1*k,top+(iconH-ib)/2f,ib,ib),iconTint);
+      TextRenderer.DrawText(g,r.Label,keyFont,new Rectangle(leftX,top+(iconH-keyFont.Height)/2,colW,keyFont.Height),Theme.Muted,SingleFlags);
+      top+=lh;
+     }
+     if(hasGlyph)DrawStatusGlyph(g,r.ValueColor,leftX,top+Math.Max(0,(vf.Height-9.5f*k)/2f),9.5f*k);
+     TextRenderer.DrawText(g,valTxt,vf,new Rectangle(leftX+glyphW,top,Math.Max(1,colW-glyphW),vh),r.ValueColor,WrapFlags);
+    }else{
+     int lh=MeasureTextHeight(r.Label,keyFont,keyW);
+     string valTxt=PrepareValue(r,vf,Math.Max(20,valW-glyphW));
+     int vh=MeasureTextHeight(valTxt,vf,Math.Max(20,valW-glyphW));
+     int rh=Math.Max(iconH,Math.Max(lh,vh));
+     nextY=top+rh+rowPadV;
+     var hitRect=new Rectangle(padX/2,rowStartY+1,Math.Max(1,Width-padX),Math.Max(1,nextY-rowStartY-2));
+     rowHits.Add((hitRect,r));
+     if(i==hoverRow)using(var hp=Theme.Round(new RectangleF(hitRect.X,hitRect.Y,hitRect.Width,hitRect.Height),Theme.RadiusSm*k))using(var hb=new SolidBrush(Color.FromArgb(110,Theme.RowHover)))g.FillPath(hb,hp);
+     Color iconTint=HasStatusGlyph(r.ValueColor)?r.ValueColor:Theme.Muted;
+     int singleOffset=rh<=iconH+2?(rh-iconH)/2:0;
+     Icons.Draw(g,IconForRow(r.Label),new RectangleF(padX+1*k,top+singleOffset+(iconH-ib)/2f,ib,ib),iconTint);
+     int labelTop=lh<=iconH?top+(iconH-lh)/2:top;
+     TextRenderer.DrawText(g,r.Label,keyFont,new Rectangle(leftX,labelTop,keyW,lh),Theme.Muted,WrapFlags);
+     int valTop=vh<=iconH?top+(iconH-vh)/2:top;
+     int vx=leftX+keyW+gap;
+     if(hasGlyph)DrawStatusGlyph(g,r.ValueColor,vx,valTop+Math.Max(0,(vf.Height-9.5f*k)/2f),9.5f*k);
+     TextRenderer.DrawText(g,valTxt,vf,new Rectangle(vx+glyphW,valTop,Math.Max(1,valW-glyphW),vh),r.ValueColor,WrapFlags);
+    }
+    y=nextY;
+   }
+   if(!string.IsNullOrWhiteSpace(content.Footer)){
+    if(content.Rows.Count>0)g.DrawLine(divPen,padX,y,Width-padX,y);
+    int fTop=y+(int)Math.Round(6*k);
+    int fh=MeasureTextHeight(content.Footer,footFont,w);
+    TextRenderer.DrawText(g,content.Footer,footFont,new Rectangle(padX,fTop,w,fh),Theme.Muted,WrapFlags);
+   }
+  }
  }
 }

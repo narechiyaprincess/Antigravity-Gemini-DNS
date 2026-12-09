@@ -14,6 +14,17 @@ namespace AntigravityGeminiDns {
  public sealed class TlsInfo {
   public bool Ok; public string Error; public string Protocol; public string Alpn; public string Subject; public string Issuer; public string NotAfter;
   public string PolicyErrors="None"; public long ConnectMs; public long HandshakeMs;
+  public int HttpCode; public string HttpStatus; public bool AntiBot; public bool RateLimited; public bool HttpRefusal;
+  internal void ApplyHttpProbe(string status) {
+   if(string.IsNullOrWhiteSpace(status))return;
+   HttpStatus=status;
+   if(!status.StartsWith("TLS_OK",StringComparison.Ordinal))return;
+   var codes=Doctor.HttpStatusCodes(status);
+   if(codes.Length>0)HttpCode=codes[0];
+   AntiBot=Doctor.IsAntiBotRedirect(status);
+   RateLimited=codes.Contains(429)||status.IndexOf("_RATELIMIT",StringComparison.OrdinalIgnoreCase)>=0;
+   HttpRefusal=Doctor.IsHttpRefusal(status);
+  }
  }
 
  // Read-only network probes: TCP connect + TLS handshake with full certificate/name validation. Nothing here changes system state.

@@ -66,8 +66,8 @@ namespace AntigravityGeminiDns {
     if(rule.AccessControlType==AccessControlType.Allow&&((rule.FileSystemRights&writes)!=0||((uint)rule.FileSystemRights&0x50000000u)!=0)&&sid!="S-1-5-18"&&sid!="S-1-5-32-544")throw new IOException("STARTUP_RECEIPT_ACL");
    }
   }
-  static string Read(string path) {
-   RejectReparse(path);using var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.None);
+  static string Read(string path,bool exclusive=false) {
+   RejectReparse(path);using var stream=new FileStream(path,FileMode.Open,FileAccess.Read,exclusive?FileShare.None:FileShare.Read);
    if(stream.Length>65536)throw new IOException("STARTUP_RECORD_LIMIT");
    using var reader=new StreamReader(stream,Encoding.UTF8);return reader.ReadToEnd();
   }
@@ -93,7 +93,7 @@ namespace AntigravityGeminiDns {
    internal Request LoadPending() {var request=JsonSerializer.Deserialize<Request>(Read(PendingPath));if(request==null||!request.Valid)throw new IOException("STARTUP_PENDING_INVALID");return request;}
    internal bool TryTerminal(Request request,out int code) {
     code=Unconfirmed;
-    try{TrustFile(Path.GetDirectoryName(ReceiptRoot),true);TrustFile(ReceiptRoot,true);string path=ReceiptPath(request);TrustFile(path);var receipt=JsonSerializer.Deserialize<Receipt>(Read(path));
+    try{TrustFile(Path.GetDirectoryName(ReceiptRoot),true);TrustFile(ReceiptRoot,true);string path=ReceiptPath(request);TrustFile(path);var receipt=JsonSerializer.Deserialize<Receipt>(Read(path,exclusive:true));
      if(receipt?.Request!=request||receipt.Status!="Terminal"||!receipt.Quiescent||receipt.ExitCode==null)return false;
      code=receipt.ExitCode.Value;return true;
     }catch{return false;}
@@ -105,6 +105,12 @@ namespace AntigravityGeminiDns {
     Remove(PendingPath);return true;
    }
    internal bool Reconcile(){try{using var gate=UserGate();return ReconcileHeld();}catch{return false;}}
+   internal bool HasUnresolvedPending(){
+    try{
+     if(!File.Exists(PendingPath))return false;
+     return !Reconcile();
+    }catch{return true;}
+   }
    internal bool Admit(Request request) {
     if(!request.Valid)throw new ArgumentException("STARTUP_REQUEST_INVALID");
     using var gate=UserGate();if(!ReconcileHeld())return false;
@@ -127,6 +133,18 @@ namespace AntigravityGeminiDns {
    internal bool Complete(Request request,int childExit) {
     try{using var gate=UserGate();if(LoadPending()!=request||!TryTerminal(request,out int code)||code!=childExit)return false;return ReconcileHeld();}catch{return false;}
    }
+   // Deterministic pre-Child refusals (AccountMismatch on over-the-shoulder UAC, NotAdmin) never enter BeginChild
+   // and never touch Task Scheduler or Program Files. Retire pending.json ONLY if no receipt exists for this request.
+   internal bool CompletePreMutationRefusal(Request request,int childExit) {
+    if(childExit!=ElevatedStartup.AccountMismatch&&childExit!=ElevatedStartup.NotAdmin)return false;
+    try{
+     using var gate=UserGate();
+     if(LoadPending()!=request)return false;
+     if(File.Exists(ReceiptPath(request)))return false;
+     Remove(PendingPath);
+     return true;
+    }catch{return false;}
+   }
    internal Session BeginChild(Request request) {
     if(LoadPending()!=request)throw new Refused(Unconfirmed);
     Protect(Path.GetDirectoryName(ReceiptRoot),false);Protect(ReceiptRoot,false);
@@ -137,8 +155,9 @@ namespace AntigravityGeminiDns {
      if(old==null||!old.Valid||!TryTerminal(old,out _))throw new Refused(Unconfirmed);
      Remove(ActivePath);
     }
-    WriteNew(ActivePath,request,true);
-    return new Session(this,request);
+    var session=new Session(this,request);
+    try{WriteNew(ActivePath,request,true);return session;}
+    catch{session.Dispose();throw;}
    }
   }
   internal sealed class Session:IDisposable {
@@ -166,9 +185,10 @@ namespace AntigravityGeminiDns {
     if(!session.Finish(code))return Unconfirmed;return code;
    }catch(Refused ex){return ex.Code;}catch{return Unconfirmed;}
   }
+  internal static bool HasUnresolvedPending(){try{return OpenStore().HasUnresolvedPending();}catch{return true;}}
   static bool Settle(Request request) {
    bool handled=false,success=false;OverrideSettlementForTests(request,ref handled,ref success);if(handled)return success;
-   return request.Settlement=="keep"|| (request.Settlement=="off"?AutostartHelper.SetEnabled(false):AutostartHelper.EnableForCurrent(request.PlainExe,out _));
+   return request.Settlement=="keep"||(request.Settlement=="off"?AutostartHelper.DisableOwnedOrAbsent():AutostartHelper.EnableForCurrent(request.PlainExe,out _));
   }
   internal static string Arguments(Request request)=>(request.Action=="startup-enable"?"--elevated-startup-enable":"--elevated-startup-disable")+" "+request.Sid+
    " --startup-operation-id "+request.Id+" --startup-not-after-ms "+request.NotAfterMs.ToString(CultureInfo.InvariantCulture);
@@ -208,7 +228,9 @@ namespace AntigravityGeminiDns {
    try {
     var result=await work.WaitAsync(stop.Token).ConfigureAwait(false);
     if(result.NoChild)return result.Code;
-    return store.Complete(request,result.Code)?result.Code:Unconfirmed;
+    if(store.Complete(request,result.Code))return result.Code;
+    if(store.CompletePreMutationRefusal(request,result.Code))return result.Code;
+    return Unconfirmed;
    }catch(OperationCanceledException){store.Cancel(request);return Unconfirmed;}
    catch{store.Cancel(request);return Unconfirmed;}
   }

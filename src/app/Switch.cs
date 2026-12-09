@@ -31,7 +31,7 @@ namespace AntigravityGeminiDns {
   // the best selectable, non-experimental profiles of a run, by rank; a synthetic (self-test) or cancelled run gives nothing
   public static List<PoolEntry> From(BenchRun run,DateTime nowUtc) {
    if(run==null||run.Cancelled||run.Synthetic)return new List<PoolEntry>();
-   return run.Results.Where(r=>Benchmark.CanSelect(r)&&!r.Experimental&&!r.Custom&&!r.BogusAnswer).OrderBy(r=>r.Rank==0?int.MaxValue:r.Rank).Take(Size)
+   return run.Results.Where(r=>Benchmark.CanSelect(r)&&!r.Experimental&&!r.Custom&&!r.BogusAnswer&&!r.AntiBotDetected&&!r.RateLimited&&!r.HttpWarning).OrderBy(r=>r.Rank==0?int.MaxValue:r.Rank).Take(Size)
     .Select(r=>new PoolEntry{Id=r.Id,Utc=nowUtc.ToUniversalTime().ToString("o")}).ToList();
   }
 
@@ -100,7 +100,7 @@ namespace AntigravityGeminiDns {
   public static List<ProfileSpec> Pool(ProfileCatalog catalog,List<SavedAddr> saved,DateTime nowUtc) {
    var pool=new List<ProfileSpec>();
    foreach(var p in catalog.Profiles.Where(x=>!x.Experimental)) {
-    var servers=p.Servers.Concat(SavedAddresses.Usable(SavedAddresses.Find(saved,p.Template),nowUtc)).Distinct().ToArray();
+    var servers=p.Servers.Concat(SavedAddresses.Usable(SavedAddresses.Find(saved,p.Template),nowUtc)).Distinct().Take(Benchmark.MaxMeasuredServers).ToArray();
     pool.Add(new ProfileSpec{Id=p.Id,Slot=p.Slot,Template=p.Template,Servers=servers,Experimental=false,Reserve=p.Reserve,Origin=p.Origin});
    }
    return pool;
@@ -109,7 +109,7 @@ namespace AntigravityGeminiDns {
   // The benchmark's own idea of "works": Selectable (alive, both domains, availability, stability and at least 75 % of the answer addresses reachable).
   // An experimental profile is never offered, even when it measures well; the profile that just failed is not offered back.
   public static ProfileResult Pick(BenchRun run,string currentId)=>run.Results
-   .Where(r=>Benchmark.CanSelect(r)&&!r.Experimental&&!string.Equals(r.Id,currentId,StringComparison.OrdinalIgnoreCase))
+   .Where(r=>Benchmark.CanSelect(r)&&!r.Experimental&&!r.AntiBotDetected&&!r.RateLimited&&!r.HttpWarning&&!string.Equals(r.Id,currentId,StringComparison.OrdinalIgnoreCase))
    .OrderBy(r=>r.Rank==0?int.MaxValue:r.Rank).FirstOrDefault();
 
   // Read-only: DoH queries and TLS handshakes, like the benchmark tab. No state, no NRPT, no elevation.

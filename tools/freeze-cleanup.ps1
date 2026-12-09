@@ -7,8 +7,8 @@
   С -Apply сохраняет четыре отчёта без перезаписи и удаляет только перечисленные build-каталоги.
   .work, src\.work, release, deliverables и _local сохраняются: там есть raw evidence и кандидаты.
 
-  Удаляется только внутри корня репозитория и только по списку ниже; символические ссылки и reparse points
-  пропускаются. Права администратора не нужны.
+  Удаляется только внутри корня репозитория и только по списку ниже. Символические ссылки,
+  reparse points и пересечения с VM блокируют очистку. Права администратора не нужны.
 
 .PARAMETER Apply
   Выполнить удаление. Без него — только показать план.
@@ -22,6 +22,7 @@
 #>
 param([switch]$Apply,[switch]$IncludeOwnerAssets)
 $ErrorActionPreference='Stop'
+. (Join-Path $PSScriptRoot 'TestStand.Paths.ps1')
 $root=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $evidence=Join-Path $root 'docs\evidence'
 
@@ -51,6 +52,26 @@ $targets=@(
 )
 if($IncludeOwnerAssets){$targets+=@('vault','donors','archive')}
 
+function Assert-CleanupTarget([string]$Path, $Registration) {
+ $p=ConvertTo-TestStandPath $Path
+ if($p -ieq $root -or -not (Test-TestStandWithin $p $root)){throw "OUTSIDE_WORKSPACE: $p"}
+ Assert-TestStandOutside $p $Registration
+ Assert-TestStandNoReparse $p
+ if(-not (Test-Path -LiteralPath $p)){return}
+ if(-not (Test-Path -LiteralPath $p -PathType Container)){throw "CLEANUP_DIRECTORY_EXPECTED: $p"}
+ $pending=[Collections.Generic.Stack[string]]::new()
+ $pending.Push($p)
+ while($pending.Count){
+  foreach($entry in (Get-ChildItem -LiteralPath ($pending.Pop()) -Force -ErrorAction Stop)){
+   if($entry.Attributes -band [IO.FileAttributes]::ReparsePoint){throw "NESTED_REPARSE_POINT: $($entry.FullName)"}
+   if(Test-TestStandAssetName $entry.Name){throw "TEST_STAND_ASSET_IN_CLEANUP: $($entry.FullName)"}
+   if($entry.PSIsContainer){$pending.Push($entry.FullName)}
+  }
+ }
+}
+$registration=Read-TestStandRegistration
+foreach($t in $targets){Assert-CleanupTarget (Join-Path $root $t) $registration}
+
 "Repository: $root"
 "Mode      : $(if($Apply){'APPLY'}else{'DRY-RUN (nothing is deleted)'})"
 ''
@@ -62,7 +83,7 @@ foreach($k in $keep){
 ''
 'To remove:'
 $total=0
-foreach($t in ($targets|Select-Object -Unique)){
+foreach($t in $targets){
  $p=Join-Path $root $t
  if(-not (Test-Path -LiteralPath $p)){continue}
  $size=Get-Size $p;$total+=$size
@@ -75,10 +96,14 @@ foreach($t in ($targets|Select-Object -Unique)){
 ''
 if(-not $Apply){ 'Dry-run only. Re-run with -Apply to copy the evidence and delete the list above.'; exit 0 }
 
+Assert-TestStandNoReparse $evidence
+Assert-TestStandOutside $evidence $registration
 New-Item -ItemType Directory -Force -Path $evidence | Out-Null
 # Preflight every receipt before any deletion; a missing input or differing destination is not success.
 foreach($k in $keep){
  $src=Join-Path $root $k.From;$dst=Join-Path $evidence $k.To
+ Assert-TestStandNoReparse $src
+ Assert-TestStandNoReparse $dst
  if(-not (Test-Path -LiteralPath $src) -and -not (Test-Path -LiteralPath $dst)){throw "MISSING_REQUIRED_EVIDENCE: $($k.From)"}
  if((Test-Path -LiteralPath $src) -and (Test-Path -LiteralPath $dst) -and
     (Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash){throw "EVIDENCE_DESTINATION_CONFLICT: $dst"}
@@ -87,14 +112,12 @@ foreach($k in $keep){
  $src=Join-Path $root $k.From;$dst=Join-Path $evidence $k.To
  if(-not (Test-Path -LiteralPath $dst)){[IO.File]::Copy($src,$dst,$false);"copied  $($k.From)"}
 }
-foreach($t in ($targets|Select-Object -Unique)){
- $p=[IO.Path]::GetFullPath((Join-Path $root $t))
- if(-not $p.StartsWith($root.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase)){throw "OUTSIDE_WORKSPACE: $p"}
+foreach($t in $targets){
+ $p=Join-Path $root $t
+ Assert-CleanupTarget $p (Read-TestStandRegistration)
  if(-not (Test-Path -LiteralPath $p)){continue}
- $item=Get-Item -LiteralPath $p -Force
- if($item.Attributes -band [IO.FileAttributes]::ReparsePoint){continue}
- if($item.PSIsContainer -and @(Get-ChildItem -LiteralPath $p -Recurse -Force -Attributes ReparsePoint -ErrorAction Stop).Count){throw "NESTED_REPARSE_POINT: $p"}
- try{Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction Stop;"removed $t"}catch{Write-Warning "could not remove $t : $($_.Exception.Message)"}
+ Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction Stop
+ "removed $t"
 }
 ''
 'Done. Next: verify release gate and docs\RELEASING.md checklist before tagging.'

@@ -58,7 +58,9 @@ namespace AntigravityGeminiDns {
    string temp=null;
    try{
     string path=MarkerPath;
+    PatcherNativeIo.VerifyNoReparseInPath(path,allowMissingTail:true);
     Directory.CreateDirectory(Path.GetDirectoryName(path));
+    PatcherNativeIo.VerifyNoReparseInPath(path,allowMissingTail:true);
     string json=JsonSerializer.Serialize(new{CleanShutdown=clean,Version=AppInfo.Version,UpdatedUtc=DateTime.UtcNow.ToString("o")});
     temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
     File.WriteAllText(temp,json,new UTF8Encoding(false));

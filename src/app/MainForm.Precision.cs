@@ -13,15 +13,14 @@ namespace AntigravityGeminiDns {
   const int TrendPoints=12;
   string providerEvidenceIdentity;
   string ProviderHealthIdentity()=>Current.SelectionId+"|"+Current.Template+"|"+string.Join(",",Current.Servers??Array.Empty<string>())+"|"+string.Join(",",Program.Targets);
-  // The caption above the service selector: reflects the real bridge state without false confirmation.
+  static readonly TimeSpan ProviderEvidenceFreshness=TimeSpan.FromMinutes(15);
+  // The caption above the service selector: concise label without duplicating hero verification state.
   string ScopeNote=>HasPendingScopeChange
    ?L.T("Изменения применятся после нажатия на мост")
-   :ServiceReady&&serviceReport?.HasWarnings==true
-   ?L.T("DNS-мост включён с предупреждениями")
-   :ServiceReady
-   ?L.T("DNS-мост проверен для выбранных сервисов")
+   :(ServiceHasWarnings||partialBridge)
+   ?L.T("Сервисы через мост (есть ограничения)")
    :isActive&&!busy&&!Checking&&!recoveryNeeded&&statusDetail==null
-   ?L.T("DNS-мост включён (доступ не проверен)")
+   ?L.T("Сервисы через мост")
    :busy?L.T("Обновление DNS-моста…")
    :(recoveryNeeded||statusDetail!=null)&&needsRestore?L.T("DNS-мост настроен не полностью")
    :L.T("Выберите сервисы для подключения");
@@ -48,7 +47,7 @@ namespace AntigravityGeminiDns {
     return (L.En?"Not on bridge":"Не на мосте",Theme.Amber);
    var report=health?.Code==HealthMonitor.ProviderDown?health:lastCheck;
    if(!isActive){
-    if(report!=null&&providerEvidenceRevision==System.Threading.Volatile.Read(ref evidenceSerial)&&providerEvidenceIdentity==ProviderHealthIdentity()&&report.Utc!=default&&report.Utc<=DateTime.UtcNow&&DateTime.UtcNow-report.Utc<Doctor.Freshness){
+    if(report!=null&&providerEvidenceRevision==System.Threading.Volatile.Read(ref evidenceSerial)&&providerEvidenceIdentity==ProviderHealthIdentity()&&report.Utc!=default&&report.Utc<=DateTime.UtcNow&&DateTime.UtcNow-report.Utc<ProviderEvidenceFreshness){
      if(report.Code==HealthMonitor.ProviderDown&&(report.Kind==HealthKind.Drift||report.Kind==HealthKind.Suspect))return (L.En?"No answer":"Не отвечает",Theme.Amber);
      if(report.Kind==HealthKind.Healthy)return (L.En?"Reachable":"Доступен",Theme.AccentHover);
     }
@@ -58,7 +57,7 @@ namespace AntigravityGeminiDns {
    }
    if(report==null){var fresh=FreshBenchmarkStatus();if(fresh.HasValue)return fresh.Value;}
    if(report==null||providerEvidenceRevision!=System.Threading.Volatile.Read(ref evidenceSerial)||providerEvidenceIdentity!=ProviderHealthIdentity())return (L.En?"Unknown":"Не проверен",Theme.Muted);
-   if(report.Utc==default||report.Utc>DateTime.UtcNow||DateTime.UtcNow-report.Utc>=Doctor.Freshness)
+   if(report.Utc==default||report.Utc>DateTime.UtcNow||DateTime.UtcNow-report.Utc>=ProviderEvidenceFreshness)
     return (L.En?"Stale":"Устарело",Theme.Muted);
    if(report.Code==HealthMonitor.ProviderDown&&(report.Kind==HealthKind.Drift||report.Kind==HealthKind.Suspect))
     return (L.En?"No answer":"Не отвечает",Theme.Amber);
@@ -70,8 +69,13 @@ namespace AntigravityGeminiDns {
   (string text,Color dot)? FreshBenchmarkStatus(){
    if(lastBenchStale||benchNetwork==null||benchNetwork!=BenchmarkContext()||!Benchmark.IsFresh(lastBench,DateTime.UtcNow,Program.Hosts))return null;
    var r=ResultOf(lastBench);
-   if(r==null||r.Truncated||!Benchmark.CompleteCoverage(r)||!(r.Servers??Array.Empty<string>()).SequenceEqual(Current.Servers??Array.Empty<string>(),StringComparer.OrdinalIgnoreCase))return null;
-   if(Benchmark.CanSelect(r))return isActive?(L.En?"Active":"Активен",Theme.Green):(L.En?"Fresh test":"Замер свежий",Theme.AccentHover);
+   var curSrvs=Current.Servers??Array.Empty<string>();
+   bool srvMatch=curSrvs.Length==0?(r?.Servers!=null&&r.Servers.Length>0):(r?.Servers??Array.Empty<string>()).SequenceEqual(curSrvs,StringComparer.OrdinalIgnoreCase);
+   if(r==null||r.Truncated||!Benchmark.CompleteCoverage(r)||!srvMatch)return null;
+   if(Benchmark.CanSelect(r)){
+    if(r.AntiBotDetected||r.RateLimited||r.HttpWarning)return (L.En?"HTTP warning":"Ограничение HTTP",Theme.Amber);
+    return isActive?(L.En?"Active":"Активен",Theme.Green):(L.En?"Fresh test":"Замер свежий",Theme.AccentHover);
+   }
    return r.Verdict=="Dead"?(L.En?"No answer":"Не отвечает",Theme.Amber):(L.En?"Partial":"Частично",Theme.Amber);
   }
   static bool Measured(BenchRun run,out DateTime stamp)=>DateTime.TryParse(run?.StartedUtc,null,System.Globalization.DateTimeStyles.RoundtripKind,out stamp)&&stamp.ToUniversalTime()<=DateTime.UtcNow.AddMinutes(1);
@@ -107,7 +111,7 @@ namespace AntigravityGeminiDns {
    string Ms(long value)=>value<0?"—":value+(L.En?" ms":" мс");
    var result=ResultOf(lastBench);
    if(result==null||!Measured(lastBench,out var stamp)||lastBench.Synthetic&&!windowSession.AcceptSyntheticMeasurements){
-    string hint=L.En?"Open Benchmark to measure this profile":"Откройте «Замер», чтобы измерить профиль";
+    string hint=L.En?"Open “Test” to measure this profile":"Откройте «Замер», чтобы измерить профиль";
     profileTelemetry.Show(new TelemetryData{Verdict=L.En?"Not measured":"Нет замера",Hint=hint},(L.En?"Not measured":"Нет замера")+" · "+hint,Trend());
     return;
    }

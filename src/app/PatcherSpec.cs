@@ -28,8 +28,19 @@ namespace AntigravityGeminiDns {
    NotApplicable,
    NotSigned,
    Valid,
-   InvalidOrTampered
+   InvalidOrTampered,
+   InvalidatedByPatch
   }
+
+  public sealed record PatchCopyStatus(
+   string Path,
+   PatchState State,
+   string Version,
+   bool CanApply,
+   bool CanRestore,
+   bool RequiresElevation,
+   bool IsIdeHub = false
+  );
 
   public enum PatchExternalBackupState {
    None,
@@ -39,6 +50,21 @@ namespace AntigravityGeminiDns {
    Unreadable,
    ReparseRejected
   }
+
+  public enum PatchSiteMatchState {
+   Unpatched,
+   Patched,
+   Missing,
+   Ambiguous,
+   Mixed
+  }
+
+  public sealed record PatchSiteDiagnostic(
+   string SiteId,
+   PatchSiteMatchState State,
+   int UnpatchedMatches,
+   int PatchedMatches
+  );
 
  public enum PatchKind {
   BinaryFixedLength,
@@ -50,7 +76,6 @@ namespace AntigravityGeminiDns {
   public const string NotInstalled = "NOT_INSTALLED";
   public const string TargetInUse = "TARGET_IN_USE";
   public const string SymlinkOrReparseRejected = "REPARSE_POINT_REJECTED";
-  public const string OutsideAllowlist = "OUTSIDE_ALLOWLIST";
   public const string TargetChangedSinceScan = "TARGET_CHANGED_SINCE_SCAN";
   public const string AlreadyPatched = "ALREADY_PATCHED";
   public const string ExternalPatchDetected = "EXTERNAL_PATCH_DETECTED";
@@ -93,8 +118,6 @@ namespace AntigravityGeminiDns {
   };
 
   public static string NoVerifiedRuleMessage => L.T("Нет подтверждённого правила для данной версии");
-
-  public static string PurposeNote => L.T("Локальный обход региональных ограничений.");
 
   public static string ServerLimitationNote => L.T("Локальный обход региональных ограничений. Серверные ошибки HTTP 403/500 и ограничения аккаунта не обходит.");
  }
@@ -176,16 +199,25 @@ namespace AntigravityGeminiDns {
   ImmutableArray<PatchByteSite> ByteSites,
   ImmutableArray<PatchTextReplacement> TextReplacements,
   bool RequiresVerifiedBuild = true,
-  bool IsBuiltIn = false
- );
+  bool IsBuiltIn = false,
+  string DisplayNameEn = null,
+  string DescriptionEn = null
+ ) {
+  public string DisplayNameFor(bool english) => english && !string.IsNullOrWhiteSpace(DisplayNameEn) ? DisplayNameEn : DisplayName;
+  public string DescriptionFor(bool english) => english && !string.IsNullOrWhiteSpace(DescriptionEn) ? DescriptionEn : Description;
+ }
 
  public sealed record PatchRuleSummary(
   string RuleId,
   string DisplayName,
   string Description,
   bool Compatible,
-  string CompatibilityNote
- );
+  string CompatibilityNote,
+  ImmutableArray<PatchSiteDiagnostic> SiteDiagnostics = default
+ ) {
+  public ImmutableArray<PatchSiteDiagnostic> SiteDiagnostics { get; init; } =
+   SiteDiagnostics.IsDefault ? ImmutableArray<PatchSiteDiagnostic>.Empty : SiteDiagnostics;
+ }
 
  public sealed record PatchTargetStatus(
   PatchTargetId TargetId,
@@ -214,9 +246,18 @@ namespace AntigravityGeminiDns {
   string ExternalBackupPath = null,
   string VaultBackupSha256 = null,
   bool IsCustomPath = false,
-  bool UpdatedSinceLastPatch = false
+  bool UpdatedSinceLastPatch = false,
+  string StaleVaultBackupSha256 = null,
+  string StaleJournalVersion = null,
+  string SignaturePublisher = null,
+  ImmutableArray<PatchCopyStatus> AdditionalCopies = default
  ) {
   public ImmutableArray<string> AdditionalPaths { get; init; } = AdditionalPaths.IsDefault ? ImmutableArray<string>.Empty : AdditionalPaths;
+  public ImmutableArray<PatchCopyStatus> AdditionalCopies { get; init; } = AdditionalCopies.IsDefault ? ImmutableArray<PatchCopyStatus>.Empty : AdditionalCopies;
+  public bool HasUnpatchedAdditionalCopy => !AdditionalCopies.IsDefaultOrEmpty && AdditionalCopies.Any(c => c.State == PatchState.Unpatched && c.CanApply);
+  public bool HasIncompleteAdditionalCopy => !IsCustomPath && !AdditionalCopies.IsDefaultOrEmpty && AdditionalCopies.Any(c => c.State != PatchState.Patched && c.State != PatchState.ExternalPatch);
+  public bool HasRestorableAdditionalCopy => !IsCustomPath && !AdditionalCopies.IsDefaultOrEmpty && AdditionalCopies.Any(c => c.CanRestore);
+  public bool CanSyncCopies => !IsCustomPath && (State == PatchState.Patched || State == PatchState.ExternalPatch) && HasUnpatchedAdditionalCopy;
   public bool CanApply => State == PatchState.Unpatched && AvailableRules.Any(r => r.Compatible);
   public bool CanRestore => (HasVaultBackup && (State == PatchState.Patched || State == PatchState.RecoveryNeeded)) ||
                             (State == PatchState.ExternalPatch && ExternalBackupState == PatchExternalBackupState.VerifiedOriginal);
@@ -254,7 +295,24 @@ namespace AntigravityGeminiDns {
   PatchSignatureState SignatureState = PatchSignatureState.NotApplicable,
   bool HasVaultBackup = false,
   PatchExternalBackupState ExternalBackupState = PatchExternalBackupState.None,
-  string ExternalBackupPath = null
+  string ExternalBackupPath = null,
+  ImmutableArray<PatchSiteDiagnostic> SiteDiagnostics = default,
+  string SignaturePublisher = null,
+  string SignatureDetail = null
+ ) {
+  public ImmutableArray<PatchSiteDiagnostic> SiteDiagnostics { get; init; } =
+   SiteDiagnostics.IsDefault ? ImmutableArray<PatchSiteDiagnostic>.Empty : SiteDiagnostics;
+ }
+
+ public sealed record PatchCopyOutcome(
+  string Path,
+  bool Success,
+  PatchState ResultingState,
+  string ReasonCode,
+  string BeforeSha256,
+  string AfterSha256,
+  string RuleId,
+  string Message
  );
 
  public sealed record PatchOperationResult(
@@ -270,8 +328,12 @@ namespace AntigravityGeminiDns {
   long JournalGeneration,
   bool CacheCleared,
   bool Elevated,
-  string LimitationNote
- );
+  string LimitationNote,
+  ImmutableArray<PatchCopyOutcome> CopyResults = default
+ ) {
+  public ImmutableArray<PatchCopyOutcome> CopyResults { get; init; } =
+   CopyResults.IsDefault ? ImmutableArray<PatchCopyOutcome>.Empty : CopyResults;
+ }
 
  internal sealed record CompiledByteSite(
   PatchByteSite Site,
@@ -310,7 +372,7 @@ namespace AntigravityGeminiDns {
     DisplayName: "x64 · Обход региона (language_server)",
     Description: "Обход регионального ограничения клиента Antigravity (x64).",
     MinVersion: "2.15.0",
-    MaxVersion: "2.99.99",
+    MaxVersion: null,
     Kind: PatchKind.BinaryFixedLength,
     ByteSites: ImmutableArray.Create(
      new PatchByteSite(
@@ -325,15 +387,17 @@ namespace AntigravityGeminiDns {
     ),
     TextReplacements: ImmutableArray<PatchTextReplacement>.Empty,
     RequiresVerifiedBuild: true,
-    IsBuiltIn: true
+    IsBuiltIn: true,
+    DisplayNameEn: "x64 · Region bypass (language_server)",
+    DescriptionEn: "Bypasses the regional gate in the Antigravity client binary (x64)."
    ),
    new PatchRule(
     Id: "antigravity-ide-region-js",
     TargetId: PatchTargetId.AntigravityIde,
     DisplayName: "JS · Обход региона (main.js)",
-    Description: "Обход регионального флага в main.js Antigravity IDE.",
+    Description: "Обход регионального флага в main.js Antigravity IDE (для панели агента и входа также нужен патч CLI (agy)).",
     MinVersion: "2.5.5",
-    MaxVersion: "2.99.99",
+    MaxVersion: null,
     Kind: PatchKind.TextReplace,
     ByteSites: ImmutableArray<PatchByteSite>.Empty,
     TextReplacements: ImmutableArray.Create(
@@ -347,15 +411,17 @@ namespace AntigravityGeminiDns {
      )
     ),
     RequiresVerifiedBuild: true,
-    IsBuiltIn: true
+    IsBuiltIn: true,
+    DisplayNameEn: "JS · Region bypass (main.js)",
+    DescriptionEn: "Bypasses the regional flag in Antigravity IDE main.js (also patch CLI (agy) for the agent panel and sign-in)."
    ),
    new PatchRule(
     Id: "agy-cli-eligibility-x64",
     TargetId: PatchTargetId.CliAgy,
     DisplayName: "x64 · Экран региона (agy)",
-    Description: "Снятие регионального экрана Eligibility Check в agy.exe (x64).",
+    Description: "Полное снятие региональных проверок CLI и hub-сервера Antigravity IDE в agy.exe (x64).",
     MinVersion: "1.0.0",
-    MaxVersion: "1.99.99",
+    MaxVersion: null,
     Kind: PatchKind.BinaryFixedLength,
     ByteSites: ImmutableArray.Create(
      new PatchByteSite(
@@ -366,11 +432,92 @@ namespace AntigravityGeminiDns {
       ReplacementHex: "48 85 C0 90",
       AllowMultiple: false,
       Architecture: "x64"
+     ),
+     new PatchByteSite(
+      SiteId: "agy-auth-result-x64",
+      PatternHex: "48 85 C9 0F 84 ?? ?? ?? ?? 80 79 08 00 0F 85 ?? ?? ?? ??",
+      PatchOffset: 9,
+      ExpectedOriginalHex: "80 79 08 00",
+      ReplacementHex: "48 85 C9 90",
+      AllowMultiple: false,
+      Architecture: "x64"
+     ),
+     new PatchByteSite(
+      SiteId: "agy-ls-region-x64",
+      PatternHex: "80 78 08 00 74 ?? 48 8B ?? 24 ?? 48 89 ?? 60",
+      PatchOffset: 0,
+      ExpectedOriginalHex: "80 78 08 00 74 ??",
+      ReplacementHex: "C6 40 08 01 90 90",
+      AllowMultiple: false,
+      Architecture: "x64"
+     ),
+     new PatchByteSite(
+      SiteId: "agy-validate-onboard-x64",
+      PatternHex: "48 89 50 10 48 8D 15 ?? ?? ?? ?? 48 89 50 48 48 89 70 50 31 DB 31 C9 C9 C3",
+      PatchOffset: 11,
+      ExpectedOriginalHex: "48 89 50 48 48 89 70 50 31 DB 31 C9",
+      ReplacementHex: "C6 40 08 01 31 DB 31 C9 48 89 58 18",
+      AllowMultiple: false,
+      Architecture: "x64"
      )
     ),
     TextReplacements: ImmutableArray<PatchTextReplacement>.Empty,
     RequiresVerifiedBuild: true,
-    IsBuiltIn: true
+    IsBuiltIn: true,
+    DisplayNameEn: "x64 · Region bypass (agy)",
+    DescriptionEn: "Bypasses all verified regional eligibility gates in agy.exe for CLI and Antigravity IDE hub (x64)."
+   ),
+   new PatchRule(
+    Id: "agy-cli-eligibility-1525-x64",
+    TargetId: PatchTargetId.CliAgy,
+    DisplayName: "x64 · Экран региона (agy 1.5.25+)",
+    Description: "Полное снятие региональных проверок CLI и hub-сервера Antigravity IDE в agy.exe 1.5.25+ (x64).",
+    MinVersion: "1.5.25",
+    MaxVersion: null,
+    Kind: PatchKind.BinaryFixedLength,
+    ByteSites: ImmutableArray.Create(
+     new PatchByteSite(
+      SiteId: "agy-eligibility-x64",
+      PatternHex: "48 85 C0 0F 84 ?? ?? ?? ?? 80 78 08 00 0F 85 ?? ?? ?? ??",
+      PatchOffset: 9,
+      ExpectedOriginalHex: "80 78 08 00",
+      ReplacementHex: "48 85 C0 90",
+      AllowMultiple: false,
+      Architecture: "x64"
+     ),
+     new PatchByteSite(
+      SiteId: "agy-auth-result-x64",
+      PatternHex: "48 85 C9 0F 84 ?? ?? ?? ?? 80 79 08 00 0F 85 ?? ?? ?? ??",
+      PatchOffset: 9,
+      ExpectedOriginalHex: "80 79 08 00",
+      ReplacementHex: "48 85 C9 90",
+      AllowMultiple: false,
+      Architecture: "x64"
+     ),
+     new PatchByteSite(
+      SiteId: "agy-ls-region-x64",
+      PatternHex: "80 78 08 00 74 ?? 48 8B ?? 24 ?? 48 89 ?? 60",
+      PatchOffset: 0,
+      ExpectedOriginalHex: "80 78 08 00 74 ??",
+      ReplacementHex: "C6 40 08 01 90 90",
+      AllowMultiple: false,
+      Architecture: "x64"
+     ),
+     new PatchByteSite(
+      SiteId: "agy-check-free-tier-x64",
+      PatternHex: "48 89 48 10 48 8D 0D ?? ?? ?? ?? 48 89 48 48 48 89 50 50 C9 C3 31 C0 C9 C3",
+      PatchOffset: 4,
+      ExpectedOriginalHex: "48 8D 0D ?? ?? ?? ?? 48 89 48 48 48 89 50 50",
+      ReplacementHex: "C6 40 08 01 31 C9 48 89 48 18 90 90 90 90 90",
+      AllowMultiple: false,
+      Architecture: "x64"
+     )
+    ),
+    TextReplacements: ImmutableArray<PatchTextReplacement>.Empty,
+    RequiresVerifiedBuild: true,
+    IsBuiltIn: true,
+    DisplayNameEn: "x64 · Region bypass (agy 1.5.25+)",
+    DescriptionEn: "Bypasses all verified regional eligibility gates in agy.exe 1.5.25+ for CLI and Antigravity IDE hub (x64)."
    )
   });
 
@@ -406,6 +553,8 @@ namespace AntigravityGeminiDns {
 
   sealed class ExternalRuleEnvelope {
    public int Schema { get; set; }
+   public string MinEngineVersion { get; set; }
+   public string Provenance { get; set; }
    public List<PatchRule> Rules { get; set; }
   }
 
@@ -415,6 +564,23 @@ namespace AntigravityGeminiDns {
    var envelope = JsonSerializer.Deserialize<ExternalRuleEnvelope>(json, PatcherJson.Options);
    if (envelope == null || envelope.Schema != 1 || envelope.Rules == null) {
     throw new FormatException("Patch rule catalog requires Schema = 1 and a Rules array.");
+   }
+   if (envelope.Rules.Count > 64) {
+    throw new FormatException("Patch rule catalog exceeds 64-rule limit.");
+   }
+   if (!string.IsNullOrWhiteSpace(envelope.Provenance) && (envelope.Provenance.Length > 256 || envelope.Provenance.Any(char.IsControl))) {
+    throw new FormatException("Invalid Provenance metadata in patch rule catalog.");
+   }
+   if (!string.IsNullOrWhiteSpace(envelope.MinEngineVersion)) {
+    if (!UpdateChecker.TryParseVersion(envelope.MinEngineVersion.Trim(), out _, out _)) {
+     throw new FormatException("Invalid MinEngineVersion in patch rule catalog: " + envelope.MinEngineVersion);
+    }
+    if (UpdateChecker.CompareVersions(AppInfo.Version, envelope.MinEngineVersion.Trim()) < 0) {
+     throw new FormatException("Patch rule catalog requires AGDNS " + envelope.MinEngineVersion.Trim() + " or newer (current: " + AppInfo.Version + ").");
+    }
+   }
+   if (envelope.Rules.Any(r => r == null)) {
+    throw new FormatException("Patch rule catalog contains a null rule entry.");
    }
    return new PatchRuleCatalog(envelope.Rules.Select(r => r with { IsBuiltIn = false }));
   }
@@ -481,6 +647,10 @@ namespace AntigravityGeminiDns {
       error = $"Rule {rule.Id}/{tr.SiteId}: SearchText and ReplaceText must be non-empty and distinct.";
       return false;
      }
+     if (tr.ReplaceText.Length == 0 && string.IsNullOrEmpty(tr.PatchedMarker)) {
+      error = $"Rule {rule.Id}/{tr.SiteId}: empty ReplaceText requires a non-empty PatchedMarker.";
+      return false;
+     }
      if (tr.IsRegex) {
       try {
        _ = new Regex(tr.SearchText, RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
@@ -539,7 +709,7 @@ namespace AntigravityGeminiDns {
     error = $"Site {site.SiteId} ReplacementHex must differ from ExpectedOriginalHex.";
     return false;
    }
-   if (site.PatchOffset < 0 || site.PatchOffset + origMask.Length > mask.Length) {
+   if (site.PatchOffset < 0 || site.PatchOffset > mask.Length - origMask.Length) {
     error = $"Site {site.SiteId} PatchOffset {site.PatchOffset} out of pattern bounds {mask.Length}.";
     return false;
    }
@@ -613,16 +783,21 @@ namespace AntigravityGeminiDns {
    version = null;
    if (string.IsNullOrWhiteSpace(raw)) return false;
    string trimmed = raw.Trim();
+   if (trimmed.Length > 1 && (trimmed[0] == 'v' || trimmed[0] == 'V') && char.IsDigit(trimmed[1])) {
+    trimmed = trimmed.Substring(1);
+   }
    int plus = trimmed.IndexOf('+');
    if (plus >= 0) trimmed = trimmed.Substring(0, plus);
    int dash = trimmed.IndexOf('-');
    if (dash >= 0) trimmed = trimmed.Substring(0, dash);
    var m = Regex.Match(trimmed, @"^(\d+)\.(\d+)(?:\.(\d+))?(?:\.(\d+))?$");
    if (!m.Success) return false;
-   int major = int.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
-   int minor = int.Parse(m.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture);
-   int build = m.Groups[3].Success ? int.Parse(m.Groups[3].Value, System.Globalization.CultureInfo.InvariantCulture) : 0;
-   int rev = m.Groups[4].Success ? int.Parse(m.Groups[4].Value, System.Globalization.CultureInfo.InvariantCulture) : 0;
+   if (!int.TryParse(m.Groups[1].Value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int major)) return false;
+   if (!int.TryParse(m.Groups[2].Value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int minor)) return false;
+   int build = 0;
+   if (m.Groups[3].Success && !int.TryParse(m.Groups[3].Value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out build)) return false;
+   int rev = 0;
+   if (m.Groups[4].Success && !int.TryParse(m.Groups[4].Value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out rev)) return false;
    version = new Version(major, minor, build, rev);
    return true;
   }

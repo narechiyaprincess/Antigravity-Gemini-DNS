@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -6,7 +7,6 @@ using System.Drawing.Drawing2D;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
-using System.Text.Json;
 using System.Windows.Forms;
 
 namespace AntigravityGeminiDns {
@@ -29,62 +29,65 @@ namespace AntigravityGeminiDns {
  }
 
  internal static class Theme {
-  public const int ContentInset=14,SectionGap=10,RowGap=6,FieldHeight=36,SurfaceRadius=12;
+  public const int ContentInset=14,SectionGap=10,FieldHeight=36,SurfaceRadius=12;
   public const int RadiusSm=6,RadiusMd=8,RadiusCtrl=10;
   public const int HoverMs=120,PressMs=80,ColorMs=160,StatusMs=180;
   public const int TooltipInitialDelayMs=850,TooltipReshowDelayMs=450;
   public static ToolTip CreateToolTip(int autoPopMs=8000)=>new ToolTip{InitialDelay=TooltipInitialDelayMs,ReshowDelay=TooltipReshowDelayMs,AutoPopDelay=autoPopMs};
 
-  // Clean native dark utility palette
+  // Midnight-obsidian dark utility palette
   public static readonly Color
-   Bg=Color.FromArgb(16,17,20),
-   Field=Color.FromArgb(20,22,26),
-   Card=Color.FromArgb(24,26,31),
-   Raised=Color.FromArgb(32,35,41),
+   Bg=Color.FromArgb(12,16,23),
+   Field=Color.FromArgb(17,22,32),
+   Card=Color.FromArgb(20,26,38),
+   CardTop=Color.FromArgb(24,32,47),
+   Raised=Color.FromArgb(28,36,51),
    Soft=Raised,
-   NeutralHover=Color.FromArgb(42,46,55),
-   NeutralPressed=Color.FromArgb(28,31,37),
-   Disabled=Color.FromArgb(28,30,36),
-   Divider=Color.FromArgb(36,40,48),
-   Line=Color.FromArgb(44,48,56),
-   BorderStrong=Color.FromArgb(68,75,88),
-   ControlBorder=Color.FromArgb(96,106,124),
-   NavSel=Color.FromArgb(34,41,56),
-   Text=Color.FromArgb(232,234,240),
-   TextSub=Color.FromArgb(177,185,200),
-   Muted=Color.FromArgb(146,152,165),
-   MutedDim=Color.FromArgb(124,131,146),
-   Accent=Color.FromArgb(66,102,196),
-   AccentHover=Color.FromArgb(88,124,214),
-   AccentPressed=Color.FromArgb(54,86,174),
-   StatusInfo=Color.FromArgb(142,172,240),
-   Focus=Color.FromArgb(168,193,255),
+   NeutralHover=Color.FromArgb(37,47,66),
+   NeutralPressed=Color.FromArgb(23,29,42),
+   Disabled=Color.FromArgb(24,29,40),
+   Divider=Color.FromArgb(33,42,59),
+   Line=Color.FromArgb(44,56,78),
+   BorderStrong=Color.FromArgb(66,82,112),
+   ControlBorder=Color.FromArgb(92,110,142),
+   NavSel=Color.FromArgb(24,38,66),
+   Text=Color.FromArgb(238,242,248),
+   TextSub=Color.FromArgb(182,193,212),
+   Muted=Color.FromArgb(148,160,182),
+   MutedDim=Color.FromArgb(116,127,148),
+   HeaderBrand=Color.FromArgb(164,174,192),
+   HeaderVersion=Color.FromArgb(118,129,150),
+   Accent=Color.FromArgb(44,98,224),
+   AccentHover=Color.FromArgb(66,120,242),
+   AccentPressed=Color.FromArgb(35,80,190),
+   StatusInfo=Color.FromArgb(132,174,250),
+   Focus=Color.FromArgb(154,190,255),
    FocusGap=Bg,
    Orange=Color.FromArgb(255,138,61),
-   Green=Color.FromArgb(67,209,158),
-   GreenSolid=Color.FromArgb(30,126,92),
-   GreenPressed=Color.FromArgb(23,100,73),
-   Amber=Color.FromArgb(228,182,83),
-   AmberSolid=Color.FromArgb(200,152,52),
-   AmberPressed=Color.FromArgb(168,126,38),
-   Red=Color.FromArgb(217,104,104),
-   Danger=Color.FromArgb(170,53,64),
-   DangerHover=Color.FromArgb(184,59,68),
-   DangerPressed=Color.FromArgb(144,45,56),
+   Green=Color.FromArgb(52,218,158),
+   GreenSolid=Color.FromArgb(22,134,96),
+   GreenPressed=Color.FromArgb(17,108,77),
+   Amber=Color.FromArgb(240,192,82),
+   AmberSolid=Color.FromArgb(196,148,44),
+   AmberPressed=Color.FromArgb(164,122,34),
+   Red=Color.FromArgb(232,106,114),
+   Danger=Color.FromArgb(172,48,60),
+   DangerHover=Color.FromArgb(192,58,70),
+   DangerPressed=Color.FromArgb(144,38,49),
    ActionOn=Color.White,
-   StatusGoodBg=Color.FromArgb(22,38,34),
-   StatusWarnBg=Color.FromArgb(44,36,24),
-   StatusErrorBg=Color.FromArgb(46,28,32),
-   StatusInfoBg=Color.FromArgb(26,36,56),
+   StatusGoodBg=Color.FromArgb(16,40,36),
+   StatusWarnBg=Color.FromArgb(42,35,22),
+   StatusErrorBg=Color.FromArgb(46,24,30),
+   StatusInfoBg=Color.FromArgb(20,34,60),
    StatusNeutralBg=Raised,
-   TrackOff=Color.FromArgb(46,50,58),
-   TrackDisabled=Color.FromArgb(30,33,39),
-   KnobDisabled=Color.FromArgb(104,111,124),
+   TrackOff=Color.FromArgb(42,52,70),
+   TrackDisabled=Color.FromArgb(26,32,44),
+   KnobDisabled=Color.FromArgb(100,112,132),
    IconTileBg=Field,
-   IconInk=Color.FromArgb(168,184,220),
-   SegmentRim=Color.FromArgb(72,98,166),
-   RowHover=Color.FromArgb(26,29,36),
-   LogText=Color.FromArgb(208,212,222);
+   IconInk=Color.FromArgb(156,178,220),
+   SegmentRim=Color.FromArgb(64,112,226),
+   RowHover=Color.FromArgb(25,33,48),
+   LogText=Color.FromArgb(212,219,232);
 
   public static float ScaleOf(Control control)=>((control?.FindForm()?.DeviceDpi??control?.DeviceDpi)??96)/96f;
 
@@ -92,12 +95,35 @@ namespace AntigravityGeminiDns {
   public static void FocusRing(Graphics g,Control control,float radius=RadiusCtrl){
    if(control==null||!control.Focused)return;
    float k=ScaleOf(control);
-   Color ring=HighContrast?SystemColors.Highlight:Color.FromArgb(168,193,255);
+   Color ring=HighContrast?SystemColors.Highlight:Focus;
    Color gap=HighContrast?SystemColors.Window:Bg;
    using(var pg=Round(new RectangleF(2.5f*k,2.5f*k,Math.Max(1,control.Width-5*k-1),Math.Max(1,control.Height-5*k-1)),Math.Max(1,radius-1)*k))
    using(var penGap=new Pen(gap,1.25f*k))g.DrawPath(penGap,pg);
    using(var p=Round(new RectangleF(1f*k,1f*k,Math.Max(1,control.Width-2*k-1),Math.Max(1,control.Height-2*k-1)),radius*k))
    using(var pen=new Pen(ring,2f*k))g.DrawPath(pen,p);
+  }
+  public static void FillGradientCard(Graphics g,GraphicsPath path,RectangleF bounds,Color top,Color bottom){
+   if(bounds.Width<=0||bounds.Height<=0){using(var b=new SolidBrush(bottom))g.FillPath(b,path);return;}
+   using(var b=new LinearGradientBrush(bounds,top,bottom,LinearGradientMode.Vertical))g.FillPath(b,path);
+  }
+  public static void DrawAuroraBackdrop(Graphics g,RectangleF bounds,Color glowColor,float intensity=0.14f,float centerXRatio=0.5f,float centerYRatio=0f){
+   if(bounds.Width<=2||bounds.Height<=2||intensity<=0f)return;
+   int alpha=Math.Clamp((int)Math.Round(255f*intensity),0,255);
+   if(alpha==0)return;
+   float rx=bounds.Width*0.72f,ry=bounds.Height*0.85f;
+   float cx=bounds.X+bounds.Width*centerXRatio,cy=bounds.Y+bounds.Height*centerYRatio;
+   var ellipse=new RectangleF(cx-rx,cy-ry,rx*2f,ry*2f);
+   using(var gp=new GraphicsPath()){
+    gp.AddEllipse(ellipse);
+    using(var pgb=new PathGradientBrush(gp)){
+     pgb.CenterPoint=new PointF(cx,cy);
+     pgb.CenterColor=Color.FromArgb(alpha,glowColor);
+     pgb.SurroundColors=new[]{Color.FromArgb(0,glowColor)};
+     var savedClip=g.Save();g.SetClip(bounds,CombineMode.Intersect);
+     g.FillPath(pgb,gp);
+     g.Restore(savedClip);
+    }
+   }
   }
   public static GraphicsPath Round(RectangleF r,float rad){
    var p=new GraphicsPath();float d=Math.Min(rad*2,Math.Min(r.Width,r.Height));
@@ -116,10 +142,21 @@ namespace AntigravityGeminiDns {
   public static Font F(float pt,bool bold=false)=>new Font(Family(pt,bold),pt);
   // Owner-drawn text uses the same target DPI as its geometry, independent of the paint HDC.
   public static Font PaintFont(float pt,float scale,bool bold=false)=>new Font(Family(pt,bold),pt*scale*96f/72f,GraphicsUnit.Pixel);
+  public static Font PaintMonoFont(float pt,float scale)=>new Font(MonoFont,pt*scale*96f/72f,GraphicsUnit.Pixel);
+  static readonly ConcurrentDictionary<(string family,float px),Font> fontCache=new ConcurrentDictionary<(string,float),Font>();
+  // Thread-safe cached fonts for paint paths; callers must not dispose the returned Font.
+  public static Font CachedPaintFont(float pt,float scale,bool bold=false){
+   string fam=Family(pt,bold);
+   float px=(float)Math.Round(pt*scale*96f/72f,2);
+   return fontCache.GetOrAdd((fam,px),k=>new Font(k.family,k.px,GraphicsUnit.Pixel));
+  }
+  public static Font CachedMonoFont(float pt,float scale){
+   float px=(float)Math.Round(pt*scale*96f/72f,2);
+   return fontCache.GetOrAdd((MonoFont,px),k=>new Font(k.family,k.px,GraphicsUnit.Pixel));
+  }
   // Unified typography tokens: restrained native hierarchy without oversized headers.
   public static Font FontStatus()=>F(14.5f,true);
   public static Font FontPageTitle()=>F(11.5f,true);
-  public static Font FontProduct()=>F(14f,true);
   public static Font FontSection()=>F(8f,true);
   public static Font FontBody(bool bold=false)=>F(9f,bold);
   public static Font FontSupport(bool bold=false)=>F(8.5f,bold);
@@ -137,9 +174,15 @@ namespace AntigravityGeminiDns {
   // Comfortable line-height (1.28x) and subtle paragraph spacing for compact log/console/details RichTextBox surfaces.
   public static void StyleConsole(RichTextBox box,int lineSpacingRule5=25,int spaceAfterTwips=55){
    if(box==null||box.IsDisposed||!box.IsHandleCreated)return;
+   StyleConsoleRange(box,0,box.TextLength,lineSpacingRule5,spaceAfterTwips);
+  }
+  public static void StyleConsoleRange(RichTextBox box,int start,int length,int lineSpacingRule5=25,int spaceAfterTwips=55){
+   if(box==null||box.IsDisposed||!box.IsHandleCreated)return;
    try{
     int selStart=box.SelectionStart,selLen=box.SelectionLength;
-    box.SelectAll();
+    int s=Math.Clamp(start,0,box.TextLength);
+    int len=Math.Clamp(length,0,Math.Max(0,box.TextLength-s));
+    box.SelectionStart=s;box.SelectionLength=len;
     var pf=new ParaFormat2{cbSize=Marshal.SizeOf<ParaFormat2>(),dwMask=0x00000100|0x00000080,bLineSpacingRule=5,dyLineSpacing=lineSpacingRule5,dySpaceAfter=spaceAfterTwips,rgxTabs=new int[32]};
     SendMessage(box.Handle,0x0447,(IntPtr)1,ref pf);   // EM_SETPARAFORMAT, SCF_SELECTION
     box.SelectionStart=selStart;box.SelectionLength=selLen;
@@ -159,6 +202,58 @@ namespace AntigravityGeminiDns {
    }
    fittedPt=minPt;return Make(minPt);
   }
+  public static void StyleContextMenu(ContextMenuStrip menu){
+   if(menu==null)return;
+   menu.Renderer=new DarkMenuRenderer();
+   menu.ShowImageMargin=false;
+   menu.BackColor=Card;
+   menu.ForeColor=Text;
+   menu.Font=FontBody();
+  }
+  public static void AttachDarkEditMenu(TextBoxBase box,bool readOnly=true){
+   if(box==null||box.IsDisposed)return;
+   var prev=box.ContextMenuStrip;
+   if(prev!=null){
+    box.ContextMenuStrip=null;
+    var pf=prev.Font;prev.Dispose();pf?.Dispose();
+   }
+   var menu=new ContextMenuStrip();
+   StyleContextMenu(menu);
+   var menuFont=menu.Font;
+   if(!readOnly){
+    var cut=new ToolStripMenuItem(L.En?"Cut":"Вырезать",null,(_,__)=>box.Cut());
+    menu.Items.Add(cut);
+   }
+   var copy=new ToolStripMenuItem(L.En?"Copy":"Копировать",null,(_,__)=>box.Copy());
+   menu.Items.Add(copy);
+   if(!readOnly){
+    var paste=new ToolStripMenuItem(L.En?"Paste":"Вставить",null,(_,__)=>box.Paste());
+    var del=new ToolStripMenuItem(L.En?"Delete":"Удалить",null,(_,__)=>{if(box.SelectionLength>0)box.SelectedText="";});
+    menu.Items.Add(paste);menu.Items.Add(del);
+   }
+   menu.Items.Add(new ToolStripSeparator());
+   var selectAll=new ToolStripMenuItem(L.En?"Select all":"Выбрать всё",null,(_,__)=>box.SelectAll());
+   menu.Items.Add(selectAll);
+   menu.Opening+=(_,__)=>{
+    if(box.IsDisposed)return;
+    bool hasSel=box.SelectionLength>0;
+    copy.Enabled=hasSel;
+    selectAll.Enabled=box.TextLength>0;
+    if(!readOnly){
+     if(menu.Items[0] is ToolStripMenuItem cutItem)cutItem.Enabled=hasSel;
+     if(menu.Items.Count>3&&menu.Items[2] is ToolStripMenuItem pasteItem)pasteItem.Enabled=Clipboard.ContainsText();
+     if(menu.Items.Count>4&&menu.Items[3] is ToolStripMenuItem delItem)delItem.Enabled=hasSel;
+    }
+   };
+   box.ContextMenuStrip=menu;
+   void OnBoxDisposed(object s,EventArgs e){
+    box.Disposed-=OnBoxDisposed;
+    if(ReferenceEquals(box.ContextMenuStrip,menu))box.ContextMenuStrip=null;
+    if(!menu.IsDisposed)menu.Dispose();
+    menuFont?.Dispose();
+   }
+   box.Disposed+=OnBoxDisposed;
+  }
   public static readonly string IconFont=Has("Segoe Fluent Icons")?"Segoe Fluent Icons":"Segoe MDL2 Assets";
   public static readonly string MonoFont=Has("Cascadia Mono")?"Cascadia Mono":"Consolas";
  }
@@ -176,6 +271,9 @@ namespace AntigravityGeminiDns {
  // Off in smoke/self-test renders (instant states) and when Windows "Show animations" is off.
  internal static class Motion {
   public static bool Enabled=true;
+  public static bool Interactive=true;
+  public static bool UserEnabled=true;
+  public static event Action<bool> Changed;
   [DllImport("user32.dll")]static extern bool SystemParametersInfo(uint uiAction,uint uiParam,out bool pvParam,uint fWinIni);
   public static bool IsReducedMotion(){
    try{
@@ -184,15 +282,31 @@ namespace AntigravityGeminiDns {
    }catch{}
    return false;
   }
-  public static void RefreshFromSystem(bool interactive=true){Enabled=interactive&&!IsReducedMotion();}
+  public static void Configure(bool interactive,bool userEnabled){
+   Interactive=interactive;UserEnabled=userEnabled;
+   bool next=interactive&&userEnabled&&!IsReducedMotion();
+   bool prev=Enabled;Enabled=next;
+   if(!next){
+    if(timer!=null&&timer.Enabled)timer.Stop();
+    if(steps.Count>0){
+     var pending=steps.ToArray();
+     steps.Clear();
+     foreach(var step in pending){try{step();}catch{}}
+    }
+   }
+   if(prev!=next)Changed?.Invoke(next);
+  }
+  public static void SetUserEnabled(bool enabled)=>Configure(Interactive,enabled);
   static System.Windows.Forms.Timer timer;
   static readonly List<Func<bool>> steps=new List<Func<bool>>();
   public static void Run(Func<bool> step){
+   if(!Enabled)return;
    if(timer==null){timer=new System.Windows.Forms.Timer{Interval=15};timer.Tick+=(_,__)=>{for(int i=steps.Count-1;i>=0;i--){bool more;try{more=steps[i]();}catch{more=false;}if(!more)steps.RemoveAt(i);}if(steps.Count==0)timer.Stop();};}
    if(!steps.Contains(step))steps.Add(step);
    if(!timer.Enabled)timer.Start();
   }
   public static float Ease(float t)=>1f-(1f-t)*(1f-t)*(1f-t);   // ease-out cubic
+  public static float EaseOutQuint(float t){float u=1f-Math.Clamp(t,0f,1f);return 1f-u*u*u*u*u;}
  }
  internal sealed class Anim {
   readonly Control owner;readonly int ms;float from,to,val;long start;bool running;
@@ -207,9 +321,20 @@ namespace AntigravityGeminiDns {
   }
   bool Step(){
    if(owner.IsDisposed){running=false;return false;}
+   if(!Motion.Enabled){val=to;running=false;owner.Invalidate();return false;}
    float t=(float)((Stopwatch.GetTimestamp()-start)*1000.0/Stopwatch.Frequency/ms);
    if(t>=1f){val=to;running=false;owner.Invalidate();return false;}
    val=from+(to-from)*Motion.Ease(t);owner.Invalidate();return true;
+  }
+ }
+ internal sealed class ColorAnim {
+  readonly Anim anim;Color from,to;
+  public ColorAnim(Control owner,Color initial,int ms){from=to=initial;anim=new Anim(owner,1f,ms);}
+  public Color Value=>Theme.Mix(from,to,anim.Value);
+  public Color Target=>to;
+  public void To(Color target,bool instant=false){
+   if(target==to&&!instant)return;
+   from=Value;to=target;anim.To(0f,true);anim.To(1f,instant);
   }
  }
 
@@ -231,7 +356,7 @@ namespace AntigravityGeminiDns {
   public void OnVisibleChanged(){if(owner.Visible&&active&&Motion.Enabled)Motion.Run(Step);}
   public float Phase=>!active?0f:!Motion.Enabled?1f:.5f+.5f*(float)Math.Sin(Stopwatch.GetTimestamp()*Math.PI*2/Stopwatch.Frequency/1.2);
   bool Step(){
-   if(owner.IsDisposed||!active||!owner.Visible||owner.FindForm()?.WindowState==FormWindowState.Minimized){owner.Invalidate();return false;}
+   if(owner.IsDisposed||!active||!Motion.Enabled||!owner.Visible||owner.FindForm()?.WindowState==FormWindowState.Minimized){owner.Invalidate();return false;}
    owner.Invalidate();return true;
   }
  }
@@ -272,7 +397,7 @@ namespace AntigravityGeminiDns {
    int right=(int)(cell.Right-padRight*k);
    int uw=unit.Length>0?MeasureWidth(g,unit,unitFont):0;
    int nw=MeasureWidth(g,num,numFont);
-   int nx=right-uw-(unit.Length>0?(int)(2*k):0)-nw;
+   int nx=Math.Max((int)cell.X,right-uw-(unit.Length>0?(int)(2*k):0)-nw);
    if(chipMix>0f){
     float ch=Math.Min(cell.Height-6*k,22*k),cx=Math.Max(cell.X+1*k,nx-6*k),cw=right+6*k-cx;
     var r=new RectangleF(cx,cell.Y+(cell.Height-ch)/2f,cw,ch);
@@ -307,6 +432,30 @@ namespace AntigravityGeminiDns {
   public override Color SeparatorLight=>Theme.Line;
  }
 
+ internal sealed class DarkMenuRenderer:ToolStripProfessionalRenderer{
+  public DarkMenuRenderer():base(new DarkColors()){RoundedEdges=false;}
+  protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e){
+   using(var pen=new Pen(Theme.Line,1f))e.Graphics.DrawRectangle(pen,0,0,e.ToolStrip.Width-1,e.ToolStrip.Height-1);
+  }
+  protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e){
+   var r=new Rectangle(3,1,Math.Max(1,e.Item.Width-6),Math.Max(1,e.Item.Height-2));
+   if(e.Item.Selected&&e.Item.Enabled){
+    var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
+    using(var p=Theme.Round(r,Theme.RadiusSm))using(var b=new SolidBrush(Theme.NavSel))g.FillPath(b,p);
+   }else{
+    using(var b=new SolidBrush(Theme.Card))e.Graphics.FillRectangle(b,0,0,e.Item.Width,e.Item.Height);
+   }
+  }
+  protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e){
+   e.TextColor=e.Item.Enabled?Theme.Text:Theme.MutedDim;
+   base.OnRenderItemText(e);
+  }
+  protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e){
+   int y=e.Item.Height/2;
+   using(var pen=new Pen(Theme.Divider,1f))e.Graphics.DrawLine(pen,8,y,Math.Max(8,e.Item.Width-8),y);
+  }
+ }
+
  internal class Surface:Control{
   protected Surface(){SetStyle(ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.ResizeRedraw|ControlStyles.UserPaint|ControlStyles.SupportsTransparentBackColor|ControlStyles.Selectable,true);BackColor=Color.Transparent;}
   protected override void OnGotFocus(EventArgs e){Invalidate();base.OnGotFocus(e);}
@@ -315,13 +464,24 @@ namespace AntigravityGeminiDns {
   protected float K=>Theme.ScaleOf(this);
  }
 
- internal sealed class RoundPanel:Panel{
+ internal class RoundPanel:Panel{
   public Color Fill=Theme.Card;public float Radius=Theme.SurfaceRadius;public Color Border=Theme.Line;
+  public Color GradientTop=Color.Empty;public Color TopSheen=Color.Empty;
   public RoundPanel(){SetStyle(ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.ResizeRedraw|ControlStyles.UserPaint|ControlStyles.SupportsTransparentBackColor,true);BackColor=Color.Transparent;}
   protected override void OnPaint(PaintEventArgs e){
    var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
    float k=Theme.ScaleOf(this);
-   using(var p=Theme.Round(new RectangleF(0,0,Width-1,Height-1),Radius*k))using(var b=new SolidBrush(Fill)){g.FillPath(b,p);if(Border.A>0)using(var pen=new Pen(Border))g.DrawPath(pen,p);}
+   var bounds=new RectangleF(0,0,Math.Max(1,Width-1),Math.Max(1,Height-1));
+   using(var p=Theme.Round(bounds,Radius*k)){
+    if(GradientTop!=Color.Empty)Theme.FillGradientCard(g,p,bounds,GradientTop,Fill);
+    else using(var b=new SolidBrush(Fill))g.FillPath(b,p);
+    if(TopSheen!=Color.Empty&&Width>6){
+     var saved=g.Save();g.SetClip(p,CombineMode.Intersect);
+     using(var pen=new Pen(TopSheen,1f))g.DrawLine(pen,1f,1f,Width-2f,1f);
+     g.Restore(saved);
+    }
+    if(Border.A>0)using(var pen=new Pen(Border))g.DrawPath(pen,p);
+   }
   }
  }
 }

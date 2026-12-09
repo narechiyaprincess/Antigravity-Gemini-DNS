@@ -11,153 +11,118 @@ namespace AntigravityGeminiDns {
   internal enum HeroTone{Idle,Busy,Applied,Verified,Warning,Error}
 
   sealed class BridgeHeroPage:Panel{
-   Rectangle heroRect;HeroTone tone=HeroTone.Idle;
-   public BridgeHeroPage(){SetStyle(ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.ResizeRedraw,true);}
-   public void SetHero(Rectangle rect,HeroTone newTone){
-    if(heroRect==rect&&tone==newTone)return;
-    heroRect=rect;tone=newTone;Invalidate();
+   Rectangle heroRect,scopeCapRect;HeroTone tone=HeroTone.Idle;string scopeCapText="";
+   readonly ColorAnim accentA;
+   bool breathing,windowActive=true;
+   long lastBreathTick;
+   public BridgeHeroPage(){
+    SetStyle(ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.ResizeRedraw,true);
+    accentA=new ColorAnim(this,Theme.BorderStrong,240);
+    Motion.Changed+=OnMotionChanged;
+   }
+   protected override void Dispose(bool disposing){if(disposing)Motion.Changed-=OnMotionChanged;base.Dispose(disposing);}
+   void OnMotionChanged(bool _)=>SyncBreathing();
+   internal void SetWindowActive(bool active){if(windowActive!=active){windowActive=active;SyncBreathing();}}
+   static Color AccentFor(HeroTone t)=>t switch{
+    HeroTone.Verified=>Theme.Green,
+    HeroTone.Applied=>Theme.AccentHover,
+    HeroTone.Busy=>Theme.Accent,
+    HeroTone.Warning=>Theme.Amber,
+    HeroTone.Error=>Theme.Red,
+    _=>Theme.BorderStrong
+   };
+   // Pause continuous ambient Verified breathing when the window is deactivated/hidden/minimized;
+   // Busy stays active while visible so in-progress operations remain visibly responsive.
+   bool ShouldBreathe=>Motion.Enabled&&Visible&&(tone==HeroTone.Busy||(tone==HeroTone.Verified&&windowActive))&&FindForm()?.Visible!=false&&FindForm()?.WindowState!=FormWindowState.Minimized;
+   void SyncBreathing(){
+    if(ShouldBreathe&&!breathing){
+     breathing=true;lastBreathTick=0;
+     Motion.Run(()=>{
+      if(IsDisposed||!ShouldBreathe){breathing=false;if(!IsDisposed)Invalidate(heroRect);return false;}
+      long now=System.Diagnostics.Stopwatch.GetTimestamp();
+      long intervalMs=tone==HeroTone.Busy?33L:60L;
+      if(lastBreathTick==0||(now-lastBreathTick)*1000L>=intervalMs*System.Diagnostics.Stopwatch.Frequency){
+       lastBreathTick=now;
+       Invalidate(heroRect);
+      }
+      return true;
+     });
+    }else if(!ShouldBreathe&&breathing){breathing=false;Invalidate(heroRect);}
+   }
+   protected override void OnVisibleChanged(EventArgs e){base.OnVisibleChanged(e);SyncBreathing();}
+   public void SetHero(Rectangle rect,HeroTone newTone,Rectangle? scopeRect=null,string scopeText=null){
+    bool changed=heroRect!=rect||tone!=newTone||(scopeRect.HasValue&&scopeCapRect!=scopeRect.Value)||(scopeText!=null&&scopeCapText!=scopeText);
+    heroRect=rect;tone=newTone;
+    if(scopeRect.HasValue)scopeCapRect=scopeRect.Value;
+    if(scopeText!=null)scopeCapText=scopeText;
+    accentA.To(AccentFor(newTone));
+    SyncBreathing();
+    if(changed)Invalidate();
    }
    protected override void OnPaintBackground(PaintEventArgs e){
     var g=e.Graphics;
     g.Clear(BackColor);
-    if(heroRect.Width<20||heroRect.Height<20)return;
     float k=Theme.ScaleOf(this);
-    Color accent=tone switch{
-     HeroTone.Verified=>Theme.Green,
-     HeroTone.Applied=>Theme.AccentHover,
-     HeroTone.Busy=>Theme.Accent,
-     HeroTone.Warning=>Theme.Amber,
-     HeroTone.Error=>Theme.Red,
-     _=>Theme.BorderStrong
-    };
-    float rad=Theme.SurfaceRadius*k;
-    var rf=new RectangleF(heroRect.X,heroRect.Y,heroRect.Width-1,heroRect.Height-1);
-    var saved=g.Save();
-    g.SmoothingMode=SmoothingMode.AntiAlias;
-    using(var cardPath=Theme.Round(rf,rad)){
-     Color topFill=tone==HeroTone.Idle?Theme.Mix(Theme.Card,Theme.Raised,.22f):Theme.Mix(Theme.Card,accent,tone==HeroTone.Verified?.10f:.075f);
-     Color botFill=Theme.Mix(Theme.Bg,Theme.Card,.68f);
-     using(var bg=new LinearGradientBrush(rf,topFill,botFill,LinearGradientMode.Vertical))g.FillPath(bg,cardPath);
-     g.SetClip(cardPath,CombineMode.Intersect);
-     // Soft top-center ambient glow behind the logo mark (pure vector gradient, no timer)
-     float glowW=rf.Width*.64f,glowH=rf.Height*.58f;
-     var glowRect=new RectangleF(rf.X+(rf.Width-glowW)/2f,rf.Y-glowH*.18f,glowW,glowH);
-     using(var gp=new GraphicsPath()){
-      gp.AddEllipse(glowRect);
-      using(var pgb=new PathGradientBrush(gp)){
-       int glowAlpha=tone==HeroTone.Idle?26:tone==HeroTone.Verified?56:42;
-       pgb.CenterColor=Color.FromArgb(glowAlpha,accent);
-       pgb.SurroundColors=new[]{Color.FromArgb(0,accent)};
-       g.FillPath(pgb,gp);
+    if(heroRect.Width>=20&&heroRect.Height>=20){
+     Color accent=accentA.Value;
+     float rad=Theme.SurfaceRadius*k;
+     var rf=new RectangleF(heroRect.X,heroRect.Y,heroRect.Width-1,heroRect.Height-1);
+     var saved=g.Save();
+     g.SmoothingMode=SmoothingMode.AntiAlias;
+     using(var cardPath=Theme.Round(rf,rad)){
+      Color topFill=tone==HeroTone.Idle?Theme.Mix(Theme.Card,Theme.Raised,.22f):Theme.Mix(Theme.Card,accent,tone==HeroTone.Verified?.10f:.075f);
+      Color botFill=Theme.Mix(Theme.Bg,Theme.Card,.68f);
+      Theme.FillGradientCard(g,cardPath,rf,topFill,botFill);
+      g.SetClip(cardPath,CombineMode.Intersect);
+      float breath=breathing?.5f+.5f*(float)Math.Sin(System.Diagnostics.Stopwatch.GetTimestamp()*Math.PI*2/System.Diagnostics.Stopwatch.Frequency/2.6):0.5f;
+      float auroraIntensity=tone==HeroTone.Idle?0.10f:tone==HeroTone.Verified?(0.18f+0.06f*breath):tone==HeroTone.Busy?(0.14f+0.06f*breath):0.14f;
+      Theme.DrawAuroraBackdrop(g,rf,accent,auroraIntensity,0.5f,0.05f);
+      // Subtle flowing aurora ribbon across the upper hero backdrop
+      float wy=rf.Y+rf.Height*.23f,amp=18f*k;
+      int waveAlpha=tone==HeroTone.Idle?20:tone==HeroTone.Verified?(int)(42+14*breath):34;
+      using(var w1=new GraphicsPath()){
+       w1.AddBezier(rf.X-12*k,wy+amp*.65f,rf.X+rf.Width*.28f,wy-amp*1.05f,rf.X+rf.Width*.68f,wy+amp*1.10f,rf.Right+12*k,wy-amp*.45f);
+       w1.AddLine(rf.Right+12*k,wy-amp*.45f,rf.Right+12*k,wy+amp*.6f);
+       w1.AddBezier(rf.Right+12*k,wy+amp*.6f,rf.X+rf.Width*.66f,wy+amp*1.85f,rf.X+rf.Width*.30f,wy-amp*.10f,rf.X-12*k,wy+amp*1.45f);
+       w1.CloseFigure();
+       using(var wb=new LinearGradientBrush(new RectangleF(rf.X,wy-amp*1.2f,rf.Width,amp*3.4f),Color.FromArgb(0,accent),Color.FromArgb(waveAlpha,accent),LinearGradientMode.Horizontal)){
+        var blend=new ColorBlend(4){
+         Colors=new[]{Color.FromArgb(0,accent),Color.FromArgb(waveAlpha,accent),Color.FromArgb((int)(waveAlpha*.75f),accent),Color.FromArgb(0,accent)},
+         Positions=new[]{0f,.32f,.68f,1f}
+        };
+        wb.InterpolationColors=blend;
+        g.FillPath(wb,w1);
+       }
       }
-     }
-     // Subtle flowing aurora ribbon across the upper hero backdrop
-     float wy=rf.Y+rf.Height*.23f,amp=18f*k;
-     int waveAlpha=tone==HeroTone.Idle?20:tone==HeroTone.Verified?48:34;
-     using(var w1=new GraphicsPath()){
-      w1.AddBezier(rf.X-12*k,wy+amp*.65f,rf.X+rf.Width*.28f,wy-amp*1.05f,rf.X+rf.Width*.68f,wy+amp*1.10f,rf.Right+12*k,wy-amp*.45f);
-      w1.AddLine(rf.Right+12*k,wy-amp*.45f,rf.Right+12*k,wy+amp*.6f);
-      w1.AddBezier(rf.Right+12*k,wy+amp*.6f,rf.X+rf.Width*.66f,wy+amp*1.85f,rf.X+rf.Width*.30f,wy-amp*.10f,rf.X-12*k,wy+amp*1.45f);
-      w1.CloseFigure();
-      using(var wb=new LinearGradientBrush(new RectangleF(rf.X,wy-amp*1.2f,rf.Width,amp*3.4f),Color.FromArgb(0,accent),Color.FromArgb(waveAlpha,accent),LinearGradientMode.Horizontal)){
-       var blend=new ColorBlend(4){
-        Colors=new[]{Color.FromArgb(0,accent),Color.FromArgb(waveAlpha,accent),Color.FromArgb((int)(waveAlpha*.75f),accent),Color.FromArgb(0,accent)},
-        Positions=new[]{0f,.32f,.68f,1f}
-       };
-       wb.InterpolationColors=blend;
-       g.FillPath(wb,w1);
+      using(var w2=new GraphicsPath()){
+       w2.AddBezier(rf.X-10*k,wy+amp*.15f,rf.X+rf.Width*.34f,wy+amp*1.25f,rf.X+rf.Width*.72f,wy-amp*.85f,rf.Right+10*k,wy+amp*.35f);
+       using(var wp=new Pen(Color.FromArgb(tone==HeroTone.Idle?18:36,Theme.Mix(accent,Color.White,.25f)),1.1f*k))g.DrawPath(wp,w2);
       }
+      if(tone==HeroTone.Verified){
+       using(var glowPen=new Pen(Color.FromArgb((int)(32+20*breath),Theme.Green),2.5f*k))g.DrawPath(glowPen,cardPath);
+      }
+      g.ResetClip();
+      Color borderCol=tone==HeroTone.Idle?Theme.Line:Theme.Mix(Theme.Line,accent,tone==HeroTone.Verified?.52f:.34f);
+      using(var pen=new Pen(borderCol,1f))g.DrawPath(pen,cardPath);
      }
-     using(var w2=new GraphicsPath()){
-      w2.AddBezier(rf.X-10*k,wy+amp*.15f,rf.X+rf.Width*.34f,wy+amp*1.25f,rf.X+rf.Width*.72f,wy-amp*.85f,rf.Right+10*k,wy+amp*.35f);
-      using(var wp=new Pen(Color.FromArgb(tone==HeroTone.Idle?18:36,Theme.Mix(accent,Color.White,.25f)),1.1f*k))g.DrawPath(wp,w2);
-     }
-     g.ResetClip();
-     Color borderCol=tone==HeroTone.Idle?Theme.Line:Theme.Mix(Theme.Line,accent,tone==HeroTone.Verified?.42f:.34f);
-     using(var pen=new Pen(borderCol,1f))g.DrawPath(pen,cardPath);
+     g.Restore(saved);
     }
-    g.Restore(saved);
+    if(scopeCapRect.Width>40&&!string.IsNullOrEmpty(scopeCapText)){
+     var cf=Theme.CachedPaintFont(8f,k);
+     int tw=TextRenderer.MeasureText(g,scopeCapText,cf,Size.Empty,TextFormatFlags.NoPadding|TextFormatFlags.SingleLine).Width;
+     float cx=scopeCapRect.X+scopeCapRect.Width/2f,cy=scopeCapRect.Y+scopeCapRect.Height/2f,gap=10*k;
+     float leftEnd=cx-tw/2f-gap,rightStart=cx+tw/2f+gap;
+     if(leftEnd>scopeCapRect.X+8*k&&rightStart<scopeCapRect.Right-8*k){
+      var lr=new RectangleF(scopeCapRect.X,cy-1f,leftEnd-scopeCapRect.X,2f);
+      var rr=new RectangleF(rightStart,cy-1f,scopeCapRect.Right-rightStart,2f);
+      using(var lb=new LinearGradientBrush(lr,Color.FromArgb(0,Theme.Divider),Theme.Divider,LinearGradientMode.Horizontal))
+      using(var lp=new Pen(lb,1f))g.DrawLine(lp,lr.Left,cy,lr.Right,cy);
+      using(var rb=new LinearGradientBrush(rr,Theme.Divider,Color.FromArgb(0,Theme.Divider),LinearGradientMode.Horizontal))
+      using(var rp=new Pen(rb,1f))g.DrawLine(rp,rr.Left,cy,rr.Right,cy);
+     }
+    }
    }
   }
-
-  internal sealed class BridgeStatusStrip:Surface{
-   public enum TileIcon{Connection,DnsTls,Route}
-   public struct TileData{
-    public TileIcon Icon;public string Label;public string Value;public Color Tone;
-   }
-   readonly TileData[] tiles=new TileData[3];
-   public BridgeStatusStrip(){SetStyle(ControlStyles.Selectable,false);TabStop=false;AccessibleRole=AccessibleRole.Grouping;}
-   public void SetTiles(TileData a,TileData b,TileData c){
-    if(Equals(tiles[0],a)&&Equals(tiles[1],b)&&Equals(tiles[2],c))return;
-    tiles[0]=a;tiles[1]=b;tiles[2]=c;
-    AccessibleName=string.Format("{0}: {1}; {2}: {3}; {4}: {5}",a.Label,a.Value,b.Label,b.Value,c.Label,c.Value);
-    Invalidate();
-   }
-   public string[] VisibleTexts()=>new[]{tiles[0].Label??"",tiles[0].Value??"",tiles[1].Label??"",tiles[1].Value??"",tiles[2].Label??"",tiles[2].Value??""};
-   protected override void OnPaint(PaintEventArgs e){
-    var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;float k=K;
-    float gap=6f*k,tw=Math.Max(1f,(Width-2f*gap)/3f),th=Math.Max(1f,Height-1f);
-    var flags=TextFormatFlags.SingleLine|TextFormatFlags.NoPadding|TextFormatFlags.EndEllipsis;
-    using(var capFont=Theme.PaintFont(6.85f,k))
-    for(int i=0;i<3;i++){
-     var t=tiles[i];
-     float x=i*(tw+gap);
-     var rect=new RectangleF(x,0,tw-(i==2?1f:0f),th);
-     bool muted=t.Tone==Theme.Muted||t.Tone==Theme.TextSub||t.Tone==Color.Empty;
-     Color ink=t.Tone==Color.Empty?Theme.Muted:t.Tone;
-     Color fill=muted?Theme.Mix(Theme.Field,Theme.Card,.35f):Theme.Mix(Theme.Field,ink,.09f);
-     Color rim=muted?Theme.Divider:Theme.Mix(Theme.Divider,ink,.34f);
-     using(var p=Theme.Round(rect,Theme.RadiusMd*k))using(var br=new SolidBrush(fill))using(var pen=new Pen(rim,1f)){
-      g.FillPath(br,p);g.DrawPath(pen,p);
-     }
-     float iconSz=14f*k,ix=rect.X+8f*k,iy=rect.Y+(rect.Height-iconSz)/2f;
-     DrawMiniIcon(g,t.Icon,new RectangleF(ix,iy,iconSz,iconSz),ink);
-     int tx=(int)Math.Ceiling(ix+iconSz+6f*k),tRoom=Math.Max(1,(int)Math.Floor(rect.Right-6f*k-tx));
-     int capH=TextRenderer.MeasureText(g,"Ag",capFont,Size.Empty,flags).Height;
-     int topY=(int)Math.Round(rect.Y+Math.Max(3f*k,(rect.Height-capH*2.25f)/2f));
-     TextRenderer.DrawText(g,t.Label??"",capFont,new Rectangle(tx,topY,tRoom,capH+1),Theme.Muted,flags);
-     string val=t.Value??"";
-     using(var vf=Theme.Fit(g,val,8f,6.75f,tRoom,true,scale:k)){
-      int valH=TextRenderer.MeasureText(g,"Ag",vf,Size.Empty,flags).Height;
-      TextRenderer.DrawText(g,val,vf,new Rectangle(tx,topY+capH+(int)(1*k),tRoom,valH+1),ink,flags);
-     }
-    }
-   }
-   static void DrawMiniIcon(Graphics g,TileIcon kind,RectangleF box,Color ink){
-    var sv=g.Save();var po=g.PixelOffsetMode;g.PixelOffsetMode=PixelOffsetMode.Half;
-    float s=box.Width/16f;
-    g.TranslateTransform(box.X,box.Y);g.ScaleTransform(s,s);
-    using(var pen=new Pen(ink,1.45f){StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round})
-    using(var fill=new SolidBrush(ink)){
-     if(kind==TileIcon.Connection){
-      g.FillEllipse(fill,6.8f,6.8f,2.4f,2.4f);
-      g.DrawArc(pen,4.2f,4.2f,7.6f,7.6f,-45f,90f);
-      g.DrawArc(pen,4.2f,4.2f,7.6f,7.6f,135f,90f);
-      g.DrawArc(pen,1.6f,1.6f,12.8f,12.8f,-45f,90f);
-      g.DrawArc(pen,1.6f,1.6f,12.8f,12.8f,135f,90f);
-     }else if(kind==TileIcon.DnsTls){
-      using(var sh=new GraphicsPath()){
-       sh.AddBezier(8f,1.8f,10.2f,3.4f,12f,3.6f,13.4f,3.7f);
-       sh.AddBezier(13.4f,3.7f,13.4f,9.6f,11.6f,12.4f,8f,14.2f);
-       sh.AddBezier(8f,14.2f,4.4f,12.4f,2.6f,9.6f,2.6f,3.7f);
-       sh.AddBezier(2.6f,3.7f,4f,3.6f,5.8f,3.4f,8f,1.8f);
-       sh.CloseFigure();g.DrawPath(pen,sh);
-      }
-      g.DrawLines(pen,new[]{new PointF(5.6f,8f),new PointF(7.3f,9.7f),new PointF(10.6f,6.1f)});
-     }else{
-      g.DrawEllipse(pen,1.8f,10.4f,3.6f,3.6f);
-      g.DrawEllipse(pen,6.2f,6.2f,3.6f,3.6f);
-      g.DrawEllipse(pen,10.6f,2.0f,3.6f,3.6f);
-      g.DrawLine(pen,4.8f,11.0f,6.8f,9.0f);
-      g.DrawLine(pen,9.2f,6.8f,11.2f,4.8f);
-     }
-    }
-    g.PixelOffsetMode=po;g.Restore(sv);
-   }
-  }
-
-  readonly BridgeStatusStrip heroStrip=new BridgeStatusStrip();
-  ToolTip heroStripTip;
 
   sealed class BridgeFonts:IDisposable{
    internal readonly float Scale;
@@ -192,26 +157,26 @@ namespace AntigravityGeminiDns {
   }
   int ContextTextHeight()=>subLabel.GetPreferredSize(new Size(Math.Max(1,subLabel.Width),0)).Height;
   internal readonly struct BridgeLayoutInfo{
-   public readonly bool SubVisible;public readonly int SubY,SubH,MainY,StripY,HeroBottom,ScopeCapY,ScopeY,ProfileY,ProfileH,SecondY;
-   public BridgeLayoutInfo(bool subVis,int subY,int subH,int mainY,int stripY,int heroBottom,int scopeCapY,int scopeY,int profileY,int profileH,int secondY){
-    SubVisible=subVis;SubY=subY;SubH=subH;MainY=mainY;StripY=stripY;HeroBottom=heroBottom;ScopeCapY=scopeCapY;ScopeY=scopeY;ProfileY=profileY;ProfileH=profileH;SecondY=secondY;
+   public readonly bool SubVisible;public readonly int SubY,SubH,MainY,HeroBottom,ScopeCapY,ScopeY,ProfileY,ProfileH,SecondY;
+   public BridgeLayoutInfo(bool subVis,int subY,int subH,int mainY,int heroBottom,int scopeCapY,int scopeY,int profileY,int profileH,int secondY){
+    SubVisible=subVis;SubY=subY;SubH=subH;MainY=mainY;HeroBottom=heroBottom;ScopeCapY=scopeCapY;ScopeY=scopeY;ProfileY=profileY;ProfileH=profileH;SecondY=secondY;
    }
   }
   internal BridgeLayoutInfo ComputeBridgeLayout(){
    bool hasSub=!string.IsNullOrWhiteSpace(subLabel.Text);
-   int subY=96,subH=0,mainY=102;
+   const int minSubH=18;
+   int subY=104,subH=minSubH;
    if(hasSub){
     float sc=Math.Max(1f,LayoutScale);
     int maxW=subLabel.Width>0?subLabel.Width:(int)Math.Round((W-48)*sc);
     int measuredPx=Math.Max(subLabel.Font.Height,subLabel.GetPreferredSize(new Size(Math.Max(1,maxW),0)).Height);
-    subH=Math.Max(16,Math.Min(110,(int)Math.Ceiling(measuredPx/sc)+2));
-    mainY=subY+subH+6;
+    subH=Math.Max(minSubH,Math.Min(110,(int)Math.Ceiling(measuredPx/sc)+2));
    }
-   int stripY=mainY+MainH+8;
-   int heroBottom=stripY+HeroStripH+9;
-   bool compactSub=hasSub&&subH>24;
-   int heroToScope=compactSub?6:8;
-   int scopeToProfile=compactSub?6:8;
+   int mainY=subY+subH+10;
+   int heroBottom=mainY+MainH+14;
+   bool compactSub=hasSub&&subH>26;
+   int heroToScope=compactSub?8:12;
+   int scopeToProfile=compactSub?8:12;
    int scopeCapY=heroBottom+heroToScope,scopeY=scopeCapY+CapH+CapGap,profileY=scopeY+ScopeH+scopeToProfile;
    float scNow=Math.Max(1f,LayoutScale);
    int pageH=PageBottom+HeaderH;
@@ -221,10 +186,10 @@ namespace AntigravityGeminiDns {
    }
    int bottomMargin=10;
    int availForCard=pageH-bottomMargin-profileY;
-   int profileH=Math.Max(134,Math.Min(150,availForCard));
+   int profileH=Math.Max(136,Math.Min(178,availForCard));
    int cardBottom=profileY+profileH;
    int secondY=cardBottom+6;
-   return new BridgeLayoutInfo(hasSub,subY,subH,mainY,stripY,heroBottom,scopeCapY,scopeY,profileY,profileH,secondY);
+   return new BridgeLayoutInfo(hasSub,subY,subH,mainY,heroBottom,scopeCapY,scopeY,profileY,profileH,secondY);
   }
   internal int BridgeCardUnits=>ComputeBridgeLayout().ProfileH;
   internal void LayoutMainActionButtons(){
@@ -252,17 +217,16 @@ namespace AntigravityGeminiDns {
    int available=page.ClientSize.Width,scroll=page.AutoScrollPosition.Y;
    int logoPx=R(LogoS);
    bigLogo.SetBounds((available-logoPx)/2,R(LogoY)+scroll,logoPx,logoPx);
-   statusLabel.SetBounds(R(24),R(StatusY)+scroll,Math.Max(1,available-R(48)),R(24));
+   statusLabel.SetBounds(R(24),R(StatusY)+scroll,Math.Max(1,available-R(48)),R(26));
    subLabel.Visible=lay.SubVisible;
    subLabel.SetBounds(R(24),R(lay.SubY)+scroll,Math.Max(1,available-R(48)),R(lay.SubH));
    LayoutMainActionButtons();
-   heroStrip.SetBounds(R(22),R(lay.StripY)+scroll,Math.Max(1,available-R(44)),R(HeroStripH));
-   if(page is BridgeHeroPage hp){
-    var heroRect=new Rectangle(R(14),R(HeroY)+scroll,Math.Max(1,available-R(28)),Math.Max(1,R(lay.HeroBottom-HeroY)));
-    hp.SetHero(heroRect,ResolveHeroTone());
-   }
    if(profileCaption!=null)profileCaption.Visible=false;
    scopeCaption.SetBounds(R(14),R(lay.ScopeCapY)+scroll,Math.Max(1,available-R(28)),R(CapH));
+   if(page is BridgeHeroPage hp){
+    var heroRect=new Rectangle(R(14),R(HeroY)+scroll,Math.Max(1,available-R(28)),Math.Max(1,R(lay.HeroBottom-HeroY)));
+    hp.SetHero(heroRect,ResolveHeroTone(),scopeCaption.Bounds,scopeCaption.Text);
+   }
    scopeSel.SetBounds(R(14),R(lay.ScopeY)+scroll,Math.Max(1,available-R(28)),R(ScopeH));
    profileSelect.SetBounds(R(14),R(lay.ProfileY)+scroll,Math.Max(1,available-R(28)),R(lay.ProfileH));
    profileTelemetry.SetBounds(R(14),R(CardHeaderH+8),Math.Max(1,profileSelect.Width-R(28)),Math.Max(1,profileSelect.Height-R(CardHeaderH+16)));
@@ -277,9 +241,8 @@ namespace AntigravityGeminiDns {
   }
   HeroTone ResolveHeroTone(){
    if(busy||Checking)return HeroTone.Busy;
-   if(recoveryNeeded||(!isActive&&!altHostsActive&&statusDetail!=null))return HeroTone.Error;
-   bool checkedReady=isActive&&ServiceReady&&!ServiceHasWarnings&&!partialBridge&&!trustRevokedWhileActive&&!evidenceUncertain;
-   if(checkedReady)return HeroTone.Verified;
+   if(recoveryNeeded||ServiceHasFailure||altHostsDrifted||(!isActive&&(!altHostsActive||health?.Kind==HealthKind.Drift||lastCode=="RECOVERY_REQUIRED"||lastCode=="HOSTS_CONFLICT"||lastCode=="ALT_HOSTS_MISMATCH")&&statusDetail!=null))return HeroTone.Error;
+   if(BridgeVerified)return HeroTone.Verified;
    if(partialBridge||ServiceHasWarnings||trustRevokedWhileActive||evidenceUncertain||altHostsActive||(needsRestore&&!isActive))return HeroTone.Warning;
    if(isActive)return HeroTone.Applied;
    return HeroTone.Idle;
@@ -294,53 +257,8 @@ namespace AntigravityGeminiDns {
     _=>LogoBadge.Off
    };
   }
-  void UpdateHeroStrip(bool showDetails){
-   bool checkedReady=isActive&&ServiceReady&&!ServiceHasWarnings&&!partialBridge&&!trustRevokedWhileActive&&!evidenceUncertain;
-   bool freshConnectCheck=isActive&&checksPassed&&!evidenceUncertain&&networkEvidenceUtc!=default&&DateTime.UtcNow-networkEvidenceUtc<Doctor.Freshness;
-   bool netErr=!isActive&&statusDetail!=null&&(lastCode.Contains("TLS")||lastCode.Contains("DNS")||lastCode.Contains("DOH")||lastCode.Contains("BOGUS")||lastCode.Contains("PROVIDER"));
-   string connVal;Color connTone;
-   if(busy||Checking){connVal=L.T("Проверяю…");connTone=Theme.StatusInfo;}
-   else if(checkedReady){connVal=L.T("Активно");connTone=Theme.Green;}
-   else if(recoveryNeeded||(needsRestore&&!isActive)){connVal=L.T("Требует починки");connTone=Theme.Red;}
-   else if(isActive&&(partialBridge||ServiceHasWarnings||trustRevokedWhileActive)){connVal=L.T("Частично");connTone=Theme.Amber;}
-   else if(isActive){connVal=L.T("Включено");connTone=Theme.StatusInfo;}
-   else if(altHostsActive&&!needsRestore){connVal=L.T("Запасной");connTone=Theme.Amber;}
-   else if(statusDetail!=null){connVal=L.T("Ошибка");connTone=Theme.Red;}
-   else{connVal=L.T("Отключено");connTone=Theme.Muted;}
 
-   string dnsVal;Color dnsTone;
-   if(busy||Checking){dnsVal=L.T("Проверяю…");dnsTone=Theme.StatusInfo;}
-   else if(checkedReady){dnsVal=L.T("Проверено");dnsTone=Theme.Green;}
-   else if(isActive&&ServiceHasWarnings){dnsVal=L.T("Замечания");dnsTone=Theme.Amber;}
-   else if(isActive&&trustRevokedWhileActive){dnsVal=L.T("Устарело");dnsTone=Theme.Amber;}
-   else if(freshConnectCheck){dnsVal=L.T("При запуске");dnsTone=Theme.StatusInfo;}
-   else if(isActive){dnsVal=L.T("Без проверки");dnsTone=Theme.Amber;}
-   else if(altHostsActive&&!needsRestore){dnsVal=L.T("Без проверки");dnsTone=Theme.Amber;}
-   else if(netErr){dnsVal=L.T("Сбой");dnsTone=Theme.Red;}
-   else{dnsVal=L.T("Без проверки");dnsTone=Theme.Muted;}
-
-   string routeVal;Color routeTone;
-   if(busy||Checking){routeVal=L.T("Обновление…");routeTone=Theme.StatusInfo;}
-   else if(recoveryNeeded||(needsRestore&&!isActive)){routeVal=L.T("Не завершён");routeTone=Theme.Red;}
-   else if(isActive&&partialBridge){routeVal=L.T("Частичный");routeTone=Theme.Amber;}
-   else if(isActive){
-    routeVal=WindowsCapabilities.NativeDohSupported?(L.En?"Via bridge":"Через мост"):"NRPT · DNS";
-    routeTone=checkedReady?Theme.Green:(ServiceHasWarnings||trustRevokedWhileActive?Theme.Amber:Theme.StatusInfo);
-   }else if(altHostsActive&&!needsRestore){routeVal=L.T("Через hosts");routeTone=Theme.Amber;}
-   else if(HasBlockingPolicyConflict){routeVal=L.T("Конфликт");routeTone=Theme.Red;}
-   else{routeVal=L.T("Прямой");routeTone=Theme.Muted;}
-
-   heroStrip.SetTiles(
-    new BridgeStatusStrip.TileData{Icon=BridgeStatusStrip.TileIcon.Connection,Label=L.T("Соединение"),Value=connVal,Tone=connTone},
-    new BridgeStatusStrip.TileData{Icon=BridgeStatusStrip.TileIcon.DnsTls,Label="DNS / TLS",Value=dnsVal,Tone=dnsTone},
-    new BridgeStatusStrip.TileData{Icon=BridgeStatusStrip.TileIcon.Route,Label=L.T("Маршрут"),Value=routeVal,Tone=routeTone}
-   );
-   heroStrip.Cursor=showDetails?Cursors.Hand:Cursors.Default;
-   heroStripTip?.SetToolTip(heroStrip,heroStrip.AccessibleName);
-  }
-  
-  
-
+  static readonly TimeSpan BridgeVerificationFreshness=TimeSpan.FromMinutes(60);
   readonly PillButton serviceDoctor=new PillButton(),benchLogs=new PillButton();
   ToolStripMenuItem trayDoctor;
   DoctorReport serviceReport;string serviceContext;long serviceRevision;
@@ -353,6 +271,11 @@ namespace AntigravityGeminiDns {
   void RememberPageWidths(){for(int i=1;i<pages.Length;i++)foreach(Control child in pages[i].Controls)pageDesignWidths[child]=child.Width;}
   bool CurrentServiceReport=>serviceReport!=null&&serviceRevision==Volatile.Read(ref evidenceSerial)&&serviceContext==HealthContext()&&serviceReport.Utc<=DateTime.UtcNow&&DateTime.UtcNow-serviceReport.Utc<Doctor.Freshness;
   bool ServiceReady=>!busy&&!recoveryNeeded&&!evidenceUncertain&&!trustRevokedWhileActive&&!partialBridge&&CurrentServiceReport&&(serviceReport.Readiness.State==ReadinessState.Ready||serviceReport.Readiness.State==ReadinessState.LikelyReady)&&serviceReport.Readiness.Completeness==EvidenceCompleteness.Complete&&serviceReport.Readiness.Required>0&&serviceReport.Readiness.Confirmed==serviceReport.Readiness.Required;
+  bool ServiceHasWarnings=>CurrentServiceReport&&(serviceReport.HasWarnings||serviceReport.Readiness.State==ReadinessState.Partial||serviceReport.Readiness.State==ReadinessState.Degraded);
+  bool ServiceHasFailure=>CurrentServiceReport&&serviceReport.Readiness.State==ReadinessState.Failed;
+  bool HasFreshBridgeCheck=>checksPassed&&!evidenceUncertain&&networkEvidenceUtc!=default&&networkEvidenceUtc<=DateTime.UtcNow&&DateTime.UtcNow-networkEvidenceUtc<BridgeVerificationFreshness;
+  bool BridgeVerified=>isActive&&!busy&&!recoveryNeeded&&!partialBridge&&!trustRevokedWhileActive&&!evidenceUncertain&&health==null&&!ServiceHasWarnings&&!ServiceHasFailure&&(ServiceReady||HasFreshBridgeCheck);
+  bool AutoVerifyRunning=>isActive&&healthRunning&&!busy&&!recoveryNeeded&&!BridgeVerified;
   void BuildServiceStatus(Panel page){
    var diagnostics=pages[TabBench];
    Btn(diagnostics,benchLogs,L.T("Логи"),new Rectangle(22+(W-36)/2,PageBottom-HeaderH-44,(W-36)/2,36),Theme.Raised,ShowLogs);
@@ -367,18 +290,38 @@ namespace AntigravityGeminiDns {
    UpdateServiceStatus();
    FitServiceViewport();
   }
+  internal static int FitWrappedLabelHeight(Label l,int width,int minH,float scale){
+   int w=Math.Max(1,width);
+   int h=Math.Max(minH,Math.Max(l.Font.Height,l.GetPreferredSize(new Size(w,0)).Height));
+   string text=l.Text??"";
+   if(text.Length>0){
+    h=Math.Max(h,TextRenderer.MeasureText(text,l.Font,new Size(w,int.MaxValue/4),TextFormatFlags.WordBreak).Height);
+    if(!l.AutoEllipsis&&scale>0&&scale<1.9f){
+     float wu=w/scale;
+     foreach(float dpi in new[]{96f,120f,144f,192f}){
+      using var f=new Font(l.Font.FontFamily.Name,l.Font.SizeInPoints*dpi/72f,GraphicsUnit.Pixel);
+      int mh=TextRenderer.MeasureText(text,f,new Size(Math.Max(1,(int)(wu*dpi/96f)),int.MaxValue/4),TextFormatFlags.WordBreak).Height;
+      h=Math.Max(h,(int)Math.Ceiling(mh*96f/dpi*scale));
+     }
+    }
+   }
+   return h;
+  }
+
   // Windows can cap a fixed form to the monitor while WinForms still caches the
   // requested DPI-scaled ClientSize. Use the actual client rectangle and keep
   // every page scrollable; the navigation bar always remains reachable.
-  void FitServiceViewport(){
+  void FitServiceViewport(bool allTabs=true){
    if(!IsHandleCreated||nav==null||!GetClientRect(Handle,out var rect))return;
    float scale=LayoutScale;int R(int value)=>(int)Math.Round(value*scale);
    int contentWidth=R(W);int left=Math.Max(0,(rect.Right-contentWidth)/2);
    nav.SetBounds(0,nav.Top,rect.Right,R(NavH));
    int bottom=Math.Max(100,rect.Bottom-nav.Height);
    nav.Top=bottom;nav.BringToFront();LayoutChrome(scale,rect.Right);
+   int selTab=nav.Selected;
    for(int i=0;i<pages.Length;i++){
     var page=pages[i];if(page==null)continue;
+    if(!allTabs&&i!=selTab&&i!=TabBridge)continue;
     page.AutoScroll=true;
     int top=R(ChromeH+(i==TabBridge?0:HeaderH));
     int pageH=i==TabBridge?bottom-top:bottom-top-R(HeaderH);
@@ -397,8 +340,11 @@ namespace AntigravityGeminiDns {
       LayoutInfo();
       if(page.ClientSize.Width!=width)LayoutInfo();
      }else if(i==TabPatch){
-      page.AutoScrollMinSize=Size.Empty;FitWidths();int need=LayoutPatch();
-      if(need>page.ClientSize.Height){page.AutoScrollMinSize=new Size(0,need);FitWidths();LayoutPatch();}
+      int prevW=page.ClientSize.Width;
+      FitWidths();int need=LayoutPatch();
+      Size wantMin=need>page.ClientSize.Height?new Size(0,need):Size.Empty;
+      if(page.AutoScrollMinSize!=wantMin){page.AutoScrollMinSize=wantMin;}
+      if(page.ClientSize.Width!=prevW){FitWidths();LayoutPatch();}
      }else if(i==TabBench){
       LayoutBench();
      }else{
@@ -408,7 +354,7 @@ namespace AntigravityGeminiDns {
     if(i==TabBridge)LayoutBridge();
    }
    int overlayW=Math.Max(1,Math.Min(rect.Right,contentWidth)-R(28));
-   foreach(var overlay in new[]{detailsPanel,browserPanel})if(overlay!=null){
+   foreach(var overlay in new[]{detailsPanel,browserPanel})if(overlay!=null&&(allTabs||overlay.Visible)){
     overlay.Left=left+R(14);overlay.Top=R(ChromeH+10);overlay.Width=overlayW;
     if(overlay!=detailsPanel){
      overlay.AutoScroll=true;
@@ -416,9 +362,10 @@ namespace AntigravityGeminiDns {
      overlay.Height=Math.Max(R(220),bottom-R(ChromeH+20));
     }
    }
-   FitDiagnostic();
-   FitLogs();
-   if(detailsPanel!=null&&detailsBox!=null){
+   if(allTabs||diagnosticPanel?.Visible==true)FitDiagnostic();
+   if(allTabs||logsPanel?.Visible==true)FitLogs();
+   if(allTabs||changelogPanel?.Visible==true)FitChangelogScreen();
+   if(detailsPanel!=null&&detailsBox!=null&&(allTabs||detailsPanel.Visible)){
     detailsPanel.Height=Math.Max(R(220),bottom-R(ChromeH+20));
     detailsClose.Bounds=new Rectangle(Math.Max(R(18),detailsPanel.Width-R(18)-R(92)),R(12),R(92),R(28));
     detailsTitle.Bounds=new Rectangle(R(18),R(12),Math.Max(1,detailsClose.Left-R(26)),R(26));
@@ -460,17 +407,37 @@ namespace AntigravityGeminiDns {
    }
    observedCatalogRevision=revision;
    scopeSel.AccessibleName=L.T("Сервисы");profileSelect.AccessibleName=L.T("Провайдер");
-   serviceDoctor.Enabled=!busy&&!doctorRunning;
-   diagnosticView?.SetRunning(busy||doctorRunning);
+   serviceDoctor.Enabled=!busy&&!doctorRunning&&!reportRunning;
+   reportBtn.Enabled=!busy&&!reportRunning&&!doctorRunning;
+   diagBtn.Enabled=!busy&&!reportRunning&&!doctorRunning;
+   diagnosticView?.SetRunning(busy||doctorRunning||reportRunning);
    if(trayDoctor!=null){trayDoctor.Text=L.T("Диагностика (F6)");trayDoctor.Enabled=serviceDoctor.Enabled;}
   }
   void AddServiceTray(ContextMenuStrip menu){
    trayDoctor=new ToolStripMenuItem();trayDoctor.Click+=async(_,__)=>{ShowWindow();await DoctorAsync();};
    menu.Items.Add(trayDoctor);
   }
+  int? diagnosticReturnTab;
+  bool restoringDiagnosticTab;
+  void CloseDiagnosticPanel(bool restoreTab){
+   doctorCts?.Cancel();
+   if(diagnosticPanel!=null)diagnosticPanel.Visible=false;
+   int? backTab=diagnosticReturnTab;
+   diagnosticReturnTab=null;
+   if(restoreTab&&backTab.HasValue&&backTab.Value>=0&&backTab.Value<NavBar.Count&&nav.Selected!=backTab.Value){
+    restoringDiagnosticTab=true;
+    try{nav.Selected=backTab.Value;}finally{restoringDiagnosticTab=false;}
+   }
+   LeaveOverlayFocus();
+  }
+
   async Task DoctorAsync(){
-   if(busy||doctorRunning||IsDisposed||!diagnosticUi.CanRunDoctor)return;
-   nav.Selected=TabBench;
+   if(busy||doctorRunning||reportRunning||IsDisposed||!diagnosticUi.CanRunDoctor)return;
+   if(!diagnosticReturnTab.HasValue&&nav.Selected!=TabBench)diagnosticReturnTab=nav.Selected;
+   if(nav.Selected!=TabBench){
+    restoringDiagnosticTab=true;
+    try{nav.Selected=TabBench;}finally{restoringDiagnosticTab=false;}
+   }
    doctorRunning=true;
    try{
     UpdateButtons();if(windowSession.Interactive)ShowDiagnostic();
@@ -487,7 +454,7 @@ namespace AntigravityGeminiDns {
     }
     serviceReport=report;serviceContext=captured.Context;serviceRevision=captured.Revision;
     if(windowSession.Interactive&&diagnosticPanel.Visible)ShowDiagnostic(report);
-   }catch(OperationCanceledException){if(windowSession.Interactive&&!IsDisposed&&diagnosticPanel.Visible)ShowDiagnostic(null,L.En?"Check cancelled":"Проверка отменена");}catch(Exception e){if(!IsDisposed){Log("Doctor: "+e.Message);if(windowSession.Interactive&&diagnosticPanel.Visible)ShowDiagnostic(null,L.En?"Check failed · see Logs":"Проверка не завершена · см. Логи");}}
+   }catch(OperationCanceledException){if(windowSession.Interactive&&!IsDisposed&&diagnosticPanel.Visible)ShowDiagnostic(null,L.En?"Check cancelled":"Проверка отменена");}catch(Exception e){if(!IsDisposed){LogEvent(L.T("Самодиагностика не завершена"),"Doctor error: "+e.Message,"ERR");if(windowSession.Interactive&&diagnosticPanel.Visible)ShowDiagnostic(null,L.En?"Check failed · see Logs":"Проверка не завершена · см. Логи");}}
    finally{doctorCts=null;doctorRunning=false;if(!IsDisposed)UpdateButtons();}
   }
   

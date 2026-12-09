@@ -1,12 +1,9 @@
 using System;
-using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
-using System.IO;
 using System.Linq;
-using System.Text.Json;
 using System.Windows.Forms;
 
 namespace AntigravityGeminiDns {
@@ -18,13 +15,39 @@ namespace AntigravityGeminiDns {
   public static readonly string[] Labels={"Мост","Замер","Патч","Настройки","Инфо"};
   public static int Count=>Labels.Length;
   int sel;public event EventHandler SelectedChanged;
-  bool updateDot;
-  [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public bool UpdateAvailable{get=>updateDot;set{if(updateDot!=value){updateDot=value;if(sel==InfoIndex)AccessibleName=value?L.T("Инфо, есть обновление"):L.T(Labels[InfoIndex]);Invalidate();}}}
+  bool updateDot,pulseRunning,windowActive=true;
+  long lastPulseTick;
+  [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public bool UpdateAvailable{get=>updateDot;set{if(updateDot!=value){updateDot=value;if(sel==InfoIndex)AccessibleName=value?L.T("Инфо, есть обновление"):L.T(Labels[InfoIndex]);SyncPulse();Invalidate();}}}
   [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public int Selected{get=>sel;set{if(value>=0&&value<Count&&sel!=value){sel=value;selA.To(value);AccessibleName=(value==InfoIndex&&updateDot)?L.T("Инфо, есть обновление"):L.T(Labels[value]);SelectedChanged?.Invoke(this,EventArgs.Empty);}}}
   int hot=-1,pressed=-1;
-  readonly Anim selA;public NavBar(){Cursor=Cursors.Hand;AccessibleRole=AccessibleRole.PageTabList;AccessibleName=L.T(Labels[0]);selA=new Anim(this,0f,160);}
-  protected override void OnMouseMove(MouseEventArgs e){base.OnMouseMove(e);int next=CellAt(e.X,Width);if(hot!=next){hot=next;Invalidate();}}
-  protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);hot=-1;Invalidate();}
+  readonly Anim selA;readonly Anim[] hoverAs;
+  public NavBar(){
+   Cursor=Cursors.Hand;AccessibleRole=AccessibleRole.PageTabList;AccessibleName=L.T(Labels[0]);
+   selA=new Anim(this,0f,160);
+   hoverAs=new Anim[Count];
+   for(int i=0;i<Count;i++)hoverAs[i]=new Anim(this,0f,Theme.HoverMs);
+   Motion.Changed+=OnMotionChanged;
+  }
+  protected override void Dispose(bool disposing){if(disposing)Motion.Changed-=OnMotionChanged;base.Dispose(disposing);}
+  void OnMotionChanged(bool _)=>SyncPulse();
+  internal void SetWindowActive(bool active){if(windowActive!=active){windowActive=active;SyncPulse();}}
+  bool ShouldPulse=>updateDot&&Motion.Enabled&&Visible&&windowActive&&FindForm()?.Visible!=false&&FindForm()?.WindowState!=FormWindowState.Minimized;
+  void SyncPulse(){
+   if(ShouldPulse&&!pulseRunning){pulseRunning=true;lastPulseTick=0;Motion.Run(PulseStep);}
+   else if(!ShouldPulse&&pulseRunning){pulseRunning=false;Invalidate(Pill(InfoIndex,Width,Height,K,Count));}
+  }
+  bool PulseStep(){
+   if(IsDisposed||!ShouldPulse){pulseRunning=false;if(!IsDisposed)Invalidate(Pill(InfoIndex,Width,Height,K,Count));return false;}
+   long now=Stopwatch.GetTimestamp();
+   if(lastPulseTick==0||(now-lastPulseTick)*1000L>=50L*Stopwatch.Frequency){
+    lastPulseTick=now;
+    Invalidate(Pill(InfoIndex,Width,Height,K,Count));
+   }
+   return true;
+  }
+  protected override void OnVisibleChanged(EventArgs e){base.OnVisibleChanged(e);SyncPulse();}
+  protected override void OnMouseMove(MouseEventArgs e){base.OnMouseMove(e);int next=CellAt(e.X,Width);if(hot!=next){if(hot>=0&&hot<Count)hoverAs[hot].To(0f);hot=next;if(hot>=0&&hot<Count)hoverAs[hot].To(1f);Invalidate();}}
+  protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);if(hot>=0&&hot<Count)hoverAs[hot].To(0f);hot=-1;Invalidate();}
   protected override void OnMouseDown(MouseEventArgs e){base.OnMouseDown(e);if(e.Button==MouseButtons.Left){hot=pressed=CellAt(e.X,Width);Invalidate();}}
   protected override void OnMouseUp(MouseEventArgs e){base.OnMouseUp(e);pressed=-1;Invalidate();}
   protected override void OnMouseCaptureChanged(EventArgs e){base.OnMouseCaptureChanged(e);pressed=-1;Invalidate();}
@@ -54,7 +77,10 @@ namespace AntigravityGeminiDns {
    public override void DoDefaultAction(){if(owner.Enabled)owner.Selected=index;}
   }
   protected override void OnPaint(PaintEventArgs e){
-   Paint(e.Graphics,Width,Height,K,selA.Value,updateDot,hot,pressed);
+   var alphas=new float[Count];
+   for(int i=0;i<Count;i++)alphas[i]=hoverAs[i].Value;
+   float dotPulse=updateDot&&Motion.Enabled?(0.55f+0.45f*(0.5f+0.5f*(float)Math.Sin(Stopwatch.GetTimestamp()*Math.PI*2/Stopwatch.Frequency/1.6))):1f;
+   Paint(e.Graphics,Width,Height,K,selA.Value,updateDot,hot,pressed,alphas,dotPulse);
    e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
    if(Focused&&ShowFocusCues){
     var r=Pill(sel,Width,Height,K,Count);
@@ -75,15 +101,27 @@ namespace AntigravityGeminiDns {
    return -1;
   }
   internal new static void Paint(Graphics g,int width,int height,float k,float pos)=>Paint(g,width,height,k,pos,false);
-  internal new static void Paint(Graphics g,int width,int height,float k,float pos,bool updateAvailable,int hot=-1,int pressed=-1){
+  internal new static void Paint(Graphics g,int width,int height,float k,float pos,bool updateAvailable,int hot=-1,int pressed=-1,float[] hoverAlphas=null,float dotPulse=1f){
    g.SmoothingMode=SmoothingMode.AntiAlias;g.PixelOffsetMode=PixelOffsetMode.Half;
    using(var b=new SolidBrush(Theme.Card))g.FillRectangle(b,0,0,width,height);
    using(var pen=new Pen(Theme.Line,k))g.DrawLine(pen,0,k/2f,width,k/2f);
    int count=Count;
    var pill=Pill(pos,width,height,k,count);
    var activeRect=new RectangleF(pill.X+4*k,4*k,Math.Max(1f,pill.Width-8*k),Math.Max(1f,pill.Height-8*k));
-   using(var p=Theme.Round(activeRect,Theme.RadiusMd*k))using(var b=new SolidBrush(Theme.NavSel))g.FillPath(b,p);
-   if(hot>=0&&(hot!=pos||hot==pressed)){
+   using(var p=Theme.Round(activeRect,Theme.RadiusMd*k)){
+    using(var b=new SolidBrush(Theme.NavSel))g.FillPath(b,p);
+    using(var rim=new Pen(Color.FromArgb(110,Theme.SegmentRim),1f))g.DrawPath(rim,p);
+   }
+   if(hoverAlphas!=null){
+    for(int i=0;i<count&&i<hoverAlphas.Length;i++){
+     float ha=i==pressed?1f:hoverAlphas[i];
+     if(ha>0.01f&&(i!=pos||i==pressed)){
+      var cell=Pill(i,width,height,k,count);
+      var surface=new RectangleF(cell.X+4*k,4*k,Math.Max(1f,cell.Width-8*k),Math.Max(1f,height-8*k));
+      using(var p=Theme.Round(surface,Theme.RadiusMd*k))using(var b=new SolidBrush(Color.FromArgb((int)((i==pressed?190:140)*ha),Theme.RowHover)))g.FillPath(b,p);
+     }
+    }
+   }else if(hot>=0&&(hot!=pos||hot==pressed)){
     var cell=Pill(hot,width,height,k,count);
     var surface=new RectangleF(cell.X+4*k,4*k,Math.Max(1f,cell.Width-8*k),Math.Max(1f,height-8*k));
     using(var p=Theme.Round(surface,Theme.RadiusMd*k))using(var b=new SolidBrush(Color.FromArgb(hot==pressed?190:140,Theme.RowHover)))g.FillPath(b,p);
@@ -91,7 +129,8 @@ namespace AntigravityGeminiDns {
    float barW=Math.Min(activeRect.Width*0.44f,22*k),barH=2*k;
    var barRect=new RectangleF(activeRect.X+(activeRect.Width-barW)/2f,activeRect.Y,barW,barH);
    using(var bp=Theme.Round(barRect,barH/2f))using(var bb=new SolidBrush(Theme.Accent))g.FillPath(bb,bp);
-   using(var lfNorm=Theme.PaintFont(7.5f,k))using(var lfBold=Theme.PaintFont(7.5f,k,true)){
+   var lfNorm=Theme.CachedPaintFont(7.5f,k);var lfBold=Theme.CachedPaintFont(7.5f,k,true);
+   {
     const TextFormatFlags f=TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding|TextFormatFlags.SingleLine|TextFormatFlags.NoClipping;
     float iconSz=16*k,gap=4*k;
     int lh=TextRenderer.MeasureText(g,"Ag",lfBold,Size.Empty,TextFormatFlags.NoPadding|TextFormatFlags.SingleLine).Height;
@@ -105,7 +144,12 @@ namespace AntigravityGeminiDns {
      Icons.Draw(g,TabIcons[i],iconBox,iconInk);
      if(updateAvailable&&i==InfoIndex){
       float dot=5.5f*k;
-      using(var db=new SolidBrush(Theme.AccentHover))g.FillEllipse(db,iconBox.Right-1f*k,iconBox.Top-1f*k,dot,dot);
+      float dx=iconBox.Right-1f*k,dy=iconBox.Top-1f*k;
+      if(dotPulse<0.99f){
+       float halo=dot+3f*k*(1f-dotPulse);
+       using(var hb=new SolidBrush(Color.FromArgb((int)(90*dotPulse),Theme.AccentHover)))g.FillEllipse(hb,dx-(halo-dot)/2f,dy-(halo-dot)/2f,halo,halo);
+      }
+      using(var db=new SolidBrush(Color.FromArgb((int)Math.Clamp(255*(0.75f+0.25f*dotPulse),0,255),Theme.AccentHover)))g.FillEllipse(db,dx,dy,dot,dot);
      }
      var lf=active>=0.5f?lfBold:lfNorm;
      TextRenderer.DrawText(g,L.T(Labels[i]),lf,new Rectangle(cellPill.X-(int)(4*k),(int)Math.Round(top+iconSz+gap),cellPill.Width+(int)(8*k),lh),labelInk,f);

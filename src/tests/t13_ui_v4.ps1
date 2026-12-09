@@ -35,7 +35,7 @@ $rm = Get-Block $prog 'public static CopyRemoval RemovePreviousCopy.*?\n  \}'
 Assert-Condition ($rm -match 'ProductOf' -and $rm -match 'IsRunning' -and $rm -match 'ThisCopy' -and $rm -match 'File\.Delete\(path\)') 'T13_A05' 'A previous copy is deleted only after the ProductName, not-running and not-this-exe checks' 'R-UIV4'
 $confirmPrevious = Get-Block $mf 'bool ConfirmPreviousCopy\(string path\)\{.*?\n  \}'
 $deletePrevious = Get-Block $mf 'void OnDeletePreviousCopy\(\)\{.*?\n  \}'
-Assert-Condition ($deletePrevious.Contains('if(!ConfirmPreviousCopy(path))return;') -and $deletePrevious.IndexOf('ConfirmPreviousCopy(path)') -lt $deletePrevious.IndexOf('RemovePreviousCopy(') -and $confirmPrevious.Contains('decision??(MessageBox.Show') -and $confirmPrevious.Contains('MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)==DialogResult.Yes') -and $mf -match 'prevDelete') 'T13_A06' 'Deleting a previous copy is behind a confirmation' 'R-UIV4'
+Assert-Condition ($deletePrevious.Contains('if(!ConfirmPreviousCopy(path))return;') -and $deletePrevious.IndexOf('ConfirmPreviousCopy(path)') -lt $deletePrevious.IndexOf('RemovePreviousCopy(') -and (($confirmPrevious.Contains('decision??CompactDialog.Confirm(') -and $confirmPrevious.Contains('danger:true,defaultNo:true')) -or ($confirmPrevious.Contains('decision??(MessageBox.Show') -and $confirmPrevious.Contains('MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)==DialogResult.Yes'))) -and $mf -match 'prevDelete') 'T13_A06' 'Deleting a previous copy is behind a confirmation' 'R-UIV4'
 
 # B: levels
 $osel = Get-Block $mf 'async void OnScopeSelected\(\)\{.*?\n  \}'

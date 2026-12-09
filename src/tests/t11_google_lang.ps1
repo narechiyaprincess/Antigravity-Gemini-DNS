@@ -140,7 +140,7 @@ if ($haveExe) {
 # ==============================================================================
 $lang = Get-Src 'Lang.cs'
 $missing = @()
-foreach ($f in 'MainForm.cs', 'MainForm.Browser.cs', 'Browsers.cs', 'UiKit.cs', 'Speed.cs', 'ReportPreviewForm.cs', 'Connect.cs', 'Messages.cs', 'PatcherSpec.cs', 'PatcherScanner.cs', 'PatcherExecutor.cs', 'PatcherCli.cs') {
+foreach ($f in 'MainForm.cs', 'MainForm.Browser.cs', 'MainForm.Diagnostics.cs', 'MainForm.Service.cs', 'MainForm.Chrome.cs', 'Browsers.cs', 'UiKit.cs', 'Speed.cs', 'ReportPreviewForm.cs', 'UpdateDetailsDialog.cs', 'CompactDialog.cs', 'CustomProfilesForm.cs', 'ConflictResolveForm.cs', 'ProviderConsentForm.cs', 'UpdateChecker.cs', 'Connect.cs', 'Messages.cs', 'PatcherSpec.cs', 'PatcherScanner.cs', 'PatcherExecutor.cs', 'PatcherCli.cs') {
     $src = Get-Src $f
     foreach ($m in [regex]::Matches($src, 'L\.[TF]\("((?:[^"\\\r\n]|\\.)*)"')) { $k = $m.Groups[1].Value; if (-not $lang.Contains('{"' + $k + '",')) { $missing += "$f :: $k" } }
 }

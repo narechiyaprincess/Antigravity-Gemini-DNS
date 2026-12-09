@@ -1,0 +1,471 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Net;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Windows.Forms;
+
+namespace AntigravityGeminiDns {
+  internal enum ReleaseNoteBlockKind { Heading, SubHeading, Quote, Bullet, Paragraph }
+
+  internal sealed record ReleaseNoteBlock(ReleaseNoteBlockKind Kind, string Text, int IndentLevel = 0);
+
+  // Safe, offline-only Markdown & HTML sanitizer and structured renderer for GitHub Release Notes and local Changelog.
+  // Never executes HTML/JS, never fetches external images, strips raw HTML tags, and falls back cleanly on empty input.
+  internal static class ReleaseNotesFormatter {
+    const int EM_SETPARAFORMAT = 0x0447;
+    const uint PFM_STARTINDENT = 0x00000001;
+    const uint PFM_RIGHTINDENT = 0x00000002;
+    const uint PFM_OFFSET = 0x00000004;
+    const uint PFM_TABSTOPS = 0x00000010;
+    const uint PFM_SPACEBEFORE = 0x00000040;
+    const uint PFM_SPACEAFTER = 0x00000080;
+    const uint PFM_LINESPACING = 0x00000100;
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct ParaFormat2 {
+      public int cbSize;
+      public uint dwMask;
+      public short wNumbering, wEffects;
+      public int dxStartIndent, dxRightIndent, dxOffset;
+      public short wAlignment, cTabCount;
+      [MarshalAs(UnmanagedType.ByValArray, SizeConst = 32)]
+      public int[] rgxTabs;
+      public int dySpaceBefore, dySpaceAfter, dyLineSpacing;
+      public short sStyle;
+      public byte bLineSpacingRule, bOutlineLevel;
+      public short wShadingWeight, wShadingStyle, wNumberingStart, wNumberingStyle, wNumberingTab, wBorderSpace, wBorderWidth, wBorders;
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Auto)]
+    static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, ref ParaFormat2 lParam);
+
+    static void ApplyParagraphFormat(RichTextBox box, int start, int length, int startIndentTwips, int offsetTwips, int spaceBeforeTwips, int spaceAfterTwips, int lineSpacingRule5, int tabStopTwips = 0) {
+      if (box == null || box.IsDisposed || !box.IsHandleCreated) return;
+      try {
+        box.SelectionStart = start;
+        box.SelectionLength = Math.Max(0, length);
+        uint mask = PFM_STARTINDENT | PFM_RIGHTINDENT | PFM_OFFSET | PFM_SPACEBEFORE | PFM_SPACEAFTER | PFM_LINESPACING;
+        var tabs = new int[32];
+        short tabCount = 0;
+        if (tabStopTwips > 0) {
+          mask |= PFM_TABSTOPS;
+          tabCount = 1;
+          tabs[0] = tabStopTwips;
+        }
+        var pf = new ParaFormat2 {
+          cbSize = Marshal.SizeOf<ParaFormat2>(),
+          dwMask = mask,
+          dxStartIndent = startIndentTwips,
+          dxRightIndent = 30,
+          dxOffset = offsetTwips,
+          cTabCount = tabCount,
+          rgxTabs = tabs,
+          dySpaceBefore = spaceBeforeTwips,
+          dySpaceAfter = spaceAfterTwips,
+          bLineSpacingRule = 5,
+          dyLineSpacing = lineSpacingRule5
+        };
+        SendMessage(box.Handle, EM_SETPARAFORMAT, (IntPtr)1, ref pf);
+      } catch { }
+    }
+    static readonly Regex HtmlCommentRx = new Regex(@"<!--[\s\S]*?-->", RegexOptions.Compiled);
+    static readonly Regex DangerousBlockRx = new Regex(@"<(script|style|iframe|object|embed|svg|noscript|template)\b[^>]*>[\s\S]*?</\1>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    static readonly Regex DangerousVoidRx = new Regex(@"<(script|style|iframe|object|embed|svg|img|picture|source|video|audio|input|form|meta|link)\b[^>]*/?>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    static readonly Regex HtmlAnchorRx = new Regex(@"<a\b[^>]*\bhref\s*=\s*(?:""([^""]*)""|'([^']*)'|([^\s>]+))[^>]*>([\s\S]*?)</a>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    static readonly Regex HtmlListItemOpenRx = new Regex(@"<li\b[^>]*>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    static readonly Regex HtmlHeadingRx = new Regex(@"<h([1-6])\b[^>]*>([\s\S]*?)</h\1>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    static readonly Regex HtmlBreakRx = new Regex(@"<(?:br\b[^>]*/?|/(?:p|div|li|tr|blockquote|section|article|summary|details|pre|ul|ol))>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    static readonly Regex AnyHtmlTagRx = new Regex(@"</?[a-zA-Z][^>]*>", RegexOptions.Compiled);
+
+    static readonly Regex LinkedBadgeImgRx = new Regex(@"\[\s*!\[[^\]]*\]\([^)]*\)\s*\]\([^)]*\)", RegexOptions.Compiled);
+    static readonly Regex MarkdownImgRx = new Regex(@"!\[[^\]]*\]\([^)]*\)", RegexOptions.Compiled);
+    static readonly Regex MarkdownLinkRx = new Regex(@"\[([^\]]+)\]\(([^)\s]+)(?:\s+""[^""]*"")?\)", RegexOptions.Compiled);
+    static readonly Regex BoldRx = new Regex(@"\*\*(.+?)\*\*|__(.+?)__", RegexOptions.Compiled);
+    static readonly Regex ItalicRx = new Regex(@"(?<!\*)\*([^*\n]+)\*(?!\*)|(?<![\w_])_([^_\n]+)_(?![\w_])", RegexOptions.Compiled);
+    static readonly Regex StrikeRx = new Regex(@"~~(.+?)~~", RegexOptions.Compiled);
+    static readonly Regex InlineCodeRx = new Regex(@"`([^`\n]+)`", RegexOptions.Compiled);
+    static readonly Regex HeadingLineRx = new Regex(@"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$", RegexOptions.Compiled);
+    static readonly Regex QuoteLineRx = new Regex(@"^\s{0,3}>\s?(.*)$", RegexOptions.Compiled);
+    static readonly Regex BulletLineRx = new Regex(@"^(\s*)[-*+•]\s+(.+)$", RegexOptions.Compiled);
+    static readonly Regex OrderedLineRx = new Regex(@"^(\s*)(\d+)\.\s+(.+)$", RegexOptions.Compiled);
+    static readonly Regex HrLineRx = new Regex(@"^\s{0,3}(?:[-*_]\s*){3,}$", RegexOptions.Compiled);
+    static readonly Regex MultiSpaceRx = new Regex(@"[ \t]{2,}", RegexOptions.Compiled);
+
+    static bool IsSafeHttpsUrl(string url) {
+      return !string.IsNullOrWhiteSpace(url) &&
+             Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri) &&
+             uri.Scheme == Uri.UriSchemeHttps &&
+             string.IsNullOrEmpty(uri.UserInfo);
+    }
+
+    static string CleanInline(string raw) {
+      if (string.IsNullOrEmpty(raw)) return "";
+      string s = LinkedBadgeImgRx.Replace(raw, "");
+      s = MarkdownImgRx.Replace(s, "");
+      s = MarkdownLinkRx.Replace(s, m => {
+        string label = (m.Groups[1].Value ?? "").Trim();
+        string url = (m.Groups[2].Value ?? "").Trim();
+        if (string.IsNullOrEmpty(label)) return IsSafeHttpsUrl(url) ? url : "";
+        if (!IsSafeHttpsUrl(url)) return label;
+        if (string.Equals(label, url, StringComparison.OrdinalIgnoreCase)) return label;
+        return label;
+      });
+      s = BoldRx.Replace(s, m => m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value);
+      s = StrikeRx.Replace(s, "$1");
+      s = InlineCodeRx.Replace(s, "$1");
+      s = ItalicRx.Replace(s, m => m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value);
+      s = AnyHtmlTagRx.Replace(s, "");
+      s = WebUtility.HtmlDecode(s);
+      s = s.Replace('\u00A0', ' ');
+      s = MultiSpaceRx.Replace(s, " ");
+      return s.Trim();
+    }
+
+    static string PreCleanHtml(string raw) {
+      string s = raw.Replace("\r\n", "\n").Replace("\r", "\n");
+      s = HtmlCommentRx.Replace(s, "");
+      s = DangerousBlockRx.Replace(s, "");
+      s = LinkedBadgeImgRx.Replace(s, "");
+      s = MarkdownImgRx.Replace(s, "");
+      s = HtmlHeadingRx.Replace(s, m => {
+        int lvl = int.TryParse(m.Groups[1].Value, out int n) ? Math.Clamp(n, 1, 6) : 2;
+        string inner = AnyHtmlTagRx.Replace(m.Groups[2].Value, "").Trim();
+        return inner.Length == 0 ? "\n" : "\n" + new string('#', lvl) + " " + inner + "\n";
+      });
+      s = HtmlAnchorRx.Replace(s, m => {
+        string href = m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Success ? m.Groups[2].Value : m.Groups[3].Value;
+        string inner = AnyHtmlTagRx.Replace(m.Groups[4].Value, "").Trim();
+        if (string.IsNullOrEmpty(inner)) return IsSafeHttpsUrl(href) ? href : "";
+        return inner;
+      });
+      s = DangerousVoidRx.Replace(s, "");
+      s = HtmlListItemOpenRx.Replace(s, "\n- ");
+      s = HtmlBreakRx.Replace(s, "\n");
+      s = AnyHtmlTagRx.Replace(s, "");
+      s = WebUtility.HtmlDecode(s);
+      return s;
+    }
+
+    public static IReadOnlyList<ReleaseNoteBlock> Parse(string raw, string emptyFallback = null) {
+      var blocks = new List<ReleaseNoteBlock>();
+      if (!string.IsNullOrWhiteSpace(raw)) {
+        string cleaned = PreCleanHtml(raw);
+        string[] lines = cleaned.Split('\n');
+        bool inFence = false;
+        var paraBuf = new StringBuilder();
+        var quoteBuf = new StringBuilder();
+
+        void FlushPara() {
+          if (paraBuf.Length == 0) return;
+          string t = CleanInline(paraBuf.ToString());
+          paraBuf.Clear();
+          if (t.Length > 0) blocks.Add(new ReleaseNoteBlock(ReleaseNoteBlockKind.Paragraph, t));
+        }
+        void FlushQuote() {
+          if (quoteBuf.Length == 0) return;
+          string t = CleanInline(quoteBuf.ToString());
+          quoteBuf.Clear();
+          if (t.Length > 0) blocks.Add(new ReleaseNoteBlock(ReleaseNoteBlockKind.Quote, t));
+        }
+
+        foreach (string rawLine in lines) {
+          string trimmed = rawLine.Trim();
+          if (trimmed.StartsWith("```", StringComparison.Ordinal)) {
+            FlushPara();
+            FlushQuote();
+            inFence = !inFence;
+            continue;
+          }
+          if (inFence) {
+            string codeLine = rawLine.TrimEnd();
+            if (codeLine.Length > 0) blocks.Add(new ReleaseNoteBlock(ReleaseNoteBlockKind.Paragraph, codeLine));
+            continue;
+          }
+          if (trimmed.Length == 0 || HrLineRx.IsMatch(trimmed)) {
+            FlushPara();
+            FlushQuote();
+            continue;
+          }
+          var hm = HeadingLineRx.Match(rawLine);
+          if (hm.Success) {
+            FlushPara();
+            FlushQuote();
+            string text = CleanInline(hm.Groups[2].Value);
+            if (text.Length > 0) {
+              var kind = hm.Groups[1].Value.Length <= 2 ? ReleaseNoteBlockKind.Heading : ReleaseNoteBlockKind.SubHeading;
+              blocks.Add(new ReleaseNoteBlock(kind, text));
+            }
+            continue;
+          }
+          var qm = QuoteLineRx.Match(rawLine);
+          if (qm.Success) {
+            FlushPara();
+            string qPart = qm.Groups[1].Value.Trim();
+            if (qPart.Length > 0) {
+              if (quoteBuf.Length > 0) quoteBuf.Append(' ');
+              quoteBuf.Append(qPart);
+            }
+            continue;
+          }
+          FlushQuote();
+          var bm = BulletLineRx.Match(rawLine);
+          if (bm.Success) {
+            FlushPara();
+            string item = CleanInline(bm.Groups[2].Value);
+            if (item.Length > 0) {
+              int indent = bm.Groups[1].Value.Length >= 2 ? 1 : 0;
+              blocks.Add(new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, item, indent));
+            }
+            continue;
+          }
+          var om = OrderedLineRx.Match(rawLine);
+          if (om.Success) {
+            FlushPara();
+            string item = CleanInline(om.Groups[3].Value);
+            if (item.Length > 0) {
+              int indent = om.Groups[1].Value.Length >= 2 ? 1 : 0;
+              blocks.Add(new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, om.Groups[2].Value + ". " + item, indent));
+            }
+            continue;
+          }
+          // Standalone short section label ending with ':' (common in Russian GitHub releases like "Патчер:", "Подключение и DNS:")
+          if (paraBuf.Length == 0 && trimmed.EndsWith(":", StringComparison.Ordinal) && trimmed.Length <= 48 && !trimmed.Contains("http", StringComparison.OrdinalIgnoreCase)) {
+            string label = CleanInline(trimmed.TrimEnd(':'));
+            if (label.Length > 0) {
+              blocks.Add(new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, label));
+              continue;
+            }
+          }
+          if (paraBuf.Length > 0) paraBuf.Append(' ');
+          paraBuf.Append(trimmed);
+        }
+        FlushPara();
+        FlushQuote();
+      }
+
+      if (blocks.Count == 0) {
+        string fb = string.IsNullOrWhiteSpace(emptyFallback) ? L.T("Описание релиза отсутствует.") : emptyFallback;
+        blocks.Add(new ReleaseNoteBlock(ReleaseNoteBlockKind.Paragraph, fb));
+      }
+      return blocks;
+    }
+
+    public static string FormatPlainText(IReadOnlyList<ReleaseNoteBlock> blocks) {
+      if (blocks == null || blocks.Count == 0) return "";
+      var sb = new StringBuilder();
+      for (int i = 0; i < blocks.Count; i++) {
+        var b = blocks[i];
+        if (i > 0) {
+          bool needBlank = b.Kind == ReleaseNoteBlockKind.Heading ||
+                           b.Kind == ReleaseNoteBlockKind.SubHeading ||
+                           b.Kind == ReleaseNoteBlockKind.Quote ||
+                           (b.Kind == ReleaseNoteBlockKind.Paragraph && blocks[i - 1].Kind != ReleaseNoteBlockKind.Paragraph);
+          sb.Append(needBlank ? "\r\n\r\n" : "\r\n");
+        }
+        switch (b.Kind) {
+          case ReleaseNoteBlockKind.Bullet:
+            if (b.IndentLevel > 0) sb.Append("  ");
+            if (Regex.IsMatch(b.Text, @"^\d+\.\s")) sb.Append(b.Text);
+            else sb.Append("• ").Append(b.Text);
+            break;
+          default:
+            sb.Append(b.Text);
+            break;
+        }
+      }
+      return sb.ToString();
+    }
+
+    public static string FormatPlainText(string raw, string emptyFallback = null) =>
+      FormatPlainText(Parse(raw, emptyFallback));
+
+    public static void RenderToRichTextBox(RichTextBox box, IReadOnlyList<ReleaseNoteBlock> blocks, float basePt = 8.25f, string emptyFallback = null) {
+      if (box == null || box.IsDisposed) return;
+      IReadOnlyList<ReleaseNoteBlock> effective = blocks;
+      if (effective == null || effective.Count == 0) {
+        string fb = string.IsNullOrWhiteSpace(emptyFallback) ? L.T("Описание релиза отсутствует.") : emptyFallback;
+        effective = new[] { new ReleaseNoteBlock(ReleaseNoteBlockKind.Paragraph, fb) };
+      }
+      if (!box.IsHandleCreated) {
+        box.Text = FormatPlainText(effective);
+        return;
+      }
+      bool wasReadOnly = box.ReadOnly;
+      box.SuspendLayout();
+      try {
+        box.ReadOnly = false;
+        box.Text = string.Empty;
+        box.Clear();
+        using var headFont = Theme.F(basePt + 0.5f, true);
+        using var subFont = Theme.F(basePt, true);
+        using var bodyFont = Theme.F(basePt, false);
+        using var bulletFont = Theme.F(basePt, false);
+        using var quoteFont = new Font(Theme.Family(basePt, false), basePt, FontStyle.Italic);
+
+        void AppendStyled(string text, Font font, Color color) {
+          box.SelectionStart = box.TextLength;
+          box.SelectionLength = 0;
+          box.SelectionFont = font;
+          box.SelectionColor = color;
+          box.AppendText(text);
+        }
+
+        // Track per-paragraph ranges so ParaFormat2 applies clean hanging indents and uniform vertical spacing
+        // without injecting empty blank lines that create awkward scroll stops.
+        var paraFormats = new List<(int Start, int Length, int StartIndent, int Offset, int SpaceBefore, int SpaceAfter, int LineSpacing, int TabStop)>(effective.Count);
+
+        for (int i = 0; i < effective.Count; i++) {
+          var b = effective[i];
+          if (b == null || string.IsNullOrWhiteSpace(b.Text)) continue;
+          if (box.TextLength > 0) AppendStyled("\n", bodyFont, Theme.LogText);
+          int paraStart = box.TextLength;
+          var prevKind = i > 0 ? effective[i - 1]?.Kind : null;
+          bool isFirst = paraStart == 0;
+
+          bool spacious = basePt >= 8.5f;
+          int ls = spacious ? 24 : 22;
+          switch (b.Kind) {
+            case ReleaseNoteBlockKind.Heading:
+              AppendStyled(b.Text, headFont, Theme.Text);
+              paraFormats.Add((paraStart, box.TextLength - paraStart, 0, 0, isFirst ? 0 : (spacious ? 210 : 150), spacious ? 55 : 40, ls, 0));
+              break;
+            case ReleaseNoteBlockKind.SubHeading:
+              AppendStyled(b.Text, subFont, Theme.HeaderBrand);
+              int subBefore = isFirst ? 0 : (prevKind == ReleaseNoteBlockKind.Heading ? (spacious ? 55 : 40) : (spacious ? 120 : 95));
+              paraFormats.Add((paraStart, box.TextLength - paraStart, 0, 0, subBefore, spacious ? 40 : 30, ls, 0));
+              break;
+            case ReleaseNoteBlockKind.Quote:
+              AppendStyled("│\t", subFont, Theme.MutedDim);
+              AppendStyled(b.Text, quoteFont, Theme.TextSub);
+              paraFormats.Add((paraStart, box.TextLength - paraStart, 50, 120, isFirst ? 0 : 50, spacious ? 65 : 55, ls, 170));
+              break;
+            case ReleaseNoteBlockKind.Bullet: {
+              int baseIndent = b.IndentLevel > 0 ? 150 : 0;
+              int hang = 155;
+              if (Regex.IsMatch(b.Text, @"^\d+\.\s")) {
+                int sp = b.Text.IndexOf(' ');
+                string numPrefix = b.Text.Substring(0, sp);
+                string body = b.Text.Substring(sp + 1);
+                AppendStyled(numPrefix + "\t", subFont, Theme.Muted);
+                AppendStyled(body, bodyFont, Theme.LogText);
+                hang = 210;
+              } else {
+                AppendStyled("–\t", bulletFont, Theme.MutedDim);
+                AppendStyled(b.Text, bodyFont, Theme.LogText);
+              }
+              paraFormats.Add((paraStart, box.TextLength - paraStart, baseIndent, hang, 0, spacious ? 52 : 38, ls, baseIndent + hang));
+              break;
+            }
+            default:
+              AppendStyled(b.Text, bodyFont, Theme.LogText);
+              int pBefore = isFirst ? 0 : (prevKind == ReleaseNoteBlockKind.Quote ? 60 : 16);
+              paraFormats.Add((paraStart, box.TextLength - paraStart, 0, 0, pBefore, spacious ? 60 : 45, ls, 0));
+              break;
+          }
+        }
+
+        foreach (var pf in paraFormats) {
+          ApplyParagraphFormat(box, pf.Start, pf.Length, pf.StartIndent, pf.Offset, pf.SpaceBefore, pf.SpaceAfter, pf.LineSpacing, pf.TabStop);
+        }
+        box.SelectionStart = 0;
+        box.SelectionLength = 0;
+      } finally {
+        box.ReadOnly = wasReadOnly;
+        box.ResumeLayout(true);
+      }
+    }
+  }
+
+  // Embedded factual offline changelog for AGDNS (1.2.2 and uniformly formatted previous 1.2.x releases, no GitHub access required).
+  internal static class AppChangelog {
+    public const string ReleaseDateRu = "08.12.2026";
+    public const string ReleaseDateEn = "2026-12-08";
+
+    public static string ReleaseDate => L.En ? ReleaseDateEn : ReleaseDateRu;
+
+    public static string CurrentSummary() {
+      if (L.En) {
+        return "• Audited DNS catalog (7 primary & 10 reserve profiles)\n" +
+               "• Custom DoH profiles, L1–L5 checks & atomic updates\n" +
+               "• CLI (agy) 1.5.25+ patcher & redesigned About page";
+      }
+      return "• Аудит каталога DNS (7 основных и 10 резервных профилей)\n" +
+             "• Свои DoH-профили, диагностика L1–L5 и обновления\n" +
+             "• Патчер CLI (agy) 1.5.25+ и обновлённая вкладка «Инфо»";
+    }
+
+    public static IReadOnlyList<ReleaseNoteBlock> CurrentBlocks() {
+      if (L.En) {
+        return new[] {
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Heading, "Version 1.2.2 — 2026-12-08"),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Interface & UX"),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Unified dark theme, understated AGDNS 1.2.2 titlebar, and UI animations toggle in Settings."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Stabilized Bridge layout, expanded Benchmark table, and clearer Patcher technical details."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Redesigned About tab with open visual hierarchy and a dedicated offline changelog screen."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Updates"),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Checks GitHub Releases on launch and every 12 hours with ETag (HTTP 304) and request deduplication."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Verifies disk space, SHA-256, x64 PE format, and version before atomic self-update with rollback."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Clean offline Markdown/HTML rendering for GitHub Release Notes without loading external content."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "DNS Bridge & Diagnostics"),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Security-audited DNS catalog: 7 primary profiles (Tier A + selected Tier B), 10 reserve mirrors, and retirement of excluded/quarantined entries."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Custom DNS/DoH profiles in Settings and CLI (custom-profiles.json) with L1–L4 checks, import, and export."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Multi-layer L1–L5 diagnostics detecting Google anti-bot (/sorry) and HTTP 429 with ranking demotion."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Hosts-aware ALT_HOSTS_ACTIVE checks, Zapret WAL transactions, and stricter NRPT/hosts/Firewall ownership."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Patcher"),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Added CLI (agy) 1.5.25+ rule and paired ~/.gemini/bin/agy.exe synchronization for Antigravity IDE."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Streaming SHA-256 scanning (−42% peak RAM) and accurate Authenticode signature status."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Stability"),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "User-scoped IPC v2 (DACL/MIC), fail-closed journal/backup protection, and full RU/EN parity."),
+
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Heading, "Version 1.2.1 — 2026-12-03"),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Engine & Stability"),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Hardened CAS journal I/O against antivirus locks and added OS BootId tracking."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Fixed NRPT, hosts, and Windows Firewall rollback; added Zapret 2 (winws2.exe) support."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Performance & Build"),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Reduced portable EXE size by 61.5% with selective ReadyToRun and lower RAM usage."),
+
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Heading, "Version 1.2.0 — 2026-11-30"),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Core Features"),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Added built-in client Patcher (Antigravity, IDE, CLI), GitHub self-updater, and conflict resolver."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Added partial bridge mode, ALT_HOSTS_ACTIVE fallback, and optional elevated startup.")
+        };
+      }
+      return new[] {
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Heading, "Версия 1.2.2 — 08.12.2026"),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Интерфейс и UX"),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Единая тёмная дизайн-система, сдержанная шапка AGDNS 1.2.2 и переключатель анимаций в Настройках."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Стабильная вёрстка «Моста», расширенная таблица «Замера» и наглядная сетка деталей патчера."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Переработанная вкладка «Инфо» со свободной иерархией и отдельным экраном офлайн-истории изменений."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Обновления"),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Проверка релизов GitHub при запуске и каждые 12 часов с ETag (HTTP 304) и дедупликацией запросов."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Проверка свободного места, SHA-256, заголовка PE x64 и версии перед атомарным обновлением с откатом."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Безопасный офлайн-рендер Markdown/HTML в описаниях релизов без загрузки внешнего контента."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "DNS-мост и диагностика"),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Обновлённый каталог DNS по итогам аудита безопасности: 7 основных профилей (Tier A + избранные Tier B), 10 резервных узлов и вывод исключённых/карантинных профилей."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Свои DNS/DoH-профили в Настройках и CLI (custom-profiles.json) с проверкой L1–L4, импортом и экспортом."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Послойная диагностика L1–L5: выявление антибота Google (/sorry) и HTTP 429 с понижением в рейтинге."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Hosts-aware проверка ALT_HOSTS_ACTIVE, WAL-транзакции Zapret и строгий контроль ownership NRPT/hosts/Firewall."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Патчер"),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Поддержка CLI (agy) 1.5.25+ и синхронизация парных копий ~/.gemini/bin/agy.exe для Antigravity IDE."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Потоковый расчёт SHA-256 (−42% пикового RAM) и точный статус цифровой подписи Authenticode."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Стабильность"),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "User-scoped IPC v2 (DACL/MIC), fail-closed защита журналов и бэкапов, полный паритет RU/EN."),
+
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Heading, "Версия 1.2.1 — 03.12.2026"),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Движок и стабильность"),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Защита чтения/записи журналов CAS от блокировок антивируса и отслеживание загрузки ОС (BootId)."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Исправлен откат сторонних правил NRPT, hosts и Windows Firewall; добавлена поддержка Zapret 2 (winws2.exe)."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Производительность и сборка"),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Размер Portable EXE снижен на 61,5% за счёт тримминга и селективного ReadyToRun при меньшем расходе RAM."),
+
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Heading, "Версия 1.2.0 — 30.11.2026"),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Основные возможности"),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Встроенный патчер клиентов (Antigravity, IDE, CLI), самообновление GitHub и устранение сетевых конфликтов."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Поддержка частичного режима моста, запасного режима ALT_HOSTS_ACTIVE и повышенного автозапуска.")
+      };
+    }
+  }
+}

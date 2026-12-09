@@ -13,6 +13,7 @@ namespace AntigravityGeminiDns {
   public string UserName,MachineName,DomainName,ProfileDir;
   public string[] ExtraPaths=new string[0];     // other personal folders (redirected Documents, Desktop, temp ...)
   public string[] Ssids=new string[0];
+  public string[] CustomSecrets=new string[0];  // custom profile IDs, names and DoH hostnames (never exported)
 
   public static RedactionContext Live(Func<string[]> ssids=null) {
    string F(Environment.SpecialFolder f){try{return Environment.GetFolderPath(f);}catch{return null;}}
@@ -20,7 +21,18 @@ namespace AntigravityGeminiDns {
    var extra=new[]{F(Environment.SpecialFolder.LocalApplicationData),F(Environment.SpecialFolder.ApplicationData),F(Environment.SpecialFolder.MyDocuments),F(Environment.SpecialFolder.DesktopDirectory),F(Environment.SpecialFolder.MyPictures),F(Environment.SpecialFolder.MyMusic),F(Environment.SpecialFolder.MyVideos),Path.GetTempPath(),Environment.GetEnvironmentVariable("TEMP"),Environment.GetEnvironmentVariable("TMP"),Environment.GetEnvironmentVariable("OneDrive")}
     .Where(x=>!string.IsNullOrWhiteSpace(x)).Select(x=>x.TrimEnd('\\','/')).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
    string[] names;try{names=(ssids??SupportReport.ReadSsids)()??new string[0];}catch{names=new string[0];}
-   return new RedactionContext{UserName=Environment.UserName,MachineName=Environment.MachineName,DomainName=Environment.UserDomainName,ProfileDir=profile,ExtraPaths=extra,Ssids=names};
+   var customSecrets=new List<string>();
+   try{
+    foreach(var cp in CustomProfileStore.Load()){
+     if(!string.IsNullOrWhiteSpace(cp.Id))customSecrets.Add(cp.Id);
+     if(!string.IsNullOrWhiteSpace(cp.Name)&&cp.Name.Length>=3)customSecrets.Add(cp.Name);
+     if(!string.IsNullOrWhiteSpace(cp.Template)){
+      customSecrets.Add(cp.Template);
+      if(Uri.TryCreate(cp.Template,UriKind.Absolute,out var u)&&!string.IsNullOrWhiteSpace(u.IdnHost))customSecrets.Add(u.IdnHost);
+     }
+    }
+   }catch{}
+   return new RedactionContext{UserName=Environment.UserName,MachineName=Environment.MachineName,DomainName=Environment.UserDomainName,ProfileDir=profile,ExtraPaths=extra,Ssids=names,CustomSecrets=customSecrets.Distinct(StringComparer.OrdinalIgnoreCase).ToArray()};
   }
  }
 
@@ -81,8 +93,8 @@ namespace AntigravityGeminiDns {
   const string TokenL=@"(?<![\p{L}\p{N}_])",TokenR=@"(?![\p{L}\p{N}_])";
   static readonly Regex BearerRx=new Regex(@"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9\-._~+/]+=*",RegexOptions.Compiled);
   static readonly Regex UrlBasicAuthRx=new Regex(@"(?i)(https?://)([^/\s@:""'<>]+:[^/\s@""'<>]+)@",RegexOptions.Compiled);
-  static readonly Regex AuthHeaderRx=new Regex(@"(?im)^(Authorization|Proxy-Authorization|X-Api-Key|Cookie|Set-Cookie)\s*:\s*[^\r\n]+",RegexOptions.Compiled);
-  static readonly Regex SecretParamRx=new Regex(@"(?i)\b(access_token|refresh_token|id_token|api[_-]?key|apikey|client_secret|session[_-]?token|cookie|password|passwd|secret|oauth_token)\s*([:=])\s*([^\s&""'\r\n,;]+)",RegexOptions.Compiled);
+  static readonly Regex AuthHeaderRx=new Regex(@"(?im)(?:^|(?<=[\s\]|\[,;]))(Authorization|Proxy-Authorization|X-Api-Key|Cookie|Set-Cookie)\s*:\s*[^\r\n]+",RegexOptions.Compiled);
+  static readonly Regex SecretParamRx=new Regex(@"(?i)(?<![\p{L}\p{N}_])(""?)(access_token|refresh_token|id_token|api[_-]?key|apikey|client_secret|session[_-]?token|cookie|password|passwd|secret|oauth_token)\1(?![\p{L}\p{N}_])(\s*[:=]\s*)(?:("")([^""\r\n]+)""|(')([^'\r\n]+)'|([^\s&""'\r\n,;}\]]+))",RegexOptions.Compiled);
   static readonly Regex JwtRx=new Regex(@"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b",RegexOptions.Compiled);
   static readonly Regex Ipv4Rx=new Regex(@"(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?![\d.])",RegexOptions.Compiled);
   static readonly Regex Ipv6Rx=new Regex(@"(?i)(?<![0-9a-z:])(?=[0-9a-f:.]{0,45}:[0-9a-f:.]{0,45}:)[0-9a-f:][0-9a-f:.]{1,45}(?:%[0-9a-z_-]{1,64})?(?![0-9a-z:])",RegexOptions.Compiled);
@@ -98,6 +110,18 @@ namespace AntigravityGeminiDns {
    return sb.ToString();
   }
 
+  static string ReplaceSecretParams(string text,string replacement)=>SecretParamRx.Replace(text,m=>m.Groups[1].Value+m.Groups[2].Value+m.Groups[1].Value+m.Groups[3].Value+(m.Groups[4].Success?"\""+replacement+"\"":m.Groups[6].Success?"'"+replacement+"'":replacement));
+
+  internal static string ScrubSecretsOnly(string text) {
+   if(string.IsNullOrEmpty(text))return text;
+   string result=AuthHeaderRx.Replace(text,"$1: "+RedactedTag);
+   result=BearerRx.Replace(result,"$1 "+RedactedTag);
+   result=UrlBasicAuthRx.Replace(result,"$1"+RedactedTag+"@");
+   result=JwtRx.Replace(result,JwtTag);
+   result=ReplaceSecretParams(result,RedactedTag);
+   return result;
+  }
+
   public static string Sanitize(string text,RedactionContext ctx)=>Sanitize(text,ctx,true);
 
   // Pure and idempotent: Sanitize(Sanitize(x))==Sanitize(x). Placeholders already in the text are set aside first so that a name such as "user" cannot eat "<user>".
@@ -111,10 +135,15 @@ namespace AntigravityGeminiDns {
 
    // 0. Always scrub credentials, auth headers, URL basic-auth, cookies, JWTs and secret parameters regardless of maskNetworkAndPaths.
    result=AuthHeaderRx.Replace(result,"$1: "+Sent(RedactedTag));
+   if(ctx.CustomSecrets!=null&&ctx.CustomSecrets.Length>0){
+    foreach(string cs in ctx.CustomSecrets.Where(s=>!string.IsNullOrWhiteSpace(s)).OrderByDescending(s=>s.Length)){
+     result=Regex.Replace(result,TokenL+Regex.Escape(cs)+TokenR,Sent(ProfileTag),RegexOptions.IgnoreCase);
+    }
+   }
    result=BearerRx.Replace(result,"$1 "+Sent(RedactedTag));
    result=UrlBasicAuthRx.Replace(result,"$1"+Sent(RedactedTag)+"@");
    result=JwtRx.Replace(result,Sent(JwtTag));
-   result=SecretParamRx.Replace(result,"$1$2"+Sent(RedactedTag));
+   result=ReplaceSecretParams(result,Sent(RedactedTag));
 
    // 1. Whole folders first, longest first: the profile folder, redirected personal folders. Whatever follows the folder stays (the file name is useful, the user is not).
    var folders=new List<(string Value,string Tag)>();
@@ -123,7 +152,8 @@ namespace AntigravityGeminiDns {
    foreach(var f in folders.OrderByDescending(x=>x.Value.Length)) {
     result=Regex.Replace(result,"(?<![\\p{L}\\p{N}_])"+PathPattern(f.Value)+"(?![\\p{L}\\p{N}_])",Sent(f.Tag),RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
    }
-   // 2. Any other account folder under \Users\ (another profile name inside a log line); the placeholder and the shared folders stay.
+   // 2. Any other account folder under \Users\ (including profile names with spaces before a backslash); the placeholder and shared folders stay.
+   result=Regex.Replace(result,@"(?i)(?<=[A-Za-z]:\\{1,2}Users\\{1,2})(?!(?:Public|Default|Default User|All Users)(?:\\|$|[\s""'<>|:*?]))[^\\/:*?""<>|\r\n\uE000\uE001]+(?=\\)",Sent(UserTag));
    result=Regex.Replace(result,@"(?i)(?<=[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/))(?!(?:Public|Default|Default User|All Users)(?![^\\/""'\s<>|:*?]))[^\\/:*?""<>|\s\uE000\uE001]+",Sent(UserTag));
    // 3. Names as whole tokens (so "ab" is not cut out of "table"), in one pass, longest first; the first kind wins when two names are equal.
    var names=new List<(string Value,string Tag)>();
@@ -214,7 +244,13 @@ namespace AntigravityGeminiDns {
    if(r.PatchStatuses!=null&&r.PatchStatuses.Length>0) {
     sb.AppendLine();
     sb.AppendLine(L.T("== Состояние патчера =="));
-    foreach(var ps in r.PatchStatuses)if(ps!=null)sb.AppendLine("  "+ps.DisplayName+": "+ps.State+" ["+ps.ReasonCode+"] | v="+(ps.Version??"?")+" | backup="+(ps.HasVaultBackup?"yes":"no")+" | sig="+ps.SignatureState+(string.IsNullOrWhiteSpace(ps.TargetPath)?"":" | "+ps.TargetPath));
+    foreach(var ps in r.PatchStatuses)if(ps!=null){
+     string pub=string.IsNullOrWhiteSpace(ps.SignaturePublisher)?"":"("+ps.SignaturePublisher+")";
+     string extraCopies=(!ps.AdditionalCopies.IsDefaultOrEmpty&&ps.AdditionalCopies.Length>0)
+      ?" | copies="+string.Join(",",ps.AdditionalCopies.Select(c=>(c.IsIdeHub?"ide-hub:":"")+c.State))
+      :"";
+     sb.AppendLine("  "+ps.DisplayName+": "+ps.State+" ["+ps.ReasonCode+"] | v="+(ps.Version??"?")+" | backup="+(ps.HasVaultBackup?"yes":"no")+" | sig="+ps.SignatureState+pub+extraCopies+(string.IsNullOrWhiteSpace(ps.TargetPath)?"":" | "+ps.TargetPath));
+    }
    }
    if(r.RecentLogs!=null&&r.RecentLogs.Length>0) {
     sb.AppendLine();
@@ -257,8 +293,9 @@ namespace AntigravityGeminiDns {
     using(var doc=JsonDocument.Parse(r.DiagnosisJson)) {
      var root=doc.RootElement;
      string S(JsonElement e,string n)=>e.ValueKind==JsonValueKind.Object&&e.TryGetProperty(n,out var v)?(v.ValueKind==JsonValueKind.String?v.GetString():v.ToString()):null;
-     // A custom profile is recognised by the journal too: its "resolver" is the user's own DoH URL, whatever the profile list shows now.
-     bool custom=r.CustomProfile||(root.TryGetProperty("Status",out var st0)&&(S(st0,"Resolver")??"").Contains("/"));
+     // A custom profile is recognised by the journal too: its "resolver" is the user's own DoH URL or custom.<id>, whatever the profile list shows now.
+     string diagResolver=root.TryGetProperty("Status",out var st0)?(S(st0,"Resolver")??""):"";
+     bool custom=r.CustomProfile||diagResolver.Contains("/")||CustomProfileStore.IsCustomId(diagResolver)||(!string.IsNullOrWhiteSpace(diagResolver)&&CustomProfileStore.Load().Any(cp=>string.Equals(cp.Id,diagResolver,StringComparison.OrdinalIgnoreCase)||string.Equals(cp.Name,diagResolver,StringComparison.OrdinalIgnoreCase)));
      sb.AppendLine("  "+Row(L.T("Итог:"),S(root,"State")+" / "+S(root,"Code")));
      if(root.TryGetProperty("Status",out var st)&&st.ValueKind==JsonValueKind.Object) {
       sb.AppendLine("  "+Row(L.T("Профиль:"),custom?L.T("свой профиль"):S(st,"Resolver")));

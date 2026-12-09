@@ -134,7 +134,7 @@ $c10Blocked = $false
 try {
     Enable-State $true $false | Out-Null
 } catch {
-    $c10Blocked = ($_.Exception.Message -like '*STATE_INVALID*' -or $_.Exception.Message -like '*RECOVERY_REQUIRED*')
+    $c10Blocked = ($_.Exception.Message -like '*STATE_INVALID*' -or $_.Exception.Message -like '*STATE_VERSION_UNSUPPORTED*' -or $_.Exception.Message -like '*RECOVERY_REQUIRED*')
 }
 Assert-Condition $c10Blocked 'T3_C10' 'Corrupt journal fails closed and blocks apply of custom profile' 'F02+F04'
 

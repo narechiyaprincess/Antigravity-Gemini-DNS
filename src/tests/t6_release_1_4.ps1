@@ -140,7 +140,7 @@ if ($haveExe) {
     Assert-Condition ($runC -and $runC.Winner -eq 'healthy' -and @($runC.Results | Where-Object { $_.Id -eq 'expgood' -and $_.Recommendable }).Count -eq 1) 'T6_B06' 'An experimental profile that earns the Good verdict is recommendable but does not displace a Good confirmed one' 'R14-4'
     $pl = Invoke-Exe @('--profiles-list'); $plj = $null; try { $plj = $pl.Out | ConvertFrom-Json } catch {}
     $expSlots = @($plj.Profiles | Where-Object { $_.Experimental } | ForEach-Object { $_.Slot } | Sort-Object)
-    Assert-Condition (($expSlots -join ',') -eq 'P12,P14,P15,P19,P20,P21,P22,P23,P24,P4,P5,P7,P8') 'T6_B07' 'The catalog flags unverified/partial Smart DNS candidates as experimental, leaving the 9 live-verified 4/4 endpoints confirmed' 'R14-4'
+    Assert-Condition (($expSlots -join ',') -eq 'P10,P11,P13,P15,P18,P20,P26,P27,P28,P29,P30,P7') 'T6_B07' 'The catalog flags Tier B limited-reserve Smart DNS endpoints as experimental, leaving the 5 Tier A endpoints confirmed' 'R14-4'
 }
 
 # ==============================================================================
@@ -218,10 +218,10 @@ Assert-Condition ($posNet -gt 0 -and $posNet -lt $posConf -and $posConf -lt $pos
 # ==============================================================================
 $byIdCat = @{}; foreach ($p in $cat.profiles) { $byIdCat[$p.id] = $p }
 $p6 = $byIdCat['dns.bezmezhau.com']
-Assert-Condition ((@($p6.servers) -join ',') -eq '143.20.64.55,31.58.216.201' -and $p6.bootstrap.date -eq '2026-12-01' -and (@($p6.servers | Where-Object { $_ -notin @($p6.bootstrap.pinned) }).Count -eq 0) -and $p6.bootstrap.tls) 'T6_A01' 'P6 pins are the two addresses re-validated on 2026-12-01, with provenance recorded' 'R14-2'
-Assert-Condition ($byIdCat.ContainsKey('dns.astracat.ru') -and $byIdCat['dns.astracat.ru'].reserve -eq $true -and $byIdCat['dns.astracat.ru'].experimental -eq $true -and ($cat.pending | Where-Object { $_.id -eq 'dns.webshiftvpn.ru' })) 'T6_A02' 'Astracat is verified in reserve pool (experimental) while non-DoH candidates stay pending' 'R14-2'
+Assert-Condition ((@($p6.servers) -join ',') -eq '143.20.64.55,31.58.216.201' -and $p6.bootstrap.date -eq '2026-12-08' -and (@($p6.servers | Where-Object { $_ -notin @($p6.bootstrap.pinned) }).Count -eq 0) -and $p6.bootstrap.tls) 'T6_A01' 'P6 pins are the two addresses re-validated on 2026-12-08, with provenance recorded' 'R14-2'
+Assert-Condition ($byIdCat.ContainsKey('api.magicinfo.art') -and $byIdCat['api.magicinfo.art'].reserve -eq $true -and $byIdCat['api.magicinfo.art'].experimental -eq $true -and ($cat.pending | Where-Object { $_.id -eq 'dns.webshiftvpn.ru' })) 'T6_A02' 'Tier B mirrors are in experimental reserve pool while non-DoH candidates stay pending' 'R14-2'
 $expIds = @($cat.profiles | Where-Object { $_.PSObject.Properties['experimental'] -and $_.experimental } | ForEach-Object { $_.id } | Sort-Object)
-Assert-Condition (($expIds -join ',') -eq 'cf.dns-ai.ru,dns.astracat.network,dns.astracat.ru,dns.commonnet.work,dns.dns-ai.ru,dns.geohide.ru,dns.wlrus.cfd,dns.zapret.moe,doh.dagami.ru,doh.dagami.ru-2053,eu.geohide.ru,geohide.ru,us.geohide.ru') 'T6_A03' 'Unverified/partial profiles stay experimental while live-verified 4/4 Smart DNS endpoints are non-experimental' 'R14-2'
+Assert-Condition (($expIds -join ',') -eq '5u35p8m9i7.cloudflare-gateway.com,ad.dagami.ru,api.magicinfo.art,api.magicinfo.art-8443,api.magicinfo.art-rpc,dns.dagami.ru,dns.magicdns.ru,dns.magicdns.ru-8443,dns.zapret.moe,doh.dagami.ru,doh.dagami.ru-2053,luma.dagami.ru') 'T6_A03' 'Tier B limited-reserve profiles stay experimental while Tier A Smart DNS endpoints are non-experimental' 'R14-2'
 
 $nameOnly = Invoke-Ps ". '$sourceRoot\Engine.ps1' -LibraryOnly -Template 'https://custom.example.test/dns-query'; 'servers=' + @(`$script:Servers).Count; try { Get-Network } catch { `$_.Exception.Message }"
 Assert-Condition ($nameOnly.Out -match 'servers=0' -and $nameOnly.Out -match 'NO_ADDRESSES_FOR_PROFILE') 'T6_A04' 'A name-only profile does not borrow the default profile''s IPs; the engine refuses to probe without addresses' 'R14-2' -FailureMessage ($nameOnly.Out + $nameOnly.Err)
@@ -397,7 +397,7 @@ if ($haveExe) {
         try { $entries = @($zf.Entries | ForEach-Object { $_.FullName }) } finally { $zf.Dispose() }
         $sumsText = Get-Content -LiteralPath (Join-Path $distDir 'SHA256SUMS.txt') -Raw
         $zipHash2 = (Get-FileHash -LiteralPath $expectedZip -Algorithm SHA256).Hash.ToLowerInvariant()
-        $required = @('AntigravityGeminiDns.exe', 'LICENSE', 'docs/licenses/DOTNET-LICENSE.txt', 'docs/licenses/DOTNET-THIRD-PARTY-NOTICES.txt', 'docs/licenses/WINDOWS-DESKTOP-LICENSE.txt')
+        $required = @('AntigravityGeminiDns.exe', 'LICENSE', 'docs/licenses/DOTNET-LICENSE.txt', 'docs/licenses/DOTNET-THIRD-PARTY-NOTICES.txt', 'docs/licenses/WINDOWS-DESKTOP-LICENSE.txt', 'docs/licenses/WINDOWS-DESKTOP-THIRD-PARTY-NOTICES.txt')
         Assert-Condition ($entries.Count -eq $required.Count -and -not (Compare-Object $entries $required) -and $sumsText.ToLowerInvariant().Contains($zipHash2 + '  ' + (Split-Path $expectedZip -Leaf).ToLowerInvariant())) 'T6_P02' 'The archive contains exactly the product and license notices and its listed SHA-256 matches' 'R14-6'
     }
 }

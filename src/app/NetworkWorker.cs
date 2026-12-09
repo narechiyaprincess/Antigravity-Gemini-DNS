@@ -1,7 +1,6 @@
 using System;
 using System.IO;
 using System.Collections.Generic;
-using System.Linq;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -105,6 +104,7 @@ namespace AntigravityGeminiDns {
    string S(string name)=>p.GetProperty(name).GetString();int I(string name)=>p.GetProperty(name).GetInt32();
    switch(operation) {
     case "system":return Wire.SystemQuery(S("Host"),I("Type"));
+    case "system-hosts":return Wire.SystemHostsQuery(S("Host"),I("Type"));
     case "resolve":return await new LiveBootstrapNet().SystemResolve(S("Host"),ct);
     case "tls":return await Probing.TlsAsync(S("Ip"),I("Port"),S("Sni"),I("TimeoutMs"),ct);
     case "head":return await Program.Tls(S("Ip"),S("Host"),ct);

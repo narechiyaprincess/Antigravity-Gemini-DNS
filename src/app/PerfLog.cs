@@ -16,7 +16,7 @@ namespace AntigravityGeminiDns {
   const long MaxFileBytes=4L*1024*1024;
   static bool LocalPath(){
    try{
-    // AG-P0-04: Never honor user-controlled AGDNS_PERF across an elevated/UAC boundary.
+    // Never honor user-controlled AGDNS_PERF across an elevated/UAC boundary.
     if(Program.IsAdmin())return false;
     if(string.IsNullOrEmpty(path)||path.Length<=3||!char.IsLetter(path[0])||path[1]!=':'||path[2]!='\\'||!Path.IsPathFullyQualified(path))return false;
     if(new DriveInfo(Path.GetPathRoot(path)).DriveType!=DriveType.Fixed)return false;

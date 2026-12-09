@@ -140,6 +140,19 @@ namespace AntigravityGeminiDns {
    Check(DoctorWith(i=>i.Provider.TransportDetails["protected.example.test"]="TLS_OK_HTTP_503").Verdict.Contains("5xx"),"doctor evidence: HTTP 5xx stays distinct");
    var http404=DoctorWith(i=>i.Provider.TransportDetails["protected.example.test"]="TLS_OK_HTTP_404");
    Check(!http404.HasWarnings&&http404.Verdict==L.T("Сетевые проверки пройдены; работа приложения не проверена"),"doctor evidence: expected HTTP 404 on Google API root is not treated as refusal warning");
+   var antibot=DoctorWith(i=>i.Provider.TransportDetails["gemini.google.com"]="TLS_OK_HTTP_302_ANTIBOT");
+   Check(antibot.Readiness.State==ReadinessState.LikelyReady&&antibot.HasWarnings&&antibot.Verdict.Contains("/sorry")&&Doctor.IsAntiBotRedirect("TLS_OK_HTTP_302_ANTIBOT")&&Doctor.IsHttpRefusal("TLS_OK_HTTP_302_ANTIBOT"),"doctor evidence: Google /sorry anti-bot redirect surfaces warning instead of clean success");
+   using(var sorryResp=new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.Found)){
+    sorryResp.Headers.Location=new Uri("https://www.google.com/sorry/index?continue=https://gemini.google.com/&q=abc");
+    Check(Program.ClassifyTlsHttpResponse(sorryResp)=="TLS_OK_HTTP_302_ANTIBOT","tls classification: 302 redirect to /sorry/index is tagged TLS_OK_HTTP_302_ANTIBOT");
+   }
+   using(var okResp=new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.Found)){
+    okResp.Headers.Location=new Uri("https://gemini.google.com/app");
+    Check(Program.ClassifyTlsHttpResponse(okResp)=="TLS_OK_HTTP_302","tls classification: normal 302 redirect keeps TLS_OK_HTTP_302");
+   }
+   var splitGemini=DoctorWith(i=>i.Targets=ProfileCatalog.BuiltIn.TargetsFor(gemini:true));
+   var browserLayer=splitGemini.Layers.FirstOrDefault(l=>l.Id==Doctor.IdBrowser);
+   Check(browserLayer!=null&&browserLayer.Detail!=null&&browserLayer.Detail.Contains("/sorry"),"doctor evidence: Gemini-without-Browser scope documents /sorry IP mismatch guidance");
    var withSuffix=DoctorWith(i=>i.Targets=new[]{"protected.example.test",".google.com",".googleapis.com"});
    Check(LevelOf(withSuffix,"answers")==DoctorLevel.Ok&&withSuffix.Readiness.Completeness==EvidenceCompleteness.Complete,"doctor: suffix namespaces do not keep answers Skipped when exact hosts passed");
    var suffixOnly=DoctorWith(i=>i.Targets=new[]{".google.com",".googleapis.com"});
@@ -190,6 +203,32 @@ namespace AntigravityGeminiDns {
    // the text for the clipboard and the support report: the verdict first, every layer with its word
    var text=DoctorWith(i=>i.Crash=CrashGuard.Kind.InterruptedChange).ToText();
    Check(text.StartsWith(L.T("Прерванное изменение: нажмите «Восстановить»"))&&text.Contains("[")&&DoctorOrder.All(id=>text.Contains(" "+id+": ")),"doctor: the text starts with the verdict and names every layer");
+
+   // IMP-07 (F-004, F-010): tri-state Dnscache + direct local blocking conflicts preserved even when engine is silent
+   var prevSvcOverride=ConflictResolver.QueryServiceRunStateOverride;
+   try{
+    ConflictResolver.QueryServiceRunStateOverride=name=>name=="Dnscache"?ConflictResolver.ServiceRunState.Unknown:ConflictResolver.ServiceRunState.Running;
+    Check(ConflictResolver.QueryServiceRunState("Dnscache")==ConflictResolver.ServiceRunState.Unknown,"IMP-07: QueryServiceRunState surfaces Unknown when SCM access fails");
+    ConflictResolver.QueryServiceRunStateOverride=_=>ConflictResolver.ServiceRunState.Stopped;
+    Check(ConflictResolver.QueryServiceRunState("Dnscache")==ConflictResolver.ServiceRunState.Stopped,"IMP-07: QueryServiceRunState distinguishes Stopped from Unknown");
+   }finally{ConflictResolver.QueryServiceRunStateOverride=prevSvcOverride;}
+
+   var unknownSvc=DoctorWith(i=>i.DnsClientServiceState=ConflictResolver.ServiceRunState.Unknown);
+   Check(LevelOf(unknownSvc,"conflicts")==DoctorLevel.Ok,"IMP-07: Unknown Dnscache state does not falsely fail conflicts");
+
+   var stoppedSvc=DoctorWith(i=>i.DnsClientServiceState=ConflictResolver.ServiceRunState.Stopped);
+   Check(LevelOf(stoppedSvc,"conflicts")==DoctorLevel.Fail&&stoppedSvc.ExitCode==1,"IMP-07: Stopped Dnscache fails conflicts cleanly");
+
+   foreach(var (label,mut) in new (string,Action<DoctorInput>)[]{
+    ("firewall",i=>i.FirewallBlocked=true),
+    ("ag-unlocker",i=>i.AgUnlockerLoopback=true),
+    ("ide-proxy",i=>i.DeadIdeProxy=true),
+    ("local-proxy",i=>i.DeadLocalProxy=true)
+   }){
+    var di=DoctorWith(i=>{i.EngineReason="WMI_NOT_RESPONDING";mut(i);});
+    Check(di.Readiness.State==ReadinessState.Failed&&di.ExitCode==1&&LevelOf(di,"conflicts")==DoctorLevel.Fail,
+     "IMP-07: local blocking failure "+label+" stays Failed even when engine is silent");
+   }
   }
  }
 }

@@ -140,6 +140,7 @@ namespace AntigravityGeminiDns {
           desc.Contains("VMware Network Adapter",StringComparison.OrdinalIgnoreCase)||
           desc.Contains("Bluetooth",StringComparison.OrdinalIgnoreCase)||
           desc.Contains("6TO4",StringComparison.OrdinalIgnoreCase)||
+          desc.Contains("Teredo",StringComparison.OrdinalIgnoreCase)||
           desc.Contains("IP-HTTPS",StringComparison.OrdinalIgnoreCase)||
           desc.Contains("isatap",StringComparison.OrdinalIgnoreCase)||
           desc.Contains("Kernel Debug",StringComparison.OrdinalIgnoreCase)||
@@ -148,17 +149,41 @@ namespace AntigravityGeminiDns {
           desc.Contains("WAN Miniport",StringComparison.OrdinalIgnoreCase)||
           desc.Contains("Radmin",StringComparison.OrdinalIgnoreCase);
   }
+  static bool IsVpnOrTapAdapter(string desc) {
+   if(string.IsNullOrWhiteSpace(desc))return false;
+   return desc.Contains("TAP-Windows",StringComparison.OrdinalIgnoreCase)||
+          desc.Contains("OpenVPN",StringComparison.OrdinalIgnoreCase)||
+          desc.Contains("Wintun",StringComparison.OrdinalIgnoreCase)||
+          desc.Contains("WireGuard",StringComparison.OrdinalIgnoreCase)||
+          desc.Contains("Amnezia",StringComparison.OrdinalIgnoreCase)||
+          desc.Contains("ZeroTier",StringComparison.OrdinalIgnoreCase)||
+          desc.Contains("Hamachi",StringComparison.OrdinalIgnoreCase)||
+          desc.Contains("SoftEther",StringComparison.OrdinalIgnoreCase)||
+          desc.Contains("Tailscale",StringComparison.OrdinalIgnoreCase)||
+          desc.Contains("sing-box",StringComparison.OrdinalIgnoreCase)||
+          desc.Contains("sing-tun",StringComparison.OrdinalIgnoreCase)||
+          desc.Contains("Clash",StringComparison.OrdinalIgnoreCase)||
+          desc.Contains("Mihomo",StringComparison.OrdinalIgnoreCase)||
+          desc.Contains("Hiddify",StringComparison.OrdinalIgnoreCase)||
+          desc.Contains("Karing",StringComparison.OrdinalIgnoreCase)||
+          desc.Contains("CloudflareWARP",StringComparison.OrdinalIgnoreCase)||
+          desc.Contains("Outline",StringComparison.OrdinalIgnoreCase)||
+          desc.Contains("Mullvad",StringComparison.OrdinalIgnoreCase)||
+          desc.Contains("Proton",StringComparison.OrdinalIgnoreCase)||
+          desc.Contains("NordLynx",StringComparison.OrdinalIgnoreCase)||
+          desc.Contains("VPN",StringComparison.OrdinalIgnoreCase);
+  }
   internal static bool Counts(NicView n,int primary) {
    if(!n.Up||n.Type==NetworkInterfaceType.Loopback)return false;
    bool teredo=n.Type==NetworkInterfaceType.Tunnel&&n.Index!=primary&&n.Addresses!=null&&n.Addresses.Length>0&&n.Addresses.All(a=>a.StartsWith("2001:0:",StringComparison.OrdinalIgnoreCase)||a.StartsWith("fe80:",StringComparison.OrdinalIgnoreCase));
    if(teredo)return false;
    if(n.Index!=primary&&!n.DefaultGateway&&IsNoiseVirtualAdapter(n.Description))return false;
+   if(IsVpnOrTapAdapter(n.Description))return true;
    bool physical=n.Type==NetworkInterfaceType.Ethernet||n.Type==NetworkInterfaceType.GigabitEthernet||n.Type==NetworkInterfaceType.FastEthernetT||n.Type==NetworkInterfaceType.FastEthernetFx||n.Type==NetworkInterfaceType.Wireless80211;
    return !physical||n.Index==primary;   // VPN/TUN adapters always count: they carry the provider's traffic
   }
-  // P2-A (v1.2.0): the route-relevant context that the window and the elevated engine share (the engine asks the exe, --route-context).
-  // The filtered network revision above, plus for every DoH address the bridge will register the interface Windows picks for it and that
-  // interface's gateways: a VPN that routes only the provider is seen, a second adapter that carries nothing of the bridge is not. null = unknown.
+  // Route-relevant context shared by the window and elevated engine (--route-context):
+  // filtered network revision plus Windows route interface and gateways for each provider address. null = unknown.
   public static string RouteContext(IEnumerable<string> pins)=>AntigravityGeminiDns.RouteContext.Capture(pins)?.Hash;
   internal static int GetPrimaryInterface() {
    try{if(GetBestInterface(BitConverter.ToUInt32(new byte[]{1,1,1,1},0),out uint best)==0)return (int)best;}catch{}

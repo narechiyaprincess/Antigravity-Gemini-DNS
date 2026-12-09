@@ -34,22 +34,55 @@ namespace AntigravityGeminiDns {
   public List<PoolEntry> Pool=new List<PoolEntry>();
   public int SettingsVersion=SettingsRecovery.CurrentVersion;   // a file from a newer program is not read (see SettingsRecovery)
   public bool AutoFailover;   // off by default: a confirmed provider failure is offered, never switched by itself
+  public bool AnimationsEnabled=true;
   public bool AutoCheckUpdates=true;
+  public int UpdateCheckIntervalHours=0;
   public string LastUpdateCheckUtc="",LastUpdateLatestVersion="",LastUpdateReleaseUrl="";
+  public string LastUpdateAssetName="",LastUpdateAssetUrl="",LastUpdateAssetDigestSha256="",LastUpdateChecksumName="",LastUpdateChecksumUrl="";
+  public long LastUpdateAssetSize;
+  public string LastUpdateETag="",LastUpdateReleaseName="",LastUpdateReleaseNotes="",LastUpdatePublishedUtc="",LastUpdateRateLimitResetUtc="";
+  public string LastNotifiedUpdateVersion="";
   public string PatchAntigravityPath="",PatchIdePath="",PatchCliPath="";
+  public string StaleElevatedNotifiedVersion="";
   public static string UserDataDir=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),AppIdentity.StorageName);
   internal static string FilePath=>Path.Combine(UserDataDir,"settings.json");
   // a file that cannot be used (broken, wrong types, a newer version) gives the defaults; the file is kept as a dated copy and the reason is noted in LoadNote
   public static string LoadNote;
-  public static AppSettings Load(){
-   try{
-    if(File.Exists(FilePath)){
-     var parsed=SettingsRecovery.Parse(File.ReadAllText(FilePath));
-     if(parsed.Settings!=null)return parsed.Settings;
-     SettingsRecovery.Quarantine(FilePath,parsed.Reason,DateTime.UtcNow);
-     LoadNote=parsed.Reason;
+  static System.Threading.Mutex OpenSettingsMutex(string path) {
+   string key=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Path.GetFullPath(path).ToUpperInvariant()))).Substring(0,16);
+   return new System.Threading.Mutex(false,"AgDnsSettings-"+key,new System.Threading.NamedWaitHandleOptions{CurrentUserOnly=true,CurrentSessionOnly=false});
+  }
+  static string ReadTextSharedWithRetry(string path) {
+   int[] backoff={30,60,120,200};
+   for(int attempt=0;;attempt++){
+    try{
+     using var fs=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
+     using var sr=new StreamReader(fs,System.Text.Encoding.UTF8);
+     return sr.ReadToEnd();
+    }catch(IOException ex) when(attempt<backoff.Length&&((ex.HResult&0xffff)==32||(ex.HResult&0xffff)==33||(ex.HResult&0xffff)==1175||(ex.HResult&0xffff)==1176)){
+     System.Threading.Thread.Sleep(backoff[attempt]);
     }
-   }catch{LoadNote="READ_FAILED";}
+   }
+  }
+  public static AppSettings Load()=>LoadFrom(FilePath,updateLoadNote:true);
+  internal static AppSettings TryReadWithoutSideEffects(string path)=>LoadFrom(path,updateLoadNote:false);
+  internal static AppSettings LoadFrom(string path,bool updateLoadNote) {
+   try{
+    if(!File.Exists(path))return new AppSettings();
+    using var mutex=OpenSettingsMutex(path);
+    bool held=false;
+    try{
+     try{held=mutex.WaitOne(2000);}catch(System.Threading.AbandonedMutexException){held=true;}
+     if(!held){if(updateLoadNote)LoadNote="READ_FAILED";return new AppSettings();}
+     if(!File.Exists(path))return new AppSettings();
+     var parsed=SettingsRecovery.Parse(ReadTextSharedWithRetry(path));
+     if(parsed.Settings!=null)return parsed.Settings;
+     if(updateLoadNote){
+      SettingsRecovery.Quarantine(path,parsed.Reason,DateTime.UtcNow);
+      LoadNote=parsed.Reason;
+     }
+    }finally{if(held)mutex.ReleaseMutex();}
+   }catch{if(updateLoadNote)LoadNote="READ_FAILED";}
    return new AppSettings();
   }
   public const string CustomProfileId="__custom__";
@@ -64,7 +97,7 @@ namespace AntigravityGeminiDns {
    if(Language!="ru"&&Language!="en")Language="ru";
    if(ProfileIdentityVersion<1){if(!string.IsNullOrWhiteSpace(CustomTemplate)&&string.Equals((Profile??"").Trim(),(CustomName??"").Trim(),StringComparison.OrdinalIgnoreCase))Profile=CustomProfileId;ProfileIdentityVersion=1;}
    if(Profile==CustomProfileId&&!MainForm.TryParseCustom(CustomName,CustomServers,CustomTemplate,out _,out _,out _,out _))Profile=ProfileCatalog.BuiltIn.Default;
-   if(Profile!=CustomProfileId&&ProfileCatalog.BuiltIn.Find(Profile??"")==null)Profile=ProfileCatalog.BuiltIn.Default;
+   if(Profile!=CustomProfileId&&ProfileCatalog.BuiltIn.Find(Profile??"")==null&&!(CustomProfileStore.IsCustomId(Profile)&&CustomProfileStore.Find(Profile)!=null))Profile=ProfileCatalog.BuiltIn.Default;
   }
   public void ResetToDefaults(bool preserveActiveBridgeScope=false,string preserveProfile=null){
    CloseToTray=true;StartHidden=true;Notify=true;
@@ -74,24 +107,32 @@ namespace AntigravityGeminiDns {
    LastAddrSource="";LastAddrTime="";LastAddrServers="";LastAddrTemplate="";
    SavedAddrs=new List<SavedAddr>();Pool=new List<PoolEntry>();
    SettingsVersion=SettingsRecovery.CurrentVersion;ProfileIdentityVersion=1;
-   AutoFailover=false;AutoCheckUpdates=true;
+   AutoFailover=false;AnimationsEnabled=true;AutoCheckUpdates=true;UpdateCheckIntervalHours=0;
    LastUpdateCheckUtc="";LastUpdateLatestVersion="";LastUpdateReleaseUrl="";
+   LastUpdateAssetName="";LastUpdateAssetUrl="";LastUpdateAssetSize=0;LastUpdateAssetDigestSha256="";LastUpdateChecksumName="";LastUpdateChecksumUrl="";
+   LastUpdateETag="";LastUpdateReleaseName="";LastUpdateReleaseNotes="";LastUpdatePublishedUtc="";LastUpdateRateLimitResetUtc="";
+   LastNotifiedUpdateVersion="";
    PatchAntigravityPath="";PatchIdePath="";PatchCliPath="";
+   StaleElevatedNotifiedVersion="";
    if(!preserveActiveBridgeScope){
     Core=true;Ide=true;Cli=true;Gemini=false;Google=false;
     Profile=ProfileCatalog.BuiltIn.Default;
    }else{
-    Profile=!string.IsNullOrWhiteSpace(preserveProfile)&&ProfileCatalog.BuiltIn.Find(preserveProfile)!=null?preserveProfile:ProfileCatalog.BuiltIn.Default;
+    bool keepCustom=CustomProfileStore.IsCustomId(preserveProfile)&&CustomProfileStore.Find(preserveProfile)!=null;
+    Profile=!string.IsNullOrWhiteSpace(preserveProfile)&&(ProfileCatalog.BuiltIn.Find(preserveProfile)!=null||keepCustom)?preserveProfile:ProfileCatalog.BuiltIn.Default;
    }
   }
   public static void ClearLocalUserCache(string userDataDir){
    if(string.IsNullOrWhiteSpace(userDataDir)||!Directory.Exists(userDataDir))return;
+   try{PatcherNativeIo.VerifyNoReparseInPath(userDataDir,allowMissingTail:false);}catch{return;}
    foreach(string name in new[]{"benchmark-history.json","operations.json","last-operation.json","ui-errors.log","settings-recovery.log"}){
-    try{string p=Path.Combine(userDataDir,name);if(File.Exists(p))File.Delete(p);}catch{}
+    try{string p=Path.Combine(userDataDir,name);if(File.Exists(p)){PatcherNativeIo.AssertLeafNotReparse(p,expectDirectory:false);File.Delete(p);}}catch{}
    }
    try{
-    foreach(string broken in Directory.EnumerateFiles(userDataDir,"settings.json.broken-*",SearchOption.TopDirectoryOnly)){
-     try{File.Delete(broken);}catch{}
+    foreach(string pattern in new[]{"settings.json.broken-*","custom-profiles.json.broken-*"}){
+     foreach(string broken in Directory.EnumerateFiles(userDataDir,pattern,SearchOption.TopDirectoryOnly)){
+      try{PatcherNativeIo.AssertLeafNotReparse(broken,expectDirectory:false);File.Delete(broken);}catch{}
+     }
     }
    }catch{}
   }
@@ -103,9 +144,10 @@ namespace AntigravityGeminiDns {
   internal void SaveChecked()=>SaveTo(FilePath);
   internal void SaveTo(string path){
    if(NoSave)return;
+   PatcherNativeIo.VerifyNoReparseInPath(path,allowMissingTail:true);
    Directory.CreateDirectory(Path.GetDirectoryName(path));
-   string key=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Path.GetFullPath(path).ToUpperInvariant()))).Substring(0,16);
-   using var mutex=new System.Threading.Mutex(false,"AgDnsSettings-"+key,new System.Threading.NamedWaitHandleOptions{CurrentUserOnly=true,CurrentSessionOnly=false});
+   PatcherNativeIo.VerifyNoReparseInPath(path,allowMissingTail:true);
+   using var mutex=OpenSettingsMutex(path);
    bool held=false;
    try{
     try{held=mutex.WaitOne(2000);}catch(System.Threading.AbandonedMutexException){held=true;}

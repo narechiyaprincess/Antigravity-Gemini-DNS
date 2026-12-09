@@ -3,10 +3,8 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Drawing;
 using System.Drawing.Drawing2D;
-using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
-using System.Text.Json;
 using System.Windows.Forms;
 
 namespace AntigravityGeminiDns {
@@ -14,7 +12,8 @@ namespace AntigravityGeminiDns {
  internal sealed partial class PillSelect:Surface{
   public int HeaderHeight;
   public bool AccentBorder;   // the card of the chosen profile: its outline is the accent colour, not the neutral line
-  public readonly List<string> Items=new List<string>();int sel;ContextMenuStrip menu;ProfileDropdownList dropdownList;readonly Anim hoverA;
+  public readonly List<string> Items=new List<string>();int sel;ContextMenuStrip menu;ProfileDropdownList dropdownList;readonly Anim hoverA,chevronA;
+  internal Color CurrentFill=>Theme.Mix(Theme.Field,Theme.Soft,Enabled?hoverA.Value:0f);
   public event EventHandler SelectedIndexChanged;
   public event EventHandler DropDownOpening;   // the list is about to open (the owner may start measuring)
   public event EventHandler ReserveExpandedChanged;
@@ -55,7 +54,7 @@ namespace AntigravityGeminiDns {
    public override void Select(AccessibleSelection flags){if(owner.Enabled){owner.SelectedIndex=index;}}
    public override void DoDefaultAction()=>Select(AccessibleSelection.TakeSelection);
   }
-  public PillSelect(){Cursor=Cursors.Hand;Font=Theme.F(10);AccessibleRole=AccessibleRole.ComboBox;hoverA=new Anim(this,0f,Theme.HoverMs);}
+  public PillSelect(){Cursor=Cursors.Hand;Font=Theme.F(10);AccessibleRole=AccessibleRole.ComboBox;hoverA=new Anim(this,0f,Theme.HoverMs);chevronA=new Anim(this,0f,160);}
   protected override bool IsInputKey(Keys key)=>key==Keys.Space||key==Keys.Enter||key==Keys.Down||key==Keys.Up||base.IsInputKey(key);
   protected override void OnKeyDown(KeyEventArgs e){if(e.KeyCode==Keys.Space||e.KeyCode==Keys.Enter||e.KeyCode==Keys.Down){OnClick(EventArgs.Empty);e.Handled=true;}base.OnKeyDown(e);}
   // Windows reports a leave when the pointer passes onto a child window (the board of the card), although it is still on the card: such a leave is not one.
@@ -88,7 +87,8 @@ namespace AntigravityGeminiDns {
    readonly Action onClose;
    public bool DrawOwnBorder;
    int scrollPx;
-   int hotSlot=-2;   // >=0 display row index, -3 reserve toggle footer
+   int hotSlot=-2,prevHotSlot=-2;   // >=0 display row index, -3 reserve toggle footer
+   readonly Anim rowHoverA;
    int focusedSlot;
    bool draggingThumb;
    int dragOffsetY;
@@ -96,9 +96,10 @@ namespace AntigravityGeminiDns {
    public ProfileDropdownList(PillSelect owner,List<int> primaryIdx,List<int> reserveIdx,float scale,Action<int> onPick,Action onToggleReserve,Action onClose){
     this.owner=owner;this.primaryIdx=primaryIdx;this.reserveIdx=reserveIdx;this.scale=scale;
     this.onPick=onPick;this.onToggleReserve=onToggleReserve;this.onClose=onClose;
-    BackColor=Theme.Card;ForeColor=Theme.Text;Font=Theme.PaintFont(9.5f,scale);Cursor=Cursors.Hand;
+    BackColor=Theme.Card;ForeColor=Theme.Text;Cursor=Cursors.Hand;
+    rowHoverA=new Anim(this,0f,90);
     focusedSlot=DisplayIndexOfItem(owner.sel);
-    if(focusedSlot<0)focusedSlot=0;
+    if(focusedSlot<0)focusedSlot=primaryIdx.Count>0?0:(HasReserve?-3:-1);
    }
 
    bool HasReserve=>reserveIdx.Count>0;
@@ -158,6 +159,8 @@ namespace AntigravityGeminiDns {
      scrollPx=(int)Math.Round(Math.Max(0,(primaryIdx.Count-2)*RowH));
     }else{
      scrollPx=0;
+     if(focusedSlot>=primaryIdx.Count)focusedSlot=primaryIdx.Count>0?primaryIdx.Count-1:(HasReserve?-3:-1);
+     if(hotSlot>=primaryIdx.Count)hotSlot=-2;
     }
     ClampScroll();
     Invalidate();
@@ -195,31 +198,60 @@ namespace AntigravityGeminiDns {
     return -1;
    }
 
+   int NavCount=>DisplayCount+(HasReserve?1:0);
+   int SlotToNav(int slot)=>slot==-3?DisplayCount:Math.Clamp(slot,0,Math.Max(0,DisplayCount-1));
+   int NavToSlot(int nav)=>HasReserve&&nav>=DisplayCount?-3:nav;
+   void UpdateToggleAccessibility(){
+    if(HasReserve&&focusedSlot==-3){
+     AccessibleName=ReserveExpanded?L.T("Скрыть резервный пул"):L.T("Резервный пул");
+     AccessibleDescription=ReserveExpanded?"expanded":"collapsed";
+    }else if(focusedSlot>=0&&focusedSlot<DisplayCount){
+     int idx=ItemIndexAt(focusedSlot);
+     if(idx>=0&&idx<owner.Items.Count)AccessibleName=owner.Items[idx];
+     AccessibleDescription="";
+    }
+   }
+
    protected override bool IsInputKey(Keys key)=>key==Keys.Up||key==Keys.Down||key==Keys.Home||key==Keys.End||key==Keys.PageUp||key==Keys.PageDown||key==Keys.Enter||key==Keys.Space||key==Keys.Escape||base.IsInputKey(key);
 
    protected override void OnKeyDown(KeyEventArgs e){
     if(e.KeyCode==Keys.Escape){onClose();e.Handled=true;return;}
-    int count=DisplayCount;
-    if(count>0&&(e.KeyCode==Keys.Up||e.KeyCode==Keys.Down||e.KeyCode==Keys.Home||e.KeyCode==Keys.End||e.KeyCode==Keys.PageUp||e.KeyCode==Keys.PageDown)){
+    int navCount=NavCount;
+    if(navCount>0&&(e.KeyCode==Keys.Up||e.KeyCode==Keys.Down||e.KeyCode==Keys.Home||e.KeyCode==Keys.End||e.KeyCode==Keys.PageUp||e.KeyCode==Keys.PageDown)){
      int page=Math.Max(1,(int)(ViewportH/RowH));
-     focusedSlot=e.KeyCode switch{
+     int curNav=SlotToNav(focusedSlot);
+     int nextNav=e.KeyCode switch{
       Keys.Home=>0,
-      Keys.End=>count-1,
-      Keys.Up=>Math.Clamp(focusedSlot-1,0,count-1),
-      Keys.Down=>Math.Clamp(focusedSlot+1,0,count-1),
-      Keys.PageUp=>Math.Clamp(focusedSlot-page,0,count-1),
-      Keys.PageDown=>Math.Clamp(focusedSlot+page,0,count-1),
-      _=>focusedSlot
+      Keys.End=>navCount-1,
+      Keys.Up=>Math.Clamp(curNav-1,0,navCount-1),
+      Keys.Down=>Math.Clamp(curNav+1,0,navCount-1),
+      Keys.PageUp=>Math.Clamp(curNav-page,0,navCount-1),
+      Keys.PageDown=>Math.Clamp(curNav+page,0,navCount-1),
+      _=>curNav
      };
+     focusedSlot=NavToSlot(nextNav);
      hotSlot=focusedSlot;
-     EnsureVisible(focusedSlot);
+     if(focusedSlot>=0)EnsureVisible(focusedSlot);
+     UpdateToggleAccessibility();
      Invalidate();
      e.Handled=true;
      return;
     }
-    if((e.KeyCode==Keys.Enter||e.KeyCode==Keys.Space)&&count>0){
-     int pick=ItemIndexAt(Math.Clamp(focusedSlot,0,count-1));
-     if(pick>=0)onPick(pick);
+    if(e.KeyCode==Keys.Enter||e.KeyCode==Keys.Space){
+     if(focusedSlot==-3&&HasReserve){
+      onToggleReserve();
+      focusedSlot=-3;
+      hotSlot=-3;
+      UpdateToggleAccessibility();
+      Invalidate();
+      e.Handled=true;
+      return;
+     }
+     int count=DisplayCount;
+     if(count>0&&focusedSlot>=0&&focusedSlot<count){
+      int pick=ItemIndexAt(focusedSlot);
+      if(pick>=0)onPick(pick);
+     }
      e.Handled=true;
      return;
     }
@@ -235,7 +267,15 @@ namespace AntigravityGeminiDns {
    }
 
    protected override void OnSizeChanged(EventArgs e){base.OnSizeChanged(e);ClampScroll();}
-   protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);if(hotSlot!=-2){hotSlot=-2;Invalidate();}}
+   void SetHotSlot(int slot){
+    if(slot==hotSlot)return;
+    if(hotSlot>=0||hotSlot==-3)prevHotSlot=hotSlot;
+    hotSlot=slot;
+    rowHoverA.To(0f,true);
+    if(slot>=0||slot==-3)rowHoverA.To(1f);
+    Invalidate();
+   }
+   protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);SetHotSlot(-2);}
 
    protected override void OnMouseDown(MouseEventArgs e){
     base.OnMouseDown(e);
@@ -267,7 +307,7 @@ namespace AntigravityGeminiDns {
      return;
     }
     int slot=NeedsScroll&&e.X>=Width-(int)(14*scale)&&e.Y>=ViewportTop&&e.Y<ViewportBottom?-1:HitTestSlot(e.Y);
-    if(slot!=hotSlot){hotSlot=slot;Invalidate();}
+    SetHotSlot(slot);
     Cursor=slot>=0||slot==-3?Cursors.Hand:Cursors.Default;
    }
 
@@ -294,7 +334,7 @@ namespace AntigravityGeminiDns {
     g.SetClip(new Rectangle(1,clipTop,Math.Max(1,Width-2),Math.Max(1,clipBot-clipTop)));
 
     bool hasDetail=owner.Detail!=null;
-    int colW=hasDetail?(int)Math.Round(DetailW*k):0;
+    int colW=hasDetail?(int)Math.Round((owner.ShowSignalMeter?DetailW:64)*k):0;
     int pad=(int)Math.Round(16*k);
     int count=DisplayCount;
     for(int d=0;d<count;d++){
@@ -304,29 +344,31 @@ namespace AntigravityGeminiDns {
      if(idx<0||idx>=owner.Items.Count)continue;
      bool current=idx==owner.sel;
      bool hovered=d==hotSlot;
-     if(hovered||current){
+     float hoverAmt=hovered?rowHoverA.Value:(d==prevHotSlot?(1f-rowHoverA.Value):0f);
+     if(hoverAmt>0.01f||current){
       var r=new RectangleF(4*k,rowTop+1.5f*k,rowW-8*k,RowH-3*k);
-      using(var p=Theme.Round(r,Theme.RadiusMd*k))using(var b=new SolidBrush(hovered?Theme.Soft:Theme.Mix(Theme.Card,Theme.Accent,.10f)))g.FillPath(b,p);
+      Color baseCol=current?Theme.Mix(Theme.Card,Theme.Accent,.10f):Theme.Card;
+      Color rowBg=Theme.Mix(baseCol,Theme.Soft,hoverAmt);
+      using(var p=Theme.Round(r,Theme.RadiusMd*k))using(var b=new SolidBrush(rowBg))g.FillPath(b,p);
       if(current)using(var p=Theme.Round(new RectangleF(4*k,r.Y+r.Height/2f-8*k,3*k,16*k),1.5f*k))using(var b=new SolidBrush(Theme.AccentHover))g.FillPath(b,p);
      }
      var (name,tag)=SplitLabel(owner.Items[idx]);
      int ry=(int)Math.Round(rowTop),rh=(int)Math.Round(RowH);
-     using(var nf=Theme.PaintFont(9.5f,k,current)){
-      int room=Math.Max(1,(int)rowW-colW-(hasDetail?3:2)*pad);
-      int nw=Math.Min(room,TextRenderer.MeasureText(g,name,nf,Size.Empty,Flags).Width);
-      if(tag.Length>0)using(var tf=Theme.PaintFont(7f,k,true))nw=Math.Min(nw,room-TextRenderer.MeasureText(g,tag,tf,Size.Empty,Flags).Width-(int)(20*k));
-      TextRenderer.DrawText(g,name,nf,new Rectangle(pad,ry,Math.Max(1,nw),rh),current?Color.White:Theme.Text,clipFlags|TextFormatFlags.EndEllipsis);
-      if(tag.Length>0)PaintTag(g,tag,new RectangleF(pad+nw+8*k,ry,0,rh),TagTint(tag),k);
-     }
-     if(hasDetail)using(var df=Theme.PaintFont(9.5f,k))PaintDetail(g,df,owner.DetailOf(idx),new Rectangle((int)rowW-colW-(int)(12*k),ry,colW,rh),k,true);
+     var nf=Theme.CachedPaintFont(9.5f,k,current);
+     int room=Math.Max(1,(int)rowW-colW-(hasDetail?3:2)*pad);
+     int nw=Math.Min(room,TextRenderer.MeasureText(g,name,nf,Size.Empty,Flags).Width);
+     if(tag.Length>0){var tf=Theme.CachedPaintFont(7f,k,true);nw=Math.Min(nw,room-TextRenderer.MeasureText(g,tag,tf,Size.Empty,Flags).Width-(int)(20*k));}
+     TextRenderer.DrawText(g,name,nf,new Rectangle(pad,ry,Math.Max(1,nw),rh),current?Color.White:Theme.Text,clipFlags|TextFormatFlags.EndEllipsis);
+     if(tag.Length>0)PaintTag(g,tag,new RectangleF(pad+nw+8*k,ry,0,rh),TagTint(tag),k);
+     if(hasDetail)PaintDetail(g,Theme.CachedPaintFont(9.5f,k),owner.DetailOf(idx),new Rectangle((int)rowW-colW-(int)(12*k),ry,colW,rh),k,owner.ShowSignalMeter,owner.ShowSignalMeter);
     }
 
     if(ReserveExpanded){
      float secY=clipTop+SectionTopInContent-scrollPx,secH=SectionHeaderH;
      if(secY+secH>clipTop&&secY<clipBot){
       using(var pen=new Pen(Theme.Divider,k))g.DrawLine(pen,12*k,secY+1*k,rowW-12*k,secY+1*k);
-      using(var sf=Theme.PaintFont(7.5f,k,true))
-       TextRenderer.DrawText(g,L.T("РЕЗЕРВНЫЙ ПУЛ"),sf,new Rectangle(pad,(int)(secY+2*k),Math.Max(1,(int)(rowW-2*pad)),(int)(secH-2*k)),Theme.Muted,clipFlags);
+      var sf=Theme.CachedPaintFont(7.5f,k,true);
+      TextRenderer.DrawText(g,L.T("РЕЗЕРВНЫЙ ПУЛ"),sf,new Rectangle(pad,(int)(secY+2*k),Math.Max(1,(int)(rowW-2*pad)),(int)(secH-2*k)),Theme.Muted,clipFlags);
      }
     }
     g.Restore(clipState);
@@ -340,11 +382,17 @@ namespace AntigravityGeminiDns {
      float togY=clipBot,togH=ToggleRowH;
      using(var pen=new Pen(Theme.Divider,k))g.DrawLine(pen,12*k,togY,Width-12*k,togY);
      var tr=new RectangleF(5*k,togY+2*k,Width-10*k,togH-2*k);
-     if(hotSlot==-3)using(var path=Theme.Round(tr,Theme.RadiusSm*k))using(var b=new SolidBrush(Theme.RowHover))g.FillPath(b,path);
-     string toggleText=ReserveExpanded?("▾  "+L.T("Скрыть резервный пул")+" ("+reserveIdx.Count+")"):("▸  "+L.T("Резервный пул")+" ("+reserveIdx.Count+")");
-     using(var tf=Theme.PaintFont(8.25f,k,true)){
-      TextRenderer.DrawText(g,toggleText,tf,Rectangle.Round(tr),hotSlot==-3?Theme.StatusInfo:Theme.Muted,Flags|TextFormatFlags.HorizontalCenter);
-     }
+     bool togHot=hotSlot==-3||focusedSlot==-3;
+     if(togHot)using(var path=Theme.Round(tr,Theme.RadiusSm*k))using(var b=new SolidBrush(Theme.RowHover))g.FillPath(b,path);
+     if(focusedSlot==-3)using(var path=Theme.Round(tr,Theme.RadiusSm*k))using(var p=new Pen(Theme.Focus,k))g.DrawPath(p,path);
+     string toggleText=(ReserveExpanded?L.T("Скрыть резервный пул"):L.T("Резервный пул"))+" ("+reserveIdx.Count+")";
+     var tf=Theme.CachedPaintFont(8.25f,k,true);
+     Color togInk=togHot?Theme.StatusInfo:Theme.Muted;
+     int tw=TextRenderer.MeasureText(g,toggleText,tf,Size.Empty,Flags).Width;
+     float chevGap=6*k,chevR=3.5f*k,groupW=chevR*2+chevGap+tw;
+     float gx=tr.X+(tr.Width-groupW)/2f,cy=tr.Y+tr.Height/2f;
+     Icons.DrawChevron(g,gx+chevR,cy,chevR,togInk,ReserveExpanded?ChevronDirection.Down:ChevronDirection.Right,1.5f*k);
+     TextRenderer.DrawText(g,toggleText,tf,new Rectangle((int)Math.Round(gx+chevR*2+chevGap),(int)Math.Round(tr.Y),tw+(int)Math.Ceiling(8*k),(int)Math.Round(tr.Height)),togInk,Flags);
     }
 
     if(DrawOwnBorder){
@@ -353,7 +401,6 @@ namespace AntigravityGeminiDns {
     }
    }
    internal int DisplayRowCount=>DisplayCount;
-   internal bool ShowsScrollbar=>NeedsScroll;
    internal Rectangle RowBoundsInHost(int displayIndex){
     if(displayIndex<0||displayIndex>=DisplayCount)return Rectangle.Empty;
     int y=(int)Math.Round(ViewportTop+RowTopInContent(displayIndex)-scrollPx);
@@ -444,6 +491,7 @@ namespace AntigravityGeminiDns {
 
    m.MouseWheel+=(s,a)=>{if(list!=null&&!list.IsDisposed)list.HandleWheelDelta(a.Delta);};
    m.Opened+=(s,a)=>{
+    chevronA.To(1f);
     var view=Parent?.RectangleToScreen(Parent.ClientRectangle)??Screen.FromControl(this).WorkingArea;
     if(m.Width>view.Width||m.Height>view.Height){
      m.MaximumSize=new Size(Math.Min(m.Width,view.Width),Math.Min(m.Height,view.Height));
@@ -457,6 +505,7 @@ namespace AntigravityGeminiDns {
     list.Focus();
    };
    m.Closed+=(s,a)=>{
+    chevronA.To(0f);
     if(menu==m)menu=null;
     if(dropdownList==list)dropdownList=null;
     try{if(IsHandleCreated&&!IsDisposed)BeginInvoke(new Action(m.Dispose));else m.Dispose();}catch{}
@@ -480,6 +529,7 @@ namespace AntigravityGeminiDns {
    Icons.Draw(g,IconKind.Server,new RectangleF(r.X+(r.Width-box)/2f,r.Y+(r.Height-box)/2f,box,box),Theme.AccentHover);
   }
   (string text,Color dot) DetailOf(int i)=>Detail!=null?Detail(i):("",Color.Empty);
+  public bool ShowSignalMeter=true;
   internal const float DetailW=100;   // the column of the list that holds a detail (units)
   static string Shown(string text)=>string.IsNullOrEmpty(text)?"—":text;
   internal static float SignalW(float k)=>16*k;
@@ -495,27 +545,26 @@ namespace AntigravityGeminiDns {
    }
    g.SmoothingMode=old;
   }
-  // A detail at the right of a row: the words right-aligned to the edge, the signal meter just before them.
-  internal static void PaintDetail(Graphics g,Font font,(string text,Color dot) d,Rectangle col,float k,bool alwaysShow){
+  // A detail at the right of a row: the words right-aligned to the edge, with optional signal meter just before them.
+  internal static void PaintDetail(Graphics g,Font font,(string text,Color dot) d,Rectangle col,float k,bool alwaysShow,bool showSignal=true){
    if(string.IsNullOrEmpty(d.text)&&!alwaysShow)return;
-   string text=Shown(d.text);if(text.Length>0&&char.IsDigit(text[0]))text="TCP · "+text;Color ink=string.IsNullOrEmpty(d.text)||d.dot==Theme.Muted?Theme.Muted:Theme.Text;
-   float sw=SignalW(k),sh=12*k;int room=Math.Max(0,col.Width-(int)(sw+5*k));
+   string text=Shown(d.text);if(showSignal&&text.Length>0&&char.IsDigit(text[0]))text="TCP · "+text;Color ink=string.IsNullOrEmpty(d.text)||d.dot==Theme.Muted?Theme.Muted:Theme.Text;
+   float sw=showSignal?SignalW(k):0f,sh=12*k;int sigReserve=showSignal?(int)(sw+5*k):0;int room=Math.Max(0,col.Width-sigReserve);
    int tw=Math.Min(room,TextRenderer.MeasureText(g,text,font,Size.Empty,Flags).Width);
    // the meter stands right before the words, both right-aligned to the edge
-   if(d.dot!=Color.Empty&&!string.IsNullOrEmpty(d.text))PaintSignal(g,new RectangleF(col.Right-tw-5*k-sw,col.Y+(col.Height-sh)/2f-.5f*k,sw,sh),d.text,d.dot,k);
-   TextRenderer.DrawText(g,text,font,new Rectangle(col.X+(int)(sw+5*k),col.Y,room,col.Height),ink,Flags|TextFormatFlags.Right|TextFormatFlags.EndEllipsis|TextFormatFlags.PreserveGraphicsClipping);
+   if(showSignal&&d.dot!=Color.Empty&&!string.IsNullOrEmpty(d.text))PaintSignal(g,new RectangleF(col.Right-tw-5*k-sw,col.Y+(col.Height-sh)/2f-.5f*k,sw,sh),d.text,d.dot,k);
+   TextRenderer.DrawText(g,text,font,new Rectangle(col.X+sigReserve,col.Y,room,col.Height),ink,Flags|TextFormatFlags.Right|TextFormatFlags.EndEllipsis|TextFormatFlags.PreserveGraphicsClipping);
   }
   // A label of the list "name  ·  tag" (the catalog marks experimental and own profiles that way): the name, and the tag as a small badge.
   internal static (string name,string tag) SplitLabel(string label){label=label??"";int at=label.LastIndexOf("  ·  ",StringComparison.Ordinal);return at>0?(label.Substring(0,at),label.Substring(at+5).Trim()):(label,"");}
   internal static void PaintTag(Graphics g,string tag,RectangleF at,Color tint,float k){
-   using(var f=Theme.PaintFont(7f,k,true)){
-    int w=TextRenderer.MeasureText(g,tag,f,Size.Empty,Flags).Width+(int)(12*k),h=(int)(16*k);
-    var r=new RectangleF(at.X,at.Y+(at.Height-h)/2f,w,h);
-    var old=g.SmoothingMode;g.SmoothingMode=SmoothingMode.AntiAlias;
-    using(var p=Theme.Round(r,h/2f))using(var b=new SolidBrush(Theme.Mix(Theme.Card,tint,.16f)))g.FillPath(b,p);
-    g.SmoothingMode=old;
-    TextRenderer.DrawText(g,tag,f,Rectangle.Round(r),Theme.Mix(tint,Color.White,.15f),Flags|TextFormatFlags.HorizontalCenter|TextFormatFlags.PreserveGraphicsClipping);
-   }
+   var f=Theme.CachedPaintFont(7f,k,true);
+   int w=TextRenderer.MeasureText(g,tag,f,Size.Empty,Flags).Width+(int)(12*k),h=(int)(16*k);
+   var r=new RectangleF(at.X,at.Y+(at.Height-h)/2f,w,h);
+   var old=g.SmoothingMode;g.SmoothingMode=SmoothingMode.AntiAlias;
+   using(var p=Theme.Round(r,h/2f))using(var b=new SolidBrush(Theme.Mix(Theme.Card,tint,.16f)))g.FillPath(b,p);
+   g.SmoothingMode=old;
+   TextRenderer.DrawText(g,tag,f,Rectangle.Round(r),Theme.Mix(tint,Color.White,.15f),Flags|TextFormatFlags.HorizontalCenter|TextFormatFlags.PreserveGraphicsClipping);
   }
   internal static Color TagTint(string tag)=>tag.StartsWith("эксп",StringComparison.Ordinal)||tag.StartsWith("exp",StringComparison.OrdinalIgnoreCase)||tag.IndexOf("другой",StringComparison.Ordinal)>=0||tag.IndexOf("other",StringComparison.Ordinal)>=0||tag.IndexOf("не на",StringComparison.Ordinal)>=0||tag.IndexOf("not on",StringComparison.Ordinal)>=0?Theme.Amber:tag.IndexOf("на мосте",StringComparison.Ordinal)>=0||tag.IndexOf("on bridge",StringComparison.Ordinal)>=0?Theme.Green:Theme.AccentHover;
   static bool RoundPopup(IntPtr handle)=>WindowsCapabilities.ApplyPopupChrome(handle,Theme.Line);
@@ -523,34 +572,45 @@ namespace AntigravityGeminiDns {
    var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;float k=K;
    int titleHeight=HeaderHeight>0?Math.Min(Height,(int)Math.Round(HeaderHeight*k)):Height;
    float lift=Enabled?hoverA.Value:0f;   // one eased value drives fill and outline together: no stepped or layered fade
-   using(var p=Theme.Round(new RectangleF(0,0,Width-1,Height-1),Theme.RadiusCtrl*k))using(var b=new SolidBrush(Theme.Mix(Theme.Field,Theme.Soft,lift)))using(var pen=new Pen(Focused?Theme.Focus:AccentBorder?Theme.Mix(Theme.Line,Theme.Accent,.8f+.2f*lift):Theme.Mix(Theme.Line,Theme.BorderStrong,lift),AccentBorder?1.3f*k:1f)){g.FillPath(b,p);g.DrawPath(pen,p);}
    string t=sel<Items.Count?Items[sel]:"";
    (string text,Color dot) d=HeaderStatus!=null?HeaderStatus():Detail!=null&&sel<Items.Count?Detail(sel):("",Color.Empty);
    string hTag=HeaderHeight>0?HeaderTag?.Invoke():null;
+   bool activeOnBridge=!string.IsNullOrEmpty(hTag)&&(hTag.IndexOf("на мосте",StringComparison.OrdinalIgnoreCase)>=0||hTag.IndexOf("on bridge",StringComparison.OrdinalIgnoreCase)>=0);
+   Color borderCol=Focused?Theme.Focus:activeOnBridge?Theme.Mix(Theme.Line,Theme.Green,.55f+.25f*lift):AccentBorder?Theme.Mix(Theme.Line,Theme.Accent,.8f+.2f*lift):Theme.Mix(Theme.Line,Theme.BorderStrong,lift);
+   using(var p=Theme.Round(new RectangleF(0,0,Width-1,Height-1),Theme.RadiusCtrl*k))using(var b=new SolidBrush(Theme.Mix(Theme.Field,Theme.Soft,lift)))using(var pen=new Pen(borderCol,(activeOnBridge||AccentBorder)?1.3f*k:1f)){g.FillPath(b,p);g.DrawPath(pen,p);}
    int chevron=(int)(36*k),pad=(int)(14*k),detailW=0,tagW=0,rightReserve=chevron;
    if(HeaderHeight>0){float tile=26*k;PaintServerTile(g,new RectangleF(12*k,(titleHeight-tile)/2f,tile,tile),k);pad=(int)(12*k+tile+10*k);}
-   if(!string.IsNullOrEmpty(hTag))using(var tf=Theme.PaintFont(7f,k,true))tagW=TextRenderer.MeasureText(g,hTag,tf,Size.Empty,Flags).Width+(int)(14*k);
-   if(!string.IsNullOrEmpty(d.text))using(var df=Theme.PaintFont(HeaderStatus!=null?7.5f:9f,k)){
+   var tf=Theme.CachedPaintFont(7f,k,true);
+   var df=Theme.CachedPaintFont(HeaderStatus!=null?7.5f:9f,k);
+   if(!string.IsNullOrEmpty(hTag))tagW=TextRenderer.MeasureText(g,hTag,tf,Size.Empty,Flags).Width+(int)(14*k);
+   if(!string.IsNullOrEmpty(d.text)){
     int tw=TextRenderer.MeasureText(g,d.text,df,Size.Empty,Flags).Width;
-    detailW=(HeaderStatus!=null?(int)(10*k):(int)(SignalW(k)+5*k))+tw;
+    detailW=(HeaderStatus!=null?(int)(10*k):ShowSignalMeter?(int)(SignalW(k)+5*k):0)+tw;
    }
    if(tagW>0&&Width-pad-chevron-tagW-(detailW>0?detailW+(int)(12*k):(int)(8*k))>=(int)(48*k)){
     PaintTag(g,hTag,new RectangleF(Width-chevron-tagW+(int)(2*k),0,tagW,titleHeight),TagTint(hTag),k);
-    rightReserve=chevron+tagW+(int)(4*k);
+    if(HeaderStatus!=null&&!string.IsNullOrEmpty(d.text)){
+     using var sepPen=new Pen(Theme.Divider,k);
+     float sepX=Width-chevron-tagW-(int)(4*k);
+     g.DrawLine(sepPen,sepX,(titleHeight-12*k)/2f,sepX,(titleHeight+12*k)/2f);
+    }
+    rightReserve=chevron+tagW+(int)(8*k);
    }
    if(!string.IsNullOrEmpty(d.text)){
-    using(var df=Theme.PaintFont(HeaderStatus!=null?7.5f:9f,k)){
-     if(HeaderStatus==null)PaintDetail(g,df,d,new Rectangle(Width-rightReserve-detailW,0,detailW,titleHeight),k,false);
-     else{
-      int nameRoom=Math.Max(1,Width-pad-rightReserve-detailW-(int)(8*k));int nameWidth=Math.Min(nameRoom,TextRenderer.MeasureText(g,t,Font,Size.Empty,Flags).Width);int sx=pad+nameWidth+(int)(8*k);
-      using(var dotBrush=new SolidBrush(d.dot))g.FillEllipse(dotBrush,sx,(titleHeight-6*k)/2,6*k,6*k);
-      TextRenderer.DrawText(g,d.text,df,new Rectangle(sx+(int)(10*k),0,Math.Max(1,Width-rightReserve-sx-(int)(10*k)),titleHeight),d.dot,Flags|TextFormatFlags.EndEllipsis);
-     }
+    if(HeaderStatus==null)PaintDetail(g,df,d,new Rectangle(Width-rightReserve-detailW,0,detailW,titleHeight),k,false,ShowSignalMeter);
+    else{
+     int nameRoom=Math.Max(1,Width-pad-rightReserve-detailW-(int)(8*k));int nameWidth=Math.Min(nameRoom,TextRenderer.MeasureText(g,t,Font,Size.Empty,Flags).Width);int sx=pad+nameWidth+(int)(8*k);
+     using(var dotBrush=new SolidBrush(d.dot))g.FillEllipse(dotBrush,sx,(titleHeight-6*k)/2,6*k,6*k);
+     TextRenderer.DrawText(g,d.text,df,new Rectangle(sx+(int)(10*k),0,Math.Max(1,Width-rightReserve-sx-(int)(10*k)),titleHeight),d.dot,Flags|TextFormatFlags.EndEllipsis);
     }
    }
    TextRenderer.DrawText(g,t,Font,new Rectangle(pad,0,Math.Max(0,Width-pad-rightReserve-(detailW>0?detailW+(int)(10*k):0)),titleHeight),Enabled?Theme.Text:Theme.Muted,Flags|TextFormatFlags.EndEllipsis);
    if(HeaderHeight>0&&titleHeight<Height)using(var pen=new Pen(Theme.Divider,k))g.DrawLine(pen,12*k,titleHeight,Width-12*k,titleHeight);   // the header and the board below are one card, divided by a hairline
-   Icons.DrawChevron(g,Width-20*k,titleHeight/2f,4*k,Theme.Muted,ChevronDirection.Down,1.6f*k);
+   var chevState=g.Save();
+   g.TranslateTransform(Width-20*k,titleHeight/2f);
+   g.RotateTransform(180f*chevronA.Value);
+   Icons.DrawChevron(g,0,0,4*k,Theme.Muted,ChevronDirection.Down,1.6f*k);
+   g.Restore(chevState);
   }
  }
 }

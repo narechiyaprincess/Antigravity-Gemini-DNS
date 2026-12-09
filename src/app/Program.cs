@@ -122,6 +122,28 @@ namespace AntigravityGeminiDns {
    if(old!=null&&!SamePath(old,currentExe)&&File.Exists(old))previousCopy=old;
    return true;
   }
+  public static bool IsOwnedTarget(string target) {
+   if(string.IsNullOrWhiteSpace(target))return false;
+   string cur=Environment.ProcessPath??"";
+   if(!string.IsNullOrWhiteSpace(cur)&&SamePath(target,cur))return true;
+   if(SamePath(target,ElevatedStartup.InstalledExe))return true;
+   return File.Exists(target)&&!string.IsNullOrEmpty(ProductOf(target))&&AppIdentity.ProductNames.Contains(ProductOf(target),StringComparer.Ordinal);
+  }
+  public static bool RemoveOwnedRunEntry(out string removedTarget) {
+   removedTarget=null;
+   string target=CurrentTarget();
+   if(string.IsNullOrWhiteSpace(target)||!IsOwnedTarget(target))return false;
+   if(!SetEnabled(false))return false;
+   if(CurrentTarget()!=null)return false;
+   removedTarget=target;
+   return true;
+  }
+  public static bool DisableOwnedOrAbsent() {
+   string target=CurrentTarget();
+   if(string.IsNullOrWhiteSpace(target))return true;
+   if(!IsOwnedTarget(target))return true;
+   return SetEnabled(false);
+  }
   public static string ProductOf(string exe){try{return FileVersionInfo.GetVersionInfo(exe).ProductName;}catch{return null;}}
   public static bool IsRunning(string exe) {
    try {
@@ -153,7 +175,7 @@ namespace AntigravityGeminiDns {
   }
  }
  public sealed class ConflictActionOptions {
-  public bool Stale,Nrpt,Hosts,Doh,Firewall,AltHosts,PermanentCleanup;
+  public bool Stale,Nrpt,Hosts,Doh,Firewall,AltHosts,Zapret,PermanentCleanup;
  }
  public static partial class Program {
   // Short deadline of the unelevated CIM pre-check that runs before any UAC prompt.
@@ -213,6 +235,15 @@ namespace AntigravityGeminiDns {
   }
   public static bool HasGoogle(IEnumerable<string> targets)=>targets!=null&&ProfileCatalog.BuiltIn.GoogleTargets.Length>0&&ProfileCatalog.BuiltIn.GoogleTargets.All(g=>targets.Contains(g,StringComparer.OrdinalIgnoreCase));
   public static bool HasGemini(IEnumerable<string> targets)=>targets!=null&&ProfileCatalog.BuiltIn.GeminiTargets.Length>0&&ProfileCatalog.BuiltIn.GeminiTargets.All(g=>targets.Contains(g,StringComparer.OrdinalIgnoreCase));
+  internal static (bool Core,bool Gemini,bool Google) ScopeFlagsCovering(IEnumerable<string> targets){
+   if(targets==null)return (false,false,false);
+   var list=targets.ToArray();if(list.Length==0)return (false,false,false);
+   var c=ProfileCatalog.BuiltIn;
+   bool core=c.Targets.Any(g=>list.Contains(g,StringComparer.OrdinalIgnoreCase));
+   bool gemini=(c.GeminiTargets??Array.Empty<string>()).Any(g=>list.Contains(g,StringComparer.OrdinalIgnoreCase));
+   bool google=(c.GoogleTargets??Array.Empty<string>()).Any(g=>list.Contains(g,StringComparer.OrdinalIgnoreCase));
+   return (core,gemini,google);
+  }
   public static string Target=>Hosts[0];
   public static string[] Servers=>ProfileCatalog.BuiltIn.DefaultProfile.Servers;
   public static string DefaultTemplate=>ProfileCatalog.BuiltIn.DefaultProfile.Template;
@@ -260,18 +291,34 @@ namespace AntigravityGeminiDns {
    }
    return "HTTPS_TCP_FAILURE";
   }
+  internal static bool IsGlobalUnicastIpv6(IPAddress addr)=>addr!=null&&addr.AddressFamily==AddressFamily.InterNetworkV6&&AddressPolicy.Classify(addr)==AddressKind.GlobalUnicast;
   internal static bool HasActiveIpv6Connectivity() {
    try{
-    if(EvidenceContext.BestInterfaceFor(IPAddress.Parse("2606:4700:4700::1111"))<0)return false;
+    int bestIf=EvidenceContext.BestInterfaceFor(IPAddress.Parse("2606:4700:4700::1111"));
+    if(bestIf<0)return false;
     foreach(var nic in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()){
      if(nic.OperationalStatus!=System.Net.NetworkInformation.OperationalStatus.Up||nic.NetworkInterfaceType==System.Net.NetworkInformation.NetworkInterfaceType.Loopback)continue;
      var ipProps=nic.GetIPProperties();
-     bool hasPublicV6=ipProps.UnicastAddresses.Any(a=>a.Address.AddressFamily==AddressFamily.InterNetworkV6&&!a.Address.IsIPv6LinkLocal&&!IPAddress.IsLoopback(a.Address)&&!a.Address.ToString().StartsWith("2001:0:",StringComparison.OrdinalIgnoreCase));
-     if(hasPublicV6&&ipProps.GatewayAddresses.Any(g=>g.Address.AddressFamily==AddressFamily.InterNetworkV6))return true;
+     int idx=-1;
+     try{idx=ipProps.GetIPv6Properties()?.Index??-1;}catch{}
+     if(idx!=bestIf)continue;
+     bool hasGlobalV6=ipProps.UnicastAddresses.Any(a=>IsGlobalUnicastIpv6(a.Address));
+     if(hasGlobalV6&&(ipProps.GatewayAddresses.Any(g=>g.Address.AddressFamily==AddressFamily.InterNetworkV6)||nic.NetworkInterfaceType==System.Net.NetworkInformation.NetworkInterfaceType.Tunnel))return true;
     }
    }catch{}
    return false;
   }
+  internal static string ClassifyTlsHttpResponse(HttpResponseMessage response) {
+   int code=(int)response.StatusCode;
+   if(code>=300&&code<400) {
+    string loc=response.Headers.Location?.OriginalString;
+    if(string.IsNullOrEmpty(loc)&&response.Headers.TryGetValues("Location",out var locs))loc=string.Join(" ",locs);
+    if(!string.IsNullOrEmpty(loc)&&loc.IndexOf("/sorry",StringComparison.OrdinalIgnoreCase)>=0)return "TLS_OK_HTTP_"+code+"_ANTIBOT";
+   }
+   if(code==429)return "TLS_OK_HTTP_429_RATELIMIT";
+   return "TLS_OK_HTTP_"+code;
+  }
+  internal static bool ShouldProbeGetAfterHead(string host,int headStatus)=>(headStatus==204||headStatus==405||headStatus==501)&&(string.Equals(host,"gemini.google.com",StringComparison.OrdinalIgnoreCase)||string.Equals(host,"www.google.com",StringComparison.OrdinalIgnoreCase));
   internal static async Task<string> Tls(string ip,string host=null,CancellationToken ct=default) {
    host=host??Target;
    if(!AddressPolicy.ProtectedDestination(ip))return AnswerSanity.IsBogus(ip)?AnswerSanity.Code:"DNS_UNEXPECTED_ANSWER";
@@ -286,7 +333,23 @@ namespace AntigravityGeminiDns {
     using(var handler=new SocketsHttpHandler{UseProxy=false,AllowAutoRedirect=false}) {
      handler.SslOptions.RemoteCertificateValidationCallback=CertRevocation.Callback;
      handler.ConnectCallback=async (ctx,ct)=>{var s=new Socket(addr.AddressFamily,SocketType.Stream,ProtocolType.Tcp){NoDelay=true};try{await s.ConnectAsync(addr,443,ct);return new NetworkStream(s,true);}catch{s.Dispose();throw;}};
-     using(var client=new HttpClient(handler){Timeout=TimeSpan.FromSeconds(6)})using(var request=new HttpRequestMessage(HttpMethod.Head,"https://"+host+"/"))using(var response=await client.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,ct))return "TLS_OK_HTTP_"+(int)response.StatusCode;
+     using(var client=new HttpClient(handler){Timeout=TimeSpan.FromSeconds(6)}) {
+      using var request=new HttpRequestMessage(HttpMethod.Head,"https://"+host+"/");
+      using var response=await client.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,ct);
+      int status=(int)response.StatusCode;
+      // Google web frontends (e.g. gemini.google.com, www.google.com) can reply 204/405/501 to HEAD even when GET redirects to /sorry/index.
+      if(ShouldProbeGetAfterHead(host,status)) {
+       try {
+        using var getCts=CancellationTokenSource.CreateLinkedTokenSource(ct);
+        getCts.CancelAfter(TimeSpan.FromMilliseconds(2500));
+        using var getReq=new HttpRequestMessage(HttpMethod.Get,"https://"+host+"/");
+        using var getResp=await client.SendAsync(getReq,HttpCompletionOption.ResponseHeadersRead,getCts.Token);
+        return ClassifyTlsHttpResponse(getResp);
+       }catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}
+       catch{return ClassifyTlsHttpResponse(response);}
+      }
+      return ClassifyTlsHttpResponse(response);
+     }
     }
    }catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}
    catch(OperationCanceledException){return "HTTPS_TIMEOUT";}
@@ -299,9 +362,17 @@ namespace AntigravityGeminiDns {
   static async Task<string> FirstTls(string[] addresses,string host,CancellationToken ct) {
    var tested=addresses.Take(4).ToArray();
    var results=await Task.WhenAll(tested.Select(a=>Tls(a,host,ct)));
+   int fallbackOk=-1;
    for(int i=0;i<results.Length;i++)if(results[i].StartsWith("TLS_OK",StringComparison.Ordinal)){
-    var bag=validatedIpsScope.Value;if(bag!=null)bag[host]=tested[i];
-    return results[i];
+    if(!Doctor.IsHttpRefusal(results[i])) {
+     var bag=validatedIpsScope.Value;if(bag!=null)bag[host]=tested[i];
+     return results[i];
+    }
+    if(fallbackOk<0)fallbackOk=i;
+   }
+   if(fallbackOk>=0){
+    var bag=validatedIpsScope.Value;if(bag!=null)bag[host]=tested[fallbackOk];
+    return results[fallbackOk];
    }
    return results.FirstOrDefault(r=>r=="NETWORK_ADMISSION_TIMEOUT")??results[0];
   }
@@ -349,7 +420,7 @@ namespace AntigravityGeminiDns {
     var h6=replies.FirstOrDefault(r=>r.Host==host&&r.Type==28&&r.Transport.StartsWith("DoH"));
     if(h6!=null&&h6.Code=="DNS_OK"&&h6.Addresses!=null&&h6.Addresses.Length>0&&h6.Addresses.All(AddressPolicy.ProtectedDestination)){
      if(v6Live||tls6ByHost.Count==0||string.Equals(host,Target,StringComparison.OrdinalIgnoreCase)){
-      tls6ByHost[host]=Track(tlsProbe!=null?tlsProbe(new[]{h6.Addresses[0]},host,ct):Tls(h6.Addresses[0],host,ct));
+      tls6ByHost[host]=Track((tlsProbe??FirstTls)(h6.Addresses,host,ct));
      }
     }
    }
@@ -429,24 +500,39 @@ namespace AntigravityGeminiDns {
    if(includePlain) {
     var u=replies.FirstOrDefault(r=>r.Host==Target&&r.Type==1&&r.Transport=="UDP");
     var tcp=replies.FirstOrDefault(r=>r.Host==Target&&r.Type==1&&r.Transport=="TCP");
-    pt=u!=null&&u.Code=="DNS_OK"&&u.Addresses!=null&&u.Addresses.Length>0&&u.Addresses.All(AddressPolicy.ProtectedDestination)?await Tls(u.Addresses[0],ct:ct):"Not tested: "+(u?.Code??"NO_UDP_REPLY");
-    pValid=u!=null&&u.Code=="DNS_OK"&&tcp!=null&&tcp.Code=="DNS_OK"&&pt.StartsWith("TLS_OK")&&u.Addresses!=null&&tcp.Addresses!=null&&u.Addresses.Order().SequenceEqual(tcp.Addresses.Order())&&replies.Where(r=>r.Transport=="UDP"||r.Transport=="TCP").All(r=>r.Type==1?r.Code=="DNS_OK":r.Code=="DNS_OK"||r.Code=="DNS_NODATA");
+    var plainValidatedIps=new System.Collections.Concurrent.ConcurrentDictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+    var prevPlainBag=validatedIpsScope.Value;validatedIpsScope.Value=plainValidatedIps;
+    var plainTlsByHost=new Dictionary<string,Task<string>>();
+    try {
+     foreach(string host in Hosts){
+      var hu=replies.FirstOrDefault(r=>r.Host==host&&r.Type==1&&r.Transport=="UDP");
+      bool hasAddrs=hu!=null&&hu.Code=="DNS_OK"&&hu.Addresses!=null&&hu.Addresses.Length>0;
+      if(!hasAddrs)plainTlsByHost[host]=Track(Task.FromResult("Not tested: "+(hu?.Code??"NO_UDP_REPLY")));
+      else if(!hu.Addresses.All(AddressPolicy.ProtectedDestination))plainTlsByHost[host]=Track(Task.FromResult(AnswerSanity.Code));
+      else plainTlsByHost[host]=Track((tlsProbe??FirstTls)(hu.Addresses,host,ct));
+     }
+    } finally { validatedIpsScope.Value=prevPlainBag; }
+    pt=await plainTlsByHost[Target];
+    pValid=u!=null&&u.Code=="DNS_OK"&&tcp!=null&&tcp.Code=="DNS_OK"&&pt.StartsWith("TLS_OK")&&u.Addresses!=null&&tcp.Addresses!=null&&u.Addresses.Order().SequenceEqual(tcp.Addresses.Order())&&replies.Where(r=>(r.Transport=="UDP"||r.Transport=="TCP")&&r.Host!="www.microsoft.com").All(r=>r.Type==1?r.Code=="DNS_OK":(!v6Live||r.Code=="DNS_OK"||r.Code=="DNS_NODATA"));
     bool same=d!=null&&u!=null&&d.Addresses!=null&&u.Addresses!=null&&d.Addresses.Order().SequenceEqual(u.Addresses.Order());
     foreach(string host in Hosts){
      var hd=replies.FirstOrDefault(r=>r.Host==host&&r.Type==1&&r.Transport.StartsWith("DoH"));
      var hu=replies.FirstOrDefault(r=>r.Host==host&&r.Type==1&&r.Transport=="UDP");
      var ht=replies.FirstOrDefault(r=>r.Host==host&&r.Type==1&&r.Transport=="TCP");
-     bool tlsP=hu!=null&&hu.Code=="DNS_OK"&&hu.Addresses!=null&&hu.Addresses.Length>0&&hu.Addresses.All(AddressPolicy.ProtectedDestination)&&(await Tls(hu.Addresses[0],host,ct)).StartsWith("TLS_OK");
+     string hostPlainTls=await plainTlsByHost[host];
+     bool tlsP=hu!=null&&hu.Code=="DNS_OK"&&hu.Addresses!=null&&hu.Addresses.Length>0&&hu.Addresses.All(AddressPolicy.ProtectedDestination)&&hostPlainTls.StartsWith("TLS_OK");
      pValid&=tlsP&&ht!=null&&ht.Code=="DNS_OK"&&hu.Addresses!=null&&ht.Addresses!=null&&hu.Addresses.Order().SequenceEqual(ht.Addresses.Order());
      same&=hd!=null&&hu!=null&&hd.Addresses!=null&&hu.Addresses!=null&&hd.Addresses.Order().SequenceEqual(hu.Addresses.Order());
     }
     if(dValid&&!same)pValid=false;
     if(pValid&&!dValid){
-     // AG-P1-14: Populate TargetAnswers from validated UDP/TCP answers when DoH failed in explicit Plain DNS mode.
+     // Populate TargetAnswers and TargetValidatedA from validated UDP/TCP answers when DoH failed in Plain DNS mode.
      targetA=u!=null&&u.Addresses!=null?u.Addresses:Array.Empty<string>();
      foreach(string host in Hosts){
       var hu=replies.FirstOrDefault(r=>r.Host==host&&r.Type==1&&r.Transport=="UDP");
       targetAnswers[host]=hu!=null&&hu.Addresses!=null?hu.Addresses:Array.Empty<string>();
+      if(plainValidatedIps.TryGetValue(host,out var pvip)&&!string.IsNullOrEmpty(pvip))targetValidatedA[host]=pvip;
+      else if(hu?.Addresses!=null&&hu.Addresses.Length>0)targetValidatedA[host]=hu.Addresses[0];
      }
     }
     plainAssessment=dValid&&!same?"DNS_UNEXPECTED_ANSWER: UDP/TCP differ from pinned encrypted DoH; possible DNS interception/TUN":pValid?"Plaintext probes validated (diagnostic mode only)":"Plaintext validation failed";
@@ -461,7 +547,9 @@ namespace AntigravityGeminiDns {
    }
   }
   public static async Task<Candidate[]> NetworkCandidates(string[] servers=null,string template=null,bool includePlain=false,CancellationToken ct=default) {
-   string[] targetServers=servers!=null&&servers.Length>0?servers:Servers;
+   string[] targetServers=servers!=null&&servers.Length>0?servers
+    :(string.IsNullOrWhiteSpace(template)||string.Equals(template,DefaultTemplate,StringComparison.OrdinalIgnoreCase)?Servers:await Bootstrap.PinnedAsync(template,ct).ConfigureAwait(false));
+   if(targetServers==null||targetServers.Length==0)return Array.Empty<Candidate>();
    // One read-only worker for the whole preflight instead of one process per DNS/TLS query.
    using var session=NetworkLifetime.OpenSession();
    var results=await Task.WhenAll(targetServers.Select(ip=>CheckCandidate(ip,template,includePlain,ct)));
@@ -487,8 +575,8 @@ namespace AntigravityGeminiDns {
    }
    return "IPV6_UNREACHABLE_FALLBACK_IPV4: Resolver returned AAAA records ("+string.Join(", ",v6Addrs.Take(4))+"), but host IPv6 is inactive/unreachable ("+sampleErr+"); clients fall back to validated IPv4.";
   }
-  public static async Task<object> Network(string[] servers=null,string template=null,bool includePlain=false) {
-   var candidates=await NetworkCandidates(servers,template,includePlain);
+  public static async Task<object> Network(string[] servers=null,string template=null,bool includePlain=false,CancellationToken ct=default) {
+   var candidates=await NetworkCandidates(servers,template,includePlain,ct);
    string ipv6Report=SummarizeIpv6(candidates,HasActiveIpv6Connectivity());
    return new {Version=AppInfo.Version,TimestampUtc=DateTime.UtcNow,Resolver=!string.IsNullOrWhiteSpace(template)?template:DefaultTemplate,Target,Protocol="RFC8484 HTTP/2 with default TLS validation",Candidates=candidates,Ipv6=ipv6Report,Application="AUTH_REQUIRED_FOR_E2E_TEST",Trust="Provider can route selected TLS through its SNI proxy; deployed infrastructure not independently audited"};
   }
@@ -524,6 +612,7 @@ namespace AntigravityGeminiDns {
     if(conflictOptions.Doh)info.ArgumentList.Add("-ResolveDoh");
     if(conflictOptions.Firewall)info.ArgumentList.Add("-ResolveFirewall");
     if(conflictOptions.AltHosts)info.ArgumentList.Add("-AltHosts");
+    if(conflictOptions.Zapret)info.ArgumentList.Add("-ResolveZapret");
     if(conflictOptions.PermanentCleanup)info.ArgumentList.Add("-PermanentCleanup");
    }
    // Targets and the default profile are handed to the engine from the one catalog; the engine holds no copy of its own.
@@ -542,11 +631,12 @@ namespace AntigravityGeminiDns {
    if(launch.Process==null)return(1,launch.Failure);
    using(var p=launch.Process){
     PerfLog.ChildStarted(p);
-    var stdout=p.StandardOutput.ReadToEndAsync();
-    // Started before the first answer can be asked for: the channel drains stderr from here on.
-    using var channel=new EngineChannel.Attached(p);
     using(var cts=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)){
      cts.CancelAfter(limit);
+     var stdout=p.StandardOutput.ReadToEndAsync(cts.Token);
+     // Started before the first answer can be asked for: the channel drains stderr from here on.
+     bool allowZapretMutation=IsAdmin()&&ReceiptHold.Admitted&&((action=="resolve-conflicts"&&conflictOptions?.Zapret==true)||action=="rollback-conflicts"||action=="restore");
+     using var channel=new EngineChannel.Attached(p,cts.Token,allowZapretMutation);
      try{
       await p.WaitForExitAsync(cts.Token);
       string output=await stdout;string err=channel.Errors;
@@ -555,10 +645,12 @@ namespace AntigravityGeminiDns {
       return(p.ExitCode,output);
      }catch(OperationCanceledException){
       bool terminal=await Recovery.TerminateChild(p);
-      if(!terminal)ReceiptHold.Uncertain=true;
+      bool drained=channel.WaitForDrain(2000);
+      if(!terminal||!drained)ReceiptHold.Uncertain=true;
       // The caller cancelled (window closed / operation replaced): that is not a Windows timeout and must never read as "WMI does not answer".
       if(cancellationToken.IsCancellationRequested)throw;
-      return(1460,JsonSerializer.Serialize(new{State="Failed (restorable)",Code=terminal?"ENGINE_TIMEOUT":"ENGINE_TERMINATION_UNCONFIRMED",Detail=terminal?"Engine deadline elapsed; terminal exit confirmed":"Engine deadline elapsed; terminal exit is unconfirmed. Durable uncertainty retained."},JsonOptions));
+      bool confirmed=terminal&&drained;
+      return(1460,JsonSerializer.Serialize(new{State="Failed (restorable)",Code=confirmed?"ENGINE_TIMEOUT":"ENGINE_TERMINATION_UNCONFIRMED",Detail=confirmed?"Engine deadline elapsed; terminal exit confirmed":"Engine deadline elapsed; terminal exit is unconfirmed. Durable uncertainty retained."},JsonOptions));
      }
     }
    }
@@ -620,7 +712,7 @@ namespace AntigravityGeminiDns {
    string profArg=!string.IsNullOrWhiteSpace(profileName)?" --profile "+QuoteWin32Arg(profileName):"";
    string conflictArgs=conflictOptions==null?"":
     (conflictOptions.Stale?" --resolve-stale":"")+(conflictOptions.Nrpt?" --resolve-nrpt":"")+(conflictOptions.Hosts?" --resolve-hosts":"")+
-    (conflictOptions.Doh?" --resolve-doh":"")+(conflictOptions.Firewall?" --resolve-firewall":"")+(conflictOptions.AltHosts?" --alt-hosts":"")+(conflictOptions.PermanentCleanup?" --permanent-cleanup":"");
+    (conflictOptions.Doh?" --resolve-doh":"")+(conflictOptions.Firewall?" --resolve-firewall":"")+(conflictOptions.AltHosts?" --alt-hosts":"")+(conflictOptions.Zapret?" --resolve-zapret":"")+(conflictOptions.PermanentCleanup?" --permanent-cleanup":"");
    return "--"+action+(trust?" --trust-proxy":"")+(plain?" --plain":"")+(repair&&action=="enable"?" --repair":"")+conflictArgs+(Gemini?" --gemini":"")+(Google?" --browser":"")+(EffectiveCore?"":" --no-core")+srvArg+tmplArg+profArg+
     (expectedRevision!=null?" --prepared-revision "+expectedRevision+" --prepared-until-ms "+expectedUntilMs.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)+(expectedRouteContext!=null?" --route-expected "+expectedRouteContext:""):"")+" --operation-id "+operationId+
     " --not-after-ms "+notAfter.ToUnixTimeMilliseconds().ToString(System.Globalization.CultureInfo.InvariantCulture)+
@@ -659,7 +751,8 @@ namespace AntigravityGeminiDns {
      if(p!=null)Recovery.TrackChild(p);
      if(p!=null)started?.Invoke();
      if(p==null){
-      if(!File.Exists(MutationReceipt(id)))PendingElevation.Clear(id);
+      // Child handle unavailable (ShellExecuteEx returned null): an elevated child may still have been started;
+      // retain the pending marker as durable uncertainty rather than clearing it prematurely.
       return(1,JsonSerializer.Serialize(new{State="Failed (restorable)",Code="NO_MATCHING_OPERATION_RECEIPT",OperationId=id,ReceiptState="CHILD_HANDLE_UNAVAILABLE"},JsonOptions));
      }
      using(var cts=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)){
@@ -718,12 +811,14 @@ namespace AntigravityGeminiDns {
    string admission=EnableAdmission(action,id,deadline.ToUnixTimeMilliseconds());
    if(admission!=null){
     string refusal=JsonSerializer.Serialize(new{State="Not changed",Code=admission},JsonOptions);
-    try{PendingElevation.EnsureMarked(id,action,deadline);ReceiptHold.Begin(id,action);refusal=SaveMutation(refusal,id,1);}
-    catch(Exception ex){ReceiptHold.ReleaseUncertain(id);return(MutationAdmissionRejectedExit,JsonSerializer.Serialize(new{State="Not changed",Code="DURABLE_ADMISSION_FAILED",Detail=ex.Message},JsonOptions));}
+    bool createdMarker=false;
+    try{createdMarker=PendingElevation.EnsureMarked(id,action,deadline);ReceiptHold.Begin(id,action);refusal=SaveMutation(refusal,id,1);}
+    catch(Exception ex){ReceiptHold.ReleaseUncertain(id);if(createdMarker&&!File.Exists(MutationReceipt(id)))PendingElevation.Clear(id);return(MutationAdmissionRejectedExit,JsonSerializer.Serialize(new{State="Not changed",Code="DURABLE_ADMISSION_FAILED",Detail=ex.Message},JsonOptions));}
     return(1,refusal);
    }
-   try{PendingElevation.EnsureMarked(id,action,deadline);ReceiptHold.Begin(id,action);}
-   catch(Exception ex){ReceiptHold.ReleaseUncertain(id);return(MutationAdmissionRejectedExit,JsonSerializer.Serialize(new{State="Not changed",Code="DURABLE_ADMISSION_FAILED",Detail=ex.Message},JsonOptions));}
+   bool createdMainMarker=false;
+   try{createdMainMarker=PendingElevation.EnsureMarked(id,action,deadline);ReceiptHold.Begin(id,action);}
+   catch(Exception ex){ReceiptHold.ReleaseUncertain(id);if(createdMainMarker&&!File.Exists(MutationReceipt(id)))PendingElevation.Clear(id);return(MutationAdmissionRejectedExit,JsonSerializer.Serialize(new{State="Not changed",Code="DURABLE_ADMISSION_FAILED",Detail=ex.Message},JsonOptions));}
    try {
     var result=await Engine(action,trustProxy,plain,servers,template,profileName,cancellationToken,null,repair,expectedRevision,expectedUntilMs:expectedUntilMs,notAfterMs:deadline.ToUnixTimeMilliseconds(),conflictOptions:conflictOptions).ConfigureAwait(false);
     if(action=="restore"&&result.Code==1460)result=(1,Recovery.UnconfirmedJson("ENGINE_TIMEOUT",Recovery.ReadJournal()));
@@ -731,7 +826,7 @@ namespace AntigravityGeminiDns {
     string output=SaveMutation(result.Output,id,result.Code);
     return(result.Code,output);
    }catch(OperationCanceledException) {
-    // AG-P0-08: Never leak static ReceiptHold.held when cancelled or faulted.
+    // Always release ReceiptHold.held on cancellation or fault.
     if(!ReceiptHold.Uncertain){
      try{SaveMutation(JsonSerializer.Serialize(new{State="Not changed",Code="UAC_CANCELLED"},JsonOptions),id,1);}
      catch{ReceiptHold.ReleaseUncertain(id);}
@@ -760,7 +855,7 @@ namespace AntigravityGeminiDns {
     if(revision<0||until<0||revision+1>=args.Length||until+1>=args.Length||args.Count(a=>a.StartsWith("--prepared-",StringComparison.OrdinalIgnoreCase))!=2||
      !System.Text.RegularExpressions.Regex.IsMatch(args[revision+1],"^[A-F0-9]{64}$")||!long.TryParse(args[until+1],out _)||
      args.Count(a=>a=="--enable"||a=="--restore"||a=="--resolve-conflicts"||a=="--rollback-conflicts")!=1)throw new ArgumentException("Prepared native mutation requires canonical revision and expiry");
-    var allowed=new[]{"--enable","--restore","--resolve-conflicts","--rollback-conflicts","--resolve-stale","--resolve-nrpt","--resolve-hosts","--resolve-doh","--resolve-firewall","--alt-hosts","--permanent-cleanup","--trust-proxy","--plain","--repair","--servers","--template","--profile","--operation-id","--prepared-revision","--prepared-until-ms","--not-after-ms","--route-expected","--route-destinations"};
+    var allowed=new[]{"--enable","--restore","--resolve-conflicts","--rollback-conflicts","--resolve-stale","--resolve-nrpt","--resolve-hosts","--resolve-doh","--resolve-firewall","--alt-hosts","--resolve-zapret","--permanent-cleanup","--trust-proxy","--plain","--repair","--servers","--template","--profile","--operation-id","--prepared-revision","--prepared-until-ms","--not-after-ms","--route-expected","--route-destinations"};
     for(int i=0;i<args.Length;i++) {
      if(!allowed.Contains(args[i],StringComparer.Ordinal))throw new ArgumentException("Prepared native helper cannot mix other commands");
      if(new[]{"--servers","--template","--profile","--operation-id","--prepared-revision","--prepared-until-ms","--not-after-ms","--route-expected","--route-destinations"}.Contains(args[i],StringComparer.Ordinal))i++;
@@ -778,6 +873,37 @@ namespace AntigravityGeminiDns {
     }
     if((args[0]=="--assisted-contract-test"||args[0]=="--assisted-do-nothing")&&args.Length!=1)throw new ArgumentException("Pure assisted command takes no options");
     return;
+   }
+   if(args.Any(a=>a.StartsWith("--custom-profile-",StringComparison.OrdinalIgnoreCase))) {
+    var cmds=new[]{"--custom-profile-list","--custom-profile-add","--custom-profile-remove","--custom-profile-test","--custom-profile-export","--custom-profile-import","--custom-profile-reset"};
+    if(!cmds.Contains(args[0],StringComparer.Ordinal)||args.Count(a=>a.StartsWith("--custom-profile-",StringComparison.OrdinalIgnoreCase))!=1)
+     throw new ArgumentException("Custom profile commands must be standalone with canonical spelling");
+    if(args[0]=="--custom-profile-list"||args[0]=="--custom-profile-reset"){
+     if(args.Length>2||(args.Length==2&&!string.Equals(args[1],"--en",StringComparison.OrdinalIgnoreCase)))throw new ArgumentException(args[0]+" takes no arguments");
+     return;
+    }
+    if(args[0]=="--custom-profile-remove"||args[0]=="--custom-profile-test"||args[0]=="--custom-profile-export"){
+     if(args.Length<2||args[1].StartsWith("--",StringComparison.Ordinal))throw new ArgumentException(args[0]+" requires a value");
+     for(int ci=2;ci<args.Length;ci++)if(!string.Equals(args[ci],"--en",StringComparison.OrdinalIgnoreCase))throw new ArgumentException("Unsupported argument: "+args[ci]);
+     return;
+    }
+    if(args[0]=="--custom-profile-import"){
+     if(args.Length<2||args[1].StartsWith("--",StringComparison.Ordinal))throw new ArgumentException("--custom-profile-import requires a file path");
+     for(int ci=2;ci<args.Length;ci++)if(args[ci]!="--replace"&&!string.Equals(args[ci],"--en",StringComparison.OrdinalIgnoreCase))throw new ArgumentException("Unsupported argument: "+args[ci]);
+     return;
+    }
+    if(args[0]=="--custom-profile-add"){
+     bool hasTmpl=false;
+     for(int ci=1;ci<args.Length;ci++){
+      if((args[ci]=="--name"||args[ci]=="--template"||args[ci]=="--servers"||args[ci]=="--note"||args[ci]=="--id")&&ci+1<args.Length&&!args[ci+1].StartsWith("--",StringComparison.Ordinal)){
+       if(args[ci]=="--template")hasTmpl=true;
+       ci++;
+      }else if(string.Equals(args[ci],"--en",StringComparison.OrdinalIgnoreCase)){}
+      else throw new ArgumentException("Unsupported argument for --custom-profile-add: "+args[ci]);
+     }
+     if(!hasTmpl)throw new ArgumentException("--custom-profile-add requires --template <https-url>");
+     return;
+    }
    }
    if(CatalogCli.IsCommand(args)){CatalogCli.Validate(args);return;}
    if(PatcherCli.IsCommand(args)){PatcherCli.Validate(args);return;}
@@ -807,11 +933,11 @@ namespace AntigravityGeminiDns {
    if(args.Contains("--help")||args.Contains("-h")||args.Contains("/?"))return;
    var knownFlags=new HashSet<string>(StringComparer.OrdinalIgnoreCase){
     "--network","--route-context","--plain","--trust-proxy","--integration","--port53","--doctor","--policy-legacy-preview","--policy-direct-preview",
-    "--diagnose","--export-report","--enable","--restore","--resolve-conflicts","--rollback-conflicts","--resolve-stale","--resolve-nrpt","--resolve-hosts","--resolve-doh","--resolve-firewall","--alt-hosts","--permanent-cleanup","--status",
-    "--autostart-status","--autostart-enable","--autostart-disable",
+    "--diagnose","--export-report","--enable","--restore","--resolve-conflicts","--rollback-conflicts","--resolve-stale","--resolve-nrpt","--resolve-hosts","--resolve-doh","--resolve-firewall","--alt-hosts","--resolve-zapret","--permanent-cleanup","--status",
+    "--autostart-status","--autostart-enable","--autostart-disable","--en",
     "--benchmark","--no-history","--profiles-list","--verify-scripts","--version","--preflight","--codes-list","--repair","--minimized","--antigravity","--ide","--cli","--gemini-desktop","--gemini","--google","--browser","--no-core"
 #if TESTS
-    ,"--self-test","--conflict-resolution-test","--policy-contract-test","--bench","--states","--ui-surfaces","--ui-stress","--en"
+    ,"--self-test","--conflict-resolution-test","--patcher-self-test","--policy-contract-test","--bench","--states","--ui-surfaces","--ui-stress"
 #endif
    };
    if(args.Length==4&&args[0]=="--tls-probe")return;
@@ -863,7 +989,14 @@ namespace AntigravityGeminiDns {
     if(pIdx+1>=args.Length||args[pIdx+1].StartsWith("--"))throw new ArgumentException("Missing value for --profile argument.");
     string pName=args[pIdx+1].Trim().Trim('"', '\'');
     if(string.IsNullOrWhiteSpace(pName))throw new ArgumentException("Empty profile name provided to --profile.");
-    if(!KnownProfiles.TryGetValue(pName,out var pInfo))throw new ArgumentException((ProfileCatalog.BuiltIn.FindRetired(pName)!=null?"Profile retired from the catalog: ":"Unknown profile: ")+pName);
+    if(!KnownProfiles.TryGetValue(pName,out var pInfo)){
+     var customMatch=CustomProfileStore.Find(pName);
+     if(customMatch!=null){
+      pInfo=(customMatch.Servers??Array.Empty<string>(),customMatch.Template);
+     }else{
+      throw new ArgumentException((ProfileCatalog.BuiltIn.FindRetired(pName)!=null?"Profile retired from the catalog: ":"Unknown profile: ")+pName);
+     }
+    }
     profServers=pInfo.Servers;profTemplate=pInfo.Template;
    }
    string[] servers=null;
@@ -905,15 +1038,14 @@ namespace AntigravityGeminiDns {
    if(args.Contains("--autostart-disable")){bool ok=AutostartHelper.SetEnabled(false);return(ok?0:1,new{Success=ok,Action="Disable",Status=AutostartHelper.GetStatus()});}
    return null;
   }
-  // Command lines that only the test build answers. The release build names them instead of the generic
-  // "unknown command", so a gate log says exactly what is missing from the shipped program (S5).
+  // Commands only the test build implements; the release build names them explicitly instead of "unknown command".
   internal static readonly string[] TestStandCommands={"--uikit-boundary-contract-test","--ui-session-contract-test","--ui-seam-contract-test","--autostart-registry-contract-test","--autostart-registry-fixture","--startup-protocol-contract-test","--startup-process-contract-test","--startup-runner-parent-fixture","--elevated-ui-contract-test","--autostart-ui-contract-test","--trust-dependency-contract-test","--durable-path-contract-test","--recovery-ui-contract-test","--mutation-ui-contract-test","--diagnostic-ui-contract-test","--read-ui-contract-test","--browser-contract-test","--foundation-test","--self-test","--ui-smoke","--ui-stress","--ui-surfaces",
    "--prepare-reader-fixture","--prepare-reader-parent-fixture","--semantic-trust-test","--catalog-evidence-test",
    "--benchmark-coverage-test","--prepare-reader-test","--prepare-reader-live-test","--network-lifetime-test",
    "--route-contract-test","--transport-comparison-test","--legacy-admission-test","--legacy-expired-admission-test",
-   "--assisted-contract-test","--scenario-contract-test","--policy-contract-test","--benchmark-synthetic",
+   "--assisted-contract-test","--scenario-contract-test","--policy-contract-test","--conflict-resolution-test","--patcher-self-test","--benchmark-synthetic",
    "--bootstrap-synthetic","--alternative-synthetic","--health-synthetic","--connect-synthetic","--catalog-contract-test","--all-contract-tests"};
-  static bool IsTestStandCommand(string arg)=>Array.IndexOf(TestStandCommands,arg)>=0;
+  static bool IsTestStandCommand(string arg)=>TestStandCommands.Any(c=>string.Equals(c,arg,StringComparison.OrdinalIgnoreCase));
   [STAThread]public static int Main(string[] args) {
 #if !TESTS
    if(args.Length>0&&!(args.Length==1&&args[0]=="--minimized")&&args[0]!="--apply-update"&&!args.Contains("--post-update-cleanup"))AttachCommandLineConsole();
@@ -922,12 +1054,13 @@ namespace AntigravityGeminiDns {
    if(args.Length>0&&args[0]=="--network-worker")return NetworkWorker.Run(args);
    if(args.Length>0&&args[0]=="--apply-update")return UpdateChecker.RunApplyUpdateCli(args);
 #if !TESTS
-   if(args.Length>0&&IsTestStandCommand(args[0])){Console.Error.WriteLine("TEST_STAND_NOT_IN_RELEASE: this program carries no test stand; --self-test and --ui-* run from the test build");return 3;}
-   // S6: the experimental broker (D-3) is not part of the delivery either. Its commands are named, not ignored.
-   if(args.Length>0&&args[0].StartsWith("--broker-",StringComparison.Ordinal)){Console.Error.WriteLine("BROKER_NOT_IN_RELEASE: the experimental broker is not part of the shipped program");return 3;}
+   if(args.Any(IsTestStandCommand)){Console.Error.WriteLine("TEST_STAND_NOT_IN_RELEASE: this program carries no test stand; --self-test and --ui-* run from the test build");return 3;}
+   // The experimental broker is excluded from release builds; fail explicitly on its commands.
+   if(args.Any(a=>a.StartsWith("--broker-",StringComparison.OrdinalIgnoreCase))){Console.Error.WriteLine("BROKER_NOT_IN_RELEASE: the experimental broker is not part of the shipped program");return 3;}
 #endif
 #if TESTS
    if((args.Length==1||args.Length==2)&&args[0]=="--all-contract-tests")return OfflineTests.RunAllContractTests(args.Length==2?args[1]:null);
+   if(args.Length==1&&args[0]=="--patcher-self-test")return OfflineTests.RunPatcherOnly();
    if((args.Length==1||args.Length==2)&&args[0]=="--uikit-boundary-contract-test")return OfflineTests.RunUiKitBoundaryContracts(args.Length==2?args[1]:null);
    if((args.Length==1||args.Length==2)&&args[0]=="--ui-session-contract-test")return OfflineTests.RunUiSessionBoundaryContracts(args.Length==2?args[1]:null);
    if((args.Length==1||args.Length==2)&&args[0]=="--ui-seam-contract-test")return OfflineTests.RunUiSeamBoundaryContracts(args.Length==2?args[1]:null);
@@ -988,17 +1121,83 @@ namespace AntigravityGeminiDns {
    bool openingWindow=false;
    try {
     if(args.Length>0&&(args.Contains("--help")||args.Contains("-h")||args.Contains("/?"))){
-     Console.WriteLine("Antigravity-Gemini DNS: командная строка (без аргументов открывается окно)\n\nМост (--enable и --restore просят права администратора):\n  --status | --diagnose | --enable [--repair] | --restore\n      --repair: заново применить мост, который перестал проходить проверку\n  --network [--servers <csv>] [--template <url>] [--profile <имя>] [--plain]   проверка провайдера, только чтение\n\nАвтозапуск:\n  --autostart-status | --autostart-enable | --autostart-disable\n\nПрофили (только чтение):\n  --profiles-list\n  --benchmark [--attempts N] [--budget СЕКУНДЫ] [--only <профили>] [--no-history]   замер каталога\n  --bootstrap <хост|https-ссылка>   найти адреса и проверить: TLS по имени, DoH для всех доменов\n  --bootstrap-resolvers <хост>   какие резолверы и провайдеры опросят для хоста (без сети)\n\nОбласть служб:\n  --antigravity   базовые домены Antigravity (включено по умолчанию)\n  --ide           Antigravity IDE (использует базовые домены)\n  --cli           CLI (agy) (использует базовые домены)\n  --gemini | --gemini-desktop   добавить к команде домены Gemini из каталога\n  --browser       добавить суффиксы Google из каталога (.google.com и др.)\n  --no-core       отключить базовые домены Antigravity / IDE / CLI\n  --google        устаревший алиас: домены Gemini и суффиксы Google вместе\n\nСлужебное:\n  --version | --verify-scripts | --export-scripts <папка> | --codes-list | --port53 | --doctor\n  --preflight   проверка WMI перед запросом UAC; код 1 значит, что WMI не отвечает\n  --recovery-instructions <state.json|->   шаги ручного восстановления по журналу (- = текущий журнал)\n  --config-export <файл> | --config-import <файл>\n\nPatcher (--patcher-apply и --patcher-restore при необходимости запрашивают UAC):\n  --patcher-scan [--patcher-rules <файл>] [--patcher-vault <папка>] [--patcher-pending-root <папка>]\n  --patcher-dry-run <antigravity|ide|cli> [--rule <id>]\n  --patcher-apply <antigravity|ide|cli> --rule <id> [--expected-hash <sha256>]\n  --patcher-restore <antigravity|ide|cli>\n  --patcher-elevated-apply | --patcher-elevated-restore <antigravity|ide|cli> --operation-id <id> --not-after-ms <ms>");
-     Console.WriteLine("\nS02, только предварительный план (без применения и сетевых запросов):\n  --policy-legacy-preview [--gemini | --browser | --google]   совместимость каталога; trust/capabilities пока не подтверждены\n  --policy-direct-preview [--gemini | --browser | --google]   Direct без изменений; готовность сценария не проверяется\n  --policy-dry-run <request.json>   ограниченный контракт JSON, только моделирование");
-     Console.WriteLine("\nЛокальный тестовый подписанный каталог (без изменения native policy и TrustGrant):\n  --catalog-local-ui <папка> <roots.json>   окно с локальными проверенными сценариями\n  --catalog-local-status <папка> <roots.json>\n  --catalog-local-import <папка> <roots.json> <signed.json>\n  --catalog-local-rollback <папка> <roots.json>");
+     bool helpEn=args.Any(a=>string.Equals(a,"--en",StringComparison.OrdinalIgnoreCase));
+     if(helpEn){
+      Console.WriteLine("Antigravity-Gemini DNS: command line (no arguments opens the window)\n  [--en]   English CLI output / help\n\nBridge (--enable, --restore, and conflict resolution prompt UAC):\n  --status | --diagnose | --enable [--repair] | --restore\n      --repair: re-apply a bridge that stopped passing verification\n  --resolve-conflicts [--resolve-nrpt] [--resolve-hosts] [--resolve-doh] [--resolve-firewall] [--resolve-stale] [--resolve-zapret] [--alt-hosts] [--permanent-cleanup]\n  --resolve-zapret   shortcut for scoped Zapret exclusions\n  --rollback-conflicts   roll back backed-up conflict edits and hosts fallback\n  --network [--servers <csv>] [--template <url>] [--profile <name>] [--plain]   provider probe (read-only)\n\nStartup:\n  --autostart-status | --autostart-enable | --autostart-disable\n\nProfiles (read-only):\n  --profiles-list\n  --benchmark [--attempts N] [--budget SECONDS] [--only <profiles>] [--no-history]   catalog benchmark\n  --bootstrap <host|https-url>   discover addresses and check name TLS + DoH on all domains\n  --bootstrap-resolvers <host>   show resolvers and providers queried for host (no network)\n\nService scope:\n  --antigravity   core Antigravity domains (enabled by default)\n  --ide           Antigravity IDE (uses core domains)\n  --cli           CLI (agy) (uses core domains)\n  --gemini | --gemini-desktop   include Gemini domains from catalog\n  --browser       include Google suffixes from catalog (.google.com etc.)\n  --no-core       disable core Antigravity / IDE / CLI domains\n  --google        legacy alias: Gemini domains + Google suffixes together\n\nUtilities:\n  --version | --verify-scripts | --export-scripts <dir> | --codes-list | --port53 | --doctor\n  --preflight   check WMI before prompting UAC; exit 1 means WMI is not responding\n  --recovery-instructions <state.json|->   manual recovery steps from journal (- = current journal)\n  --config-export <file> | --config-import <file>\n\nPatcher (--patcher-apply and --patcher-restore prompt UAC when needed):\n  --patcher-scan [antigravity|ide|cli] [--patcher-rules <file>] [--patcher-vault <dir>] [--patcher-pending-root <dir>] [--en]\n  --patcher-dry-run <antigravity|ide|cli> [--rule <id>] [--en]\n  --patcher-apply <antigravity|ide|cli> --rule <id> [--expected-hash <sha256>] [--en]\n  --patcher-restore <antigravity|ide|cli> [--en]");
+      Console.WriteLine("\nCustom DNS profiles (local JSON store; never mutates Windows DNS):\n  --custom-profile-list\n  --custom-profile-add --template <https-url> [--name <name>] [--servers <csv>] [--note <text>] [--id <custom.id>]\n  --custom-profile-remove <id> | --custom-profile-test <id> | --custom-profile-reset\n  --custom-profile-export <file> | --custom-profile-import <file> [--replace]");
+      Console.WriteLine("\nS02 policy preview (no system writes or network requests):\n  --policy-legacy-preview [--gemini | --browser | --google]   catalog compatibility; trust/capabilities unverified\n  --policy-direct-preview [--gemini | --browser | --google]   Direct without changes; scenario readiness unchecked\n  --policy-dry-run <request.json>   bounded JSON contract simulation only");
+      Console.WriteLine("\nLocal test signed catalog (no native policy or TrustGrant changes):\n  --catalog-local-ui <dir> <roots.json>   window with local verified scenarios\n  --catalog-local-status <dir> <roots.json>\n  --catalog-local-import <dir> <roots.json> <signed.json>\n  --catalog-local-rollback <dir> <roots.json>");
 #if TESTS
-     Console.WriteLine("\nТестовый стенд (только Test-сборка):\n  --self-test | --all-contract-tests [сборка] | --policy-contract-test | --catalog-contract-test\n  --assisted-contract-test | --scenario-contract-test | --foundation-test\n  --ui-smoke <output.png> [--bench] [--states] [--en] [--dpi N]   снимки окна (--states: офлайн-фикстуры, --bench: живой сетевой замер)\n  --ui-surfaces | --ui-stress   проверка диалогов, трея и буфера обмена\n  --patcher-test-root <папка>   изолированный корень для тестов patcher");
+      Console.WriteLine("\nTest stand (Test build only):\n  --self-test | --all-contract-tests [assembly] | --conflict-resolution-test | --patcher-self-test | --policy-contract-test | --catalog-contract-test\n  --assisted-contract-test | --scenario-contract-test | --foundation-test\n  --ui-smoke <output.png> [--bench] [--states] [--en] [--dpi N]   window snapshots (--states: offline fixtures, --bench: live benchmark)\n  --ui-surfaces | --ui-stress   dialog, tray and clipboard checks\n  --patcher-test-root <dir>   isolated test root for patcher");
 #endif
+     }else{
+      Console.WriteLine("Antigravity-Gemini DNS: командная строка (без аргументов открывается окно)\n  [--en]   английский вывод CLI и справки\n\nМост (--enable, --restore и устранение конфликтов просят права администратора):\n  --status | --diagnose | --enable [--repair] | --restore\n      --repair: заново применить мост, который перестал проходить проверку\n  --resolve-conflicts [--resolve-nrpt] [--resolve-hosts] [--resolve-doh] [--resolve-firewall] [--resolve-stale] [--resolve-zapret] [--alt-hosts] [--permanent-cleanup]\n  --resolve-zapret   сокращение для точечных исключений Zapret\n  --rollback-conflicts   откатить сохранённые правки конфликтов и запасной режим hosts\n  --network [--servers <csv>] [--template <url>] [--profile <имя>] [--plain]   проверка провайдера, только чтение\n\nАвтозапуск:\n  --autostart-status | --autostart-enable | --autostart-disable\n\nПрофили (только чтение):\n  --profiles-list\n  --benchmark [--attempts N] [--budget СЕКУНДЫ] [--only <профили>] [--no-history]   замер каталога\n  --bootstrap <хост|https-ссылка>   найти адреса и проверить: TLS по имени, DoH для всех доменов\n  --bootstrap-resolvers <хост>   какие резолверы и провайдеры опросят для хоста (без сети)\n\nОбласть служб:\n  --antigravity   базовые домены Antigravity (включено по умолчанию)\n  --ide           Antigravity IDE (использует базовые домены)\n  --cli           CLI (agy) (использует базовые домены)\n  --gemini | --gemini-desktop   добавить к команде домены Gemini из каталога\n  --browser       добавить суффиксы Google из каталога (.google.com и др.)\n  --no-core       отключить базовые домены Antigravity / IDE / CLI\n  --google        устаревший алиас: домены Gemini и суффиксы Google вместе\n\nСлужебное:\n  --version | --verify-scripts | --export-scripts <папка> | --codes-list | --port53 | --doctor\n  --preflight   проверка WMI перед запросом UAC; код 1 значит, что WMI не отвечает\n  --recovery-instructions <state.json|->   шаги ручного восстановления по журналу (- = текущий журнал)\n  --config-export <файл> | --config-import <файл>\n\nPatcher (--patcher-apply и --patcher-restore при необходимости запрашивают UAC):\n  --patcher-scan [antigravity|ide|cli] [--patcher-rules <файл>] [--patcher-vault <папка>] [--patcher-pending-root <папка>] [--en]\n  --patcher-dry-run <antigravity|ide|cli> [--rule <id>] [--en]\n  --patcher-apply <antigravity|ide|cli> --rule <id> [--expected-hash <sha256>] [--en]\n  --patcher-restore <antigravity|ide|cli> [--en]");
+      Console.WriteLine("\nСвои DNS-профили (локальное хранилище JSON; без изменения DNS Windows):\n  --custom-profile-list\n  --custom-profile-add --template <https-ссылка> [--name <имя>] [--servers <csv>] [--note <заметка>] [--id <custom.id>]\n  --custom-profile-remove <id> | --custom-profile-test <id> | --custom-profile-reset\n  --custom-profile-export <файл> | --custom-profile-import <файл> [--replace]");
+      Console.WriteLine("\nS02, только предварительный план (без применения и сетевых запросов):\n  --policy-legacy-preview [--gemini | --browser | --google]   совместимость каталога; trust/capabilities пока не подтверждены\n  --policy-direct-preview [--gemini | --browser | --google]   Direct без изменений; готовность сценария не проверяется\n  --policy-dry-run <request.json>   ограниченный контракт JSON, только моделирование");
+      Console.WriteLine("\nЛокальный тестовый подписанный каталог (без изменения native policy и TrustGrant):\n  --catalog-local-ui <папка> <roots.json>   окно с локальными проверенными сценариями\n  --catalog-local-status <папка> <roots.json>\n  --catalog-local-import <папка> <roots.json> <signed.json>\n  --catalog-local-rollback <папка> <roots.json>");
+#if TESTS
+      Console.WriteLine("\nТестовый стенд (только Test-сборка):\n  --self-test | --all-contract-tests [сборка] | --conflict-resolution-test | --patcher-self-test | --policy-contract-test | --catalog-contract-test\n  --assisted-contract-test | --scenario-contract-test | --foundation-test\n  --ui-smoke <output.png> [--bench] [--states] [--en] [--dpi N]   снимки окна (--states: офлайн-фикстуры, --bench: живой сетевой замер)\n  --ui-surfaces | --ui-stress   проверка диалогов, трея и буфера обмена\n  --patcher-test-root <папка>   изолированный корень для тестов patcher");
+#endif
+     }
      return 0;
     }
     ValidateCliArgs(args);
+    if(args.Any(a=>string.Equals(a,"--en",StringComparison.OrdinalIgnoreCase)))L.En=true;
     if(args.Length==3&&args[0]=="--catalog-local-ui"){RuntimeCatalog.Configure(args[1],args[2]);catalogUiIdentity=EvidenceContext.Hash(Path.GetFullPath(args[1])+"|"+Path.GetFullPath(args[2]));args=Array.Empty<string>();}
     if(CatalogCli.TryRun(args,out int catalogExit))return catalogExit;
+    if(args.Length>=1&&args[0].StartsWith("--custom-profile-",StringComparison.Ordinal)){
+     if(args[0]=="--custom-profile-list"){
+      Console.WriteLine(JsonSerializer.Serialize(new{Schema=CustomProfileStore.ExportSchema,Version=CustomProfileStore.CurrentSchema,Path=CustomProfileStore.ActivePath,LoadNote=CustomProfileStore.LastLoadNote,Profiles=CustomProfileStore.Load()},JsonOptions));
+      return 0;
+     }
+     if(args[0]=="--custom-profile-reset"){
+      var res=CustomProfileStore.ResetAll();
+      Console.WriteLine(JsonSerializer.Serialize(new{res.Ok,res.Code,res.Message},JsonOptions));
+      return res.Ok?0:1;
+     }
+     if(args[0]=="--custom-profile-remove"){
+      var res=CustomProfileStore.Remove(args[1]);
+      Console.WriteLine(JsonSerializer.Serialize(new{res.Ok,res.Code,res.Message},JsonOptions));
+      return res.Ok?0:1;
+     }
+     if(args[0]=="--custom-profile-export"){
+      string full=Path.GetFullPath(args[1]);
+      PatcherNativeIo.VerifyNoReparseInPath(full,allowMissingTail:true);
+      byte[] data=new UTF8Encoding(false).GetBytes(CustomProfileStore.ExportJson());
+      string tmp=full+"."+Guid.NewGuid().ToString("N")+".tmp";
+      try{
+       using(var fs=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None,4096,FileOptions.WriteThrough)){fs.Write(data,0,data.Length);fs.Flush(true);}
+       if(File.Exists(full))File.Replace(tmp,full,null,ignoreMetadataErrors:true);else File.Move(tmp,full);
+      }finally{try{if(File.Exists(tmp))File.Delete(tmp);}catch{}}
+      Console.WriteLine("CUSTOM_PROFILES_EXPORTED "+args[1]);
+      return 0;
+     }
+     if(args[0]=="--custom-profile-import"){
+      string full=Path.GetFullPath(args[1]);
+      PatcherNativeIo.VerifyNoReparseInPath(full);
+      string text;
+      using(var fs=new FileStream(full,FileMode.Open,FileAccess.Read,FileShare.Read)){
+       if(fs.Length>CustomProfileStore.MaxFileBytes)throw new FormatException("Custom profiles file exceeds 256 KiB");
+       using(var sr=new StreamReader(fs,new UTF8Encoding(false,true)))text=sr.ReadToEnd();
+      }
+      var res=CustomProfileStore.ImportJson(text,replace:args.Contains("--replace"));
+      Console.WriteLine(JsonSerializer.Serialize(new{res.Ok,res.Code,res.Message,res.ImportedCount},JsonOptions));
+      return res.Ok?0:1;
+     }
+     if(args[0]=="--custom-profile-add"){
+      string Val(string flag){int i=Array.IndexOf(args,flag);return i>=0&&i+1<args.Length?args[i+1]:"";}
+      var res=CustomProfileStore.Upsert(Val("--id"),Val("--name"),Val("--servers"),Val("--template"),Val("--note"));
+      Console.WriteLine(JsonSerializer.Serialize(new{res.Ok,res.Code,res.Message,res.Entry},JsonOptions));
+      return res.Ok?0:1;
+     }
+     if(args[0]=="--custom-profile-test"){
+      var entry=CustomProfileStore.Find(args[1]);
+      if(entry==null){Console.WriteLine(JsonSerializer.Serialize(new{Ok=false,Code="CUSTOM_PROFILE_NOT_FOUND",Detail="Custom profile not found: "+args[1]},JsonOptions));return 1;}
+      var vres=CustomProfileStore.VerifyProfileAsync(entry.Template,entry.Servers).GetAwaiter().GetResult();
+      Console.WriteLine(JsonSerializer.Serialize(vres,JsonOptions));
+      return vres.Ok?0:1;
+     }
+    }
     if(PatcherCli.TryHandle(args,out int patcherExit))return patcherExit;
     #if TESTS
 if(args.Length==1&&args[0]=="--assisted-contract-test")return OfflineTests.RunAssistedTests();
@@ -1049,8 +1248,8 @@ if(args.Length==1&&args[0]=="--policy-contract-test")return OfflineTests.RunPoli
     // Read-only, unelevated: Doctor's layers as JSON. Exit 0 = off or complete bounded network evidence; 1 = measured failure; 2 = incomplete/stale evidence.
     if(args.Length==1&&args[0]=="--doctor"){var rep=Doctor.RunAsync(new LiveDoctorProbe(),default).GetAwaiter().GetResult();Console.WriteLine(rep.ToJson());return rep.ExitCode;}
     // Preferences in one file (v1.4). Touches only settings.json: the bridge, autostart and the journal are not changed. A running window keeps its own copy until it saves.
-    if(args.Length==2&&args[0]=="--config-export"){File.WriteAllText(args[1],ConfigFile.Export(AppSettings.Load()));Console.WriteLine("CONFIG_EXPORTED "+args[1]);return 0;}
-    if(args.Length==2&&args[0]=="--config-import"){if(new FileInfo(args[1]).Length>512*1024)throw new FormatException("Config file exceeds 512 KiB");var res=ConfigFile.ImportAndSave(File.ReadAllText(args[1]),AppSettings.Load(),s=>s.SaveChecked());Console.WriteLine(JsonSerializer.Serialize(new{res.Ok,res.Code,res.Text},JsonOptions));return res.Ok?0:1;}
+    if(args.Length==2&&args[0]=="--config-export"){string full=Path.GetFullPath(args[1]);PatcherNativeIo.VerifyNoReparseInPath(full,allowMissingTail:true);File.WriteAllText(full,ConfigFile.Export(AppSettings.Load()),new UTF8Encoding(false));Console.WriteLine("CONFIG_EXPORTED "+args[1]);return 0;}
+    if(args.Length==2&&args[0]=="--config-import"){string full=Path.GetFullPath(args[1]);PatcherNativeIo.VerifyNoReparseInPath(full);string text;using(var fs=new FileStream(full,FileMode.Open,FileAccess.Read,FileShare.Read)){if(fs.Length>512*1024)throw new FormatException("Config file exceeds 512 KiB");using(var sr=new StreamReader(fs,new UTF8Encoding(false,true)))text=sr.ReadToEnd();}var res=ConfigFile.ImportAndSave(text,AppSettings.Load(),s=>s.SaveChecked());Console.WriteLine(JsonSerializer.Serialize(new{res.Ok,res.Code,res.Text},JsonOptions));return res.Ok?0:1;}
     // Read-only: the same pre-check that gates every UAC prompt. Exit 0 = CIM answered, 1 = blocked (nothing is changed either way).
     if(args.Length==1&&args[0]=="--preflight"){var guard=Recovery.CheckCimAsync(null,null,null,default).GetAwaiter().GetResult();Console.WriteLine(JsonSerializer.Serialize(guard,JsonOptions));return guard.Allowed?0:1;}
     // Read-only: the manual recovery text generated from an ownership journal (default: the live journal path; nothing is executed or written).
@@ -1059,7 +1258,7 @@ if(args.Length==1&&args[0]=="--policy-contract-test")return OfflineTests.RunPoli
     if(idIndex>=0&&!Guid.TryParseExact(operationId,"N",out _)){Console.Error.WriteLine("Invalid operation ID");return 1;}   // before anything is started: a mutation must not run and then lose its receipt
     bool hasServers=args.Contains("--servers");int serversIdx=Array.IndexOf(args,"--servers");
     bool hasTemplate=args.Contains("--template");int tmplIdx=Array.IndexOf(args,"--template");
-    // Read-only: the route-relevant context for the given DoH addresses. The elevated engine asks this before it writes (P2-A).
+    // Read-only route context for the given DoH addresses, queried by the elevated engine before writing.
     if(args.Length>=1&&args[0]=="--route-context"){
      int si=Array.IndexOf(args,"--servers");string[] pins=si>=0&&si+1<args.Length?args[si+1].Split(',',StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries):Array.Empty<string>();
      string route=EvidenceContext.RouteContext(pins);Console.WriteLine(JsonSerializer.Serialize(new{RouteContext=route},JsonOptions));return route==null?1:0;
@@ -1080,7 +1279,7 @@ if(args.Length==1&&args[0]=="--policy-contract-test")return OfflineTests.RunPoli
     if(args.Length==3&&args[0]=="--system-dns"){Console.WriteLine(JsonSerializer.Serialize(Wire.SystemQuery(args[1],args[2]=="AAAA"?28:1),JsonOptions));return 0;}
     if(args.Length==2&&args[0]=="--probe-domain"){Console.WriteLine(JsonSerializer.Serialize(new{Host=args[1],DoH=Servers.Select(ip=>Wire.Doh(args[1],1,ip,6)).ToArray(),System=(args[1]=="www.microsoft.com"||Hosts.Contains(args[1])?Wire.SystemQuery(args[1],1):(object)"SKIPPED: system query limited to known hosts")},JsonOptions));return 0;}
     if(args.Length==4&&args[0]=="--tls-probe"){if(!int.TryParse(args[2],out int tp)||!IPAddress.TryParse(args[1],out _))throw new ArgumentException("--tls-probe <ip> <port> <sni>");Console.WriteLine(JsonSerializer.Serialize(Probing.TlsAsync(args[1],tp,args[3],6000).GetAwaiter().GetResult(),JsonOptions));return 0;}
-    if(args.Contains("--profiles-list")){var cat=ProfileCatalog.BuiltIn;Console.WriteLine(JsonSerializer.Serialize(new{cat.Schema,cat.Version,cat.Updated,Targets=Targets,cat.GeminiTargets,cat.GoogleTargets,Profiles=cat.Profiles.Select(p=>new{p.Id,p.Slot,p.Template,p.Servers,p.Origin,p.KnownIssue,p.Experimental,p.Reserve,p.Evidence}).ToArray(),cat.Pending},JsonOptions));return 0;}
+    if(args.Contains("--profiles-list")){var cat=ProfileCatalog.BuiltIn;Console.WriteLine(JsonSerializer.Serialize(new{cat.Schema,cat.Version,cat.Updated,Targets=Targets,cat.GeminiTargets,cat.GoogleTargets,Profiles=cat.Profiles.Select(p=>new{p.Id,p.Slot,p.Template,p.Servers,p.Origin,p.KnownIssue,p.Experimental,p.Reserve,p.Evidence}).ToArray(),CustomProfiles=CustomProfileStore.Load(),cat.Pending},JsonOptions));return 0;}
     if(args.Contains("--verify-scripts")){var prep=ScriptStore.Prepare(false);ScriptStore.Verify(prep);Console.WriteLine(JsonSerializer.Serialize(new{Verified=true,prep.Directory,prep.Fingerprint,prep.Hashes,Exe=prep.ExePath},JsonOptions));return 0;}
     if(args.Length==2&&args[0]=="--export-scripts"){ScriptStore.Export(args[1]);Console.WriteLine("SCRIPTS_EXPORTED "+args[1]);return 0;}
 #if TESTS
@@ -1101,7 +1300,7 @@ if(args.Length==1&&args[0]=="--policy-contract-test")return OfflineTests.RunPoli
      int ai=Array.IndexOf(args,"--attempts");if(ai>=0){if(!int.TryParse(args[ai+1],out bo.Attempts)||bo.Attempts<1||bo.Attempts>20)throw new ArgumentException("--attempts must be 1..20");}
      int bi=Array.IndexOf(args,"--budget");if(bi>=0){if(!int.TryParse(args[bi+1],out int sec)||sec<5||sec>120)throw new ArgumentException("--budget must be 5..120 seconds");bo.TotalBudgetMs=sec*1000;}
      var specs=ProfileCatalog.BuiltIn.Profiles.AsEnumerable();
-     int oi=Array.IndexOf(args,"--only");if(oi>=0){var wanted=args[oi+1].Split(',',StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries);specs=wanted.Select(w=>ProfileCatalog.BuiltIn.Find(w)??throw new ArgumentException("Unknown profile: "+w)).Distinct();}
+     int oi=Array.IndexOf(args,"--only");if(oi>=0){var wanted=args[oi+1].Split(',',StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries);specs=wanted.Select(w=>ProfileCatalog.BuiltIn.Find(w)??CustomProfileStore.Find(w)?.ToProfileSpec()??throw new ArgumentException("Unknown profile: "+w)).Distinct();}
      var specList=specs.ToList();
      if(bi<0)bo.TotalBudgetMs=Math.Max(25000,Math.Min(65000,specList.Count*3500));
      BenchRun benchRun;
@@ -1112,16 +1311,16 @@ if(args.Length==1&&args[0]=="--policy-contract-test")return OfflineTests.RunPoli
     if(args.Length==2&&args[0]=="--bootstrap"){Console.WriteLine(JsonSerializer.Serialize(Bootstrap.RunAsync(args[1]).GetAwaiter().GetResult(),JsonOptions));return 0;}
     var autostart=RunAutostartCli(args);if(autostart!=null){Console.WriteLine(JsonSerializer.Serialize(autostart.Value.Response,JsonOptions));return autostart.Value.Code;}
 #if TESTS
-    if(args.Contains("--self-test")){Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);Application.EnableVisualStyles();return OfflineTests.Run();}
+    if(args.Contains("--self-test")){InitWinForms();return OfflineTests.Run();}
     if(args.Contains("--conflict-resolution-test"))return OfflineTests.RunConflictResolutionOnly();
-    if(args.Length==1&&args[0]=="--ui-stress"){Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);Application.EnableVisualStyles();return UiSurfaceCheck.Stress();}
-    if(args.Length==1&&args[0]=="--ui-surfaces"){Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);Application.EnableVisualStyles();return UiSurfaceCheck.Run();}
+    if(args.Length==1&&args[0]=="--ui-stress"){InitWinForms();return UiSurfaceCheck.Stress();}
+    if(args.Length==1&&args[0]=="--ui-surfaces"){InitWinForms();return UiSurfaceCheck.Run();}
 #endif
     if(args.Length==2&&args[0]=="--export-icon"){File.WriteAllBytes(args[1],Branding.IcoBytes());Console.WriteLine("ICON_EXPORTED "+args[1]);return 0;}
 #if TESTS
     if(args.Length>=2&&args[0]=="--ui-smoke") {
      // ui-smoke <png> [--bench]: renders every tab; with --bench also runs the real (read-only) benchmark through the UI and captures it mid-run and at the end.
-     Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);Application.EnableVisualStyles();
+     InitWinForms();
      if(args.Contains("--en"))L.En=true;   // en: the same shots in English
      int dpiAt=Array.IndexOf(args,"--dpi");int smokeDpi=0;if(dpiAt>=0&&(dpiAt+1>=args.Length||!int.TryParse(args[dpiAt+1],out smokeDpi)||smokeDpi<96||smokeDpi>480))throw new ArgumentException("--dpi needs a whole number from 96 to 480");
      string baseName=Path.ChangeExtension(args[1],null);
@@ -1208,8 +1407,42 @@ if(args.Length==1&&args[0]=="--policy-contract-test")return OfflineTests.RunPoli
         form.SmokePatchTarget(2,true,patchStates);shot(baseName+"_tab2_cli_expanded.png");
         var readyPatchStates=UiSurfaceCheck.PatchCaptureReadyStates();
         form.SmokePatchTarget(0,true,readyPatchStates);shot(baseName+"_tab2_unpatched_ready.png");
-        form.SelectTab(4);form.SetUpdateStateForTest(new UpdateCheckResult{State=UpdateState.UpdateAvailable,CurrentVersion=AppInfo.Version,LatestVersion="1.2.1"});
+        var sampleUpdate=new UpdateCheckResult{
+         State=UpdateState.UpdateAvailable,CurrentVersion=AppInfo.Version,LatestVersion="1.3.0",
+         ReleaseName="AGDNS 1.3.0",
+         ReleaseNotes="<img width=\"1916\" height=\"821\" alt=\"AGDNS\" src=\"https://github.com/user-attachments/assets/sample\" />\r\n\r\n> Стабилизационный релиз с улучшенной проверкой маршрута.\r\n\r\n## What's New\r\n- **DNS Bridge:** improved DNS bridge stability and route verification\r\n- **Benchmark:** faster DoH benchmark with `L1–L5` diagnostics\r\n- **Patcher:** updated rules for latest IDE/CLI builds",
+         PublishedUtc="2026-12-08T10:00:00Z",
+         AssetName="AntigravityGeminiDns-1.3.0-win-x64.zip",AssetSize=19200000,
+         AssetUrl="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.3.0/AntigravityGeminiDns-1.3.0-win-x64.zip",
+         AssetDigestSha256="A1B2C3D4E5F60718293A4B5C6D7E8F90123456789ABCDEF0123456789ABCDEF0",
+         ChecksumAssetName="SHA256SUMS.txt",
+         ChecksumAssetUrl="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.3.0/SHA256SUMS.txt",
+         ReleaseUrl="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.3.0"
+        };
+        form.SelectTab(4);form.SetUpdateStateForTest(sampleUpdate);
         Application.DoEvents();shot(baseName+"_info_update.png");
+        form.SetUpdateStateForTest(new UpdateCheckResult{State=UpdateState.UpToDate,CurrentVersion=AppInfo.Version,LatestVersion=AppInfo.Version});
+        Application.DoEvents();shot(baseName+"_info_uptodate.png");
+        form.SetUpdateStateForTest(new UpdateCheckResult{State=UpdateState.AheadOfRelease,CurrentVersion=AppInfo.Version,LatestVersion="1.2.1",ReleaseUrl=UpdateChecker.ReleasesPageUrl});
+        Application.DoEvents();shot(baseName+"_info_ahead.png");
+        form.SetUpdateStateForTest(new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=AppInfo.Version,ErrorCode="network".ToUpperInvariant()});
+        Application.DoEvents();shot(baseName+"_info_error.png");
+        form.SetUpdateInstallingForTest(L.T("Скачивание обновления…"),"1.3.0 · 48%",0.48f);
+        Application.DoEvents();shot(baseName+"_info_installing.png");
+        form.SetUpdateStateForTest(new UpdateCheckResult{State=UpdateState.UpToDate,CurrentVersion=AppInfo.Version,LatestVersion=AppInfo.Version});
+        form.OpenChangelogForTest();
+        Application.DoEvents();shot(baseName+"_info_changelog.png");
+        form.CloseChangelogForTest();
+        form.SetUpdateStateForTest(sampleUpdate);
+        Application.DoEvents();
+        using(var ud=new UpdateDetailsDialog(sampleUpdate,true)){
+         ud.PrepareForCapture();ud.Show();Application.DoEvents();if(smokeDpi>0)UiSurfaceCheck.ChangeDpi(ud,smokeDpi);ud.FitToWorkArea();Application.DoEvents();
+         using(var us=new Bitmap(ud.Width,ud.Height)){ud.DrawToBitmap(us,new Rectangle(Point.Empty,us.Size));us.Save(baseName+"_update_details.png");}ud.Close();
+        }
+        using(var cp=new CustomProfilesForm(Path.Combine(Path.GetTempPath(),"agdns_smoke_custom_profiles_"+Guid.NewGuid().ToString("N")+".json"))){
+         cp.PrepareForCapture();cp.Show();Application.DoEvents();if(smokeDpi>0)UiSurfaceCheck.ChangeDpi(cp,smokeDpi);cp.FitToWorkArea();Application.DoEvents();
+         using(var cps=new Bitmap(cp.Width,cp.Height)){cp.DrawToBitmap(cps,new Rectangle(Point.Empty,cps.Size));cps.Save(baseName+"_custom_profiles.png");}cp.Close();
+        }
         form.SelectTab(3);form.ApplyElevatedInfo(new ElevatedStartupInfo(ElevatedStartupState.On,ElevatedStartup.InstalledExe,"OK"));Application.DoEvents();shot(baseName+"_tab4_settings.png");
         form.SelectTab(0);
         File.WriteAllText(baseName+"_presentation.json",JsonSerializer.Serialize(presentationStates,new JsonSerializerOptions{WriteIndented=true}),new UTF8Encoding(false));
@@ -1227,42 +1460,56 @@ if(args.Length==1&&args[0]=="--policy-contract-test")return OfflineTests.RunPoli
      long? integrationUntil=null;int integrationAt=Array.IndexOf(args,"--not-after-ms");
      if(integrationAt>=0)integrationUntil=long.Parse(args[integrationAt+1],System.Globalization.CultureInfo.InvariantCulture);
      if(!IsAdmin()){var elevated=Elevate("integration",requestedNotAfterMs:integrationUntil).GetAwaiter().GetResult();Console.WriteLine(elevated.Output);return elevated.Code;}
-     PendingElevation.EnsureMarked(operationId,"integration",integrationUntil.HasValue?DateTimeOffset.FromUnixTimeMilliseconds(integrationUntil.Value):DateTimeOffset.UtcNow.Add(ElevationWait("integration")));
-     ReceiptHold.Begin(operationId,"integration");
+     bool createdIntMarker=false;
+     try{
+      createdIntMarker=PendingElevation.EnsureMarked(operationId,"integration",integrationUntil.HasValue?DateTimeOffset.FromUnixTimeMilliseconds(integrationUntil.Value):DateTimeOffset.UtcNow.Add(ElevationWait("integration")));
+      ReceiptHold.Begin(operationId,"integration");
+     }catch(Exception ex){
+      ReceiptHold.ReleaseUncertain(operationId);
+      if(createdIntMarker&&!File.Exists(MutationReceipt(operationId)))PendingElevation.Clear(operationId);
+      Console.WriteLine(JsonSerializer.Serialize(new{State="Not changed",Code="DURABLE_ADMISSION_FAILED",Detail=ex.Message},JsonOptions));
+      return idIndex>=0?MutationAdmissionRejectedExit:1;
+     }
      if(integrationUntil.HasValue&&DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()>integrationUntil.Value){Console.WriteLine(SaveMutation("{\"Code\":\"ELEVATION_EXPIRED\"}",operationId,1));return 1;}
      var integrationScripts=ScriptStore.Prepare(true);ScriptStore.Verify(integrationScripts);
      var psi=SystemModulesOnly(new ProcessStartInfo(PowerShell){UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardInputEncoding=new UTF8Encoding(false),StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8});
      foreach(string a in new[]{"-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",integrationScripts.Script("Integration.ps1"),"-EngineService"})psi.ArgumentList.Add(a);
      if(integrationUntil.HasValue){psi.ArgumentList.Add("-NotAfterMs");psi.ArgumentList.Add(integrationUntil.Value.ToString(System.Globalization.CultureInfo.InvariantCulture));}
-     using(var p=Process.Start(psi)){
-      if(p==null)return 1;
+     var intLaunch=StartEngineProcess(psi);
+     if(intLaunch.Process==null){Console.WriteLine(SaveMutation(intLaunch.Failure,operationId,1));return 1;}
+     using(var p=intLaunch.Process){
       var stdout=p.StandardOutput.ReadToEndAsync();
       using var channel=new EngineChannel.Attached(p);
       using(var cts=new CancellationTokenSource(TimeSpan.FromSeconds(180))){
        try{
         p.WaitForExitAsync(cts.Token).GetAwaiter().GetResult();
         string output=stdout.GetAwaiter().GetResult();string err=channel.Errors;
-        output=SaveMutation(output,operationId,p.ExitCode);
-        Console.WriteLine(output);Console.Error.WriteLine(err);return p.ExitCode;
+        var norm=MutationEngineResult("integration",p.ExitCode,output,err);
+        string saved=SaveMutation(norm.Output,operationId,norm.Code);
+        Console.WriteLine(saved);Console.Error.WriteLine(err);return norm.Code;
        }catch(OperationCanceledException){
         bool terminal=Recovery.TerminateChild(p).GetAwaiter().GetResult();
-        if(!terminal)ReceiptHold.Uncertain=true;
-        if(terminal)Console.WriteLine(SaveMutation("{\"Code\":\"ENGINE_TIMEOUT\"}",operationId,1460));
-        Console.Error.WriteLine(terminal?"Integration deadline elapsed; terminal exit confirmed":"Integration terminal exit unconfirmed; Started receipt retained");
+        bool drained=channel.WaitForDrain(2000);
+        bool confirmed=terminal&&drained;
+        if(!confirmed)ReceiptHold.Uncertain=true;
+        if(confirmed)Console.WriteLine(SaveMutation("{\"Code\":\"ENGINE_TIMEOUT\"}",operationId,1460));
+        Console.Error.WriteLine(confirmed?"Integration deadline elapsed; terminal exit confirmed":"Integration terminal exit unconfirmed; Started receipt retained");
         return 1460;
        }
       }
      }
     }
-    string action=args.Contains("--diagnose")||args.Contains("--export-report")?"diagnose":args.Contains("--enable")?"enable":args.Contains("--restore")?"restore":args.Contains("--resolve-conflicts")?"resolve-conflicts":args.Contains("--rollback-conflicts")?"rollback-conflicts":args.Contains("--status")?"status":null;
+    string action=args.Contains("--diagnose")||args.Contains("--export-report")?"diagnose":args.Contains("--enable")?"enable":args.Contains("--restore")?"restore":args.Contains("--resolve-conflicts")||args.Contains("--resolve-zapret")?"resolve-conflicts":args.Contains("--rollback-conflicts")?"rollback-conflicts":args.Contains("--status")?"status":null;
     if(action!=null) {
      var netArgs=ParseNetworkArgs(args);
-     string profName=args.Contains("--profile")&&Array.IndexOf(args,"--profile")+1<args.Length?args[Array.IndexOf(args,"--profile")+1]:null;
+     string rawProf=args.Contains("--profile")&&Array.IndexOf(args,"--profile")+1<args.Length?args[Array.IndexOf(args,"--profile")+1]:null;
+     string trimmedProf=rawProf?.Trim().Trim('"','\'');
+     string profName=!string.IsNullOrWhiteSpace(trimmedProf)&&KnownProfiles.ContainsKey(trimmedProf)?trimmedProf:null;
      bool mutation=action=="enable"||action=="restore"||action=="resolve-conflicts"||action=="rollback-conflicts";
      var conflictOpts=action=="resolve-conflicts"||action=="rollback-conflicts"?new ConflictActionOptions{
       Stale=args.Contains("--resolve-stale"),Nrpt=args.Contains("--resolve-nrpt"),Hosts=args.Contains("--resolve-hosts"),
       Doh=args.Contains("--resolve-doh"),Firewall=args.Contains("--resolve-firewall"),AltHosts=args.Contains("--alt-hosts"),
-      PermanentCleanup=args.Contains("--permanent-cleanup")
+      Zapret=args.Contains("--resolve-zapret"),PermanentCleanup=args.Contains("--permanent-cleanup")
      }:null;
      string expectedNative=null;long? expectedUntil=null;int preparedAt=Array.IndexOf(args,"--prepared-revision");
      if(preparedAt>=0){expectedNative=args[preparedAt+1];expectedUntil=long.Parse(args[Array.IndexOf(args,"--prepared-until-ms")+1],System.Globalization.CultureInfo.InvariantCulture);if(!mutation)throw new ArgumentException("Prepared revision requires a canonical native mutation");}
@@ -1279,27 +1526,61 @@ if(args.Length==1&&args[0]=="--policy-contract-test")return OfflineTests.RunPoli
       // A parent is already waiting for this elevated request's terminal receipt.
       // Refusing another pending operation must not strand our own admission.
       if(IsAdmin()&&idIndex>=0) {
-       try{PendingElevation.EnsureMarked(operationId,action,notAfter.HasValue?DateTimeOffset.FromUnixTimeMilliseconds(notAfter.Value):DateTimeOffset.UtcNow.Add(ElevationWait(action)));ReceiptHold.Begin(operationId,action);refusal=SaveMutation(refusal,operationId,1);}
-       catch(Exception ex){Console.WriteLine(JsonSerializer.Serialize(new{State="Not changed",Code="DURABLE_ADMISSION_FAILED",Detail=ex.Message},JsonOptions));return MutationAdmissionRejectedExit;}
+       bool createdRefusalMarker=false;
+       try{createdRefusalMarker=PendingElevation.EnsureMarked(operationId,action,notAfter.HasValue?DateTimeOffset.FromUnixTimeMilliseconds(notAfter.Value):DateTimeOffset.UtcNow.Add(ElevationWait(action)));ReceiptHold.Begin(operationId,action);refusal=SaveMutation(refusal,operationId,1);}
+       catch(Exception ex){ReceiptHold.ReleaseUncertain(operationId);if(createdRefusalMarker&&!File.Exists(MutationReceipt(operationId)))PendingElevation.Clear(operationId);Console.WriteLine(JsonSerializer.Serialize(new{State="Not changed",Code="DURABLE_ADMISSION_FAILED",Detail=ex.Message},JsonOptions));return MutationAdmissionRejectedExit;}
       }
       Console.WriteLine(refusal);return 1;
      }
      if(mutation&&notAfter!=null&&DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()>notAfter&&!IsAdmin()){Console.WriteLine("{\"Code\":\"ELEVATION_EXPIRED\"}");return 1;}
+     bool needAutoIpBootstrap=(action=="enable"||(action=="resolve-conflicts"&&conflictOpts?.AltHosts==true))
+      &&!string.IsNullOrWhiteSpace(netArgs.Template)
+      &&!string.Equals(netArgs.Template,DefaultTemplate,StringComparison.OrdinalIgnoreCase)
+      &&(netArgs.Servers==null||netArgs.Servers.Length==0);
      if(mutation&&!IsAdmin()){
       // no UAC prompt and no mutation while CIM/WMI does not answer.
       var guard=Recovery.CheckCimAsync(netArgs.Servers,netArgs.Template,profName,default).GetAwaiter().GetResult();
       if(!guard.Allowed){Console.WriteLine(Recovery.BlockedJson(action,guard,Recovery.ReadJournal()));return 1;}
+      if(needAutoIpBootstrap){
+       try{
+        var discovered=Bootstrap.PinnedAsync(netArgs.Template).GetAwaiter().GetResult();
+        if(discovered==null||discovered.Length==0){
+         Console.WriteLine(JsonSerializer.Serialize(new{State="Not changed",Code="NO_ADDRESSES_FOR_PROFILE",Detail="No public TLS-verified IPv4 addresses discovered for "+netArgs.Template},JsonOptions));
+         return 1;
+        }
+        netArgs=(discovered,netArgs.Template,netArgs.Plain);
+       }catch(BootstrapTimeoutException){
+        Console.WriteLine(JsonSerializer.Serialize(new{State="Not changed",Code="BOOTSTRAP_TIMEOUT",Detail="Timed out discovering IPv4 addresses for "+netArgs.Template},JsonOptions));
+        return 1;
+       }
+      }
       var elevated=Elevate(action,args.Contains("--trust-proxy"),args.Contains("--plain"),netArgs.Servers,netArgs.Template,profName,default,args.Contains("--repair"),null,expectedNative,expectedUntil,expectedRouteContext:routeExpected,requestedNotAfterMs:notAfter,expectedRouteDestinations:routeDestinations,conflictOptions:conflictOpts).GetAwaiter().GetResult();
       if(action=="restore"&&elevated.Code==1460){Console.WriteLine(Recovery.UnconfirmedJson("ELEVATION_TIMEOUT",Recovery.ReadJournal()));return 1;}
       Console.WriteLine(elevated.Output);return elevated.Code;
      }
      // A child started by a window (it has the window's operation id): its receipt exists as Started from here on and stays open while it runs.
      if(mutation) {
-      try{PendingElevation.EnsureMarked(operationId,action,notAfter.HasValue?DateTimeOffset.FromUnixTimeMilliseconds(notAfter.Value):DateTimeOffset.UtcNow.Add(ElevationWait(action)));ReceiptHold.Begin(operationId,action);}
-      catch(Exception ex){Console.WriteLine(JsonSerializer.Serialize(new{State="Not changed",Code="DURABLE_ADMISSION_FAILED",Detail=ex.Message},JsonOptions));return idIndex>=0?MutationAdmissionRejectedExit:1;}
+      bool createdCliMarker=false;
+      try{createdCliMarker=PendingElevation.EnsureMarked(operationId,action,notAfter.HasValue?DateTimeOffset.FromUnixTimeMilliseconds(notAfter.Value):DateTimeOffset.UtcNow.Add(ElevationWait(action)));ReceiptHold.Begin(operationId,action);}
+      catch(Exception ex){ReceiptHold.ReleaseUncertain(operationId);if(createdCliMarker&&!File.Exists(MutationReceipt(operationId)))PendingElevation.Clear(operationId);Console.WriteLine(JsonSerializer.Serialize(new{State="Not changed",Code="DURABLE_ADMISSION_FAILED",Detail=ex.Message},JsonOptions));return idIndex>=0?MutationAdmissionRejectedExit:1;}
      }
      // The requesting window stopped waiting at --not-after-ms: a late UAC approval changes nothing, and still leaves the receipt the window looks for.
      if(notAfter!=null&&DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()>notAfter){string late=JsonSerializer.Serialize(new{State="Not changed",Code="ELEVATION_EXPIRED",Detail="approved after the requesting window stopped waiting; nothing was changed"},JsonOptions);Console.WriteLine(SaveMutation(late,operationId,1));return 1;}
+     if(needAutoIpBootstrap){
+      try{
+       var discovered=Bootstrap.PinnedAsync(netArgs.Template).GetAwaiter().GetResult();
+       if(discovered==null||discovered.Length==0){
+        string noAddr=JsonSerializer.Serialize(new{State="Not changed",Code="NO_ADDRESSES_FOR_PROFILE",Detail="No public TLS-verified IPv4 addresses discovered for "+netArgs.Template},JsonOptions);
+        if(mutation)noAddr=SaveMutation(noAddr,operationId,1);
+        Console.WriteLine(noAddr);return 1;
+       }
+       netArgs=(discovered,netArgs.Template,netArgs.Plain);
+      }catch(BootstrapTimeoutException){
+       string btErr=JsonSerializer.Serialize(new{State="Not changed",Code="BOOTSTRAP_TIMEOUT",Detail="Timed out discovering IPv4 addresses for "+netArgs.Template},JsonOptions);
+       if(mutation)btErr=SaveMutation(btErr,operationId,1);
+       Console.WriteLine(btErr);return 1;
+      }
+     }
      var result=Engine(action,args.Contains("--trust-proxy"),args.Contains("--plain"),netArgs.Servers,netArgs.Template,profName,default,null,args.Contains("--repair"),expectedNative,expectedUntilMs:expectedUntil,notAfterMs:notAfter,expectedRouteContext:routeExpected,expectedRouteDestinations:routeDestinations,conflictOptions:conflictOpts).GetAwaiter().GetResult();
      // An engine restore that ran out of time did not finish: say so with the manual steps instead of a bare timeout.
      if(action=="restore"&&result.Code==1460)result=(1,Recovery.UnconfirmedJson("ENGINE_TIMEOUT",Recovery.ReadJournal()));
@@ -1310,30 +1591,17 @@ if(args.Length==1&&args[0]=="--policy-contract-test")return OfflineTests.RunPoli
     if(args.Length>0){throw new ArgumentException("Unknown CLI command or arguments: "+string.Join(" ",args));}
     openingWindow=true;
     FreeConsole();
-    // A separately versioned candidate must open its own window instead of silently focusing the older release.
-    string copyIdentity=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(Environment.ProcessPath??AppContext.BaseDirectory).ToUpperInvariant()))).Substring(0,16);
-    string uiInstance=AppInfo.Version+"-"+copyIdentity+(catalogUiIdentity==null?"":"-catalog-"+catalogUiIdentity);
-    // Create the signal before publishing the first instance via its mutex. An early duplicate
-    // can then signal it while the first window is still being constructed.
-    EventWaitHandle showEvent;
-    try{showEvent=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\"+AppIdentity.StorageName+"Show-"+uiInstance);}
-    catch(UnauthorizedAccessException){return 0;}
-    using(showEvent){
-     Mutex uiMutex;
-     bool createdNew;
-     try{uiMutex=new Mutex(false,@"Local\"+AppIdentity.StorageName+"UI-"+uiInstance,out createdNew);}
-     catch(UnauthorizedAccessException){return 0;}
-     using(uiMutex){
-      if(!createdNew){if(!minimized)showEvent.Set();return 0;}
-      Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
-      // Write the stack of UI handler failures to ui-errors.log.
-      Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);Application.ThreadException+=(s,e)=>UiDiag.Thread(e.Exception);
-      // Judge the previous window session, then mark this one as running.
-      CrashGuard.Start();
-      bool abortedBusy=false;
-      using(var form=new MainForm(startHidden:minimized)){form.RegisterShowEvent(showEvent);Application.Run(form);abortedBusy=form.AbortedBusyOnClose;}
-      if(!abortedBusy)CrashGuard.MarkClean();
-     }
+    if(!SingleInstanceIpc.TryAcquire(catalogUiIdentity,minimized,out var uiMutex,out var showEvent))return 0;
+    using(showEvent)
+    using(uiMutex){
+     InitWinForms();
+     // Write the stack of UI handler failures to ui-errors.log.
+     Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);Application.ThreadException+=(s,e)=>UiDiag.Thread(e.Exception);
+     // Judge the previous window session, then mark this one as running.
+     CrashGuard.Start();
+     bool abortedBusy=false;
+     using(var form=new MainForm(startHidden:minimized)){form.RegisterShowEvent(showEvent);Application.Run(form);abortedBusy=form.AbortedBusyOnClose;}
+     if(!abortedBusy)CrashGuard.MarkClean();
     }
     return 0;
    }catch(Exception e){
@@ -1341,8 +1609,156 @@ if(args.Length==1&&args[0]=="--policy-contract-test")return OfflineTests.RunPoli
      UiDiag.Enabled=true;UiDiag.Thread(e);
      MessageBox.Show(L.En?"AGDNS could not open. See ui-errors.log in the application data folder.":"Не удалось открыть AGDNS. Подробности записываются в ui-errors.log в папке данных приложения.","AGDNS",MessageBoxButtons.OK,MessageBoxIcon.Error);
     }else Console.Error.WriteLine(e.GetType().Name+": "+e.Message);
-    return 1;
+    return e.Message.Contains("TEST_STAND_NOT_IN_RELEASE",StringComparison.Ordinal)?3:1;
    }
+  }
+
+  static bool winFormsInitialized;
+  static void InitWinForms() {
+   if(!winFormsInitialized){
+    winFormsInitialized=true;
+    Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+    Application.EnableVisualStyles();
+    try{Application.SetCompatibleTextRenderingDefault(false);}catch(InvalidOperationException){}
+   }
+  }
+ }
+
+ // Single GUI IPC per user SID + session, independent of copy path/version and elevation/MIC.
+ internal static class SingleInstanceIpc {
+  const int ErrorAlreadyExists=183;
+  const uint SddlRevision1=1,SeKernelObject=6,OwnerSecurityInformation=1,LabelSecurityInformation=0x00000010,EventModifyState=0x0002,ReadControl=0x00020000,Synchronize=0x00100000;
+  const byte SystemMandatoryLabelAceType=0x11;
+  const uint MediumMandatoryRid=0x2000;
+  [StructLayout(LayoutKind.Sequential)]struct SECURITY_ATTRIBUTES{public int nLength;public IntPtr lpSecurityDescriptor;public int bInheritHandle;}
+  [DllImport("advapi32.dll",CharSet=CharSet.Unicode,SetLastError=true)]static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW(string sddl,uint rev,out IntPtr sd,out uint sdSize);
+  [DllImport("advapi32.dll",CharSet=CharSet.Unicode,SetLastError=true)]static extern bool ConvertSidToStringSidW(IntPtr pSid,out IntPtr strSid);
+  [DllImport("advapi32.dll",SetLastError=true)]static extern uint GetSecurityInfo(IntPtr handle,uint objType,uint secInfo,out IntPtr pSidOwner,out IntPtr pSidGroup,out IntPtr pDacl,out IntPtr pSacl,out IntPtr pSecDesc);
+  [DllImport("advapi32.dll",SetLastError=true)]static extern bool GetAce(IntPtr pAcl,uint dwAceIndex,out IntPtr pAce);
+  [DllImport("user32.dll",SetLastError=true)]static extern bool AllowSetForegroundWindow(uint dwProcessId);
+  [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]static extern Microsoft.Win32.SafeHandles.SafeWaitHandle CreateEventW(ref SECURITY_ATTRIBUTES sa,bool manualReset,bool initialState,string name);
+  [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]static extern Microsoft.Win32.SafeHandles.SafeWaitHandle OpenEventW(uint access,bool inherit,string name);
+  [DllImport("kernel32.dll",SetLastError=true)]static extern bool SetEvent(Microsoft.Win32.SafeHandles.SafeWaitHandle hEvent);
+  [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]static extern Microsoft.Win32.SafeHandles.SafeWaitHandle CreateMutexW(ref SECURITY_ATTRIBUTES sa,bool initialOwner,string name);
+  [DllImport("kernel32.dll",SetLastError=true)]static extern IntPtr LocalFree(IntPtr hMem);
+
+  internal static string CurrentUserSid(){
+   try{return System.Security.Principal.WindowsIdentity.GetCurrent()?.User?.Value;}catch{return null;}
+  }
+  internal static string BuildInstanceName(string kind,string userSid,string catalogUiIdentity=null){
+   string sidHash=string.IsNullOrWhiteSpace(userSid)?"UNKNOWN":Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(userSid.Trim().ToUpperInvariant()))).Substring(0,16);
+   string cat=string.IsNullOrWhiteSpace(catalogUiIdentity)?"":"-catalog-"+catalogUiIdentity;
+   return @"Local\"+AppIdentity.StorageName+"-"+kind+"-v2-"+sidHash+cat;
+  }
+  internal static string BuildInstanceSddl(string userSid,bool isEvent){
+   if(!ElevatedStartup.ValidSid(userSid))throw new ArgumentException("INVALID_USER_SID");
+   string userAccess=isEvent?"0x001F0003":"0x001F0001";
+   // Restrict DACL strictly to SYSTEM, Builtin Admins, and target User SID; stamp Medium Mandatory Label (NO_WRITE_UP)
+   // so Medium and High IL processes of the same user can coordinate across UIPI/MIC while Low IL / other users cannot.
+   return $"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;{userAccess};;;{userSid})S:(ML;;NW;;;ME)";
+  }
+  static bool HasTrustedMandatoryLabel(IntPtr pSacl){
+   if(pSacl==IntPtr.Zero)return false;
+   ushort aceCount=(ushort)Marshal.ReadInt16(pSacl,4);
+   for(uint i=0;i<aceCount;i++){
+    if(!GetAce(pSacl,i,out IntPtr pAce)||pAce==IntPtr.Zero)continue;
+    byte aceType=Marshal.ReadByte(pAce,0);
+    if(aceType!=SystemMandatoryLabelAceType)continue;
+    IntPtr pLabelStr=IntPtr.Zero;
+    try{
+     if(!ConvertSidToStringSidW(IntPtr.Add(pAce,8),out pLabelStr)||pLabelStr==IntPtr.Zero)return false;
+     string labelSid=Marshal.PtrToStringUni(pLabelStr)??"";
+     if(!labelSid.StartsWith("S-1-16-",StringComparison.Ordinal))return false;
+     if(!uint.TryParse(labelSid.Substring(7),System.Globalization.NumberStyles.None,System.Globalization.CultureInfo.InvariantCulture,out uint rid))return false;
+     return rid>=MediumMandatoryRid;
+    }finally{if(pLabelStr!=IntPtr.Zero)LocalFree(pLabelStr);}
+   }
+   return false;
+  }
+  internal static bool IsTrustedOwner(Microsoft.Win32.SafeHandles.SafeWaitHandle handle,string expectedUserSid){
+   if(handle==null||handle.IsInvalid||!ElevatedStartup.ValidSid(expectedUserSid))return false;
+   IntPtr pSecDesc=IntPtr.Zero,pStr=IntPtr.Zero;
+   try{
+    uint rc=GetSecurityInfo(handle.DangerousGetHandle(),SeKernelObject,OwnerSecurityInformation|LabelSecurityInformation,out IntPtr pOwner,out _,out _,out IntPtr pSacl,out pSecDesc);
+    if(rc!=0||pOwner==IntPtr.Zero)return false;
+    if(!ConvertSidToStringSidW(pOwner,out pStr)||pStr==IntPtr.Zero)return false;
+    string owner=Marshal.PtrToStringUni(pStr)??"";
+    bool ownerOk=string.Equals(owner,expectedUserSid,StringComparison.OrdinalIgnoreCase)||
+                 string.Equals(owner,"S-1-5-18",StringComparison.OrdinalIgnoreCase)||
+                 string.Equals(owner,"S-1-5-32-544",StringComparison.OrdinalIgnoreCase);
+    return ownerOk&&HasTrustedMandatoryLabel(pSacl);
+   }finally{
+    if(pStr!=IntPtr.Zero)LocalFree(pStr);
+    if(pSecDesc!=IntPtr.Zero)LocalFree(pSecDesc);
+   }
+  }
+  internal static bool TryCreateGuardedEvent(string name,string userSid,out Microsoft.Win32.SafeHandles.SafeWaitHandle handle,out bool createdNew){
+   handle=null;createdNew=false;
+   IntPtr pSd=IntPtr.Zero;
+   try{
+    string sddl=BuildInstanceSddl(userSid,isEvent:true);
+    if(!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl,SddlRevision1,out pSd,out _))return false;
+    var sa=new SECURITY_ATTRIBUTES{nLength=Marshal.SizeOf<SECURITY_ATTRIBUTES>(),lpSecurityDescriptor=pSd,bInheritHandle=0};
+    var h=CreateEventW(ref sa,false,false,name);
+    int err=Marshal.GetLastWin32Error();
+    if(h==null||h.IsInvalid){h?.Dispose();return false;}
+    if(!IsTrustedOwner(h,userSid)){h.Dispose();return false;}
+    createdNew=err!=ErrorAlreadyExists;handle=h;return true;
+   }finally{if(pSd!=IntPtr.Zero)LocalFree(pSd);}
+  }
+  internal static bool TryCreateGuardedMutex(string name,string userSid,out Microsoft.Win32.SafeHandles.SafeWaitHandle handle,out bool createdNew){
+   handle=null;createdNew=false;
+   IntPtr pSd=IntPtr.Zero;
+   try{
+    string sddl=BuildInstanceSddl(userSid,isEvent:false);
+    if(!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl,SddlRevision1,out pSd,out _))return false;
+    var sa=new SECURITY_ATTRIBUTES{nLength=Marshal.SizeOf<SECURITY_ATTRIBUTES>(),lpSecurityDescriptor=pSd,bInheritHandle=0};
+    var h=CreateMutexW(ref sa,false,name);
+    int err=Marshal.GetLastWin32Error();
+    if(h==null||h.IsInvalid){h?.Dispose();return false;}
+    if(!IsTrustedOwner(h,userSid)){h.Dispose();return false;}
+    createdNew=err!=ErrorAlreadyExists;handle=h;return true;
+   }finally{if(pSd!=IntPtr.Zero)LocalFree(pSd);}
+  }
+  internal static bool TrySignalExistingShowEvent(string showName,string userSid){
+   for(int attempt=0;attempt<5;attempt++){
+    using var h=OpenEventW(EventModifyState|Synchronize|ReadControl,false,showName);
+    int err=Marshal.GetLastWin32Error();
+    if(h!=null&&!h.IsInvalid){
+     if(!IsTrustedOwner(h,userSid))return false;
+     try{AllowSetForegroundWindow(unchecked((uint)-1));}catch{}
+     return SetEvent(h);
+    }
+    // Primary instance may still be between CreateMutexW and CreateEventW during simultaneous startup.
+    if(err!=2||attempt==4)return false;
+    Thread.Sleep(20);
+   }
+   return false;
+  }
+  internal static bool TryAcquire(string catalogUiIdentity,bool minimized,out Mutex uiMutex,out EventWaitHandle showEvent){
+   uiMutex=null;showEvent=null;
+   string sid=CurrentUserSid();
+   if(!ElevatedStartup.ValidSid(sid))return false;
+   string showName=BuildInstanceName("Show",sid,catalogUiIdentity);
+   string mutexName=BuildInstanceName("UI",sid,catalogUiIdentity);
+   if(!TryCreateGuardedMutex(mutexName,sid,out var mutexHandle,out bool createdNew)){
+    if(!minimized)TrySignalExistingShowEvent(showName,sid);
+    return false;
+   }
+   if(!createdNew){
+    mutexHandle.Dispose();
+    if(!minimized)TrySignalExistingShowEvent(showName,sid);
+    return false;
+   }
+   if(!TryCreateGuardedEvent(showName,sid,out var showHandle,out _)){
+    mutexHandle.Dispose();
+    return false;
+   }
+   showEvent=new EventWaitHandle(false,EventResetMode.AutoReset);
+   var oldEv=showEvent.SafeWaitHandle;showEvent.SafeWaitHandle=showHandle;oldEv?.Dispose();
+   uiMutex=new Mutex(false);
+   var oldMu=uiMutex.SafeWaitHandle;uiMutex.SafeWaitHandle=mutexHandle;oldMu?.Dispose();
+   return true;
   }
  }
 }

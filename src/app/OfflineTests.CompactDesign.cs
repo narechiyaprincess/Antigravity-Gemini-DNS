@@ -44,6 +44,7 @@ namespace AntigravityGeminiDns {
     foreach(bool english in new[]{false,true}){
      L.En=english;
      using(var form=new MainForm(true)){
+      form.WorkAreaForTest=()=>new Rectangle(0,0,2560,1440);
       form.Show();Application.DoEvents();
       int baselineGlyphHeight=0,baselineActionGlyphHeight=0;
       foreach(int dpi in new[]{96,120,144,168,192}){
@@ -82,7 +83,7 @@ namespace AntigravityGeminiDns {
        form.SelectTab(1);Application.DoEvents();
        using(var bitmap=new Bitmap(table.Width,table.Height)){
         table.DrawToBitmap(bitmap,new Rectangle(Point.Empty,bitmap.Size));renders++;
-        float k=form.DeviceDpi/96f,rh=Math.Min(60*k,(table.Height-26*k-6*k)/table.Rows.Count);
+        float k=form.DeviceDpi/96f,rh=table.RowHeightPx;
         var rightEdges=new List<int>();var availabilityEdges=new List<int>();
         for(int row=0;row<table.Rows.Count;row++){
          int top=(int)Math.Ceiling(26*k+row*rh+4*k),bottom=(int)Math.Floor(26*k+(row+1)*rh-7*k);

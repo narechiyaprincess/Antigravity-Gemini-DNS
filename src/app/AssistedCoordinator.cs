@@ -30,7 +30,7 @@ namespace AntigravityGeminiDns {
   // Read-only: exact own process completion plus protected, current journal authority.
   Task<bool> RecoveryQuiescent(CancellationToken token);
   bool RecoveryAuthority(AssistedSnapshot current);
-  // Elevations of this or an earlier window whose end was not seen (v1.2.0 S02-T04): kept on disk, not only in this coordinator.
+  // Unconfirmed elevations from this or an earlier window are persisted on disk across restarts.
   PendingElevation.State PersistedUncertainty()=>PendingElevation.State.None;
   void ClearPersistedUncertainty(){}
  }
@@ -164,7 +164,9 @@ namespace AntigravityGeminiDns {
       if(SameContext(recoveryFresh,confirmed)&&recoveryBackend.RecoveryAuthority(confirmed)&&Fresh(off,confirmed,"NATIVE_OFF")) {
        recoveryVerified=true;ClearRecovery();return Result(AssistedOutcome.DisabledVerified,"RECOVERY_ALREADY_RESTORED_VERIFIED",false,confirmed.Output,off);
       }
-      return Uncertain("RESTORE_UNCONFIRMED",confirmed?.Output);
+      if(!SameContext(recoveryFresh,confirmed)||!recoveryBackend.RecoveryAuthority(confirmed)||off.Passed)
+       return Uncertain("RESTORE_UNCONFIRMED",confirmed?.Output);
+      // Policy journal is Restored/Absent, but Verify found remaining AltHosts/disconnect-pending state: fall through to guarded Disable.
      }
      recoveryAdmission=recoveryFresh;
      // Keep uncertainty latched until the guarded Restore and post-check actually succeed.
@@ -179,7 +181,7 @@ namespace AntigravityGeminiDns {
      if(recoveryVerified&&(before.Phase=="Restored"||before.Phase=="Absent")&&!before.Active) {
       var off=await backend.Verify(request,before,token);var current=await backend.Capture(request,token);
       if(SameContext(before,current)&&Fresh(off,current,"NATIVE_OFF"))return Result(AssistedOutcome.DisabledVerified,"ALREADY_DISABLED_VERIFIED",false,current.Output,off);
-      return Uncertain("RESTORE_UNCONFIRMED",current.Output);
+      if(!SameContext(before,current)||off.Passed)return Uncertain("RESTORE_UNCONFIRMED",current.Output);
      }
      mutationBefore=before;started=true;var child=await backend.Disable(request,before,token);
      if(!child.Quiescent)return Uncertain("DISABLE_CHILD_UNCONFIRMED",child.Output);

@@ -1,5 +1,7 @@
 # Optional broker and recovery
 
+> **Статус в ветке 1.2.x (AS-IS):** экспериментальный компонент (roadmap D-3), **исключён из публичного Release EXE** (`AntigravityGeminiDns.csproj`, `#if TESTS`). В релизной сборке все команды `--broker-*` завершаются с `BROKER_NOT_IN_RELEASE` (код выхода `3`). Доступен только в тестовой сборке (`src/tests/Build-Tests.ps1`) для контрактных проверок (`--broker-contract-test`).
+
 Native Assisted continues to work through its existing explicit UAC path without an installed service. The optional `AntigravityDnsBrokerV1` service provides finite durable native leases and recovery independently of the GUI. It does not run a local DNS listener or enable Autopilot.
 
 Install and uninstall are explicit elevated operations using a published single-file candidate:
