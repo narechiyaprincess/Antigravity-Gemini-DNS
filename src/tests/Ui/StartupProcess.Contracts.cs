@@ -8,7 +8,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class OfflineTests {
   static string StartupLiteral(string value)=>"'"+value.Replace("'","''")+"'";
   static string StartupFixtureRoot(string nonce)=>Path.Combine(Path.GetTempPath(),"agdns-startup-process-"+nonce);
@@ -119,8 +119,8 @@ namespace AntigravityGeminiDns {
   static void RunStartupTaskScriptContracts(string root) {
    const string sid="S-1-5-21-1-2-3-4";string xml=Path.Combine(root,"o'k.xml");File.WriteAllText(xml,"fixture-xml",Encoding.Unicode);
    string fake=@"$script:f=[pscustomobject]@{};
-$script:f|Add-Member ScriptMethod RegisterTask {param($name,$xml,$flags,$user,$password,$logon,$sddl) if($name -ne 'Antigravity-Gemini DNS Elevated Logon' -or $xml -ne 'fixture-xml' -or $user -ne 'S-1-5-21-1-2-3-4' -or $null -ne $password -or $null -ne $sddl){throw 'argument mismatch'};[Console]::Write('CREATE:'+$flags+':'+$logon)};
-$script:f|Add-Member ScriptMethod DeleteTask {param($name,$flags) if($name -ne 'Antigravity-Gemini DNS Elevated Logon' -or $flags -ne 0){throw 'delete mismatch'};[Console]::Write('DELETE')};
+$script:f|Add-Member ScriptMethod RegisterTask {param($name,$xml,$flags,$user,$password,$logon,$sddl) if($name -ne 'AGDNS Elevated Logon' -or $xml -ne 'fixture-xml' -or $user -ne 'S-1-5-21-1-2-3-4' -or $null -ne $password -or $null -ne $sddl){throw 'argument mismatch'};[Console]::Write('CREATE:'+$flags+':'+$logon)};
+$script:f|Add-Member ScriptMethod DeleteTask {param($name,$flags) if($name -ne 'AGDNS Elevated Logon' -or $flags -ne 0){throw 'delete mismatch'};[Console]::Write('DELETE')};
 $script:s=[pscustomobject]@{};$script:s|Add-Member ScriptMethod Connect {};
 $script:s|Add-Member ScriptMethod GetFolder {param($path)if($path -ne '\'){throw 'folder mismatch'};return $script:f};";
    foreach(var test in new[]{(Create:true,Replace:false,Expected:"CREATE:2:3"),(Create:true,Replace:true,Expected:"CREATE:6:3"),(Create:false,Replace:false,Expected:"DELETE")}) {
@@ -137,22 +137,22 @@ $script:s|Add-Member ScriptMethod GetFolder {param($path)if($path -ne '\'){throw
    var context=new AssemblyLoadContext("startup-process-"+Guid.NewGuid().ToString("N"),true);
    try {
     var assembly=context.LoadFromAssemblyPath(Path.GetFullPath(file));const BindingFlags flags=BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic;
-    var startup=assembly.GetType("AntigravityGeminiDns.ElevatedStartup",true);var run=startup.GetMethod("Run",flags);
-    Check(B003IL(run).Any(i=>i.Operand is MethodBase m&&m.DeclaringType.FullName=="AntigravityGeminiDns.StartupProcess"&&m.Name=="Run"),"startup product boundary: nested commands use owned startup runner");
+    var startup=assembly.GetType("AGDNS.ElevatedStartup",true);var run=startup.GetMethod("Run",flags);
+    Check(B003IL(run).Any(i=>i.Operand is MethodBase m&&m.DeclaringType.FullName=="AGDNS.StartupProcess"&&m.Name=="Run"),"startup product boundary: nested commands use owned startup runner");
     Check(!B003IL(run).Any(i=>i.Operand is MethodBase m&&m.DeclaringType==typeof(Process)&&m.Name=="Kill"),"startup product boundary: legacy tree-kill-and-return removed");
-    var runner=assembly.GetType("AntigravityGeminiDns.StartupProcess",true);
+    var runner=assembly.GetType("AGDNS.StartupProcess",true);
     Check((int)runner.GetField("OutputBytes",flags).GetRawConstantValue()==1024*1024,"startup product boundary: compiled output bound is one MiB per stream");
     var state=runner.GetMethod("Run",flags).GetCustomAttribute<System.Runtime.CompilerServices.AsyncStateMachineAttribute>().StateMachineType;
     var move=state.GetMethod("MoveNext",BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic);
     var calls=B003IL(move).Where(i=>i.Operand is MethodBase).Select(i=>(MethodBase)i.Operand).ToArray();
     foreach(string method in new[]{"CreateJob","AssignProcessToJobObject","Reap"})
-     Check(calls.Any(m=>m.DeclaringType.FullName=="AntigravityGeminiDns.NetworkLifetime"&&m.Name==method),"startup product boundary: compiled ownership uses "+method);
+     Check(calls.Any(m=>m.DeclaringType.FullName=="AGDNS.NetworkLifetime"&&m.Name==method),"startup product boundary: compiled ownership uses "+method);
     foreach(string method in new[]{"GatedScript","Dispatch","Read","Observe"})
      Check(calls.Any(m=>m.DeclaringType==runner&&m.Name==method),"startup product boundary: compiled lifetime uses "+method);
     var taskCommand=startup.GetMethod("TaskCommand",flags);
     foreach(var test in new[]{(Create:true,Replace:false),(Create:true,Replace:true),(Create:false,Replace:false)})
      Check((string)taskCommand.Invoke(null,new object[]{test.Create,"S-1-5-21-1-2-3-4","o'k.xml",test.Replace})==ElevatedStartup.TaskCommand(test.Create,"S-1-5-21-1-2-3-4","o'k.xml",test.Replace),"startup product boundary: actual product task script matches safe fixture body "+test);
-    Check(assembly.GetType("AntigravityGeminiDns.OfflineTests",false)==null,"startup product boundary: safe fixtures stay out of product");
+    Check(assembly.GetType("AGDNS.OfflineTests",false)==null,"startup product boundary: safe fixtures stay out of product");
    }finally{context.Unload();}
   }
  }

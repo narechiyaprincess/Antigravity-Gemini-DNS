@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public sealed record ScenarioSvcb(string Owner,int Priority,string Target,string Meaning,bool Compatible,
   string[] Alpn,int? Port,string[] Ipv4Hints,string[] Ipv6Hints,string Ech,Dictionary<int,string> Parameters) { public uint TtlSeconds {get;init;} public string Usability=>"UNKNOWN"; }
  public sealed record ScenarioDnsResult(int Rcode,ScenarioSvcb[] Records,string Limit);

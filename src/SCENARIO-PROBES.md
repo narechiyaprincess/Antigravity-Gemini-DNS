@@ -3,9 +3,9 @@
 These commands belong to a separately built candidate. They do not install or apply a route.
 
 ```
-AntigravityGeminiDns.exe --scenario-contract-test
-AntigravityGeminiDns.exe --scenario-probe-system
-AntigravityGeminiDns.exe --scenario-probe-provider geohide
+AGDNS.exe --scenario-contract-test
+AGDNS.exe --scenario-probe-system
+AGDNS.exe --scenario-probe-provider geohide
 ```
 
 The probe commands return JSON and exit **2**, because transport evidence does not establish application readiness. A provider argument must name an embedded catalog profile. Arbitrary URLs, addresses, paths, credentials and request bodies cannot be supplied. Mixed mutation commands and noncanonical scenario flags are rejected before settings or the native engine are loaded.

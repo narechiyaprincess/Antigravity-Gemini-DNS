@@ -7,7 +7,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
 
  internal sealed partial class PillSelect:Surface{
   public int HeaderHeight;

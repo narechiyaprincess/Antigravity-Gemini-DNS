@@ -17,21 +17,21 @@ function Invoke-BoundedProcess {
  if($Arguments -like '*\app\Build.ps1*' -and $code -eq 0){
   $out=[regex]::Match($Arguments,'-OutputDirectory "([^"]+)"').Groups[1].Value
   [IO.Directory]::CreateDirectory($out)|Out-Null
-  [IO.File]::WriteAllText((Join-Path $out 'AntigravityGeminiDns.exe'),'fresh release fixture bytes')
+  [IO.File]::WriteAllText((Join-Path $out 'AGDNS.exe'),'fresh release fixture bytes')
  }
  if($Arguments -like '*Build-Tests.ps1*'){
-  $release=Join-Path $log 'release\AntigravityGeminiDns.exe'
+  $release=Join-Path $log 'release\AGDNS.exe'
   if(Test-Path -LiteralPath $release){
    $blocked=$false;try{[IO.File]::WriteAllText($release,'substituted bytes')}catch [IO.IOException]{$blocked=$true}
    if(-not $blocked){throw 'RELEASE_NOT_LEASED_BEFORE_TEST_BUILD'}
   }
   [IO.Directory]::CreateDirectory((Join-Path $log 'tests'))|Out-Null
-  [IO.File]::WriteAllText((Join-Path $log 'tests\AntigravityGeminiDns.exe'),'test fixture bytes')
+  [IO.File]::WriteAllText((Join-Path $log 'tests\AGDNS.exe'),'test fixture bytes')
  }
  if($Arguments -like 'build *'){
   $dir=Join-Path $log 'release-dll\bin\Release\net10.0-windows\win-x64'
   [IO.Directory]::CreateDirectory($dir)|Out-Null
-  [IO.File]::WriteAllText((Join-Path $dir 'AntigravityGeminiDns.dll'),'plain fixture metadata')
+  [IO.File]::WriteAllText((Join-Path $dir 'AGDNS.dll'),'plain fixture metadata')
  }
  if($Arguments -eq '--version'){$stdout='1.1.0'}
  if($Arguments -eq '--self-test'){
@@ -69,8 +69,8 @@ foreach($mode in 'pass','build-fail','source-drift','existing','bad-stand'){
  [IO.File]::WriteAllText((Join-Path $toolDir 'SafeGateEnvironment.ps1'),$fakeAdmission)
  [IO.File]::WriteAllText((Join-Path $toolDir 'BoundedProcess.ps1'),$fakeProcess)
  [IO.File]::WriteAllText((Join-Path $repo 'tools\Write-SourceManifest.ps1'),$fakeManifest)
- [IO.File]::WriteAllText((Join-Path $repo 'src\app\AntigravityGeminiDns.csproj'),'<Project><Version>1.1.0</Version></Project>')
- [IO.File]::WriteAllText((Join-Path $repo 'src\.work\build\AntigravityGeminiDns.exe'),'release fixture bytes')
+ [IO.File]::WriteAllText((Join-Path $repo 'src\app\AGDNS.csproj'),'<Project><Version>1.1.0</Version></Project>')
+ [IO.File]::WriteAllText((Join-Path $repo 'src\.work\build\AGDNS.exe'),'release fixture bytes')
  [IO.File]::WriteAllText((Join-Path $repo 'mode.txt'),$mode)
  [IO.File]::WriteAllText((Join-Path $repo 'source.txt'),'stable')
  $options=@();if($mode -eq 'existing'){$options+='-NoBuild'}
@@ -87,7 +87,7 @@ foreach($mode in 'pass','build-fail','source-drift','existing','bad-stand'){
  if($mode -in @('pass','existing','bad-stand') -and ($standChecks.Count -ne 1 -or $standChecks[0].ExitCode -ne 0)){throw 'EXPECTED_ONE_EMPTY_FOLDER_SELFTEST'}
  if($mode -in @('pass','existing') -and (@($result.Artifacts).Count -ne 2 -or -not $result.ArtifactsStable -or -not $result.SourceStable)){throw 'INCOMPLETE_IDENTITIES'}
  # The wrapper must release handles even on exit/throw; only synthetic bytes are written here.
- $released=if(@($result.Artifacts).Count){$result.Artifacts[0].Path}else{Join-Path $repo 'src\.work\build\AntigravityGeminiDns.exe'}
+ $released=if(@($result.Artifacts).Count){$result.Artifacts[0].Path}else{Join-Path $repo 'src\.work\build\AGDNS.exe'}
  [IO.File]::WriteAllText($released,'after wrapper exit')
  "PASS wrapper $mode exit=$exitCode status=$($result.Status)"
 }

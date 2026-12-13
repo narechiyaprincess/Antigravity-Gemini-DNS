@@ -1,7 +1,7 @@
-param([string]$Dotnet='dotnet',[string]$OutputDirectory=(Join-Path $PSScriptRoot '..\..\.work\build-tests'),[string]$BuildRoot=(Join-Path ([IO.Path]::GetTempPath()) ('AntigravityGeminiDnsTestsBuild-'+[guid]::NewGuid().ToString('N'))),[string]$RestoreSource='')
+param([string]$Dotnet='dotnet',[string]$OutputDirectory=(Join-Path $PSScriptRoot '..\..\.work\build-tests'),[string]$BuildRoot=(Join-Path ([IO.Path]::GetTempPath()) ('AGDNSTestsBuild-'+[guid]::NewGuid().ToString('N'))),[string]$RestoreSource='')
 $ErrorActionPreference='Stop'
 # S5: builds the test stand exe. The shipped program no longer carries OfflineTests/SyntheticScenarios/UiSurfaceCheck;
-# this project compiles the same product sources with TESTS defined (src\tests\AntigravityGeminiDns.Tests.csproj).
+# this project compiles the same product sources with TESTS defined (src\tests\AGDNS.Tests.csproj).
 # A heavy build must not start on a nearly full disk (override: $env:AGDNS_MIN_FREE_GB).
 $minFreeGb=10;if($env:AGDNS_MIN_FREE_GB -match '^\d+$'){$minFreeGb=[int]$env:AGDNS_MIN_FREE_GB}
 foreach($p in @($BuildRoot,(Join-Path $PSScriptRoot '..'))){
@@ -20,12 +20,12 @@ try{
  New-Item -ItemType Directory -Force -Path $BuildRoot | Out-Null
  $bin=Join-Path $BuildRoot 'bin';$obj=Join-Path $BuildRoot 'obj'
  $restoreArgs=@();if($RestoreSource){$restoreArgs+=('-p:RestoreSources='+[IO.Path]::GetFullPath($RestoreSource))}
- & $Dotnet publish (Join-Path $PSScriptRoot 'AntigravityGeminiDns.Tests.csproj') -c Release -r win-x64 --self-contained true -p:PublishTrimmed=true -p:TrimMode=full -p:PublishReadyToRun=true -p:PublishReadyToRunComposite=false -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -o $OutputDirectory "-p:BaseOutputPath=$bin/" "-p:BaseIntermediateOutputPath=$obj/" @restoreArgs --nologo
+ & $Dotnet publish (Join-Path $PSScriptRoot 'AGDNS.Tests.csproj') -c Release -r win-x64 --self-contained true -p:PublishTrimmed=true -p:TrimMode=full -p:PublishReadyToRun=true -p:PublishReadyToRunComposite=false -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -o $OutputDirectory "-p:BaseOutputPath=$bin/" "-p:BaseIntermediateOutputPath=$obj/" @restoreArgs --nologo
  if($LASTEXITCODE -ne 0){throw 'Publish failed'}
- Write-Output ('Test exe: '+(Join-Path ([IO.Path]::GetFullPath($OutputDirectory)) 'AntigravityGeminiDns.exe'))
+ Write-Output ('Test exe: '+(Join-Path ([IO.Path]::GetFullPath($OutputDirectory)) 'AGDNS.exe'))
 }finally{
  foreach($n in $saved.Keys){[Environment]::SetEnvironmentVariable($n,$saved[$n],'Process')}
- if($ownRoot -and (Split-Path -Leaf $BuildRoot) -like 'AntigravityGeminiDnsTestsBuild-*' -and (Test-Path -LiteralPath $BuildRoot)){
+ if($ownRoot -and (Split-Path -Leaf $BuildRoot) -like 'AGDNSTestsBuild-*' -and (Test-Path -LiteralPath $BuildRoot)){
   try{[IO.Directory]::Delete($BuildRoot,$true)}catch{Write-Warning ('Build temp not removed: '+$BuildRoot)}
  }
 }

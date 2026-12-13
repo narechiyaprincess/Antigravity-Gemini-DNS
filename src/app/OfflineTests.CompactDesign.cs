@@ -4,9 +4,35 @@ using System.Drawing;
 using System.Linq;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class OfflineTests {
   static void RunCompactDesignTests(){
+   // O4-01 tokens: measured WCAG contrast for the pairs that actually carry text and fills (goal >=4.5:1 text, >=3:1 non-text glyphs/focus).
+   double Lum(Color c){double f(int v){double x=v/255.0;return x<=0.04045?x/12.92:Math.Pow((x+0.055)/1.055,2.4);}return 0.2126*f(c.R)+0.7152*f(c.G)+0.0722*f(c.B);}
+   double Ratio(Color a,Color b){double la=Lum(a),lb=Lum(b);return (Math.Max(la,lb)+0.05)/(Math.Min(la,lb)+0.05);}
+   string BadPairs(List<(string Name,Color Fg,Color Bg,double Min)> pairs){var bad=new List<string>();foreach(var p in pairs){double r=Ratio(p.Fg,p.Bg);if(r<p.Min)bad.Add(p.Name+"="+r.ToString("0.00"));}return string.Join("; ",bad);}
+   string badText=BadPairs(new List<(string,Color,Color,double)>{
+    ("Text/Card",Theme.Text,Theme.Card,4.5),("Text/Field",Theme.Text,Theme.Field,4.5),("Text/Raised",Theme.Text,Theme.Raised,4.5),
+    ("TextSub/Card",Theme.TextSub,Theme.Card,4.5),("Muted/Card",Theme.Muted,Theme.Card,4.5),("MutedDim/Raised",Theme.MutedDim,Theme.Raised,4.5),
+    ("HeaderVersion/Bg",Theme.HeaderVersion,Theme.Bg,4.5),("LogText/Field",Theme.LogText,Theme.Field,4.5)});
+   Check(badText.Length==0,"O4-01 tokens: text pairs keep >=4.5:1 contrast "+badText);
+   string badFill=BadPairs(new List<(string,Color,Color,double)>{
+    ("ActionOn/Accent",Theme.ActionOn,Theme.Accent,4.5),("ActionOn/AccentHoverFill",Theme.ActionOn,Theme.AccentHoverFill,4.5),
+    ("ActionOn/AccentHoverFillTop",Theme.ActionOn,Theme.Mix(Theme.AccentHoverFill,Color.White,.08f),4.5),
+    ("ActionOn/AccentPressed",Theme.ActionOn,Theme.AccentPressed,4.5),
+    ("ActionOn/GreenSolid",Theme.ActionOn,Theme.GreenSolid,4.5),("ActionOn/GreenSolidTop",Theme.ActionOn,Theme.Mix(Theme.GreenSolid,Color.White,.08f),4.5),
+    ("ActionOn/Danger",Theme.ActionOn,Theme.Danger,4.5),("ActionOn/DangerHover",Theme.ActionOn,Theme.DangerHover,4.5),("ActionOn/DangerPressed",Theme.ActionOn,Theme.DangerPressed,4.5)});
+   Check(badFill.Length==0,"O4-01 tokens: action fill pairs (incl. gradient top) keep >=4.5:1 "+badFill);
+   string badStatus=BadPairs(new List<(string,Color,Color,double)>{
+    ("StatusInfo/InfoBg",Theme.StatusInfo,Theme.StatusInfoBg,4.5),("Green/GoodBg",Theme.Green,Theme.StatusGoodBg,4.5),
+    ("Amber/WarnBg",Theme.Amber,Theme.StatusWarnBg,4.5),("Red/ErrorBg",Theme.Red,Theme.StatusErrorBg,4.5)});
+   Check(badStatus.Length==0,"O4-01 tokens: status ink on status bg keeps >=4.5:1 "+badStatus);
+   string badNonText=BadPairs(new List<(string,Color,Color,double)>{
+    ("Focus/Bg",Theme.Focus,Theme.Bg,3.0),("White/AmberSolidBadge",Color.White,Theme.AmberSolid,3.0)});
+   Check(badNonText.Length==0,"O4-01 tokens: focus ring and badge glyph keep >=3:1 "+badNonText);
+   var tokenFonts=new[]{Theme.FontStatus(),Theme.FontPageTitle(),Theme.FontSection(),Theme.FontBody(),Theme.FontBody(true),Theme.FontSupport(),Theme.FontSecondary(),Theme.FontMeta()};
+   try{Check(tokenFonts.All(f=>f.FontFamily.Name.StartsWith("Segoe UI",StringComparison.OrdinalIgnoreCase)&&f.SizeInPoints>=8f),"O4-01 tokens: typography scale is Segoe UI at >=8pt");}finally{foreach(var f in tokenFonts)f.Dispose();}
+   Check(Theme.FieldHeight>=36&&Theme.ContentInset>=12&&Theme.SectionGap>0&&Theme.RadiusCtrl>0,"O4-01 tokens: spacing scale keeps >=36 logical px action rows");
    using(var form=new MainForm(true)){
     form.Show();Application.DoEvents();
     Check(form.OffDesktopForTest,"test windows: a render/self-test window opens off the visible desktop, so the cursor and clicks of whoever uses the computer cannot reach it");
@@ -39,6 +65,27 @@ namespace AntigravityGeminiDns {
      Check(form.AdaptiveViewportForTest&&form.ProfileCardForTest&&form.AdaptiveActionsReachableForTest(),"adaptive display: "+display.Width+"x"+display.Height+" @ "+display.Dpi+" DPI keeps navigation visible and metrics inside the card without horizontal scrolling");
     }
    }
+   // O4-01: compact reference 376x564 logical px at every supported scale in both languages; the primary
+   // action stays reachable through the single vertical scroll body, navigation stays pinned, no h-scroll.
+   bool compactEn0=L.En;
+   try{
+   foreach(bool english in new[]{false,true}){
+    var tabNames=english?new[]{"Bridge","Test","Patch","Settings","Info"}:new[]{"Мост","Замер","Патч","Настройки","Инфо"};
+    foreach(int dpi in new[]{96,120,144,168,192}){
+     using(var form=new MainForm(true)){
+      form.Show();Application.DoEvents();UiSurfaceCheck.ChangeDpi(form,dpi);Application.DoEvents();
+      float k=dpi/96f;
+      form.FitWorkAreaForTest(new Rectangle(0,0,(int)Math.Round(376*k),(int)Math.Round(564*k)));Application.DoEvents();
+      form.ApplyLanguage(english);Application.DoEvents();
+      Check(form.AdaptiveViewportForTest&&form.AdaptiveActionsReachableForTest(),"O4-01 compact: 376x564 logical keeps primary reachable at "+dpi+" DPI en="+english);
+      var action=form.BridgeActionForTest;
+      Check(action.AccessibleName==action.Text&&action.Text.Length>0,"O4-01 a11y: bridge action AccessibleName follows localized text en="+english+" dpi="+dpi);
+      if(dpi==96){bool namesOk=true;for(int tab=0;tab<5;tab++){form.SelectTab(tab);Application.DoEvents();if(form.NavControl.AccessibleName!=tabNames[tab])namesOk=false;}Check(namesOk,"O4-01 a11y: nav AccessibleName is localized per tab en="+english);}
+      if(dpi==96||dpi==192){form.SelectTab(0);form.SmokeState("conflict");Application.DoEvents();Check(form.AdaptiveActionsReachableForTest(),"O4-01 compact: primary stays reachable in conflict state at "+dpi+" DPI en="+english);}
+     }
+    }
+   }
+   }finally{L.En=compactEn0;}
    bool original=L.En;var problems=new List<string>();int renders=0;
    try{
     foreach(bool english in new[]{false,true}){

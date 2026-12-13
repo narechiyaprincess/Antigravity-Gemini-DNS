@@ -5,7 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class OfflineTests {
   static async Task RunB2CorrectiveContracts(Action<bool,string> Assert) {
    var configured=new CandidateDrainTransport();
@@ -52,8 +52,9 @@ namespace AntigravityGeminiDns {
    using(var transport=new LiveTransport())using(var blockers=new CancellationTokenSource()) {
     var p=new ProfileSpec{Id="cache-retry",Template=template};
     using var cancelled=new CancellationTokenSource();cancelled.Cancel();
-    var initial=await transport.AnswerTlsAsync(p,"8.8.8.8","cache.fixture.invalid",100,cancelled.Token);
-    Assert(initial.Error=="CANCELLED","B2 answer cache records initial cancelled attempt");
+    int beforeInitial=NetworkLifetime.Started;bool initialCancelled=false;
+    try{await transport.AnswerTlsAsync(p,"8.8.8.8","cache.fixture.invalid",100,cancelled.Token);}catch(OperationCanceledException){initialCancelled=true;}
+    Assert(initialCancelled&&NetworkLifetime.Started==beforeInitial,"B2 pre-cancelled answer attempt throws before dispatch and starts no child");
     var holds=Enumerable.Range(0,4).Select(async _=>{try{await NetworkLifetime.Run<string>("drain-fixture",new{Delay=30000},15000,blockers.Token);}catch(OperationCanceledException){}}).ToArray();
     try {
      var timer=Stopwatch.StartNew();while(NetworkLifetime.Active<4&&timer.ElapsedMilliseconds<5000)await Task.Delay(10);
@@ -63,8 +64,9 @@ namespace AntigravityGeminiDns {
      Assert(queued.Code=="NETWORK_ADMISSION_TIMEOUT"&&queued.OneShot&&queued.CallerWallMilliseconds==queued.Milliseconds&&queued.NetworkMilliseconds==-1&&NetworkLifetime.Started==before,"B2 unstarted query reports caller wall and unknown network interval");
      var retry=await transport.AnswerTlsAsync(p,"8.8.8.8","cache.fixture.invalid",80,CancellationToken.None);
      Assert(retry.Error=="NETWORK_ADMISSION_TIMEOUT"&&NetworkLifetime.Started==before,"B2 answer cache removes cancelled Lazy and retries admission without dispatch");
-     var third=await transport.AnswerTlsAsync(p,"8.8.8.8","cache.fixture.invalid",80,cancelled.Token);
-     Assert(third.Error=="CANCELLED"&&NetworkLifetime.Started==before,"B2 answer cache removes admission-refused Lazy for next caller");
+     bool thirdCancelled=false;
+     try{await transport.AnswerTlsAsync(p,"8.8.8.8","cache.fixture.invalid",80,cancelled.Token);}catch(OperationCanceledException){thirdCancelled=true;}
+     Assert(thirdCancelled&&NetworkLifetime.Started==before,"B2 pre-cancelled retry throws without dispatch after admission-refused Lazy was removed");
     }finally{blockers.Cancel();await Task.WhenAll(holds);}
    }
    Assert(NetworkLifetime.Active==0&&NetworkLifetime.Started==NetworkLifetime.Drained,"B2 cache retry fixture externally drained");

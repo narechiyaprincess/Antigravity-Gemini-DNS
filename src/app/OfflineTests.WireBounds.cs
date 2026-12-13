@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class OfflineTests {
   static void RunWireLengthContracts() {
    string h=Program.Target;

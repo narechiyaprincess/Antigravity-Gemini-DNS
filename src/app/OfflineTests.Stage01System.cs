@@ -2,7 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class OfflineTests {
   sealed class Stage01ChangingProbe:IHealthProbe {
    public readonly FakeProbe Inner;public Action BeforeProvider,BeforeSystem;

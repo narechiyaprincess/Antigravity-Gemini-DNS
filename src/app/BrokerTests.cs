@@ -8,7 +8,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class Broker {
   static int ContractTests() {
    int count=0;void Check(bool ok,string name){if(!ok)throw new InvalidOperationException("BROKER_CONTRACT_FAIL: "+name);count++;}

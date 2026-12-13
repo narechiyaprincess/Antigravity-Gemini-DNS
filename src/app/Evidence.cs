@@ -5,7 +5,7 @@ using System.Net.NetworkInformation;
 using System.Security.Cryptography;
 using System.Text;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public enum ObservationOutcome { Passed, Failed, Unknown, Skipped }
  public enum ReadinessState { Off, Ready, LikelyReady, Partial, Degraded, Unknown, Failed }
  public enum EvidenceCompleteness { Missing, Partial, Complete }
@@ -184,7 +184,7 @@ namespace AntigravityGeminiDns {
   }
   // Route-relevant context shared by the window and elevated engine (--route-context):
   // filtered network revision plus Windows route interface and gateways for each provider address. null = unknown.
-  public static string RouteContext(IEnumerable<string> pins)=>AntigravityGeminiDns.RouteContext.Capture(pins)?.Hash;
+  public static string RouteContext(IEnumerable<string> pins)=>AGDNS.RouteContext.Capture(pins)?.Hash;
   internal static int GetPrimaryInterface() {
    try{if(GetBestInterface(BitConverter.ToUInt32(new byte[]{1,1,1,1},0),out uint best)==0)return (int)best;}catch{}
    try{

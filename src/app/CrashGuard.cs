@@ -3,7 +3,7 @@ using System.IO;
 using System.Text;
 using System.Text.Json;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // Crash Guard (v1.1): a per-user marker that says whether the last window session ended cleanly. It changes no system state.
  // What it adds is the knowledge that a session died in the middle of a DNS change, which the window then shows with the journal's restore path.
  // The marker lives under %LOCALAPPDATA%: the window runs unelevated and cannot write the protected %ProgramData% state directory.

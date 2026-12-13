@@ -4,7 +4,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // Which provider addresses a connect attempt will hand to the (elevated) engine, and where they came from.
  public sealed class AddressPlan {
   public string[] Servers=new string[0];

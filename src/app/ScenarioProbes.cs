@@ -13,7 +13,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public sealed record ScenarioContext(string Client,string Scenario,string Network,string Pack,string Provider,string Policy);
  public sealed record ScenarioSignal(string Host,string Family,string Layer,string Outcome,string Detail);
  public sealed record ScenarioReceipt(int Schema,ScenarioContext Context,DateTimeOffset ObservedUtc,DateTimeOffset ExpiresUtc,

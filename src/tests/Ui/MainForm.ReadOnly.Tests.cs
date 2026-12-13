@@ -3,7 +3,7 @@ using System.ComponentModel;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public sealed partial class MainForm {
   internal FakeReadOnlyUiServices ReadOnlyTestServices=>readUi as FakeReadOnlyUiServices??throw new InvalidOperationException("Read-only test services require a smoke form");
   [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]

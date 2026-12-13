@@ -6,7 +6,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // A finite bridge from the coordinator into the existing protected native backend.
  // It accepts one legacy catalog scope and one DoH provider; never arbitrary compiler graphs or autonomous leases.
  public sealed class LiveAssistedBackend:IAssistedBackend,IAssistedRecoveryBackend,IAssistedObservationScope,IDisposable {
@@ -113,7 +113,7 @@ namespace AntigravityGeminiDns {
    }
    if(revision==null||baseline==null||phase==null||!root.TryGetProperty("Status",out var status))throw new FormatException("ASSISTED_PREIMAGE_UNKNOWN");
    WindowsCapabilities.UpdateFromEngineSnapshot(NullableBool(root,"DohSupported"),NullableBool(root,"NrptSupported"));
-   LastSnapshot=new(network,revision,baseline,phase,Bool(status,"Active"),Bool(root,"ForeignConflict"),result.Output);return LastSnapshot;
+   LastSnapshot=new(network,revision,baseline,phase,Bool(status,"Active"),Bool(root,"ForeignConflict"),result.Output){AltActive=Bool(status,"AltHostsActive")};return LastSnapshot;
   }
   static AssistedProof Proof(bool passed,string level,AssistedSnapshot context,string reason,string path)=>new(passed,level,path,context.Network,context.Revision,DateTimeOffset.UtcNow,DateTimeOffset.UtcNow.AddMinutes(5),reason);
   public async Task<AssistedProof> Direct(AssistedRequest request,AssistedSnapshot before,CancellationToken token) {

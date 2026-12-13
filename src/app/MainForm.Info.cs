@@ -10,7 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public sealed partial class MainForm {
   LogoBox infoLogo;
   Label infoTitle,infoSubtitle,versionLabel,infoText;
@@ -49,7 +49,7 @@ namespace AntigravityGeminiDns {
    // 1. Open app identity hero (no enclosing decorative box)
    infoLogo=new LogoBox{TabStop=false,Active=true};pg.Controls.Add(infoLogo);
    infoTitle=MakeLabel("AGDNS",Theme.Text,Theme.F(14.5f,true),Rectangle.Empty,ContentAlignment.MiddleLeft);infoTitle.UseMnemonic=false;pg.Controls.Add(infoTitle);
-   infoSubtitle=MakeLabel("Antigravity-Gemini DNS",Theme.TextSub,Theme.F(8.75f),Rectangle.Empty,ContentAlignment.MiddleLeft);infoSubtitle.UseMnemonic=false;pg.Controls.Add(infoSubtitle);
+   infoSubtitle=MakeLabel("Antigravity · Gemini DNS",Theme.TextSub,Theme.F(8.75f),Rectangle.Empty,ContentAlignment.MiddleLeft);infoSubtitle.UseMnemonic=false;pg.Controls.Add(infoSubtitle);
    versionLabel=MakeLabel(BuildPlatformLabel(),Theme.Muted,Theme.F(7.75f),Rectangle.Empty,ContentAlignment.MiddleLeft);versionLabel.UseMnemonic=false;pg.Controls.Add(versionLabel);
    infoText=MakeLabel(InfoTextFor(ScopeNow),Theme.TextSub,Theme.F(8.25f),Rectangle.Empty);infoText.UseMnemonic=false;pg.Controls.Add(infoText);
 
@@ -547,7 +547,7 @@ namespace AntigravityGeminiDns {
      RenderUpdateState();
      LayoutInfo();
     });
-    staged=await UpdateChecker.DownloadAndStageAsync(targetRelease,progress,token);
+    staged=await UpdateChecker.DownloadAndStageAsync(targetRelease,progress,token,channel:settings.Channel);
     if(IsDisposed||Disposing||token.IsCancellationRequested)return;
     if(!staged.Ok){
      updateInstalling=false;updateInstallStage="";updateInstallSub="";
@@ -611,7 +611,8 @@ namespace AntigravityGeminiDns {
    "VERSION_PROBE_MISMATCH" or "VERSION_PROBE_FAILED" or "DOWNLOAD_TRUNCATED" or
    "UNSAFE_REDIRECT" or "TOO_MANY_REDIRECTS" or "UPDATE_STAGE_FAILED" or "HELPER_START_FAILED" or
    "ASSET_UNAVAILABLE" or "PACKAGE_TOO_LARGE" or "TARGET_NOT_WRITABLE" or "REPARSE_REJECTED" or "INSUFFICIENT_DISK_SPACE" or
-   "STAGED_MISSING" or "INVALID_TARGET" or "TARGET_MISSING"=>true,
+   "STAGED_MISSING" or "INVALID_TARGET" or "TARGET_MISSING" or
+   "UPDATE_NOT_READY" or "REPLACE_FAILED" or "POST_VERIFY_MISMATCH" or "TARGET_CHANGED" or "ROLLBACK_FAILED" or "RECEIPT_FAILED" or "STAGE_COPY_VERIFY_FAILED"=>true,
    _=>false
   };
 
@@ -661,6 +662,22 @@ namespace AntigravityGeminiDns {
      updateStatusSub.Text=cur+"  ·  GitHub: "+st.LatestVersion;
      break;
     case UpdateState.Error:
+     // O5-06 presenter: apply-phase failures name the visible stage and the next action, not a generic GitHub error.
+     if(st.ErrorCode=="UPDATE_NOT_READY"||st.ErrorCode=="REPLACE_FAILED"||st.ErrorCode=="POST_VERIFY_MISMATCH"){
+      updateStatusTitle.Text=L.T("Новая версия не прошла проверку запуска");
+      updateStatusSub.Text=L.T("Предыдущая версия была восстановлена автоматически");
+      break;
+     }
+     if(st.ErrorCode=="ROLLBACK_FAILED"){
+      updateStatusTitle.Text=L.T("Требуется восстановление");
+      updateStatusSub.Text=L.T("Автоматический откат не удался; сохраните файл квитанции обновления для восстановления");
+      break;
+     }
+     if(st.ErrorCode=="TARGET_CHANGED"){
+      updateStatusTitle.Text=L.T("Не удалось установить обновление");
+      updateStatusSub.Text=L.T("Файл программы изменился во время обновления; он не был перезаписан");
+      break;
+     }
      updateStatusTitle.Text=isInstallErr?L.T("Не удалось установить обновление"):L.T("Не удалось проверить обновления");
      updateStatusSub.Text=st.ErrorCode switch{
       "NO_RELEASE"=>L.T("Стабильные релизы не найдены"),
@@ -823,7 +840,8 @@ namespace AntigravityGeminiDns {
     docY=card2DocTop+updCardH;
 
     // Place 3: Current Version & Changelog Summary
-    docY+=sectionGap;
+    // When update links enlarge the card, tighten the following gaps so the page still fits without scrolling.
+    docY+=visLinks.Count>0?R(5):sectionGap;
     changelogSectionLabel.SetBounds(pad,docY+scroll,secW,hSec);
     changelogDateLabel.SetBounds(pad+iw-dateW,docY+scroll,dateW,hSec);
     docY+=hSec+R(5);
@@ -834,7 +852,7 @@ namespace AntigravityGeminiDns {
 
     // Subtle divider before External Links
     infoLinksDividerY=docY+R(7);
-    docY+=sectionGap;
+    docY+=visLinks.Count>0?R(6):sectionGap;
 
     // Place 4: External Links (GitHub & Telegram)
     githubLinkRow.SetBounds(pad,docY+scroll,iw,linkRowH);

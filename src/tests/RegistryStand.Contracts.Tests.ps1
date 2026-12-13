@@ -17,7 +17,7 @@ $invoker=(Get-Command Invoke-RegistryStandProcess).ScriptBlock
 try {
  $env:AGDNS_TEST_RUN_KEY='preserve-'+[guid]::NewGuid().ToString('N');$sentinel=$env:AGDNS_TEST_RUN_KEY
  $identity=Identity $StandPath
- $assembly=Join-Path (Split-Path -Parent $StandPath) 'AntigravityGeminiDns.dll'
+ $assembly=Join-Path (Split-Path -Parent $StandPath) 'AGDNS.dll'
  if(Test-Path -LiteralPath $assembly){$identity.ExpectedDllSha256=(Get-FileHash -LiteralPath $assembly -Algorithm SHA256).Hash;$identity.ExpectedDllBytes=(Get-Item -LiteralPath $assembly).Length}
  function Invoke-RegistryStandProcess {param($FilePath,$Arguments);$script:launches++;throw 'NO_PROCESS_EXPECTED'}
  $cases=@(@{StandPath='';ExpectedSha256='';ExpectedBytes=0},@{StandPath=(Join-Path $root 'missing.exe');ExpectedSha256=('0'*64);ExpectedBytes=1})
@@ -26,18 +26,18 @@ try {
  $cases+=,(Identity $ProductPath);$cases+=,(Identity $DebugProductPath)
  $renamed=Join-Path $root 'renamed-stand.exe';Copy-Item -LiteralPath $ProductPath -Destination $renamed;$cases+=,(Identity $renamed)
  $swapped=Join-Path $root 'swapped';[IO.Directory]::CreateDirectory($swapped)|Out-Null
- Copy-Item -LiteralPath $StandPath -Destination (Join-Path $swapped 'AntigravityGeminiDns.exe')
- $productDll=[IO.Path]::GetFullPath($ProductAssemblyPath);Copy-Item -LiteralPath $productDll -Destination (Join-Path $swapped 'AntigravityGeminiDns.dll')
- $swapIdentity=Identity (Join-Path $swapped 'AntigravityGeminiDns.exe');$swapIdentity.ExpectedDllSha256=(Get-FileHash -LiteralPath $productDll -Algorithm SHA256).Hash;$swapIdentity.ExpectedDllBytes=(Get-Item -LiteralPath $productDll).Length;$cases+=,$swapIdentity
+ Copy-Item -LiteralPath $StandPath -Destination (Join-Path $swapped 'AGDNS.exe')
+ $productDll=[IO.Path]::GetFullPath($ProductAssemblyPath);Copy-Item -LiteralPath $productDll -Destination (Join-Path $swapped 'AGDNS.dll')
+ $swapIdentity=Identity (Join-Path $swapped 'AGDNS.exe');$swapIdentity.ExpectedDllSha256=(Get-FileHash -LiteralPath $productDll -Algorithm SHA256).Hash;$swapIdentity.ExpectedDllBytes=(Get-Item -LiteralPath $productDll).Length;$cases+=,$swapIdentity
  if(Test-Path -LiteralPath $assembly){$missingDll=$identity.Clone();$missingDll.Remove('ExpectedDllSha256');$missingDll.Remove('ExpectedDllBytes');$cases+=,$missingDll}
  $i=0
  foreach($case in $cases){$i++;$refused=$false;try{Invoke-AutostartStandFixture @case|Out-Null}catch{$refused=$_.Exception.Message -ne 'NO_PROCESS_EXPECTED'};Check ($refused -and $script:launches -eq 0) "registry stand rejects missing/wrong/product/renamed/swapped candidate before launch $i"}
  # Probe only leases owned by this helper. The protected wrapper legitimately retains its own
  # read-only lease on the original stand throughout this contract suite.
  $leaseCopy=Join-Path $root 'lease-probe';[IO.Directory]::CreateDirectory($leaseCopy)|Out-Null
- $leaseExe=Join-Path $leaseCopy 'AntigravityGeminiDns.exe';Copy-Item -LiteralPath $StandPath -Destination $leaseExe
+ $leaseExe=Join-Path $leaseCopy 'AGDNS.exe';Copy-Item -LiteralPath $StandPath -Destination $leaseExe
  $leaseIdentity=$identity.Clone();$leaseIdentity.StandPath=$leaseExe
- if(Test-Path -LiteralPath $assembly){Copy-Item -LiteralPath $assembly -Destination (Join-Path $leaseCopy 'AntigravityGeminiDns.dll')}
+ if(Test-Path -LiteralPath $assembly){Copy-Item -LiteralPath $assembly -Destination (Join-Path $leaseCopy 'AGDNS.dll')}
  $script:leaseBlocked=$false
  function Invoke-RegistryStandProcess {
   param($FilePath,$Arguments)

@@ -6,7 +6,7 @@ using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class OfflineTests {
   // Process fixtures and smoke forms only: no network, registry or native policy writes.
   public static int RunFoundationContracts() {

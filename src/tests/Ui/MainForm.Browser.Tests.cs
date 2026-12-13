@@ -7,7 +7,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public sealed partial class MainForm {
   FakeBrowserUiServices BrowserTestServices=>browserUi as FakeBrowserUiServices??throw new InvalidOperationException("Browser test services require a smoke form");
   [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]

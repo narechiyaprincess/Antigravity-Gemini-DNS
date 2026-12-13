@@ -5,7 +5,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public sealed partial class MainForm {
   const int DwmCloak=13; // DWMWA_CLOAK
   const uint RedrawFirstFrame=0x0001|0x0004|0x0080|0x0100; // RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW
@@ -119,7 +119,7 @@ namespace AntigravityGeminiDns {
    }
   }
   bool PatchWriteBusy=>patchBusyKind==PatchBusyKind.Applying||patchBusyKind==PatchBusyKind.Restoring;
-  bool PatchReadBusy=>patchBusyKind==PatchBusyKind.Scanning||patchBusyKind==PatchBusyKind.DryRun;
+  bool PatchReadBusy=>patchBusyKind==PatchBusyKind.Scanning||patchBusyKind==PatchBusyKind.DryRun||patchBgScanning;
   internal bool AbortedBusyOnClose{get;private set;}
   void OnFormClosing(object s,FormClosingEventArgs e){
    SaveWindowPosition();
@@ -145,7 +145,7 @@ namespace AntigravityGeminiDns {
    }
    else if(reportRunning||doctorRunning){reportCts?.Cancel();doctorCts?.Cancel();}
    if(PatchWriteBusy)AbortedBusyOnClose=true;
-   if(PatchReadBusy)patchCts?.Cancel();
+   if(PatchReadBusy){patchCts?.Cancel();patchBgCts?.Cancel();}
   }
   void OnUserPreferenceChanged(object s,Microsoft.Win32.UserPreferenceChangedEventArgs e){
    Motion.Configure(windowSession.Interactive,settings.AnimationsEnabled);
@@ -157,12 +157,13 @@ namespace AntigravityGeminiDns {
     try{currentCts?.Cancel();currentCts?.Dispose();}catch(ObjectDisposedException){}
     try{benchCts?.Cancel();benchCts?.Dispose();}catch(ObjectDisposedException){}
     try{patchCts?.Cancel();patchCts?.Dispose();}catch(ObjectDisposedException){}
+    try{patchBgCts?.Cancel();patchBgCts?.Dispose();}catch(ObjectDisposedException){}
     try{updateCts?.Cancel();updateCts?.Dispose();}catch(ObjectDisposedException){}
     try{reportCts?.Cancel();reportCts?.Dispose();}catch(ObjectDisposedException){}
     try{doctorCts?.Cancel();doctorCts?.Dispose();}catch(ObjectDisposedException){}
     try{lifeCts.Cancel();lifeCts.Dispose();}catch(ObjectDisposedException){}
     showRegistration?.Unregister(null);showRegistration=null;StopHealth();assistedBackend?.Dispose();
-    currentCts=null;benchCts=null;patchCts=null;updateCts=null;reportCts=null;doctorCts=null;startupTimer?.Stop();startupTimer?.Dispose();startupTimer=null;updateTimer?.Stop();updateTimer?.Dispose();updateTimer=null;benchCooldownTimer?.Stop();benchCooldownTimer?.Dispose();benchCooldownTimer=null;benchTimer.Dispose();pingTimer?.Dispose();if(tray!=null){tray.Visible=false;var tm=tray.ContextMenuStrip;tray.ContextMenuStrip=null;tm?.Font?.Dispose();tm?.Dispose();tray.Dispose();}
+    currentCts=null;benchCts=null;patchCts=null;patchBgCts=null;updateCts=null;reportCts=null;doctorCts=null;startupTimer?.Stop();startupTimer?.Dispose();startupTimer=null;updateTimer?.Stop();updateTimer?.Dispose();updateTimer=null;benchCooldownTimer?.Stop();benchCooldownTimer?.Dispose();benchCooldownTimer=null;benchTimer.Dispose();pingTimer?.Dispose();if(tray!=null){tray.Visible=false;var tm=tray.ContextMenuStrip;tray.ContextMenuStrip=null;tm?.Font?.Dispose();tm?.Dispose();tray.Dispose();}
     serviceBrowserIcon?.Dispose();serviceBrowserIcon=null;scopeSel.BrowserIcon=null;
     Icon=null;iconOn?.Dispose();iconOff?.Dispose();iconOn=iconOff=null;trayOn?.Dispose();trayOff?.Dispose();foreach(var dot in trayDots.Values)dot.Dispose();trayDots.Clear();
    }
@@ -197,7 +198,7 @@ namespace AntigravityGeminiDns {
    if(keyData==Keys.Escape&&doctorRunning){doctorCts?.Cancel();return true;}
    if(keyData==Keys.Escape&&reportRunning){reportCts?.Cancel();return true;}
    if(keyData==Keys.Escape&&busy){reportCts?.Cancel();currentCts?.Cancel();return true;}
-   if(keyData==Keys.Escape&&PatchReadBusy){patchCts?.Cancel();return true;}
+   if(keyData==Keys.Escape&&PatchReadBusy){patchCts?.Cancel();patchBgCts?.Cancel();return true;}
    if(keyData==Keys.Escape&&PatchWriteBusy)return true;
    if(keyData==Keys.Escape&&(updateChecking||updateInstalling)){updateCts?.Cancel();return true;}
    if(keyData==Keys.F6){var _=DoctorAsync();return true;}

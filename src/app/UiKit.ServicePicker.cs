@@ -6,7 +6,7 @@ using System.Drawing.Imaging;
 using System.Linq;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
 
  internal sealed partial class Segmented:Surface{
   string[] items=new string[0],tips=new string[0];int sel;readonly Anim pos;int hot=-1;

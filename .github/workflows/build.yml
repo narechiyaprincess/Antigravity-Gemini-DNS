@@ -1,4 +1,4 @@
-# CI workflow: builds Antigravity-Gemini DNS, runs the STANDARD automated verification gate
+# CI workflow: builds AGDNS, runs the STANDARD automated verification gate
 # (build, self-test, Engine PS, offline E2E, consolidated contracts, UI smoke/DPI, empty-dir check),
 # packages the portable win-x64 ZIP + SHA256SUMS.txt + clean source ZIP, uploads them as a workflow
 # artifact, and for a tag v* verifies the tag matches <Version> in the csproj and creates a DRAFT
@@ -36,9 +36,9 @@ jobs:
         id: ver
         shell: pwsh
         run: |
-          $csproj = Get-Content -Raw src/app/AntigravityGeminiDns.csproj
+          $csproj = Get-Content -Raw src/app/AGDNS.csproj
           $ver = [regex]::Match($csproj, '<Version>([^<]+)</Version>').Groups[1].Value
-          if (-not $ver -or $ver -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid or missing SemVer in AntigravityGeminiDns.csproj: '$ver'" }
+          if (-not $ver -or $ver -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid or missing SemVer in AGDNS.csproj: '$ver'" }
           "version=$ver" >> $env:GITHUB_OUTPUT
 
       - name: Verify release tag matches project version
@@ -53,7 +53,7 @@ jobs:
           }
           $tagVer = $env:REF_NAME.Substring(1)
           if ($tagVer -ne $env:PROJ_VER) {
-            throw "Release tag '$tagVer' does not match AntigravityGeminiDns.csproj Version '$($env:PROJ_VER)'."
+            throw "Release tag '$tagVer' does not match AGDNS.csproj Version '$($env:PROJ_VER)'."
           }
 
       # Respect global.json (exact feature-band latestPatch pin).
@@ -79,10 +79,10 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $dist = 'src/.work/dist'
-          $srcZip = "$dist/AntigravityGeminiDns-$($env:PROJ_VER)-src.zip"
-          $portZip = "$dist/AntigravityGeminiDns-$($env:PROJ_VER)-win-x64.zip"
+          $srcZip = "$dist/AGDNS-$($env:PROJ_VER)-src.zip"
+          $portZip = "$dist/AGDNS-$($env:PROJ_VER)-win-x64.zip"
           $sumsFile = "$dist/SHA256SUMS.txt"
-          $builtExe = 'src/.work/logs/ci/release/AntigravityGeminiDns.exe'
+          $builtExe = 'src/.work/logs/ci/release/AGDNS.exe'
           & powershell -NoProfile -ExecutionPolicy Bypass -File src/tools/package-source.ps1 -OutputPath $srcZip
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & powershell -NoProfile -ExecutionPolicy Bypass -File src/app/Package.ps1 -ExePath $builtExe -OutputDirectory $dist -ReadmePath README.md -SourceZipPath $srcZip
@@ -95,7 +95,7 @@ jobs:
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $z = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $portZip).Path)
           try {
-            $req = @('AntigravityGeminiDns.exe','README.md','LICENSE','docs/licenses/DOTNET-LICENSE.txt','docs/licenses/DOTNET-THIRD-PARTY-NOTICES.txt','docs/licenses/WINDOWS-DESKTOP-LICENSE.txt','docs/licenses/WINDOWS-DESKTOP-THIRD-PARTY-NOTICES.txt')
+            $req = @('AGDNS.exe','README.md','LICENSE','docs/licenses/DOTNET-LICENSE.txt','docs/licenses/DOTNET-THIRD-PARTY-NOTICES.txt','docs/licenses/WINDOWS-DESKTOP-LICENSE.txt','docs/licenses/WINDOWS-DESKTOP-THIRD-PARTY-NOTICES.txt')
             $actual = @($z.Entries | ForEach-Object { $_.FullName })
             if ($actual.Count -ne $req.Count -or (@($req | Where-Object { $_ -notin $actual }).Count -gt 0)) { throw 'Portable ZIP entry allowlist mismatch' }
           } finally { $z.Dispose() }
@@ -105,8 +105,8 @@ jobs:
         with:
           name: antigravity-gemini-dns-package
           path: |
-            src/.work/dist/AntigravityGeminiDns-${{ steps.ver.outputs.version }}-win-x64.zip
-            src/.work/dist/AntigravityGeminiDns-${{ steps.ver.outputs.version }}-src.zip
+            src/.work/dist/AGDNS-${{ steps.ver.outputs.version }}-win-x64.zip
+            src/.work/dist/AGDNS-${{ steps.ver.outputs.version }}-src.zip
             src/.work/dist/SHA256SUMS.txt
           if-no-files-found: error
 
@@ -135,8 +135,8 @@ jobs:
         run: |
           if ($env:REF_NAME -cne "v$($env:PROJ_VER)") { throw 'Release job tag/version mismatch' }
           $expected = @(
-            "AntigravityGeminiDns-$($env:PROJ_VER)-win-x64.zip",
-            "AntigravityGeminiDns-$($env:PROJ_VER)-src.zip",
+            "AGDNS-$($env:PROJ_VER)-win-x64.zip",
+            "AGDNS-$($env:PROJ_VER)-src.zip",
             'SHA256SUMS.txt'
           ) | Sort-Object
           $actual = @(Get-ChildItem -LiteralPath dist -File | Select-Object -ExpandProperty Name | Sort-Object)
@@ -148,8 +148,8 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
-            dist/AntigravityGeminiDns-${{ needs.build.outputs.version }}-win-x64.zip
-            dist/AntigravityGeminiDns-${{ needs.build.outputs.version }}-src.zip
+            dist/AGDNS-${{ needs.build.outputs.version }}-win-x64.zip
+            dist/AGDNS-${{ needs.build.outputs.version }}-src.zip
             dist/SHA256SUMS.txt
 
       - name: Draft release for a tag
@@ -157,6 +157,6 @@ jobs:
         with:
           draft: true
           files: |
-            dist/AntigravityGeminiDns-${{ needs.build.outputs.version }}-win-x64.zip
-            dist/AntigravityGeminiDns-${{ needs.build.outputs.version }}-src.zip
+            dist/AGDNS-${{ needs.build.outputs.version }}-win-x64.zip
+            dist/AGDNS-${{ needs.build.outputs.version }}-src.zip
             dist/SHA256SUMS.txt

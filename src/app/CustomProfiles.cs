@@ -11,7 +11,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // Layer 3 of the catalog architecture: user-owned custom DoH profiles stored locally outside
  // the immutable embedded catalog and optional signed catalog layer. Every entry passes strict
  // transport, URI, IP, and collision validation; never bypasses AddressPolicy or ConnectionTrust.

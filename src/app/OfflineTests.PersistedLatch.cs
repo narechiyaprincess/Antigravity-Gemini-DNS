@@ -6,7 +6,7 @@ using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class OfflineTests {
   internal static int RunLegacyExpiredAdmissionContracts() {
    if(!Program.IsAdmin())throw new InvalidOperationException("Disposable admin fixture required");

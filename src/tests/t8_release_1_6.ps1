@@ -21,7 +21,7 @@ $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 
 Write-Host "--- Executing Tier 8: Release 1.6 Tests ---" -ForegroundColor Cyan
 
-$sourceExe = if ($env:AGDNS_EXE) { $env:AGDNS_EXE } else { Join-Path $projectRoot '..\release\AntigravityGeminiDns.exe' }
+$sourceExe = if ($env:AGDNS_EXE) { $env:AGDNS_EXE } else { Join-Path $projectRoot '..\release\AGDNS.exe' }
 $haveExe = Test-Path -LiteralPath $sourceExe
 $clean = Join-Path $ScratchPath 'clean_exe'
 [IO.Directory]::CreateDirectory($clean) | Out-Null
@@ -240,7 +240,7 @@ if ($haveExe) {
 # Current compiled semantic fixtures replace the retired whole-pack/blanket
 # consent assumptions. They exercise the real form, store and native adapter.
 $semanticTrust = if ($haveExe) { Invoke-Exe @('--semantic-trust-test') 120 } else { $null }
-$semanticPass = $semanticTrust -and $semanticTrust.Exit -eq 0 -and $semanticTrust.Out.Contains('SEMANTIC_TRUST_PASS 81')
+$semanticPass = $semanticTrust -and $semanticTrust.Exit -eq 0 -and $semanticTrust.Out -match 'SEMANTIC_TRUST_PASS (\d+)' -and [int]$Matches[1] -ge 82
 
 # C10: contracts of the window code
 $mainRaw = Get-Src 'MainForm.cs'

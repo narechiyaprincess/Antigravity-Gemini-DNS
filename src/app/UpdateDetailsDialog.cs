@@ -3,7 +3,7 @@ using System.Drawing;
 using System.Globalization;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
   internal sealed class UpdateDetailsDialog:CompactDialog {
     readonly UpdateCheckResult release;
     readonly bool isActionableUpdate;

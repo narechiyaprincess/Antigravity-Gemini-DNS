@@ -2,7 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // MainForm owns freshness, UI publication and cancellation. This adapter owns only the live reads.
  internal interface IReadOnlyUiServices {
   bool CanMeasure {get;}

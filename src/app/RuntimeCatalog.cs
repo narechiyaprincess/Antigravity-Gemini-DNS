@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public sealed record RuntimeCatalogView(ScenarioPack Pack,string Source,string Reason,long HighWater,string Fingerprint);
  // Process-local opt-in only. Refresh never downloads data, writes policy or imports trust.
  public static partial class RuntimeCatalog {

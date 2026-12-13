@@ -238,7 +238,7 @@ $handlesUacCancel = ($progContent -match '1223' -and $progContent -match 'UAC_CA
 Assert-Condition $handlesUacCancel 'T2_F08_B02' 'Program.Elevate captures Win32Exception 1223 as UAC_CANCELLED' 'F08'
 
 # T2_F08_B03/B04: Execute compiled identity behavior and decoded caller/retention contracts.
-$receiptContractExe = if ($env:AGDNS_TEST_EXE) { $env:AGDNS_TEST_EXE } elseif ($env:AGDNS_EXE) { $env:AGDNS_EXE } else { Join-Path (Split-Path $projectRoot -Parent) 'release\AntigravityGeminiDns.exe' }
+$receiptContractExe = if ($env:AGDNS_TEST_EXE) { $env:AGDNS_TEST_EXE } elseif ($env:AGDNS_EXE) { $env:AGDNS_EXE } else { Join-Path (Split-Path $projectRoot -Parent) 'release\AGDNS.exe' }
 $receiptContractsPass = $false; $receiptContractDetails = 'Compiled EXE missing: ' + $receiptContractExe
 if (Test-Path -LiteralPath $receiptContractExe) {
     $receiptContractRun = Get-SharedPolicyContractRun -ExePath $receiptContractExe -WorkingDir $projectRoot

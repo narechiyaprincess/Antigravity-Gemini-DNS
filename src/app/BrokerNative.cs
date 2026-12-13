@@ -10,7 +10,7 @@ using System.Security.Principal;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  internal static class BrokerNative {
   internal const string ServiceName="AntigravityDnsBrokerV1",PipeName=AppIdentity.StorageName+".Broker.v1";
   internal static string Root=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),AppIdentity.StorageName,"broker-v1");

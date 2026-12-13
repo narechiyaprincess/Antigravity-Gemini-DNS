@@ -2,7 +2,7 @@ using System;
 using System.IO;
 using System.Text.Json;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class OfflineTests {
   // v1.2.0 S2: the engine no longer starts this exe for its read-only network work. It asks the program that
   // started it over two pipes (EngineChannel). These checks stay offline: they exercise the request framing,
@@ -74,6 +74,41 @@ namespace AntigravityGeminiDns {
     string errs=ch.Errors;
     Check(errs.Length<=EngineChannel.Attached.MaximumErrorChars+64&&errs.Contains("[stderr truncated]"),
      "F-CHAN-01: EngineChannel.Attached caps accumulated stderr buffer cleanly ("+errs.Length+" chars)");
+    // O1-03: zapret writer admission is single-flight; a concurrent duplicate is refused
+    // immediately (never queued), and the gate is released on completion and on fault.
+    {
+     string machRoot=Path.Combine(Path.GetTempPath(),"agdns-o103-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(machRoot);
+     var entered=new System.Threading.ManualResetEventSlim();var release=new System.Threading.ManualResetEventSlim();
+     System.Func<ZapretMachineVerification> verifier=()=>{entered.Set();release.Wait(TimeSpan.FromSeconds(15));return new ZapretMachineVerification{Ok=false,Code="O103_TEST_BLOCKED"};};
+     EngineChannel.MachineRootValidatorOverride=_=>true;
+     EngineChannel.MachineZapretVerifierOverride=()=>verifier();
+     string Frame(string op)=>"{\"Id\":1,\"Op\":\""+op+"\",\"Servers\":[\"192.0.2.1\"],\"Template\":\"https://fixture.invalid/dns-query\",\"Targets\":[\"a.invalid\"],\"RestorePolicy\":\"RestoreOnDisconnect\",\"MachineRoot\":\""+machRoot.Replace('\\','/')+"\"}";
+     try {
+      using var doc1=JsonDocument.Parse(Frame("zapret-apply"));
+      var first=System.Threading.Tasks.Task.Run(()=>EngineChannel.Dispatch("zapret-apply",doc1.RootElement,default,true));
+      Check(entered.Wait(TimeSpan.FromSeconds(10)),"O1-03: first zapret mutation entered the writer gate");
+      bool refused=false;
+      try{using var doc2=JsonDocument.Parse(Frame("zapret-apply"));EngineChannel.Dispatch("zapret-apply",doc2.RootElement,default,true);}
+      catch(InvalidOperationException ex) when(ex.Message=="ENGINE_ZAPRET_MUTATION_IN_PROGRESS"){refused=true;}
+      Check(refused,"O1-03: concurrent zapret mutation refused immediately, not queued");
+      release.Set();
+      var firstResult=first.GetAwaiter().GetResult();
+      Check(firstResult!=null,"O1-03: first zapret mutation completes after release");
+      verifier=()=>throw new InvalidOperationException("O103_TEST_FAULT");
+      bool faulted=false;
+      try{using var doc3=JsonDocument.Parse(Frame("zapret-apply"));EngineChannel.Dispatch("zapret-apply",doc3.RootElement,default,true);}
+      catch(InvalidOperationException ex) when(ex.Message=="O103_TEST_FAULT"){faulted=true;}
+      Check(faulted,"O1-03: zapret mutation fault propagates to its caller");
+      verifier=()=>new ZapretMachineVerification{Ok=false,Code="O103_TEST_BLOCKED"};
+      object retry=null;bool retryRefused=false;
+      try{using var doc4=JsonDocument.Parse(Frame("zapret-apply"));retry=EngineChannel.Dispatch("zapret-apply",doc4.RootElement,default,true);}
+      catch(InvalidOperationException ex) when(ex.Message=="ENGINE_ZAPRET_MUTATION_IN_PROGRESS"){retryRefused=true;}
+      Check(retry!=null&&!retryRefused,"O1-03: writer gate released after fault; retry admitted");
+     }finally {
+      release.Set();EngineChannel.MachineZapretVerifierOverride=null;EngineChannel.MachineRootValidatorOverride=null;
+      try{Directory.Delete(machRoot,true);}catch{}
+     }
+    }
    }
   }
  }

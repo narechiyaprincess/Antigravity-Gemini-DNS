@@ -4,7 +4,7 @@ using System.Linq;
 using System.Net.Security;
 using System.Security.Cryptography.X509Certificates;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public enum RevocationVerdict{Good,Revoked,Unknown}
 
  // Revocation of the certificates of a provider and of Google, the soft way: a certificate that its issuer has EXPLICITLY revoked is refused; when the answer cannot be had

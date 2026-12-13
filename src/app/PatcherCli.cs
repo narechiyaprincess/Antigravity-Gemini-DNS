@@ -5,7 +5,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static class PatcherCli {
   static readonly Regex OpIdRegex = new Regex("^[a-f0-9]{32}$", RegexOptions.Compiled);
 

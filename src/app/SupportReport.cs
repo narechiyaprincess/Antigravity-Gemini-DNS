@@ -7,7 +7,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // What must never leave the computer inside a support report. Values come from the machine (live) or from a test.
  public sealed class RedactionContext {
   public string UserName,MachineName,DomainName,ProfileDir;
@@ -37,7 +37,7 @@ namespace AntigravityGeminiDns {
  }
 
  public sealed class OperationEntry {
-  public string Utc,Action,Code,Profile;public bool Ok;
+  public string Utc,Action,Code,Profile,Id,Scope;public bool Ok;
  }
 
  public sealed class ReportInput {
@@ -55,33 +55,78 @@ namespace AntigravityGeminiDns {
   public string DoctorText;        // Doctor.ToText() of this run, or null when Doctor was not run
  }
 
- // Bounded local history of operations (code only, never output text): %LocalAppData%\AntigravityDnsUnlocker\operations.json, the last MaxEntries entries.
+ // Bounded local history of operations (code only, never output text): %LocalAppData%\AntigravityDnsUnlocker\operations.json.
+ // O2-05: JSON-lines storage (one entry per line) so a corrupt or truncated line never loses the
+ // rest; legacy single-array files still load. Bounded by count (MaxEntries) and age (MaxAgeDays);
+ // every entry carries an operation Id and a scope fingerprint (never the raw scope beyond the
+ // already-clipped profile label callers pass). One static gate serializes all instances in this
+ // process; the atomic replace keeps cross-process writers from corrupting the file.
  public sealed class OperationHistory {
   public const int MaxEntries=50;
-  readonly string path;readonly object gate=new object();
+  public const int MaxAgeDays=30;
+  readonly string path;
+  static readonly object Gate=new object();
   static readonly JsonSerializerOptions Json=new JsonSerializerOptions{WriteIndented=true,IncludeFields=true};
+  static readonly JsonSerializerOptions JsonLine=new JsonSerializerOptions{IncludeFields=true};
   public OperationHistory(string path=null){this.path=path??DefaultPath;}
   public static string DefaultPath=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),AppIdentity.StorageName,"operations.json");
   static string Clip(string s,int n)=>s==null?"":(s.Length>n?s.Substring(0,n):s);
-
-  public OperationEntry[] Load() {
-   lock(gate) {
-    try{if(!File.Exists(path))return new OperationEntry[0];var list=JsonSerializer.Deserialize<List<OperationEntry>>(File.ReadAllText(path,Encoding.UTF8),Json);return (list??new List<OperationEntry>()).Where(e=>e!=null).ToArray();}catch{return new OperationEntry[0];}
+  static bool TryUtc(OperationEntry e,out DateTime utc) {
+   utc=default;return e!=null&&DateTime.TryParse(e.Utc,System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.RoundtripKind,out utc);
+  }
+  static bool Fresh(OperationEntry e) {
+   return TryUtc(e,out var utc)&&(DateTime.UtcNow-utc.ToUniversalTime()).TotalDays<=MaxAgeDays;
+  }
+  public static string ScopeFingerprint(string scope) {
+   using(var sha=System.Security.Cryptography.SHA256.Create()) {
+    var hash=sha.ComputeHash(Encoding.UTF8.GetBytes(scope??""));
+    return Convert.ToHexString(hash).Substring(0,12).ToLowerInvariant();
    }
   }
+  static OperationEntry[] ParseHistoryText(string text) {
+   var trimmed=(text??"").Trim();
+   if(trimmed.Length==0)return new OperationEntry[0];
+   if(trimmed.StartsWith("[",StringComparison.Ordinal)) {
+    try{var legacy=JsonSerializer.Deserialize<List<OperationEntry>>(trimmed,Json);return (legacy??new List<OperationEntry>()).Where(e=>e!=null).ToArray();}catch{return new OperationEntry[0];}
+   }
+   var lines=new List<OperationEntry>();
+   foreach(var line in text.Split(new[]{"\r\n","\n"},StringSplitOptions.RemoveEmptyEntries)) {
+    try{var e=JsonSerializer.Deserialize<OperationEntry>(line.Trim(),JsonLine);if(e!=null)lines.Add(e);}catch{}   // corrupt line: skip it, keep the rest
+   }
+   return lines.ToArray();
+  }
+  public OperationEntry[] Load() {
+   lock(Gate) {
+    try{if(!File.Exists(path))return new OperationEntry[0];return ParseHistoryText(File.ReadAllText(path,Encoding.UTF8)).Where(Fresh).ToArray();}catch{return new OperationEntry[0];}
+   }
+  }
+  public OperationEntry[] Query(DateTime? fromUtc=null,DateTime? toUtc=null,IEnumerable<string> actions=null,bool failuresOnly=false) {
+   var list=Load();
+   if(fromUtc.HasValue)list=list.Where(e=>TryUtc(e,out var u)&&u.ToUniversalTime()>=fromUtc.Value.ToUniversalTime()).ToArray();
+   if(toUtc.HasValue)list=list.Where(e=>TryUtc(e,out var u)&&u.ToUniversalTime()<=toUtc.Value.ToUniversalTime()).ToArray();
+   if(actions!=null) {var wanted=new HashSet<string>(actions,StringComparer.OrdinalIgnoreCase);list=list.Where(e=>e.Action!=null&&wanted.Contains(e.Action)).ToArray();}
+   if(failuresOnly)list=list.Where(e=>!e.Ok).ToArray();
+   return list;
+  }
   public void Append(string action,string code,bool ok,string profile,DateTime? utc=null) {
-   lock(gate) {
-    try {
-     var list=Load().ToList();
-     list.Add(new OperationEntry{Utc=(utc??DateTime.UtcNow).ToString("o"),Action=Clip(action,24),Code=Clip(code,64),Ok=ok,Profile=Clip(profile,64)});
-     if(list.Count>MaxEntries)list=list.Skip(list.Count-MaxEntries).ToList();
-     Directory.CreateDirectory(Path.GetDirectoryName(path));
-     string tmp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
-     try{
-      File.WriteAllText(tmp,JsonSerializer.Serialize(list,Json),new UTF8Encoding(false));
-      if(File.Exists(path))File.Replace(tmp,path,null,ignoreMetadataErrors:true);else File.Move(tmp,path);
-     }finally{try{if(File.Exists(tmp))File.Delete(tmp);}catch{}}
-    }catch{}   // history is a convenience; it must never break an operation
+   lock(Gate) {
+    for(int attempt=0;attempt<3;attempt++) {
+     try {
+      var list=Load().ToList();
+      list.Add(new OperationEntry{Utc=(utc??DateTime.UtcNow).ToString("o"),Action=Clip(action,24),Code=Clip(code,64),Ok=ok,Profile=Clip(profile,64),Id=Guid.NewGuid().ToString("N"),Scope=ScopeFingerprint(profile)});
+      if(list.Count>MaxEntries)list=list.Skip(list.Count-MaxEntries).ToList();
+      Directory.CreateDirectory(Path.GetDirectoryName(path));
+      string tmp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+      try{
+       var sb=new StringBuilder();
+       foreach(var e in list)sb.AppendLine(JsonSerializer.Serialize(e,JsonLine));
+       File.WriteAllText(tmp,sb.ToString(),new UTF8Encoding(false));
+       if(File.Exists(path))File.Replace(tmp,path,null,ignoreMetadataErrors:true);else File.Move(tmp,path);
+      }finally{try{if(File.Exists(tmp))File.Delete(tmp);}catch{}}
+      return;
+     }catch(IOException){try{System.Threading.Thread.Sleep(50);}catch{}}   // another process holds the file: retry, then give up silently
+      catch{}   // history is a convenience; it must never break an operation
+    }
    }
   }
  }
@@ -96,6 +141,7 @@ namespace AntigravityGeminiDns {
   static readonly Regex AuthHeaderRx=new Regex(@"(?im)(?:^|(?<=[\s\]|\[,;]))(Authorization|Proxy-Authorization|X-Api-Key|Cookie|Set-Cookie)\s*:\s*[^\r\n]+",RegexOptions.Compiled);
   static readonly Regex SecretParamRx=new Regex(@"(?i)(?<![\p{L}\p{N}_])(""?)(access_token|refresh_token|id_token|api[_-]?key|apikey|client_secret|session[_-]?token|cookie|password|passwd|secret|oauth_token)\1(?![\p{L}\p{N}_])(\s*[:=]\s*)(?:("")([^""\r\n]+)""|(')([^'\r\n]+)'|([^\s&""'\r\n,;}\]]+))",RegexOptions.Compiled);
   static readonly Regex JwtRx=new Regex(@"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b",RegexOptions.Compiled);
+  static readonly Regex EnvAssignRx=new Regex(@"(?i)(?<![\p{L}\p{N}])([A-Za-z0-9_.-]*(?:token|secret|password|passwd|api[_-]?key|authorization)[A-Za-z0-9_.-]*\s*=\s*)(?:""[^""\r\n]*""|'[^'\r\n]*'|[^\s&;,'""}\]]+)",RegexOptions.Compiled);
   static readonly Regex Ipv4Rx=new Regex(@"(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?![\d.])",RegexOptions.Compiled);
   static readonly Regex Ipv6Rx=new Regex(@"(?i)(?<![0-9a-z:])(?=[0-9a-f:.]{0,45}:[0-9a-f:.]{0,45}:)[0-9a-f:][0-9a-f:.]{1,45}(?:%[0-9a-z_-]{1,64})?(?![0-9a-z:])",RegexOptions.Compiled);
   static readonly Regex LocalWinPathRx=new Regex(@"(?<![A-Za-z0-9_])[A-Za-z]:(?:\\{1,2}|/)(?!Users(?:\\{1,2}|/))[^\r\n""'<>|\t\uE000\uE001]+",RegexOptions.Compiled);
@@ -119,6 +165,7 @@ namespace AntigravityGeminiDns {
    result=UrlBasicAuthRx.Replace(result,"$1"+RedactedTag+"@");
    result=JwtRx.Replace(result,JwtTag);
    result=ReplaceSecretParams(result,RedactedTag);
+    result=EnvAssignRx.Replace(result,"$1"+RedactedTag);
    return result;
   }
 
@@ -144,6 +191,7 @@ namespace AntigravityGeminiDns {
    result=UrlBasicAuthRx.Replace(result,"$1"+Sent(RedactedTag)+"@");
    result=JwtRx.Replace(result,Sent(JwtTag));
    result=ReplaceSecretParams(result,Sent(RedactedTag));
+    result=EnvAssignRx.Replace(result,"$1"+Sent(RedactedTag));
 
    // 1. Whole folders first, longest first: the profile folder, redirected personal folders. Whatever follows the folder stays (the file name is useful, the user is not).
    var folders=new List<(string Value,string Tag)>();
@@ -212,7 +260,7 @@ namespace AntigravityGeminiDns {
   // The report text before redaction. Codes and versions only; the diagnosis is summarised, not pasted.
   public static string Build(ReportInput r) {
    var sb=new StringBuilder();
-   sb.AppendLine(L.T("Отчёт для поддержки — Antigravity-Gemini DNS"));
+   sb.AppendLine(L.T("Отчёт для поддержки — AGDNS"));
    sb.AppendLine(L.T("Создан локально; никуда не отправляется. Имя пользователя, имя компьютера, личные папки и имена сетей вырезаны."));
    sb.AppendLine(L.T("При поиске адресов bootstrap может запрашивать имя провайдера у системного DNS, Cloudflare, Google, Quad9, AdGuard (default/unfiltered), DNS.SB и резолверов текущего каталога. Эти стороны могут видеть запрос; он не подтверждает оператора, доступ аккаунта или модели."));
    sb.AppendLine();
@@ -233,7 +281,7 @@ namespace AntigravityGeminiDns {
    sb.AppendLine(L.T("== Последние операции (не больше ")+ReportOperations+L.T(", новые внизу) =="));
    var ops=(r.Operations??new OperationEntry[0]).Skip(Math.Max(0,(r.Operations??new OperationEntry[0]).Length-ReportOperations)).ToArray();
    if(ops.Length==0)sb.AppendLine(L.T("  (нет записей)"));
-   foreach(var o in ops)sb.AppendLine("  "+(o.Utc??"?")+"  "+(o.Action??"?").PadRight(16)+"  "+(o.Ok?"ok  ":"FAIL")+"  "+(o.Code??"")+(string.IsNullOrWhiteSpace(o.Profile)?"":"  ["+o.Profile+"]"));
+   foreach(var o in ops)sb.AppendLine("  "+(o.Utc??"?")+"  "+(o.Action??"?").PadRight(16)+"  "+(o.Ok?"ok  ":"FAIL")+"  "+(o.Code??"")+(string.IsNullOrWhiteSpace(o.Profile)?"":"  ["+o.Profile+(string.IsNullOrWhiteSpace(o.Scope)?"":"|"+o.Scope)+"]")+(string.IsNullOrWhiteSpace(o.Id)?"":"  #"+(o.Id.Length>8?o.Id.Substring(0,8):o.Id)));
    sb.AppendLine();
    sb.AppendLine(L.T("== Диагностика =="));
    AppendDiagnosis(sb,r);
@@ -249,7 +297,7 @@ namespace AntigravityGeminiDns {
      string extraCopies=(!ps.AdditionalCopies.IsDefaultOrEmpty&&ps.AdditionalCopies.Length>0)
       ?" | copies="+string.Join(",",ps.AdditionalCopies.Select(c=>(c.IsIdeHub?"ide-hub:":"")+c.State))
       :"";
-     sb.AppendLine("  "+ps.DisplayName+": "+ps.State+" ["+ps.ReasonCode+"] | v="+(ps.Version??"?")+" | backup="+(ps.HasVaultBackup?"yes":"no")+" | sig="+ps.SignatureState+pub+extraCopies+(string.IsNullOrWhiteSpace(ps.TargetPath)?"":" | "+ps.TargetPath));
+     sb.AppendLine("  "+ps.DisplayName+": "+ps.State+" ["+ps.ReasonCode+"] | v="+(ps.Version??"?")+" | backup="+(ps.HasVaultBackup?"yes":"no")+" | sig="+ps.SignatureState+pub+extraCopies+(string.IsNullOrWhiteSpace(ps.InstallId)?"":" | id="+ps.InstallId+" origin="+ps.EffectiveOrigin)+(string.IsNullOrWhiteSpace(ps.TargetPath)?"":" | "+ps.TargetPath));
     }
    }
    if(r.RecentLogs!=null&&r.RecentLogs.Length>0) {

@@ -7,7 +7,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
   internal enum ReleaseNoteBlockKind { Heading, SubHeading, Quote, Bullet, Paragraph }
 
   internal sealed record ReleaseNoteBlock(ReleaseNoteBlockKind Kind, string Text, int IndentLevel = 0);
@@ -379,27 +379,38 @@ namespace AntigravityGeminiDns {
     }
   }
 
-  // Embedded factual offline changelog for AGDNS (1.2.2 and uniformly formatted previous 1.2.x releases, no GitHub access required).
+  // Embedded factual offline changelog for AGDNS (1.2.3 and uniformly formatted previous 1.2.x releases, no GitHub access required).
   internal static class AppChangelog {
-    public const string ReleaseDateRu = "08.12.2026";
-    public const string ReleaseDateEn = "2026-12-08";
+    public const string ReleaseDateRu = "13.12.2026";
+    public const string ReleaseDateEn = "2026-12-13";
 
     public static string ReleaseDate => L.En ? ReleaseDateEn : ReleaseDateRu;
 
     public static string CurrentSummary() {
       if (L.En) {
-        return "• Audited DNS catalog (7 primary & 10 reserve profiles)\n" +
-               "• Custom DoH profiles, L1–L5 checks & atomic updates\n" +
-               "• CLI (agy) 1.5.25+ patcher & redesigned About page";
+        return "• Patcher: Antigravity 2.40+ & CLI 1.5.30+\n" +
+               "• Faster scan, admin mode & Patcher UX\n" +
+               "• Fixed GitHub updater & DPI dialogs";
       }
-      return "• Аудит каталога DNS (7 основных и 10 резервных профилей)\n" +
-             "• Свои DoH-профили, диагностика L1–L5 и обновления\n" +
-             "• Патчер CLI (agy) 1.5.25+ и обновлённая вкладка «Инфо»";
+      return "• Патчер: Antigravity 2.40+ и CLI 1.5.30+\n" +
+             "• Быстрый скан, режим админа и UX патчера\n" +
+             "• Исправлены обновления GitHub и диалоги";
     }
 
     public static IReadOnlyList<ReleaseNoteBlock> CurrentBlocks() {
       if (L.En) {
         return new[] {
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Heading, "Version 1.2.3 — 2026-12-13"),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Patcher Engine & Compatibility"),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Added Antigravity 2.40+ and CLI (agy) 1.5.30+ support with generalized structural masks, per-site variants, and no artificial MaxVersion caps."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Fixed post-operation patchCts self-cancellation and DeepScanCache invalidation so status, badges, and buttons refresh immediately after apply, restore, browse, or copy switch."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Prioritized active target scanning with background refresh for secondary targets, twin-copy SHA fast-path, and shared mask memoization on 230–300 MB binaries."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Fixed administrator-mode scanning for Google LLC signed agy.exe without launching elevated child executables."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Expanded cross-PC discovery (Squirrel app-*, App Paths, HKCU/HKLM 64+32 Uninstall, WinGet, Chocolatey, IDE-bundled binaries) and added file/folder selection in Browse."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Updates & Dialogs"),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Fixed GitHub Releases update checker URL (Antigravity-Gemini-DNS) while keeping forward compatibility with the AGDNS slug and safe redirects."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Fixed CompactDialog text/button overlap across 96–192 DPI (RU/EN), ProviderConsentForm 36/64 button proportions, and Patcher tab icons, tab order, and honest status copy."),
+
           new ReleaseNoteBlock(ReleaseNoteBlockKind.Heading, "Version 1.2.2 — 2026-12-08"),
           new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Interface & UX"),
           new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Unified dark theme, understated AGDNS 1.2.2 titlebar, and UI animations toggle in Settings."),
@@ -434,6 +445,17 @@ namespace AntigravityGeminiDns {
         };
       }
       return new[] {
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Heading, "Версия 1.2.3 — 13.12.2026"),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Патчер и совместимость"),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Поддержка Antigravity 2.40+ и CLI (agy) 1.5.30+ с обобщёнными структурными масками, вариантами участков и без потолка MaxVersion."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Исправлены самоотмена пост-скана и инвалидация кэша: статус, бейджи и кнопки обновляются сразу после применения, отката, выбора файла и смены копии."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Приоритетное сканирование активной цели с фоновой проверкой остальных целей, быстрый путь для одинаковых копий и мемоизация поиска на файлах 230–300 МБ."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Исправлена работа патчера при запуске от имени администратора для подписанного Google LLC agy.exe без запуска стороннего EXE."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Расширен автопоиск на разных ПК (Squirrel app-*, App Paths, HKCU/HKLM Uninstall, WinGet, Chocolatey) и выбор файла или папки в «Обзор»."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Обновления и диалоги"),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Исправлен адрес проверки релизов GitHub (Antigravity-Gemini-DNS) с сохранением совместимости со slug AGDNS и безопасными редиректами."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Устранено перекрытие текста и кнопок в диалогах подтверждения на 96–192 DPI (RU/EN), выровнены кнопки согласия (36/64), иконки, TabOrder и тексты вкладки «Патч»."),
+
         new ReleaseNoteBlock(ReleaseNoteBlockKind.Heading, "Версия 1.2.2 — 08.12.2026"),
         new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Интерфейс и UX"),
         new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Единая тёмная дизайн-система, сдержанная шапка AGDNS 1.2.2 и переключатель анимаций в Настройках."),

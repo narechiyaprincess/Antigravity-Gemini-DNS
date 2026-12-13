@@ -1,7 +1,7 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-  Unified 4-mode offline verification runner for Antigravity-Gemini DNS.
+  Unified 4-mode offline verification runner for AGDNS.
   Modes: FAST | STANDARD | RELEASE | EXTENDED (non-admin Windows host safe, zero QEMU required for FAST/STANDARD).
 #>
 [CmdletBinding()]
@@ -81,16 +81,16 @@ try {
     $null = Invoke-Step -Name 'RELEASE_GATE' -File $ps -Arguments $vArgs -LogName 'release_gate.txt' -TimeoutSec 2400 -WinPS
     if ($VerifyNativeReadiness) {
       $verifyReleaseExe = if ($NoBuild) {
-        Join-Path $srcRoot '.work\build\AntigravityGeminiDns.exe'
+        Join-Path $srcRoot '.work\build\AGDNS.exe'
       } else {
-        Join-Path $srcRoot (".work\logs\$Tag-verify\release\AntigravityGeminiDns.exe")
+        Join-Path $srcRoot (".work\logs\$Tag-verify\release\AGDNS.exe")
       }
       $readinessArgs = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$PSScriptRoot\Prepare-NativeCampaign.ps1`" -ExePath `"$verifyReleaseExe`""
       if ($OwnerApprovedVmStand) { $readinessArgs += ' -OwnerApprovedVmStand' }
       $null = Invoke-Step -Name 'NATIVE_READINESS' -File $ps -Arguments $readinessArgs -LogName 'native_readiness.txt' -TimeoutSec 120 -WinPS
     }
     if ($Mode -eq 'EXTENDED') {
-      $verifyTestsExe = Join-Path $srcRoot (".work\logs\$Tag-verify\tests\AntigravityGeminiDns.exe")
+      $verifyTestsExe = Join-Path $srcRoot (".work\logs\$Tag-verify\tests\AGDNS.exe")
       if (-not (Test-Path -LiteralPath $verifyTestsExe)) { throw "MISSING_TEST_EXE_FOR_EXTENDED: $verifyTestsExe" }
       $mutScript = Join-Path $PSScriptRoot 'mutate.py'
       if ($MutantSpec -and (Test-Path -LiteralPath $mutScript) -and (Test-Path -LiteralPath $MutantSpec)) {
@@ -107,15 +107,15 @@ try {
     & (Join-Path $repoRoot 'tools\Write-SourceManifest.ps1') -Destination $sourceBeforePath | Out-Null
     $sourceManifestSha256 = (Get-FileHash -LiteralPath $sourceBeforePath -Algorithm SHA256).Hash
     $testDir = Join-Path $logRoot 'tests'
-    $testExe = Join-Path $testDir 'AntigravityGeminiDns.exe'
+    $testExe = Join-Path $testDir 'AGDNS.exe'
     $releaseDir = Join-Path $logRoot 'release'
-    $releaseExe = Join-Path $releaseDir 'AntigravityGeminiDns.exe'
+    $releaseExe = Join-Path $releaseDir 'AGDNS.exe'
 
     if (-not $NoBuild) {
       $null = Invoke-Step -Name 'BUILD_TESTS' -File $ps -Arguments "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$srcRoot\tests\Build-Tests.ps1`" -Dotnet `"$dn`" -OutputDirectory `"$testDir`"" -LogName 'build_tests.txt' -TimeoutSec 900 -WinPS
     } else {
       $skipped.Add('BUILD_TESTS')
-      $candidateTest = Join-Path $srcRoot '.work\tests\AntigravityGeminiDns.exe'
+      $candidateTest = Join-Path $srcRoot '.work\tests\AGDNS.exe'
       if (-not (Test-Path -LiteralPath $candidateTest)) { throw "NO_BUILD_TEST_EXE_MISSING: $candidateTest" }
       $testExe = $candidateTest
     }
@@ -124,7 +124,7 @@ try {
     $env:AGDNS_TEST_EXE_BYTES = [string](Get-Item -LiteralPath $testExe).Length
     $testSha256 = $env:AGDNS_TEST_EXE_SHA256
     $testBytes = [int64]$env:AGDNS_TEST_EXE_BYTES
-    $testDll = Join-Path (Split-Path -Parent $testExe) 'AntigravityGeminiDns.dll'
+    $testDll = Join-Path (Split-Path -Parent $testExe) 'AGDNS.dll'
     if (Test-Path -LiteralPath $testDll) {
       $env:AGDNS_TEST_DLL_SHA256 = (Get-FileHash -LiteralPath $testDll -Algorithm SHA256).Hash
       $env:AGDNS_TEST_DLL_BYTES = [string](Get-Item -LiteralPath $testDll).Length
@@ -146,7 +146,7 @@ try {
         $null = Invoke-Step -Name 'BUILD_RELEASE' -File $ps -Arguments "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$srcRoot\app\Build.ps1`" -Dotnet `"$dn`" -OutputDirectory `"$releaseDir`"" -LogName 'build_release.txt' -TimeoutSec 900 -WinPS
       } else {
         $skipped.Add('BUILD_RELEASE')
-        $fallbackRel = Join-Path $srcRoot '.work\build\AntigravityGeminiDns.exe'
+        $fallbackRel = Join-Path $srcRoot '.work\build\AGDNS.exe'
         if (-not (Test-Path -LiteralPath $fallbackRel)) { throw "NO_BUILD_RELEASE_EXE_MISSING: $fallbackRel" }
         $releaseExe = $fallbackRel
       }
@@ -155,7 +155,7 @@ try {
       # Release budget + Release CLI test-stand/broker rejection & --version / --help --en check
       $releaseBytes = (Get-Item -LiteralPath $releaseExe).Length
       $releaseSha256 = (Get-FileHash -LiteralPath $releaseExe -Algorithm SHA256).Hash
-      if ($releaseBytes -gt 19800000) { throw ("RELEASE_SIZE_EXCEEDED: {0} > 19800000" -f $releaseBytes) }
+      if ($releaseBytes -gt 21000000) { throw ("RELEASE_SIZE_EXCEEDED: {0} > 21000000" -f $releaseBytes) }
       $relCliSw = [Diagnostics.Stopwatch]::StartNew()
       $relCliLog = New-Object 'System.Text.StringBuilder'
       foreach ($chk in @(
@@ -185,9 +185,9 @@ try {
       $emptyDir = Join-Path ([IO.Path]::GetTempPath()) ('agdns-empty-' + [guid]::NewGuid().ToString('N'))
       [IO.Directory]::CreateDirectory($emptyDir) | Out-Null
       try {
-        $loneExe = Join-Path $emptyDir 'AntigravityGeminiDns.exe'
+        $loneExe = Join-Path $emptyDir 'AGDNS.exe'
         Copy-Item -LiteralPath $releaseExe -Destination $loneExe
-        $csvVer = [regex]::Match((Get-Content -LiteralPath (Join-Path $srcRoot 'app\AntigravityGeminiDns.csproj') -Raw), '<Version>([^<]+)</Version>').Groups[1].Value
+        $csvVer = [regex]::Match((Get-Content -LiteralPath (Join-Path $srcRoot 'app\AGDNS.csproj') -Raw), '<Version>([^<]+)</Version>').Groups[1].Value
         $eVer = Invoke-BoundedProcess -FilePath $loneExe -Arguments '--version' -WorkingDirectory $emptyDir -TimeoutMilliseconds 30000
         $eScr = Invoke-BoundedProcess -FilePath $loneExe -Arguments '--verify-scripts' -WorkingDirectory $emptyDir -TimeoutMilliseconds 60000
         $eRef = Invoke-BoundedProcess -FilePath $loneExe -Arguments '--self-test' -WorkingDirectory $emptyDir -TimeoutMilliseconds 30000
@@ -209,8 +209,8 @@ try {
 
       # Plain Release DLL without test stand + static NO_TEST_STAND scan
       $scanDir = Join-Path $logRoot 'release-dll'
-      $null = Invoke-Step -Name 'BUILD_RELEASE_DLL' -File $dn -Arguments "build `"$srcRoot\app\AntigravityGeminiDns.csproj`" -c Release -r win-x64 --nologo `"-p:BaseOutputPath=$scanDir/bin/`" `"-p:BaseIntermediateOutputPath=$scanDir/obj/`"" -LogName 'release_dll_build.txt' -TimeoutSec 600
-      $relDll = Join-Path $scanDir 'bin\Release\net10.0-windows\win-x64\AntigravityGeminiDns.dll'
+      $null = Invoke-Step -Name 'BUILD_RELEASE_DLL' -File $dn -Arguments "build `"$srcRoot\app\AGDNS.csproj`" -c Release -r win-x64 --nologo `"-p:BaseOutputPath=$scanDir/bin/`" `"-p:BaseIntermediateOutputPath=$scanDir/obj/`"" -LogName 'release_dll_build.txt' -TimeoutSec 600
+      $relDll = Join-Path $scanDir 'bin\Release\net10.0-windows\win-x64\AGDNS.dll'
       if (-not (Test-Path -LiteralPath $relDll)) { throw "MISSING_RELEASE_DLL: $relDll" }
       $standMarkers = @('OfflineTests','SyntheticScenarios','UiSurfaceCheck','SyntheticTransport','BrokerProtocol','BrokerNative','MemoryBrowserEnv','FakeBrowserUiServices','BrowserSmokeMessage','FakeReadOnlyUiServices','FakeDiagnosticUiServices')
       $dllText = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($relDll))

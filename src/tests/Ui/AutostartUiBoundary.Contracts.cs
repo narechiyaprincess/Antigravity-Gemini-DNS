@@ -6,7 +6,7 @@ using System.Runtime.Loader;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class OfflineTests {
   public static int RunAutostartUiBoundaryContracts(string productAssembly=null) {
    try {
@@ -101,22 +101,22 @@ namespace AntigravityGeminiDns {
   static void CheckAutostartUiProductBoundary(string file) {
    var context=new AssemblyLoadContext("autostart-ui-"+Guid.NewGuid().ToString("N"),true);
    try {
-    var assembly=context.LoadFromAssemblyPath(Path.GetFullPath(file));var form=assembly.GetType("AntigravityGeminiDns.MainForm",true);
+    var assembly=context.LoadFromAssemblyPath(Path.GetFullPath(file));var form=assembly.GetType("AGDNS.MainForm",true);
     const BindingFlags flags=BindingFlags.Instance|BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.DeclaredOnly;
     var members=form.GetFields(flags).Select(x=>x.Name).Concat(form.GetMethods(flags).Select(x=>x.Name));
     Check(!members.Intersect(new[]{"AutostartFilePicker","DeleteConfirm","Notice","RunningProbe","PickAutostartFileForTests","ConfirmPreviousCopyForTests","NoticeForTests","RunningProbeForTests","PickAutostartOverrideForTest","ConfirmAutostartOverrideForTest","NoticeOverrideForTest","get_AutostartPathForTest","RememberPreviousCopyForTest","DeletePreviousCopyEntryForTest","TellEntryForTest"}).Any(),
      "autostart product boundary: no four fields, partial interception or new stand entries");
     bool Calls(string method,string owner,string name)=>B003IL(form.GetMethod(method,flags)).Any(i=>i.Operand is MethodBase m&&m.DeclaringType.FullName==owner&&m.Name==name);
     Check(Calls("ChooseAutostartFile","System.Windows.Forms.OpenFileDialog",".ctor"),"autostart product boundary: live file dialog retained");
-    Check((Calls("ConfirmPreviousCopy","AntigravityGeminiDns.CompactDialog","Confirm")||Calls("ConfirmPreviousCopy","System.Windows.Forms.MessageBox","Show"))&&
-          (Calls("Tell","AntigravityGeminiDns.CompactDialog","Alert")||Calls("Tell","System.Windows.Forms.MessageBox","Show")),
+    Check((Calls("ConfirmPreviousCopy","AGDNS.CompactDialog","Confirm")||Calls("ConfirmPreviousCopy","System.Windows.Forms.MessageBox","Show"))&&
+          (Calls("Tell","AGDNS.CompactDialog","Alert")||Calls("Tell","System.Windows.Forms.MessageBox","Show")),
           "autostart product boundary: live confirmation and notification dialogs retained");
     var remove=B003IL(form.GetMethod("OnDeletePreviousCopy",flags));
     int confirm=Array.FindIndex(remove,i=>i.Operand is MethodBase m&&m.DeclaringType==form&&m.Name=="ConfirmPreviousCopy");
-    int action=Array.FindIndex(remove,i=>i.Operand is MethodBase m&&m.DeclaringType.FullName=="AntigravityGeminiDns.AutostartHelper"&&m.Name=="RemovePreviousCopy");
+    int action=Array.FindIndex(remove,i=>i.Operand is MethodBase m&&m.DeclaringType.FullName=="AGDNS.AutostartHelper"&&m.Name=="RemovePreviousCopy");
     Check(confirm>=0&&action>confirm,"autostart product boundary: compiled removal calls confirmation before helper");
-    var helper=assembly.GetType("AntigravityGeminiDns.AutostartHelper",true).GetMethod("RemovePreviousCopy",flags);
-    Check(B003IL(helper).Any(i=>i.Operand is MethodBase m&&m.DeclaringType.FullName=="AntigravityGeminiDns.AutostartHelper"&&m.Name=="IsRunning"),
+    var helper=assembly.GetType("AGDNS.AutostartHelper",true).GetMethod("RemovePreviousCopy",flags);
+    Check(B003IL(helper).Any(i=>i.Operand is MethodBase m&&m.DeclaringType.FullName=="AGDNS.AutostartHelper"&&m.Name=="IsRunning"),
      "autostart product boundary: helper retains real running-process fallback");
    }finally{context.Unload();}
   }

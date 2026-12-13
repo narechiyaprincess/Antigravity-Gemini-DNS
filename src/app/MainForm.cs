@@ -9,7 +9,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public sealed partial class MainForm:Form {
   // Retired: the provider of a bridge that is still applied but is no longer in the catalog; shown so the field names the real provider, never connected again.
   sealed class ProfileItem{public string Name,Label,Template,Slot,CustomId;public string SelectionId=>Custom?(string.IsNullOrEmpty(CustomId)?AppSettings.CustomProfileId:CustomId):Name;public string[] Servers;public bool Custom,Experimental,Reserve,Retired;
@@ -102,7 +102,7 @@ namespace AntigravityGeminiDns {
    else
 #endif
    if(windowSession!=null&&windowSession.Interactive){
-    if(settings!=null&&!string.IsNullOrWhiteSpace(settings.CustomTemplate)){
+    if(settings!=null&&!string.IsNullOrWhiteSpace(settings.CustomTemplate)&&!UpdateChecker.UpdateAckPending){
      var migrated=CustomProfileStore.MigrateFromLegacySettings(settings);
      if(migrated!=null){
       if(settings.Profile==AppSettings.CustomProfileId)settings.Profile=migrated.Id;
@@ -189,7 +189,7 @@ namespace AntigravityGeminiDns {
    profileSelect.SelectedIndexChanged+=async(_,__)=>{try{string prevId=settings.Profile;int prevIdx=profiles.FindIndex(p=>p.SelectionId==prevId);offer=null;connectionOutcomeFn=null;lastCheck=null;if(health?.Code==HealthMonitor.ProviderDown)health=null;settings.Profile=Current.SelectionId;SaveSettings();UpdateDetailsText();MarkSelectedRow();LogProfileNotes(Current);await ApplyChosenProfileAsync(prevIdx,prevId);}catch(Exception ex){if(!IsDisposed)Log("Ошибка: "+ex.Message);}};
    nav.SelectedChanged+=(_,__)=>{MarkSelectedRow();ApplyTab();};
 
-   if(windowSession.Interactive&&string.IsNullOrWhiteSpace(settings.AutostartPath))AutostartHelper.RepointIfMissing(Environment.ProcessPath);
+   if(windowSession.Interactive&&string.IsNullOrWhiteSpace(settings.AutostartPath)&&!UpdateChecker.UpdateAckPending)AutostartHelper.RepointIfMissing(Environment.ProcessPath);
    try{autostartUpdating=true;tgAutostart.Checked=AutostartHelper.IsEnabled(AutostartExe);}catch{tgAutostart.Checked=false;}finally{autostartUpdating=false;}
    UpdateAutostartNote();
    tgCloseTray.Checked=settings.CloseToTray;tgQuiet.Checked=settings.StartHidden;tgNotify.Checked=settings.Notify;scopeSel.SetOn(Program.Core,Program.Gemini,Program.Cli,Program.Ide,Program.Google);langSel.SelectedIndex=L.En?1:0;

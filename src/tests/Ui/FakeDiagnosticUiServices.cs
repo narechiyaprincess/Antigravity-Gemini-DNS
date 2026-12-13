@@ -2,7 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  internal sealed class FakeDiagnosticUiServices:IDiagnosticUiServices {
   internal Func<string> Catalog;
   internal Func<CancellationToken,Task<DoctorReport>> Doctor;

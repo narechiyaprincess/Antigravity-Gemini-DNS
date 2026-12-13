@@ -4,7 +4,7 @@ using System.Drawing;
 using System.Linq;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public sealed partial class MainForm {
   // The selected profile's measured state inside its card (see ProfileTelemetry). Fed only by real benchmark results of this exact profile
   // (selection ID and DoH template); the trend comes from the stored benchmark history, never from a synthetic run.

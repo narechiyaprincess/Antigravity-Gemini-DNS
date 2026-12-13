@@ -11,7 +11,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Runtime.InteropServices;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public sealed class Reply {
   public string Code; public int Rcode; public string[] Addresses; public string[] Cnames;
   public uint? TtlSeconds; // Minimum effective answer/CNAME TTL; zero is valid and never cacheable.

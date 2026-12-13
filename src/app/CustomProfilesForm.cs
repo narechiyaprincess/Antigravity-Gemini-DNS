@@ -8,7 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // Compact modal dialog for managing Layer-3 user custom DoH profiles (CRUD, L1-L4 pre-apply test, import/export, reset).
  // Strictly follows Visual Design Freeze (Segoe UI, Theme palette, CompactDialog chrome, 96-192 DPI).
  internal sealed class CustomProfilesForm : CompactDialog {

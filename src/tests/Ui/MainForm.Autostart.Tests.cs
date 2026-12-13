@@ -1,6 +1,6 @@
 using System;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public sealed partial class MainForm {
   internal Func<string> AutostartFilePicker;
   internal Func<string,bool> DeleteConfirm;

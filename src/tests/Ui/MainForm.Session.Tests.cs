@@ -3,7 +3,7 @@ using System.Drawing;
 using System.IO;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public sealed partial class MainForm {
   internal static readonly Point SmokeLocation=new Point(-4000,-4000);
   sealed class SyntheticUiSession:IUiSession {

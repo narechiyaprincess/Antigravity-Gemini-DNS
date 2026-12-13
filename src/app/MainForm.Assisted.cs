@@ -5,7 +5,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public sealed partial class MainForm {
   internal bool trustRevokedWhileActive;
   LiveAssistedBackend assistedBackend;AssistedCoordinator assisted;
@@ -112,7 +112,8 @@ namespace AntigravityGeminiDns {
     "  "+(L.En?"Services: ":"Домены: ")+string.Join(", ",boundary.Scopes)+"\n\n"+
     (L.En?"Persistence and revocation\n":"Срок и отзыв\n")+
     L.T("Выбор сохранится — повторно спрашивать не будем. Сбросить можно в «Настройках».");
-   if(prepared.Before.Active)detail+="\n\n"+L.T("Текущий маршрут этого моста будет заменён. Чужие правила сохраняются.");
+   if(!LiveAssistedBackend.SnapshotDohSupported(prepared.Before))detail+="\n\n"+L.T("Режим маршрута: обычный DNS через NRPT (Plain) — встроенный DoH на этой Windows недоступен; запросы к резолверу не шифруются.");
+    if(prepared.Before.Active)detail+="\n\n"+L.T("Текущий маршрут этого моста будет заменён. Чужие правила сохраняются.");
    if(!ConfirmConsent(L.T("Подтверждение доверия"),detail)||token.IsCancellationRequested)return false;
    if(stamp!=ConnectionTrust.ContextStamp(prepared.Request)||boundary.Key!=ConnectionTrust.Describe(prepared).Key)return false;
    ConnectionTrust.RememberBoundaries(new[]{boundary});trustRevokedWhileActive=false;return true;

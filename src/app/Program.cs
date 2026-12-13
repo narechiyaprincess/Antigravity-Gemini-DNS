@@ -15,7 +15,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public sealed class Candidate {
   public string Server; public bool DohValidated; public bool PlainValidated; public bool TargetTlsFailed;
   public string[] TargetA; public string[] TargetAAAA;
@@ -32,10 +32,11 @@ namespace AntigravityGeminiDns {
  // (Antigravity DNS Unlocker): data folders, the restore journal, the Run value, the trust key and the window mutex are shared with copies
  // already installed, so this version reads and cleans up what they wrote. See docs/COMPATIBILITY-IDENTIFIERS.md.
  public static class AppIdentity {
-  public const string Name="Antigravity-Gemini DNS";
+  public const string Name="AGDNS";
   public const string StorageName="AntigravityDnsUnlocker";
-  // ProductName of this build and of the older builds: "delete previous copy" accepts both.
-  public static readonly string[] ProductNames={Name,StorageName};
+  // ProductName of this build and of the older builds: "delete previous copy" accepts every released name, so an
+  // AGDNS build still recognises (and can repoint autostart away from) Antigravity-Gemini DNS and first-release copies.
+  public static readonly string[] ProductNames={Name,"Antigravity-Gemini DNS",StorageName};
  }
  public static class AppInfo {
   public static string Version{get{
@@ -167,7 +168,7 @@ namespace AntigravityGeminiDns {
    }catch{return CopyRemoval.Failed;}
   }
   public static object GetStatus(string targetPath=null) {
-   string exe=targetPath??Environment.ProcessPath??Path.Combine(AppContext.BaseDirectory,"AntigravityGeminiDns.exe");
+   string exe=targetPath??Environment.ProcessPath??Path.Combine(AppContext.BaseDirectory,"AGDNS.exe");
    bool enabled=IsEnabled(exe);
    string rawVal=null;
    try{using var key=Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RegistryKeyName,false);rawVal=key?.GetValue(ValueName) as string;}catch{}
@@ -315,7 +316,15 @@ namespace AntigravityGeminiDns {
     if(string.IsNullOrEmpty(loc)&&response.Headers.TryGetValues("Location",out var locs))loc=string.Join(" ",locs);
     if(!string.IsNullOrEmpty(loc)&&loc.IndexOf("/sorry",StringComparison.OrdinalIgnoreCase)>=0)return "TLS_OK_HTTP_"+code+"_ANTIBOT";
    }
-   if(code==429)return "TLS_OK_HTTP_429_RATELIMIT";
+   if(code==429){
+     string retry="";
+     var ra=response.Headers.RetryAfter;
+     if(ra!=null) {
+      long sec=ra.Delta.HasValue?(long)ra.Delta.Value.TotalSeconds:ra.Date.HasValue?(long)(ra.Date.Value.UtcDateTime-DateTime.UtcNow).TotalSeconds:0;
+      if(sec>0)retry=";RETRY_AFTER_"+Math.Min(sec,3600);
+     }
+     return "TLS_OK_HTTP_429_RATELIMIT"+retry;
+    }
    return "TLS_OK_HTTP_"+code;
   }
   internal static bool ShouldProbeGetAfterHead(string host,int headStatus)=>(headStatus==204||headStatus==405||headStatus==501)&&(string.Equals(host,"gemini.google.com",StringComparison.OrdinalIgnoreCase)||string.Equals(host,"www.google.com",StringComparison.OrdinalIgnoreCase));
@@ -655,7 +664,37 @@ namespace AntigravityGeminiDns {
     }
    }
   }
-  internal static (Process Process,string Failure) StartEngineProcess(ProcessStartInfo info) {
+  // O1-02 (C01/R03): additive structured snapshot view on --status output. Every pre-existing
+   // field is preserved; the Snapshot object is the same StatusProjection the window, tray and
+   // Doctor read. Status readback is not wire proof, so layers stay Unknown unless the engine's
+   // TransportProof says otherwise — --status alone never claims TransportVerified.
+   internal static string AppendSnapshotProjection(string statusJson){
+    try{
+     var node=System.Text.Json.Nodes.JsonNode.Parse(statusJson) as System.Text.Json.Nodes.JsonObject;
+     if(node==null)return statusJson;
+     string Text(string name)=>node.TryGetPropertyValue(name,out var v)&&v!=null?v.ToString():"";
+     string state=Text("State"),phase=Text("JournalPhase"),protocol=Text("Protocol"),proof=Text("TransportProof");
+     bool active=node.TryGetPropertyValue("Active",out var av)&&av!=null&&av.GetValue<bool>();
+     bool alt=node.TryGetPropertyValue("AltHostsActive",out var al)&&al!=null&&al.GetValue<bool>();
+     string rev=EvidenceContext.Hash(state+"|"+phase+"|"+protocol+"|"+(active?"1":"0")+"|"+(alt?"1":"0"))??"unknown";
+     var ctx=new SnapshotContext("cli-status",rev,rev,0,null,DateTimeOffset.UtcNow);
+     var layerState=proof.Length>0&&!proof.Equals("Not verified on wire",StringComparison.OrdinalIgnoreCase)?VerificationState.Verified:VerificationState.Unknown;
+     var layers=new[]{new LayerVerification("dns",layerState,"",null,ctx.CapturedUtc),new LayerVerification("tls",layerState,"",null,ctx.CapturedUtc)};
+     var snap=new StateSnapshot(ctx,
+      state=="Not configured"?ConfigurationState.Unconfigured:ConfigurationState.Ready,
+      phase=="Active"?SystemChangesState.Applied:phase=="Applying"?SystemChangesState.Applying:phase=="Restoring"?SystemChangesState.Restoring:phase=="Restored"?SystemChangesState.NoOwnedChanges:phase=="Failed"?SystemChangesState.Partial:SystemChangesState.Unknown,
+      alt?ConnectionModeState.HostsReserve:protocol=="DoH"?ConnectionModeState.ManagedDoH:protocol=="Plain DNS"?ConnectionModeState.Direct:ConnectionModeState.Uncertain,
+      ClientState.Unknown,PatcherState.Unchecked,
+      phase=="Failed"||phase=="Restoring"?RecoveryState.Required:RecoveryState.None,
+      BackgroundTaskState.Terminal,UpdateAreaState.Unknown,layers);
+     var proj=StatusProjection.Project(snap,ctx,new[]{"dns","tls"});
+     node["Snapshot"]=new System.Text.Json.Nodes.JsonObject{
+      ["Configured"]=proj.Configured,["Checking"]=proj.Checking,["TransportVerified"]=proj.TransportVerified,["ClientResponded"]=proj.ClientResponded,
+      ["SemanticStage"]=proj.SemanticStage,["Verdict"]=proj.Verdict.ToString(),["ReasonCode"]=proj.ReasonCode};
+     return node.ToJsonString();
+    }catch{return statusJson;}
+   }
+   internal static (Process Process,string Failure) StartEngineProcess(ProcessStartInfo info) {
    static string Failure(string detail)=>JsonSerializer.Serialize(new{State="Not changed",Code="ENGINE_START_FAILED",Detail=detail},JsonOptions);
    try {
     var process=Process.Start(info);
@@ -943,7 +982,7 @@ namespace AntigravityGeminiDns {
    if(args.Length==4&&args[0]=="--tls-probe")return;
    var knownValuedFlags=new HashSet<string>(StringComparer.OrdinalIgnoreCase){
     "--servers","--template","--profile","--probe-domain","--export-icon","--bootstrap","--policy-dry-run","--prepared-revision","--prepared-until-ms","--not-after-ms","--route-expected","--route-destinations",
-    "--attempts","--budget","--only","--bootstrap-resolvers","--export-scripts","--config-export","--config-import","--recovery-instructions","--post-update-cleanup"
+    "--attempts","--budget","--only","--bootstrap-resolvers","--export-scripts","--config-export","--config-import","--recovery-instructions","--post-update-cleanup","--update-ready-ack","--update-op-id","--update-recover"
 #if TESTS
     ,"--ui-smoke","--dpi","--benchmark-synthetic","--connect-synthetic","--bootstrap-synthetic","--alternative-synthetic","--health-synthetic"
 #endif
@@ -1042,7 +1081,7 @@ namespace AntigravityGeminiDns {
   internal static readonly string[] TestStandCommands={"--uikit-boundary-contract-test","--ui-session-contract-test","--ui-seam-contract-test","--autostart-registry-contract-test","--autostart-registry-fixture","--startup-protocol-contract-test","--startup-process-contract-test","--startup-runner-parent-fixture","--elevated-ui-contract-test","--autostart-ui-contract-test","--trust-dependency-contract-test","--durable-path-contract-test","--recovery-ui-contract-test","--mutation-ui-contract-test","--diagnostic-ui-contract-test","--read-ui-contract-test","--browser-contract-test","--foundation-test","--self-test","--ui-smoke","--ui-stress","--ui-surfaces",
    "--prepare-reader-fixture","--prepare-reader-parent-fixture","--semantic-trust-test","--catalog-evidence-test",
    "--benchmark-coverage-test","--prepare-reader-test","--prepare-reader-live-test","--network-lifetime-test",
-   "--route-contract-test","--transport-comparison-test","--legacy-admission-test","--legacy-expired-admission-test",
+   "--route-contract-test","--state-snapshot-contract-test","--transport-comparison-test","--legacy-admission-test","--legacy-expired-admission-test",
    "--assisted-contract-test","--scenario-contract-test","--policy-contract-test","--conflict-resolution-test","--patcher-self-test","--benchmark-synthetic",
    "--bootstrap-synthetic","--alternative-synthetic","--health-synthetic","--connect-synthetic","--catalog-contract-test","--all-contract-tests"};
   static bool IsTestStandCommand(string arg)=>TestStandCommands.Any(c=>string.Equals(c,arg,StringComparison.OrdinalIgnoreCase));
@@ -1089,6 +1128,7 @@ namespace AntigravityGeminiDns {
    if(args.Length==2&&args[0]=="--prepare-reader-live-test"&&(args[1]=="session"||args[1]=="one-shot"))return OfflineTests.RunPrepareReaderLive(args[1]=="session").GetAwaiter().GetResult();
    if(args.Length==1&&args[0]=="--network-lifetime-test")return OfflineTests.RunNetworkLifetimeContracts().GetAwaiter().GetResult();
    if(args.Length==1&&args[0]=="--route-contract-test")return OfflineTests.RunRouteContextContracts();
+   if(args.Length==1&&args[0]=="--state-snapshot-contract-test")return OfflineTests.RunStateSnapshotContracts();
    if(args.Length==2&&args[0]=="--transport-comparison-test")return OfflineTests.RunTransportComparison(args[1]).GetAwaiter().GetResult();
    if(args.Length==1&&args[0]=="--legacy-admission-test")return OfflineTests.RunLegacyAdmissionContracts();
    if(args.Length==1&&args[0]=="--legacy-expired-admission-test")return OfflineTests.RunLegacyExpiredAdmissionContracts();
@@ -1099,7 +1139,20 @@ namespace AntigravityGeminiDns {
 #endif
    if(args.Length>=1&&(args[0]=="--elevated-startup-enable"||args[0]=="--elevated-startup-disable"||args[0]=="--elevated-startup-xml"))return ElevatedStartup.RunCli(args);
    string catalogUiIdentity=null;
-   int cleanupIdx=Array.IndexOf(args,"--post-update-cleanup");
+   int ackAt=Array.IndexOf(args,"--update-ready-ack");int ackOpAt=Array.IndexOf(args,"--update-op-id");
+    if(ackAt>=0&&ackAt+1<args.Length&&ackOpAt>=0&&ackOpAt+1<args.Length){
+     UpdateChecker.PendingAckPath=args[ackAt+1];UpdateChecker.PendingAckOpId=args[ackOpAt+1];
+     var kept=new List<string>();
+     for(int ai=0;ai<args.Length;ai++){if(ai==ackAt||ai==ackAt+1||ai==ackOpAt||ai==ackOpAt+1)continue;kept.Add(args[ai]);}
+     args=kept.ToArray();
+    }
+    int recoverAt=Array.IndexOf(args,"--update-recover");
+    if(recoverAt>=0&&recoverAt+1<args.Length&&!args[recoverAt+1].StartsWith("--")){
+     bool recovered=UpdateChecker.RecoverFromReceipt(args[recoverAt+1],out string recErr);
+     Console.WriteLine(recovered?"UPDATE_RECOVERED":"UPDATE_RECOVER_REFUSED "+recErr);
+     return recovered?0:2;
+    }
+    int cleanupIdx=Array.IndexOf(args,"--post-update-cleanup");
    if(cleanupIdx>=0&&cleanupIdx+1<args.Length){
     UpdateChecker.SchedulePostUpdateCleanup(args[cleanupIdx+1]);
     var filtered=new List<string>(args.Length);
@@ -1123,7 +1176,7 @@ namespace AntigravityGeminiDns {
     if(args.Length>0&&(args.Contains("--help")||args.Contains("-h")||args.Contains("/?"))){
      bool helpEn=args.Any(a=>string.Equals(a,"--en",StringComparison.OrdinalIgnoreCase));
      if(helpEn){
-      Console.WriteLine("Antigravity-Gemini DNS: command line (no arguments opens the window)\n  [--en]   English CLI output / help\n\nBridge (--enable, --restore, and conflict resolution prompt UAC):\n  --status | --diagnose | --enable [--repair] | --restore\n      --repair: re-apply a bridge that stopped passing verification\n  --resolve-conflicts [--resolve-nrpt] [--resolve-hosts] [--resolve-doh] [--resolve-firewall] [--resolve-stale] [--resolve-zapret] [--alt-hosts] [--permanent-cleanup]\n  --resolve-zapret   shortcut for scoped Zapret exclusions\n  --rollback-conflicts   roll back backed-up conflict edits and hosts fallback\n  --network [--servers <csv>] [--template <url>] [--profile <name>] [--plain]   provider probe (read-only)\n\nStartup:\n  --autostart-status | --autostart-enable | --autostart-disable\n\nProfiles (read-only):\n  --profiles-list\n  --benchmark [--attempts N] [--budget SECONDS] [--only <profiles>] [--no-history]   catalog benchmark\n  --bootstrap <host|https-url>   discover addresses and check name TLS + DoH on all domains\n  --bootstrap-resolvers <host>   show resolvers and providers queried for host (no network)\n\nService scope:\n  --antigravity   core Antigravity domains (enabled by default)\n  --ide           Antigravity IDE (uses core domains)\n  --cli           CLI (agy) (uses core domains)\n  --gemini | --gemini-desktop   include Gemini domains from catalog\n  --browser       include Google suffixes from catalog (.google.com etc.)\n  --no-core       disable core Antigravity / IDE / CLI domains\n  --google        legacy alias: Gemini domains + Google suffixes together\n\nUtilities:\n  --version | --verify-scripts | --export-scripts <dir> | --codes-list | --port53 | --doctor\n  --preflight   check WMI before prompting UAC; exit 1 means WMI is not responding\n  --recovery-instructions <state.json|->   manual recovery steps from journal (- = current journal)\n  --config-export <file> | --config-import <file>\n\nPatcher (--patcher-apply and --patcher-restore prompt UAC when needed):\n  --patcher-scan [antigravity|ide|cli] [--patcher-rules <file>] [--patcher-vault <dir>] [--patcher-pending-root <dir>] [--en]\n  --patcher-dry-run <antigravity|ide|cli> [--rule <id>] [--en]\n  --patcher-apply <antigravity|ide|cli> --rule <id> [--expected-hash <sha256>] [--en]\n  --patcher-restore <antigravity|ide|cli> [--en]");
+      Console.WriteLine("AGDNS: command line (no arguments opens the window)\n  [--en]   English CLI output / help\n\nBridge (--enable, --restore, and conflict resolution prompt UAC):\n  --status | --diagnose | --enable [--repair] | --restore\n      --repair: re-apply a bridge that stopped passing verification\n  --resolve-conflicts [--resolve-nrpt] [--resolve-hosts] [--resolve-doh] [--resolve-firewall] [--resolve-stale] [--resolve-zapret] [--alt-hosts] [--permanent-cleanup]\n  --resolve-zapret   shortcut for scoped Zapret exclusions\n  --rollback-conflicts   roll back backed-up conflict edits and hosts fallback\n  --network [--servers <csv>] [--template <url>] [--profile <name>] [--plain]   provider probe (read-only)\n\nStartup:\n  --autostart-status | --autostart-enable | --autostart-disable\n\nProfiles (read-only):\n  --profiles-list\n  --benchmark [--attempts N] [--budget SECONDS] [--only <profiles>] [--no-history]   catalog benchmark\n  --bootstrap <host|https-url>   discover addresses and check name TLS + DoH on all domains\n  --bootstrap-resolvers <host>   show resolvers and providers queried for host (no network)\n\nService scope:\n  --antigravity   core Antigravity domains (enabled by default)\n  --ide           Antigravity IDE (uses core domains)\n  --cli           CLI (agy) (uses core domains)\n  --gemini | --gemini-desktop   include Gemini domains from catalog\n  --browser       include Google suffixes from catalog (.google.com etc.)\n  --no-core       disable core Antigravity / IDE / CLI domains\n  --google        legacy alias: Gemini domains + Google suffixes together\n\nUtilities:\n  --version | --verify-scripts | --export-scripts <dir> | --codes-list | --port53 | --doctor\n  --preflight   check WMI before prompting UAC; exit 1 means WMI is not responding\n  --recovery-instructions <state.json|->   manual recovery steps from journal (- = current journal)\n  --config-export <file> | --config-import <file>\n\nPatcher (--patcher-apply and --patcher-restore prompt UAC when needed):\n  --patcher-scan [antigravity|ide|cli] [--patcher-rules <file>] [--patcher-vault <dir>] [--patcher-pending-root <dir>] [--en]\n  --patcher-dry-run <antigravity|ide|cli> [--rule <id>] [--en]\n  --patcher-apply <antigravity|ide|cli> --rule <id> [--expected-hash <sha256>] [--en]\n  --patcher-restore <antigravity|ide|cli> [--en]");
       Console.WriteLine("\nCustom DNS profiles (local JSON store; never mutates Windows DNS):\n  --custom-profile-list\n  --custom-profile-add --template <https-url> [--name <name>] [--servers <csv>] [--note <text>] [--id <custom.id>]\n  --custom-profile-remove <id> | --custom-profile-test <id> | --custom-profile-reset\n  --custom-profile-export <file> | --custom-profile-import <file> [--replace]");
       Console.WriteLine("\nS02 policy preview (no system writes or network requests):\n  --policy-legacy-preview [--gemini | --browser | --google]   catalog compatibility; trust/capabilities unverified\n  --policy-direct-preview [--gemini | --browser | --google]   Direct without changes; scenario readiness unchecked\n  --policy-dry-run <request.json>   bounded JSON contract simulation only");
       Console.WriteLine("\nLocal test signed catalog (no native policy or TrustGrant changes):\n  --catalog-local-ui <dir> <roots.json>   window with local verified scenarios\n  --catalog-local-status <dir> <roots.json>\n  --catalog-local-import <dir> <roots.json> <signed.json>\n  --catalog-local-rollback <dir> <roots.json>");
@@ -1131,7 +1184,7 @@ namespace AntigravityGeminiDns {
       Console.WriteLine("\nTest stand (Test build only):\n  --self-test | --all-contract-tests [assembly] | --conflict-resolution-test | --patcher-self-test | --policy-contract-test | --catalog-contract-test\n  --assisted-contract-test | --scenario-contract-test | --foundation-test\n  --ui-smoke <output.png> [--bench] [--states] [--en] [--dpi N]   window snapshots (--states: offline fixtures, --bench: live benchmark)\n  --ui-surfaces | --ui-stress   dialog, tray and clipboard checks\n  --patcher-test-root <dir>   isolated test root for patcher");
 #endif
      }else{
-      Console.WriteLine("Antigravity-Gemini DNS: командная строка (без аргументов открывается окно)\n  [--en]   английский вывод CLI и справки\n\nМост (--enable, --restore и устранение конфликтов просят права администратора):\n  --status | --diagnose | --enable [--repair] | --restore\n      --repair: заново применить мост, который перестал проходить проверку\n  --resolve-conflicts [--resolve-nrpt] [--resolve-hosts] [--resolve-doh] [--resolve-firewall] [--resolve-stale] [--resolve-zapret] [--alt-hosts] [--permanent-cleanup]\n  --resolve-zapret   сокращение для точечных исключений Zapret\n  --rollback-conflicts   откатить сохранённые правки конфликтов и запасной режим hosts\n  --network [--servers <csv>] [--template <url>] [--profile <имя>] [--plain]   проверка провайдера, только чтение\n\nАвтозапуск:\n  --autostart-status | --autostart-enable | --autostart-disable\n\nПрофили (только чтение):\n  --profiles-list\n  --benchmark [--attempts N] [--budget СЕКУНДЫ] [--only <профили>] [--no-history]   замер каталога\n  --bootstrap <хост|https-ссылка>   найти адреса и проверить: TLS по имени, DoH для всех доменов\n  --bootstrap-resolvers <хост>   какие резолверы и провайдеры опросят для хоста (без сети)\n\nОбласть служб:\n  --antigravity   базовые домены Antigravity (включено по умолчанию)\n  --ide           Antigravity IDE (использует базовые домены)\n  --cli           CLI (agy) (использует базовые домены)\n  --gemini | --gemini-desktop   добавить к команде домены Gemini из каталога\n  --browser       добавить суффиксы Google из каталога (.google.com и др.)\n  --no-core       отключить базовые домены Antigravity / IDE / CLI\n  --google        устаревший алиас: домены Gemini и суффиксы Google вместе\n\nСлужебное:\n  --version | --verify-scripts | --export-scripts <папка> | --codes-list | --port53 | --doctor\n  --preflight   проверка WMI перед запросом UAC; код 1 значит, что WMI не отвечает\n  --recovery-instructions <state.json|->   шаги ручного восстановления по журналу (- = текущий журнал)\n  --config-export <файл> | --config-import <файл>\n\nPatcher (--patcher-apply и --patcher-restore при необходимости запрашивают UAC):\n  --patcher-scan [antigravity|ide|cli] [--patcher-rules <файл>] [--patcher-vault <папка>] [--patcher-pending-root <папка>] [--en]\n  --patcher-dry-run <antigravity|ide|cli> [--rule <id>] [--en]\n  --patcher-apply <antigravity|ide|cli> --rule <id> [--expected-hash <sha256>] [--en]\n  --patcher-restore <antigravity|ide|cli> [--en]");
+      Console.WriteLine("AGDNS: командная строка (без аргументов открывается окно)\n  [--en]   английский вывод CLI и справки\n\nМост (--enable, --restore и устранение конфликтов просят права администратора):\n  --status | --diagnose | --enable [--repair] | --restore\n      --repair: заново применить мост, который перестал проходить проверку\n  --resolve-conflicts [--resolve-nrpt] [--resolve-hosts] [--resolve-doh] [--resolve-firewall] [--resolve-stale] [--resolve-zapret] [--alt-hosts] [--permanent-cleanup]\n  --resolve-zapret   сокращение для точечных исключений Zapret\n  --rollback-conflicts   откатить сохранённые правки конфликтов и запасной режим hosts\n  --network [--servers <csv>] [--template <url>] [--profile <имя>] [--plain]   проверка провайдера, только чтение\n\nАвтозапуск:\n  --autostart-status | --autostart-enable | --autostart-disable\n\nПрофили (только чтение):\n  --profiles-list\n  --benchmark [--attempts N] [--budget СЕКУНДЫ] [--only <профили>] [--no-history]   замер каталога\n  --bootstrap <хост|https-ссылка>   найти адреса и проверить: TLS по имени, DoH для всех доменов\n  --bootstrap-resolvers <хост>   какие резолверы и провайдеры опросят для хоста (без сети)\n\nОбласть служб:\n  --antigravity   базовые домены Antigravity (включено по умолчанию)\n  --ide           Antigravity IDE (использует базовые домены)\n  --cli           CLI (agy) (использует базовые домены)\n  --gemini | --gemini-desktop   добавить к команде домены Gemini из каталога\n  --browser       добавить суффиксы Google из каталога (.google.com и др.)\n  --no-core       отключить базовые домены Antigravity / IDE / CLI\n  --google        устаревший алиас: домены Gemini и суффиксы Google вместе\n\nСлужебное:\n  --version | --verify-scripts | --export-scripts <папка> | --codes-list | --port53 | --doctor\n  --preflight   проверка WMI перед запросом UAC; код 1 значит, что WMI не отвечает\n  --recovery-instructions <state.json|->   шаги ручного восстановления по журналу (- = текущий журнал)\n  --config-export <файл> | --config-import <файл>\n\nPatcher (--patcher-apply и --patcher-restore при необходимости запрашивают UAC):\n  --patcher-scan [antigravity|ide|cli] [--patcher-rules <файл>] [--patcher-vault <папка>] [--patcher-pending-root <папка>] [--en]\n  --patcher-dry-run <antigravity|ide|cli> [--rule <id>] [--en]\n  --patcher-apply <antigravity|ide|cli> --rule <id> [--expected-hash <sha256>] [--en]\n  --patcher-restore <antigravity|ide|cli> [--en]");
       Console.WriteLine("\nСвои DNS-профили (локальное хранилище JSON; без изменения DNS Windows):\n  --custom-profile-list\n  --custom-profile-add --template <https-ссылка> [--name <имя>] [--servers <csv>] [--note <заметка>] [--id <custom.id>]\n  --custom-profile-remove <id> | --custom-profile-test <id> | --custom-profile-reset\n  --custom-profile-export <файл> | --custom-profile-import <файл> [--replace]");
       Console.WriteLine("\nS02, только предварительный план (без применения и сетевых запросов):\n  --policy-legacy-preview [--gemini | --browser | --google]   совместимость каталога; trust/capabilities пока не подтверждены\n  --policy-direct-preview [--gemini | --browser | --google]   Direct без изменений; готовность сценария не проверяется\n  --policy-dry-run <request.json>   ограниченный контракт JSON, только моделирование");
       Console.WriteLine("\nЛокальный тестовый подписанный каталог (без изменения native policy и TrustGrant):\n  --catalog-local-ui <папка> <roots.json>   окно с локальными проверенными сценариями\n  --catalog-local-status <папка> <roots.json>\n  --catalog-local-import <папка> <roots.json> <signed.json>\n  --catalog-local-rollback <папка> <roots.json>");
@@ -1397,6 +1450,20 @@ if(args.Length==1&&args[0]=="--policy-contract-test")return OfflineTests.RunPoli
         foreach(var trayState in new[]{TrayState.Gray,TrayState.Green,TrayState.Yellow,TrayState.Red})using(var trayShot=form.TrayIconFor(true,trayState).ToBitmap())trayShot.Save(baseName+"_tray_"+trayState.ToString().ToLowerInvariant()+".png");
         form.SmokeState("active");
         using(var trayMenuShot=form.SmokeTrayMenu()){trayMenuShot?.Save(baseName+"_tray_menu.png");}
+        using(var resetDlg=CompactDialog.CreateConfirmForTest(form,L.T("Сброс настроек"),
+         L.T("Сбросить настройки программы, кэш замеров и сохранённое доверие к провайдерам к значениям по умолчанию?\n\nСвои профили (custom-profiles.json), автозапуск Windows и хранилище патчера не затрагиваются."),
+         L.En?"Reset":"Сбросить",L.En?"Cancel":"Отмена",danger:true,defaultNo:true)){
+         resetDlg.PrepareForCapture();resetDlg.Show();Application.DoEvents();if(smokeDpi>0)UiSurfaceCheck.ChangeDpi(resetDlg,smokeDpi);resetDlg.FitToWorkArea();Application.DoEvents();
+         using(var rs=new Bitmap(resetDlg.Width,resetDlg.Height)){resetDlg.DrawToBitmap(rs,new Rectangle(Point.Empty,rs.Size));rs.Save(baseName+"_reset_settings_dialog.png");}
+         resetDlg.Close();
+        }
+        using(var patchConfirmDlg=CompactDialog.CreateConfirmForTest(form,L.T("Применить патч"),
+         L.T("Применить патч к файлу приложения?")+"\n\n"+L.T("Цель: ")+"CLI (agy)\nC:\\Users\\user\\AppData\\Local\\agy\\bin\\agy.exe\n"+L.T("Правило: ")+"agy-cli-eligibility-1530-x64\n"+L.T("Цифровая подпись: изменение файла нарушит цифровую подпись Authenticode.")+"\n"+L.T("Права: если файл находится в защищённой папке, Windows запросит UAC.")+"\n"+L.T("Резервная копия: оригинал сохраняется в хранилище AGDNS и может быть возвращён кнопкой «Восстановить оригинал»."),
+         L.En?"Yes":"Да",L.En?"No":"Нет",danger:false,defaultNo:true)){
+         patchConfirmDlg.PrepareForCapture();patchConfirmDlg.Show();Application.DoEvents();if(smokeDpi>0)UiSurfaceCheck.ChangeDpi(patchConfirmDlg,smokeDpi);patchConfirmDlg.FitToWorkArea();Application.DoEvents();
+         using(var ps=new Bitmap(patchConfirmDlg.Width,patchConfirmDlg.Height)){patchConfirmDlg.DrawToBitmap(ps,new Rectangle(Point.Empty,ps.Size));ps.Save(baseName+"_patcher_confirm_dialog.png");}
+         patchConfirmDlg.Close();
+        }
         // Render the three target states without discovering software paths on the host.
         var patchStates=UiSurfaceCheck.PatchCaptureStates();
         form.SelectTab(2);
@@ -1407,13 +1474,26 @@ if(args.Length==1&&args[0]=="--policy-contract-test")return OfflineTests.RunPoli
         form.SmokePatchTarget(2,true,patchStates);shot(baseName+"_tab2_cli_expanded.png");
         var readyPatchStates=UiSurfaceCheck.PatchCaptureReadyStates();
         form.SmokePatchTarget(0,true,readyPatchStates);shot(baseName+"_tab2_unpatched_ready.png");
+        var extraPatchStates=new[]{
+         new PatchTargetStatus(PatchTargetId.Antigravity,"Antigravity",PatchState.NotInstalled,PatcherMessages.StateLabel(PatchState.NotInstalled),
+          null,null,null,null,0,false,false,false,null,PatcherCodes.NotInstalled,L.F("{0} не найден в разрешённых папках установки.","Antigravity"),PatcherMessages.ServerLimitationNote,ImmutableArray<PatchRuleSummary>.Empty),
+         new PatchTargetStatus(PatchTargetId.AntigravityIde,"Antigravity IDE",PatchState.IncompatibleVersion,PatcherMessages.StateLabel(PatchState.IncompatibleVersion),
+          @"C:\Users\demo\AppData\Local\Programs\Antigravity IDE\resources\app\out\main.js","3.0.0","ProductJson","AAAA",12345,true,false,false,null,PatcherCodes.NoVerifiedRuleForBuild,PatcherMessages.NoVerifiedRuleMessage,PatcherMessages.ServerLimitationNote,
+          ImmutableArray.Create(new PatchRuleSummary("antigravity-ide-region-js","JS · Обход региона (main.js)","",false,PatcherMessages.NoVerifiedRuleMessage))),
+         new PatchTargetStatus(PatchTargetId.CliAgy,"CLI (agy)",PatchState.RecoveryNeeded,PatcherMessages.StateLabel(PatchState.RecoveryNeeded),
+          @"C:\Users\demo\.gemini\bin\agy.exe","1.5.30","AgyVersionJson","BBBB",300578048,true,false,true,"agy-cli-eligibility-1530-x64",PatcherCodes.PendingOperationUnresolved,L.T("Прошлая операция патчера не завершена; используйте восстановление."),PatcherMessages.ServerLimitationNote,
+          ImmutableArray.Create(new PatchRuleSummary("agy-cli-eligibility-1530-x64","x64 · Экран региона (agy 1.5.30+)","",false,L.T("Прошлая операция патчера не завершена; используйте восстановление."))))
+        };
+        form.SmokePatchTarget(0,true,extraPatchStates);shot(baseName+"_tab2_not_installed.png");
+        form.SmokePatchTarget(1,false,extraPatchStates);shot(baseName+"_tab2_incompatible.png");
+        form.SmokePatchTarget(2,false,extraPatchStates);shot(baseName+"_tab2_recovery.png");
         var sampleUpdate=new UpdateCheckResult{
          State=UpdateState.UpdateAvailable,CurrentVersion=AppInfo.Version,LatestVersion="1.3.0",
          ReleaseName="AGDNS 1.3.0",
          ReleaseNotes="<img width=\"1916\" height=\"821\" alt=\"AGDNS\" src=\"https://github.com/user-attachments/assets/sample\" />\r\n\r\n> Стабилизационный релиз с улучшенной проверкой маршрута.\r\n\r\n## What's New\r\n- **DNS Bridge:** improved DNS bridge stability and route verification\r\n- **Benchmark:** faster DoH benchmark with `L1–L5` diagnostics\r\n- **Patcher:** updated rules for latest IDE/CLI builds",
          PublishedUtc="2026-12-08T10:00:00Z",
-         AssetName="AntigravityGeminiDns-1.3.0-win-x64.zip",AssetSize=19200000,
-         AssetUrl="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.3.0/AntigravityGeminiDns-1.3.0-win-x64.zip",
+         AssetName="AGDNS-1.3.0-win-x64.zip",AssetSize=19200000,
+         AssetUrl="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.3.0/AGDNS-1.3.0-win-x64.zip",
          AssetDigestSha256="A1B2C3D4E5F60718293A4B5C6D7E8F90123456789ABCDEF0123456789ABCDEF0",
          ChecksumAssetName="SHA256SUMS.txt",
          ChecksumAssetUrl="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.3.0/SHA256SUMS.txt",
@@ -1586,7 +1666,7 @@ if(args.Length==1&&args[0]=="--policy-contract-test")return OfflineTests.RunPoli
      if(action=="restore"&&result.Code==1460)result=(1,Recovery.UnconfirmedJson("ENGINE_TIMEOUT",Recovery.ReadJournal()));
      // The engine exit code must never impersonate the wrapper's pre-engine refusal.
      if(mutation&&result.Code==MutationAdmissionRejectedExit)result=(1,result.Output);
-     string output=result.Output;if(mutation)output=SaveMutation(output,operationId,result.Code);else SaveReport(output);Console.WriteLine(output);return result.Code;
+     string output=result.Output;if(action=="status")output=AppendSnapshotProjection(output);if(mutation)output=SaveMutation(output,operationId,result.Code);else SaveReport(output);Console.WriteLine(output);return result.Code;
     }
     if(args.Length>0){throw new ArgumentException("Unknown CLI command or arguments: "+string.Join(" ",args));}
     openingWindow=true;
@@ -1600,7 +1680,7 @@ if(args.Length==1&&args[0]=="--policy-contract-test")return OfflineTests.RunPoli
      // Judge the previous window session, then mark this one as running.
      CrashGuard.Start();
      bool abortedBusy=false;
-     using(var form=new MainForm(startHidden:minimized)){form.RegisterShowEvent(showEvent);Application.Run(form);abortedBusy=form.AbortedBusyOnClose;}
+     using(var form=new MainForm(startHidden:minimized)){form.RegisterShowEvent(showEvent);UpdateChecker.WriteReadyAck();Application.Run(form);abortedBusy=form.AbortedBusyOnClose;}
      if(!abortedBusy)CrashGuard.MarkClean();
     }
     return 0;

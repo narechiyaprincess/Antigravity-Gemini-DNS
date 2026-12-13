@@ -9,7 +9,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // This wire format intentionally has no extensible command, path, endpoint or script field.
  internal sealed record BrokerRequest(int Version,string RequestId,string Nonce,long DeadlineUtcMs,string Operation,string Profile,string Scope,string LeaseId,long LeaseUntilMs);
  internal sealed record BrokerIdentity(string Sid,int Session,bool Elevated) { public string Owner=>Sid+":"+Session; }

@@ -9,7 +9,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // One operation owns one fixed read-only script, process, kill-on-close job and
  // both output pumps. Every capture still asks the script for fresh observations.
  internal sealed class PrepareReader : IAsyncDisposable {

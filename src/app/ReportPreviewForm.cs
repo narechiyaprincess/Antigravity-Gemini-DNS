@@ -2,7 +2,7 @@
 using System.Drawing;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // Preview of the support report: the user sees the text that will be saved (read-only, already redacted). OK = "save", Cancel = close without saving.
  internal sealed class ReportPreviewForm:CompactDialog {
   internal readonly TextBox Box=new TextBox();

@@ -8,7 +8,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // Doctor: answers «on which layer is the problem», not «here is a log». Evaluate is pure: it reads only DoctorInput, so every layer is testable with fixtures.
  public enum DoctorLevel { Ok, Warning, Fail, Skipped }
 
@@ -26,10 +26,30 @@ namespace AntigravityGeminiDns {
   public ReadinessResult Readiness=new ReadinessResult{State=ReadinessState.Unknown,Reason="MISSING_OBSERVATIONS"};
   public bool HasWarnings=>Layers.Any(l=>l.Level==DoctorLevel.Warning)||Observations.Any(o=>o.Layer=="http"&&Doctor.IsHttpRefusal(o.Reason));
   public int ExitCode=>Readiness.State==ReadinessState.Failed?1:Readiness.State==ReadinessState.Off||Readiness.State==ReadinessState.LikelyReady?0:2;
-  public string ToJson()=>JsonSerializer.Serialize(new{Verdict,LayerSummary,FirstFailedId,Utc,ContextRevision,
+  // O1-02: Doctor layers in the shared snapshot vocabulary. Skipped (no evidence) is Unknown,
+   // never a pass; Warning stays Degraded rather than Verified.
+   public LayerVerification[] ToVerificationLayers(DateTimeOffset now)=>Layers.Select(l=>new LayerVerification(l.Id,
+    l.Level==DoctorLevel.Ok?VerificationState.Verified:l.Level==DoctorLevel.Warning?VerificationState.Degraded:l.Level==DoctorLevel.Fail?VerificationState.Blocked:VerificationState.Unknown,
+    "",null,now)).ToArray();
+   public StatusProjection SnapshotProjection(){
+    string rev=string.IsNullOrWhiteSpace(ContextRevision)?"unknown":ContextRevision;
+    var ctx=new SnapshotContext("doctor",rev,rev,0,null,Utc==default?DateTimeOffset.UtcNow:new DateTimeOffset(Utc,TimeSpan.Zero));
+    bool journalFailed=Layers.Any(l=>l.Id=="journal"&&l.Level==DoctorLevel.Fail);
+    var snap=new StateSnapshot(ctx,
+     Readiness.State==ReadinessState.Off?ConfigurationState.Unconfigured:ConfigurationState.Ready,
+     journalFailed?SystemChangesState.Drift:Readiness.State==ReadinessState.Off?SystemChangesState.NoOwnedChanges:SystemChangesState.Applied,
+     ConnectionModeState.Uncertain,ClientState.Unknown,PatcherState.Unchecked,
+     journalFailed?RecoveryState.Required:RecoveryState.None,
+     BackgroundTaskState.Terminal,UpdateAreaState.Unknown,ToVerificationLayers(ctx.CapturedUtc));
+    return StatusProjection.Project(snap,ctx,Layers.Select(l=>l.Id).ToArray());
+   }
+   public string ToJson(){
+    var proj=SnapshotProjection();
+    return JsonSerializer.Serialize(new{Verdict,LayerSummary,FirstFailedId,Utc,ContextRevision,Snapshot=new{proj.SemanticStage,Verdict=proj.Verdict.ToString(),proj.ReasonCode,proj.Configured,proj.Checking,proj.TransportVerified,proj.ClientResponded},
    Readiness=new{State=Readiness.State.ToString(),Completeness=Readiness.Completeness.ToString(),Readiness.Required,Readiness.Confirmed,Readiness.Missing,Readiness.Reason},
    Layers=Layers.Select(l=>new{l.Id,Level=l.Level.ToString(),l.Summary,l.Detail}).ToArray(),
    Observations=Observations.Select(o=>new{o.Id,o.Layer,o.Scope,o.ClientPath,o.Source,o.Method,o.ObservedUtc,o.ExpiresUtc,o.ContextRevision,Outcome=o.Outcome.ToString(),o.Reason,o.Critical}).ToArray()},Program.JsonOptions);
+   }
 
   // Plain text for the clipboard and the support report: one line per layer, level as a word so it reads without colour.
   public string ToText() {
@@ -75,6 +95,9 @@ namespace AntigravityGeminiDns {
   public ProviderProbe Provider;                            // null = the provider was not probed
   public bool? SystemAnswersMatch;                          // IPv4 answers through Windows, compared with the provider
   public bool? TlsOk;                                       // null = no separate TLS result (the provider probe covers DoH and TLS together)
+  public string TlsFailureClass;                            // O2-04: certificate | certificate-revoked | timeout | tls — set from the measured TlsInfo
+  public PatchInventoryEntry[] PatchInventory;              // O3-06: shallow patcher inventory (null = not measured)
+  public string[] PatchBackupInstallIds=new string[0];      // O3-06: installs with a vault original present
   public string[] VpnAdapters=new string[0];
   public string SystemProxy;
   public bool AltHostsActive;
@@ -98,7 +121,7 @@ namespace AntigravityGeminiDns {
  }
 
  public static class Doctor {
-  public const string IdNetwork="network",IdJournal="journal",IdRules="rules",IdConflicts="conflicts",IdPort53="port53",IdProvider="provider",IdAnswers="answers",IdTls="tls",IdVpn="vpn",IdBrowser="browser";
+  public const string IdNetwork="network",IdJournal="journal",IdRules="rules",IdConflicts="conflicts",IdPort53="port53",IdProvider="provider",IdAnswers="answers",IdTls="tls",IdVpn="vpn",IdBrowser="browser",IdPatcher="patcher";
 
   public static string Word(DoctorLevel l)=>l==DoctorLevel.Ok?L.T("ОК"):l==DoctorLevel.Warning?L.T("Внимание"):l==DoctorLevel.Fail?L.T("Сбой"):L.T("Пропущено");
 
@@ -194,6 +217,9 @@ namespace AntigravityGeminiDns {
    layers.Add(!bridge?Skip(IdTls,L.T(BridgeOff))
      :i.TlsOk==null?Skip(IdTls,L.T("TLS проверяется вместе с провайдером"))
      :i.TlsOk.Value?Layer(IdTls,DoctorLevel.Ok,L.T("TLS к целевым доменам в порядке"))
+     :i.TlsFailureClass=="certificate"?Layer(IdTls,DoctorLevel.Fail,L.T("TLS не проходит: ошибка сертификата"))
+     :i.TlsFailureClass=="certificate-revoked"?Layer(IdTls,DoctorLevel.Fail,L.T("TLS не проходит: сертификат отозван"))
+     :i.TlsFailureClass=="timeout"?Layer(IdTls,DoctorLevel.Fail,L.T("TLS не проходит: тайм-аут"))
      :Layer(IdTls,DoctorLevel.Fail,L.T("TLS к целевым доменам не проходит")));
 
    // vpn, proxy and browser: they may bypass the system resolver. Warnings, never failures: the bridge itself may still be fine.
@@ -219,7 +245,21 @@ namespace AntigravityGeminiDns {
    layers.Add(i.BrowsersWithSecureDns.Length>0?Layer(IdBrowser,DoctorLevel.Warning,L.T("Secure DNS включён в браузере: браузер может обходить мост"),secureDnsDetail)
      :Skip(IdBrowser,L.T("Обход через Secure DNS не подтверждён; запрос браузера не проверен"),browserSkipDetail));
 
-   if(!interrupted&&!string.IsNullOrEmpty(i.RetainedDoh))layers.Single(l=>l.Id==IdJournal).Detail=i.RetainedDoh;
+   // patcher (O3-06): shallow inventory + vault-original availability, with the same InstallId
+    // the CLI scan and support report print. Unmeasured is Skipped, never a bridge failure.
+    if(i.PatchInventory==null)layers.Add(Skip(IdPatcher,L.T("Патчер не проверялся")));
+    else{
+     var foundPatcher=i.PatchInventory.Where(e=>e.Path!=null).ToArray();
+     var backupIds=new HashSet<string>(i.PatchBackupInstallIds??Array.Empty<string>(),StringComparer.OrdinalIgnoreCase);
+     var withBackup=foundPatcher.Where(e=>e.InstallId!=null&&backupIds.Contains(e.InstallId)).ToArray();
+     string patcherDetail=string.Join(", ",foundPatcher.Select(e=>e.TargetId+"["+(e.InstallId??"?")+"] "+(e.Origin??"?")+" v="+(e.Version??"?")));
+     layers.Add(foundPatcher.Length==0?Layer(IdPatcher,DoctorLevel.Ok,L.T("Клиенты для патча не установлены"),patcherDetail)
+      :withBackup.Length==foundPatcher.Length?Layer(IdPatcher,DoctorLevel.Ok,L.F("Оригиналы в хранилище доступны для всех найденных установок ({0})",foundPatcher.Length),patcherDetail)
+      :withBackup.Length>0?Layer(IdPatcher,DoctorLevel.Warning,L.F("Оригинал в хранилище есть не для всех установок ({0} из {1})",withBackup.Length,foundPatcher.Length),patcherDetail)
+      :Layer(IdPatcher,DoctorLevel.Warning,L.T("Найдены установки, но сохранённых оригиналов нет"),patcherDetail));
+    }
+
+    if(!interrupted&&!string.IsNullOrEmpty(i.RetainedDoh))layers.Single(l=>l.Id==IdJournal).Detail=i.RetainedDoh;
    var arr=layers.ToArray();
    var observations=new List<Observation>();
    foreach(var layer in arr){
@@ -251,10 +291,12 @@ namespace AntigravityGeminiDns {
     (i.AltHostsActive||(provObs!=null&&provObs.HasProvenance&&provObs.Fresh(utc,i.ContextRevision)&&provObs.Outcome!=ObservationOutcome.Unknown));
    bool hasAntiBot=providerEvidenceValid&&i.Provider.TransportDetails.Values.Any(IsAntiBotRedirect);
    var refusedCodes=!providerEvidenceValid?Array.Empty<int>():i.Provider.TransportDetails.Values.SelectMany(HttpStatusCodes).Where(c=>c==401||c==403||c==429||(c>=500&&c<=599)).Distinct().ToArray();
-   string refusedVerdict=hasAntiBot?L.T("TLS доступен; Google вернул проверку на подозрительный трафик (/sorry) для IP посредника. Выберите другой профиль")
+   int retryAfterSec=providerEvidenceValid?i.Provider.TransportDetails.Values.Select(RetryAfterSeconds).DefaultIfEmpty(0).Max():0;
+    string retrySuffix=retryAfterSec>0?" "+L.F("Рекомендуемый повтор — не раньше чем через {0} мин.",Math.Max(1,(retryAfterSec+59)/60)):"";
+    string refusedVerdict=hasAntiBot?L.T("TLS доступен; Google вернул проверку на подозрительный трафик (/sorry) для IP посредника. Выберите другой профиль")
     :refusedCodes.Length==0?null
     :refusedCodes.Contains(403)?L.T("TLS доступен; HTTP 403 (сервер отказал в доступе). Причина не установлена")
-    :refusedCodes.Contains(429)?L.T("TLS доступен; HTTP 429 (ограничение частоты или квоты). Причина не установлена")
+    :refusedCodes.Contains(429)?L.T("TLS доступен; HTTP 429 (ограничение частоты или квоты). Причина не установлена")+retrySuffix
     :refusedCodes.Any(c=>c>=500&&c<=599)?L.T("TLS доступен; HTTP 5xx (ошибка сервера или посредника). Причина не установлена")
     :refusedCodes.Contains(401)?L.T("TLS доступен; HTTP 401 (требуется авторизация). Причина не установлена")
     :L.T("TLS доступен; HTTP-запрос отклонён. Причина не установлена");
@@ -269,7 +311,40 @@ namespace AntigravityGeminiDns {
    return new DoctorReport{Layers=arr,FirstFailedId=firstFail?.Id,Verdict=verdict,LayerSummary=layerSummary,Utc=utc,ContextRevision=i.ContextRevision,Observations=observations.ToArray(),Readiness=readiness};
   }
 
-  internal static int[] HttpStatusCodes(string detail) {
+  // O2-04: classify a measured TLS failure by class — certificate problems must not read as
+   // generic transport failure, and a revoked certificate is its own verdict.
+   internal static string TlsFailureClassOf(TlsInfo tls) {
+    if(tls==null||tls.Ok)return null;
+    if(tls.Error=="CERT_REVOKED")return "certificate-revoked";
+    if(!string.IsNullOrEmpty(tls.PolicyErrors)&&tls.PolicyErrors.Contains("RemoteCertificate"))return "certificate";
+    if(tls.Error!=null&&tls.Error.StartsWith("TIMEOUT",StringComparison.Ordinal))return "timeout";
+    return "tls";
+   }
+   // O2-04: Retry-After captured by the TLS probe (capped at producer and consumer alike).
+   internal static int RetryAfterSeconds(string detail) {
+    if(string.IsNullOrEmpty(detail))return 0;
+    var m=System.Text.RegularExpressions.Regex.Match(detail,"RETRY_AFTER_(\\d+)");
+    return m.Success&&int.TryParse(m.Groups[1].Value,out int s)?Math.Min(Math.Max(s,0),3600):0;
+   }
+   // O2-04: route an inline failure code to the Doctor layer that owns it, so panels can open
+   // Doctor already focused on the active cause (same codes in GUI, tray, F6 and CLI).
+   public static string LayerForCode(string code) {
+    if(string.IsNullOrWhiteSpace(code))return null;
+    string c=code.ToUpperInvariant();
+    if(c.Contains("PATCH")||c.Contains("VAULT")||c.StartsWith("TARGET_")||c.Contains("PENDING_OPERATION"))return IdPatcher;
+    if(c.Contains("CERT")||c.Contains("TLS")||c.Contains("HTTPS"))return IdTls;
+    if(c.Contains("PROVIDER")||c.Contains("DOH")||c.Contains("NO_WORKING"))return IdProvider;
+    if(c.Contains("HOSTS")||c.Contains("ALT_"))return IdAnswers;
+    if(c.Contains("NRPT")||c.Contains("OWNED_RULE"))return IdRules;
+    if(c.Contains("CONFLICT")||c.Contains("GPO"))return IdConflicts;
+    if(c.Contains("PORT53")||c.Contains("PORT_53"))return IdPort53;
+    if(c.Contains("VPN")||c.Contains("PROXY"))return IdVpn;
+    if(c.Contains("BROWSER")||c.Contains("SECURE_DNS"))return IdBrowser;
+    if(c.Contains("RECOVERY")||c.Contains("JOURNAL")||c.Contains("ENGINE")||c.Contains("RESTORE"))return IdJournal;
+    if(c.Contains("NETWORK")||c.Contains("ROUTE"))return IdNetwork;
+    return null;
+   }
+   internal static int[] HttpStatusCodes(string detail) {
    if(string.IsNullOrEmpty(detail))return Array.Empty<int>();
    var list=new List<int>();
    foreach(string part in detail.Split(new[]{';',','},StringSplitOptions.TrimEntries|StringSplitOptions.RemoveEmptyEntries)) {
@@ -513,10 +588,10 @@ namespace AntigravityGeminiDns {
            if(httpRes=="NETWORK_ADMISSION_TIMEOUT")i.Provider.Incomplete=true;
            else if(!string.IsNullOrEmpty(httpRes))i.Provider.TransportDetails[ahost]=httpRes;
           }
-          if(!tls.Ok)i.TlsOk=false;else if(i.TlsOk==null)i.TlsOk=true;
+          if(!tls.Ok){i.TlsOk=false;i.TlsFailureClass=Doctor.TlsFailureClassOf(tls);}else if(i.TlsOk==null)i.TlsOk=true;
          }
         }catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}
-        catch{i.TlsOk=false;}
+        catch{i.TlsOk=false;i.TlsFailureClass??="tls";}
        }
        if(anySysMeasured)i.SystemAnswersMatch=allSysOk;
       }
@@ -587,7 +662,20 @@ namespace AntigravityGeminiDns {
      Record(Doctor.IdBrowser,"browser settings","installed-browser Secure DNS settings; no browser request proof","browser-settings");
     }catch(Exception e){Record(Doctor.IdBrowser,"browser settings","Secure DNS settings","browser-settings",ObservationOutcome.Unknown,e.GetType().Name);}
     ct.ThrowIfCancellationRequested();
-    string after=Revision();if(Volatile.Read(ref changed)!=0||after!=i.ContextRevision)i.ContextRevision=null;
+    try{
+      i.PatchInventory=PatchScanner.ShallowInventory(new PatchScanOptions{CancellationToken=ct}).ToArray();
+      var patchBackups=new List<string>();
+      try{
+       var patchJournal=new PatchJournal(PatchJournal.ResolveEffectiveVaultRoot(null,null,null));
+       foreach(var entry in patchJournal.ReadReadOnly().Entries.Where(e=>!string.IsNullOrWhiteSpace(e.OrigHash))){
+        try{if(File.Exists(patchJournal.BackupPathFor(entry.OrigHash)))patchBackups.Add(PatchTargetCatalog.InstallIdFor(entry.TargetPath));}catch{}
+       }
+      }catch{}
+      i.PatchBackupInstallIds=patchBackups.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+      Record(Doctor.IdPatcher,"patcher shallow inventory","discovery + vault backup presence","local-host");
+     }catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}
+     catch(Exception e){Record(Doctor.IdPatcher,"patcher shallow inventory","discovery","local-host",ObservationOutcome.Unknown,e.GetType().Name);}
+     string after=Revision();if(Volatile.Read(ref changed)!=0||after!=i.ContextRevision)i.ContextRevision=null;
     return i;
    }finally{NetworkChange.NetworkAddressChanged-=handler;}
   }

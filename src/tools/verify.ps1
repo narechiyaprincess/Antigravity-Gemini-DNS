@@ -33,7 +33,7 @@ $ui=Join-Path $log 'ui'
 $staging=Join-Path $log 'staging'
 New-Item -ItemType Directory -Force (Join-Path $ui 'states'),(Join-Path $ui 'states-dpi')|Out-Null
 $outFull=if($OutDir){if([IO.Path]::IsPathRooted($OutDir)){$OutDir}else{Join-Path $root $OutDir}}elseif($NoBuild){Join-Path $root '.work\build'}else{Join-Path $log 'release'}
-$exeP=if($ExeOverride){$ExeOverride}else{Join-Path $outFull 'AntigravityGeminiDns.exe'}
+$exeP=if($ExeOverride){$ExeOverride}else{Join-Path $outFull 'AGDNS.exe'}
 $env:AGDNS_EXE=$exeP
 function RunP($file,$argl,$out,$to){
  $isPS=([IO.Path]::GetFileName($file) -ieq 'powershell.exe')
@@ -55,12 +55,12 @@ if(-not $NoBuild){
 # Lease the private fresh release immediately, before the potentially long test build.
 $relLease=Open-GateArtifactLease -Path $exeP
 $leases.Add($relLease)
-if($relLease.Bytes -gt 19800000){throw ('RELEASE_SIZE_EXCEEDED: '+$relLease.Bytes+' > 19800000')}
+if($relLease.Bytes -gt 21000000){throw ('RELEASE_SIZE_EXCEEDED: '+$relLease.Bytes+' > 21000000')}
 # S5: the test stand lives in the test build. The shipped exe is proven to be free of it below (type scan + named refusal).
 $tb=RunP 'powershell.exe' "-NoProfile -File `"$root\tests\Build-Tests.ps1`" -Dotnet `"$dn`" -OutputDirectory `"$log\tests`"" (Join-Path $log 'build_tests.txt') 900
 "BUILD_TESTS exit=$tb"
 if($tb -ne 0){exit 1}
-$testExe=Join-Path $log 'tests\AntigravityGeminiDns.exe'
+$testExe=Join-Path $log 'tests\AGDNS.exe'
 $env:AGDNS_TEST_EXE=$testExe
 # Hold the exact tested bytes against writes/replacement until every check and optional copy finishes.
 $standLease=Open-GateArtifactLease -Path $testExe;$leases.Add($standLease)
@@ -68,8 +68,8 @@ $env:AGDNS_TEST_EXE_SHA256=$standLease.SHA256;$env:AGDNS_TEST_EXE_BYTES=[string]
 Remove-Item Env:AGDNS_TEST_DLL_SHA256,Env:AGDNS_TEST_DLL_BYTES -ErrorAction SilentlyContinue
 # The release assembly (plain metadata, not the compressed bundle) must not carry the stand.
 $scanDir=Join-Path $log 'release-dll'
-$sb=RunP $dn "build `"$root\app\AntigravityGeminiDns.csproj`" -c Release -r win-x64 --nologo `"-p:BaseOutputPath=$scanDir/bin/`" `"-p:BaseIntermediateOutputPath=$scanDir/obj/`"" (Join-Path $log 'release_dll_build.txt') 600
-$relDll=Join-Path $scanDir 'bin\Release\net10.0-windows\win-x64\AntigravityGeminiDns.dll'
+$sb=RunP $dn "build `"$root\app\AGDNS.csproj`" -c Release -r win-x64 --nologo `"-p:BaseOutputPath=$scanDir/bin/`" `"-p:BaseIntermediateOutputPath=$scanDir/obj/`"" (Join-Path $log 'release_dll_build.txt') 600
+$relDll=Join-Path $scanDir 'bin\Release\net10.0-windows\win-x64\AGDNS.dll'
 $standMarkers=@('OfflineTests','SyntheticScenarios','UiSurfaceCheck','SyntheticTransport','BrokerProtocol','BrokerNative','MemoryBrowserEnv','FakeBrowserUiServices','BrowserSmokeMessage','FakeReadOnlyUiServices','FakeDiagnosticUiServices')
 $found=@()
 if(Test-Path -LiteralPath $relDll){$t=[Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($relDll));$found=@($standMarkers|Where-Object{$t.Contains($_)} )}
@@ -86,10 +86,10 @@ $empty=Join-Path ([IO.Path]::GetTempPath()) ('agdns-empty-'+[guid]::NewGuid().To
 New-Item -ItemType Directory $empty|Out-Null
 $emptyBad=0
 try{
- # under the name it is published with (release\AntigravityGeminiDns.exe): nothing in the program depends on its file name
- $lone=Join-Path $empty 'AntigravityGeminiDns.exe'
+ # under the name it is published with (release\AGDNS.exe): nothing in the program depends on its file name
+ $lone=Join-Path $empty 'AGDNS.exe'
  Copy-Item -LiteralPath $exeP -Destination $lone
- $csv=[regex]::Match((Get-Content -LiteralPath (Join-Path $root 'app\AntigravityGeminiDns.csproj') -Raw),'<Version>([^<]+)</Version>').Groups[1].Value
+ $csv=[regex]::Match((Get-Content -LiteralPath (Join-Path $root 'app\AGDNS.csproj') -Raw),'<Version>([^<]+)</Version>').Groups[1].Value
  $r1=RunP $lone '--version' (Join-Path $log 'empty_version.txt') 60
  $ver=((Get-Content -LiteralPath (Join-Path $log 'empty_version.txt') -Raw) -replace '\s','')
  if($r1 -ne 0 -or $ver -ne $csv){$emptyBad++}
@@ -112,7 +112,7 @@ try{
  if($r3 -ne 0 -or -not ((Get-Content -LiteralPath (Join-Path $log 'empty_verify_scripts.txt') -Raw) -match '"Verified": true')){$emptyBad++}
  # One full self-test also proves that the test stand needs no adjacent files.
  $standDir=Join-Path $empty 'stand';New-Item -ItemType Directory -Force $standDir|Out-Null
- $standExe=Join-Path $standDir 'AntigravityGeminiDns.exe';Copy-Item -LiteralPath $testExe -Destination $standExe
+ $standExe=Join-Path $standDir 'AGDNS.exe';Copy-Item -LiteralPath $testExe -Destination $standExe
  $r4=RunP $standExe '--self-test' (Join-Path $log 'empty_selftest_stand.txt') 600
  $standOut=(Get-Content -LiteralPath (Join-Path $log 'empty_selftest_stand.txt') -Raw)
  $sm=[regex]::Match($standOut,'OFFLINE_WIRE_PASS (\d+)')

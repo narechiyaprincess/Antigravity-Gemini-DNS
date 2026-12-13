@@ -8,7 +8,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class OfflineTests {
   static void CloseoutPump(Task task){var sw=Stopwatch.StartNew();while(!task.IsCompleted&&sw.Elapsed<TimeSpan.FromSeconds(5)){MainForm.PumpBrowserMessages();Thread.Sleep(5);}Check(task.IsCompleted,"closeout report finishes within bounded test deadline");if(!task.IsCompleted)throw new TimeoutException("Closeout report task exceeded its deadline");task.GetAwaiter().GetResult();}
   static void RunCloseoutUiTests(){

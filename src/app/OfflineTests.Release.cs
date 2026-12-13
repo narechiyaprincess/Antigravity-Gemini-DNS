@@ -4,7 +4,7 @@ using System.Drawing;
 using System.IO;
 using System.Linq;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // v1.4 Final: tray colour, the configuration file and unusable settings. Clock and paths are passed in; no host state is read or written except a scratch folder.
  public static partial class OfflineTests {
   static void RunReleaseTests() {
@@ -36,7 +36,7 @@ namespace AntigravityGeminiDns {
    // D2 configuration file: what travels, what never does, and an import that either applies completely or changes nothing
    var cur=new AppSettings{Language="ru",Notify=false,CloseToTray=false,StartHidden=false,Gemini=true,Google=false,Profile="dns.bezmezhau.com",
     CustomName="Мой DoH",CustomServers="8.8.4.4",CustomTemplate="https://dns.example.test/dns-query",AutoFailover=true,
-    Browser="chrome",TrayHintShown=true,PreviousCopy="C:\\old\\AntigravityGeminiDns.exe",WinX=120,WinY=80,LastAddrServers="8.8.4.4",LastAddrTemplate="https://dns.example.test/dns-query",
+    Browser="chrome",TrayHintShown=true,PreviousCopy="C:\\old\\AGDNS.exe",WinX=120,WinY=80,LastAddrServers="8.8.4.4",LastAddrTemplate="https://dns.example.test/dns-query",
     SavedAddrs=new List<SavedAddr>{new SavedAddr()},Pool=new List<PoolEntry>{new PoolEntry{Id="x",Utc=DateTime.UtcNow.ToString("o")}}};
    var file=ConfigFile.Export(cur);
    foreach(var secret in new[]{"SavedAddrs","Pool","WinX","WinY","PreviousCopy","LastAddr","Browser","TrayHintShown","SettingsVersion"})
@@ -98,6 +98,149 @@ namespace AntigravityGeminiDns {
     var copy=Path.Combine(scratch,"settings.json.broken-20261015-120000");
     Check(File.Exists(copy)&&File.ReadAllText(copy)=="{ broken"&&File.Exists(path),"settings: the unusable file is kept as a dated copy and stays in place");
     Check(File.ReadAllText(Path.Combine(scratch,"settings-recovery.log")).Contains("BROKEN"),"settings: the reason is written to settings-recovery.log");
+
+    // O5-01 asset contract: replay of the real public 1.2.2 payload shape, staged names, and refusal paths.
+    {
+     var now=new DateTime(2026,12,11,0,0,0,DateTimeKind.Utc);
+     string hex64=new string('C',64);
+     string pastJson="{\"tag_name\":\"v1.2.2\",\"draft\":false,\"prerelease\":false,\"html_url\":\"https://github.com/narechiyaprincess/AGDNS/releases/tag/v1.2.2\",\"assets\":["
+      +"{\"name\":\"AGDNS.v1.2.2.exe\",\"size\":19761471,\"digest\":\"sha256:"+hex64+"\",\"browser_download_url\":\"https://github.com/narechiyaprincess/AGDNS/releases/download/v1.2.2/AGDNS.v1.2.2.exe\"},"
+      +"{\"name\":\"SHA256SUMS.txt\",\"size\":208,\"browser_download_url\":\"https://github.com/narechiyaprincess/AGDNS/releases/download/v1.2.2/SHA256SUMS.txt\"}]}";
+     var past=UpdateChecker.ParseGitHubReleaseJson(pastJson,"1.2.1",now);
+     Check(past.State==UpdateState.UpdateAvailable&&past.AssetName=="","O5-01: real 1.2.2 payload name AGDNS.v1.2.2.exe yields empty selection (manual bootstrap, no guessed asset)");
+     var replay=UpdateChecker.ParseGitHubReleaseJson(pastJson,"1.3.0",now);
+     Check(replay.State!=UpdateState.UpdateAvailable,"O5-01: replayed older tag is not offered as an update");
+     string stagedJson="{\"tag_name\":\"v1.3.0\",\"draft\":false,\"prerelease\":false,\"assets\":["
+      +"{\"name\":\"AGDNS-1.3.0-win-x64.zip\",\"size\":21500000,\"digest\":\"sha256:"+hex64+"\",\"browser_download_url\":\"https://github.com/narechiyaprincess/AGDNS/releases/download/v1.3.0/AGDNS-1.3.0-win-x64.zip\"},"
+      +"{\"name\":\"SHA256SUMS.txt\",\"size\":120,\"browser_download_url\":\"https://github.com/narechiyaprincess/AGDNS/releases/download/v1.3.0/SHA256SUMS.txt\"}]}";
+     var staged=UpdateChecker.ParseGitHubReleaseJson(stagedJson,"1.2.2",now);
+     Check(staged.State==UpdateState.UpdateAvailable&&staged.AssetName=="AGDNS-1.3.0-win-x64.zip"&&staged.AssetSize==21500000&&staged.AssetDigestSha256==hex64&&staged.ChecksumAssetName=="SHA256SUMS.txt","O5-01: staged exact win-x64 zip is selected with size/digest carried");
+     string armJson=stagedJson.Replace("AGDNS-1.3.0-win-x64.zip","AGDNS-1.3.0-win-arm64.zip");
+     Check(UpdateChecker.ParseGitHubReleaseJson(armJson,"1.2.2",now).AssetName=="","O5-01: wrong-arch (arm64) payload yields empty selection");
+     string preJson=stagedJson.Replace("\"prerelease\":false","\"prerelease\":true");
+     var pre=UpdateChecker.ParseGitHubReleaseJson(preJson,"1.2.2",now);
+     Check(pre.State==UpdateState.Error&&pre.ErrorCode=="NO_STABLE_RELEASE"&&pre.AssetName=="","O5-01: prerelease channel is refused");
+     string badUrlJson=stagedJson.Replace("https://github.com/narechiyaprincess/AGDNS/releases/download/v1.3.0/AGDNS-1.3.0-win-x64.zip","http://github.com/narechiyaprincess/AGDNS/releases/download/v1.3.0/AGDNS-1.3.0-win-x64.zip");
+     Check(UpdateChecker.ParseGitHubReleaseJson(badUrlJson,"1.2.2",now).AssetName=="","O5-01: non-https download URL yields empty selection");
+     string badDigestJson=stagedJson.Replace(hex64,"sha256:not-hex");
+     var badDigest=UpdateChecker.ParseGitHubReleaseJson(badDigestJson,"1.2.2",now);
+     Check(badDigest.AssetName=="AGDNS-1.3.0-win-x64.zip"&&badDigest.AssetDigestSha256=="","O5-01: malformed digest is normalized away, never trusted");
+     string collisionJson="{\"tag_name\":\"v1.3.0\",\"draft\":false,\"prerelease\":false,\"assets\":["
+      +"{\"name\":\"AGDNS-1.3.0-win-x64.zip\",\"size\":1,\"browser_download_url\":\"https://github.com/narechiyaprincess/AGDNS/releases/download/v1.3.0/AGDNS-1.3.0-win-x64.zip\"},"
+      +"{\"name\":\"AGDNS-1.3.0-win-x64.zip\",\"size\":2,\"browser_download_url\":\"https://github.com/narechiyaprincess/AGDNS/releases/download/v1.3.0/other/AGDNS-1.3.0-win-x64.zip\"}]}";
+     Check(UpdateChecker.ParseGitHubReleaseJson(collisionJson,"1.2.2",now).AssetName=="","O5-01: same-name assets with different URLs are a refused collision");
+     // 1.2.3 release contract on Antigravity-Gemini-DNS: ZIP preferred over standalone EXE, standalone EXE fallback works, API redirects safe.
+     string rel123Json="{\"tag_name\":\"v1.2.3\",\"draft\":false,\"prerelease\":false,\"html_url\":\"https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.3\",\"assets\":["
+      +"{\"name\":\"AGDNS-1.2.3-src.zip\",\"size\":1500000,\"browser_download_url\":\"https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.2.3/AGDNS-1.2.3-src.zip\"},"
+      +"{\"name\":\"AGDNS-1.2.3-win-x64.exe\",\"size\":19500000,\"digest\":\"sha256:"+hex64+"\",\"browser_download_url\":\"https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.2.3/AGDNS-1.2.3-win-x64.exe\"},"
+      +"{\"name\":\"AGDNS-1.2.3-win-x64.zip\",\"size\":14200000,\"digest\":\"sha256:"+hex64+"\",\"browser_download_url\":\"https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.2.3/AGDNS-1.2.3-win-x64.zip\"},"
+      +"{\"name\":\"SHA256SUMS.txt\",\"size\":240,\"browser_download_url\":\"https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.2.3/SHA256SUMS.txt\"}]}";
+     var parsed123=UpdateChecker.ParseGitHubReleaseJson(rel123Json,"1.2.2",now);
+     Check(parsed123.State==UpdateState.UpdateAvailable&&parsed123.LatestVersion=="1.2.3"&&parsed123.AssetName=="AGDNS-1.2.3-win-x64.zip"&&
+           parsed123.AssetUrl.Contains("/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.2.3/AGDNS-1.2.3-win-x64.zip")&&
+           parsed123.ChecksumAssetName=="SHA256SUMS.txt"&&parsed123.AssetDigestSha256==hex64&&parsed123.CanSelfUpdate,
+      "123-UPD: v1.2.3 on Antigravity-Gemini-DNS selects AGDNS-1.2.3-win-x64.zip with SHA256SUMS.txt and digest");
+     string exeOnly123Json="{\"tag_name\":\"v1.2.3\",\"draft\":false,\"prerelease\":false,\"html_url\":\"https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.3\",\"assets\":["
+      +"{\"name\":\"AGDNS-1.2.3-win-x64.exe\",\"size\":19500000,\"digest\":\"sha256:"+hex64+"\",\"browser_download_url\":\"https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.2.3/AGDNS-1.2.3-win-x64.exe\"}]}";
+     var parsedExe123=UpdateChecker.ParseGitHubReleaseJson(exeOnly123Json,"1.2.2",now);
+     Check(parsedExe123.State==UpdateState.UpdateAvailable&&parsedExe123.AssetName=="AGDNS-1.2.3-win-x64.exe"&&parsedExe123.AssetDigestSha256==hex64&&parsedExe123.CanSelfUpdate,
+      "123-UPD: standalone AGDNS-1.2.3-win-x64.exe with GitHub digest is supported when ZIP is absent");
+     Check(UpdateChecker.IsSafeApiRedirectUri(new Uri("https://api.github.com/repositories/123456789/releases/latest"))&&
+           UpdateChecker.IsSafeApiRedirectUri(new Uri("https://api.github.com/repos/narechiyaprincess/AGDNS/releases/latest"))&&
+           UpdateChecker.IsSafeApiRedirectUri(new Uri("https://api.github.com/repos/narechiyaprincess/Antigravity-Gemini-DNS/releases/latest"))&&
+           !UpdateChecker.IsSafeApiRedirectUri(new Uri("https://api.github.com/repos/evil/other/releases/latest"))&&
+           !UpdateChecker.IsSafeApiRedirectUri(new Uri("https://evil.example/repos/narechiyaprincess/AGDNS/releases/latest")),
+      "123-UPD: IsSafeApiRedirectUri allows GitHub repo-rename redirects on api.github.com and refuses foreign repos/hosts");
+     using(var hRedir=new FakeUpdateHandler((req,_)=>{
+      if(req.RequestUri.AbsoluteUri==UpdateChecker.LatestReleaseApiUrl){
+       var r=new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.MovedPermanently);
+       r.Headers.Location=new Uri("https://api.github.com/repositories/999001/releases/latest");
+       return System.Threading.Tasks.Task.FromResult(r);
+      }
+      if(req.RequestUri.AbsoluteUri=="https://api.github.com/repositories/999001/releases/latest"){
+       return System.Threading.Tasks.Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=new System.Net.Http.StringContent(rel123Json,System.Text.Encoding.UTF8,"application/json")});
+      }
+      return System.Threading.Tasks.Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.NotFound));
+     })){
+      var rRedir=UpdateChecker.CheckAsync("1.2.2",System.Threading.CancellationToken.None,hRedir).GetAwaiter().GetResult();
+      Check(rRedir.State==UpdateState.UpdateAvailable&&rRedir.LatestVersion=="1.2.3"&&rRedir.AssetName=="AGDNS-1.2.3-win-x64.zip",
+       "123-UPD: CheckAsync follows safe api.github.com 301 repository-rename redirect cleanly");
+     }
+    }
+
+    // O5-02 descriptor: DEV test root only; absent production pin (K03) fail-closes.
+    {
+     byte[] staged=System.Text.Encoding.UTF8.GetBytes("synthetic-update-1.3.0");
+     string stagedHash=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(staged));
+     using var root=System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+     string pub=Convert.ToBase64String(root.ExportSubjectPublicKeyInfo());
+     string Mk(long seq,string exp,System.Security.Cryptography.ECDsa signer,string channel="stable",string hash=null){
+      hash=hash??stagedHash;
+      string canon=string.Join("|","agdns-update-descriptor",channel,"1.3.0","win-x64","NARECHIYA-test",staged.Length,hash,"1.2.0","1.3.0",seq,"2026-12-01T00:00:00Z",exp);
+      string sig=Convert.ToBase64String(signer.SignData(System.Text.Encoding.UTF8.GetBytes(canon),System.Security.Cryptography.HashAlgorithmName.SHA256,System.Security.Cryptography.DSASignatureFormat.IeeeP1363FixedFieldConcatenation));
+      return "{\"schema\":\"agdns-update-descriptor\",\"channel\":\""+channel+"\",\"version\":\"1.3.0\",\"platform\":\"win-x64\",\"publisher\":\"NARECHIYA-test\",\"size\":"+staged.Length+",\"sha256\":\""+hash+"\",\"minVersion\":\"1.2.0\",\"maxVersion\":\"1.3.0\",\"sequence\":"+seq+",\"issuedUtc\":\"2026-12-01T00:00:00Z\",\"expiresUtc\":\""+exp+"\",\"signature\":\""+sig+"\"}";
+     }
+     var now2=new DateTime(2026,12,11,0,0,0,DateTimeKind.Utc);
+     string exp="2027-01-01T00:00:00Z";
+     Check(UpdateChecker.TryParseUpdateDescriptor(Mk(7,exp,root),out var desc)&&UpdateChecker.VerifyUpdateDescriptor(desc,staged,"stable","1.2.2",6,now2,pub,out string e0)&&e0=="","O5-02: signed descriptor verifies against pinned DEV root (channel/version/hash/size/compat/sequence)");
+     Check(!UpdateChecker.VerifyUpdateDescriptor(desc,staged,"stable","1.2.2",7,now2,pub,out string eReplay)&&eReplay=="DESCRIPTOR_REPLAY","O5-02: replayed sequence is refused");
+     Check(UpdateChecker.TryParseUpdateDescriptor(Mk(8,exp,root),out var d2)&&!UpdateChecker.VerifyUpdateDescriptor(d2,staged,"stable","1.2.2",6,now2,null,out string eRoot)&&eRoot=="NO_TRUST_ROOT","O5-02: absent trust root fail-closes (production without K03)");
+     using var other=System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+     Check(UpdateChecker.TryParseUpdateDescriptor(Mk(9,exp,other),out var dWrongRoot)&&!UpdateChecker.VerifyUpdateDescriptor(dWrongRoot,staged,"stable","1.2.2",6,now2,pub,out string eSig)&&eSig=="DESCRIPTOR_SIGNATURE","O5-02: signature from wrong root is refused");
+     Check(UpdateChecker.TryParseUpdateDescriptor(Mk(10,exp,root,hash:new string('D',64)),out var dBadHash)&&!UpdateChecker.VerifyUpdateDescriptor(dBadHash,staged,"stable","1.2.2",6,now2,pub,out string eHash)&&eHash=="DESCRIPTOR_HASH","O5-02: byte hash mismatch against descriptor is refused");
+     Check(UpdateChecker.TryParseUpdateDescriptor(Mk(11,"2026-01-01T00:00:00Z",root),out var dExp)&&!UpdateChecker.VerifyUpdateDescriptor(dExp,staged,"stable","1.2.2",6,now2,pub,out string eExp)&&eExp=="DESCRIPTOR_EXPIRED","O5-02: expired descriptor is refused");
+     Check(UpdateChecker.TryParseUpdateDescriptor(Mk(12,exp,root,channel:"beta"),out var dBeta)&&!UpdateChecker.VerifyUpdateDescriptor(dBeta,staged,"stable","1.2.2",6,now2,pub,out string eCh)&&eCh=="DESCRIPTOR_CHANNEL","O5-02: wrong channel is refused for the stable caller");
+     Check(UpdateChecker.TryParseUpdateDescriptor(Mk(13,exp,root),out var dCompat)&&!UpdateChecker.VerifyUpdateDescriptor(dCompat,staged,"stable","1.1.0",6,now2,pub,out string eCompat)&&eCompat=="DESCRIPTOR_INCOMPATIBLE","O5-02: current version below descriptor minimum is refused");
+     string okJson=Mk(14,exp,root);
+     Check(UpdateChecker.TryParseUpdateDescriptor(okJson,out var dOk)&&UpdateChecker.TryParseUpdateDescriptor(okJson.Replace(dOk.Signature,Convert.ToBase64String(new byte[64])),out var dCorrupt)&&!UpdateChecker.VerifyUpdateDescriptor(dCorrupt,staged,"stable","1.2.2",6,now2,pub,out string eCor)&&eCor=="DESCRIPTOR_SIGNATURE","O5-02: corrupted signature is refused");
+     Check(!UpdateChecker.TryParseUpdateDescriptor(Mk(15,exp,root).Replace("\"signature\"","\"signatureX\""),out _),"O5-02: closed schema rejects unknown/missing signature field");
+     Check(!UpdateChecker.TryParseUpdateDescriptor(Mk(15,exp,root).Replace("win-x64","win-arm64"),out _),"O5-02: closed schema rejects non-win-x64 platform");
+     Check(!UpdateChecker.TryParseUpdateDescriptor(Mk(16,exp,root).Replace("\"channel\":\"stable\"","\"channel\":\"stable\",\"channel\":\"beta\""),out _),"OX-05: duplicate descriptor keys are refused");
+     Check(!UpdateChecker.TryParseUpdateDescriptor(Mk(16,exp,root).Replace("\"schema\"","\"Schema\""),out _),"OX-05: case-variant descriptor field names are refused (closed schema is exact-case)");
+    }
+
+    // O5-03 channel admission: Beta/unknown channel identities fail closed before any staging or network work.
+    {
+     var rel=new UpdateCheckResult{State=UpdateState.UpdateAvailable,CurrentVersion="1.2.2",LatestVersion="1.3.0",AssetName="AGDNS-1.3.0-win-x64.zip",AssetUrl="https://github.com/narechiyaprincess/AGDNS/releases/download/v1.3.0/AGDNS-1.3.0-win-x64.zip",ChecksumAssetUrl="https://github.com/narechiyaprincess/AGDNS/releases/download/v1.3.0/SHA256SUMS.txt"};
+     Check(UpdateChecker.UpdateAdmissionRefusal(rel,"beta")=="BETA_READ_ONLY","O5-03: beta channel is read-only in this Stable build");
+     Check(UpdateChecker.UpdateAdmissionRefusal(rel,"nightly")=="CHANNEL_UNKNOWN","O5-03: unknown channel identity fail-closes");
+     Check(UpdateChecker.UpdateAdmissionRefusal(rel,"stable")==""&&UpdateChecker.UpdateAdmissionRefusal(rel,null)=="","O5-03: stable/default channel admits a ready release");
+     Check(UpdateChecker.UpdateAdmissionRefusal(new UpdateCheckResult{State=UpdateState.UpToDate},"stable")=="NO_UPDATE_AVAILABLE","O5-03: no update available is refused");
+     Check(UpdateChecker.UpdateAdmissionRefusal(new UpdateCheckResult{State=UpdateState.UpdateAvailable},"stable")=="ASSET_UNAVAILABLE","O5-03: update without a selected asset is refused");
+     bool netCalled=false;
+     var guardHandler=new FakeUpdateHandler((_,__)=>{netCalled=true;return System.Threading.Tasks.Task.FromException<System.Net.Http.HttpResponseMessage>(new InvalidOperationException("network must not be touched"));});
+     var refused=UpdateChecker.DownloadAndStageAsync(rel,null,System.Threading.CancellationToken.None,guardHandler,Path.Combine(Path.GetTempPath(),"agdns-o503-"+Guid.NewGuid().ToString("N")),channel:"beta").GetAwaiter().GetResult();
+     Check(!refused.Ok&&refused.ErrorCode=="BETA_READ_ONLY"&&!netCalled,"O5-03: DownloadAndStageAsync refuses beta channel before any network call");
+     var refusedUnknown=UpdateChecker.DownloadAndStageAsync(rel,null,System.Threading.CancellationToken.None,guardHandler,Path.Combine(Path.GetTempPath(),"agdns-o503-"+Guid.NewGuid().ToString("N")),channel:"nightly").GetAwaiter().GetResult();
+     Check(!refusedUnknown.Ok&&refusedUnknown.ErrorCode=="CHANNEL_UNKNOWN"&&!netCalled,"O5-03: DownloadAndStageAsync refuses unknown channel before any network call");
+     var betaSettings=new AppSettings{Channel="beta"};
+     Check(!ConfigFile.Export(betaSettings).Contains("\"Channel\""),"O5-03: channel identity never leaves this computer via config export");
+     string chanPath=Path.Combine(Path.GetTempPath(),"agdns-o503-settings-"+Guid.NewGuid().ToString("N")+".json");
+     try{
+      Check(betaSettings.TrySaveTo(chanPath)&&SettingsRecovery.Parse(File.ReadAllText(chanPath)).Settings.Channel=="beta","O5-03: channel persists only in the local settings file");
+      Check(SettingsRecovery.Parse("{\"SettingsVersion\":1}").Settings.Channel=="stable","O5-03: legacy settings without channel default to stable");
+     }finally{try{File.Delete(chanPath);}catch{}}
+    }
+
+    // OX-03 local-format resilience: redaction, future-schema downgrade safety, import cannot smuggle local identity.
+    {
+      var ctx = new RedactionContext { UserName = "ivan.petrov", MachineName = "DESKTOP-IVAN01", ProfileDir = @"C:\Users\ivan.petrov\AppData\Local\AGDNS" };
+      string dirtyReport = "user ivan.petrov pc DESKTOP-IVAN01 path C:\\Users\\ivan.petrov\\Desktop\\secret.txt profile C:\\Users\\ivan.petrov\\AppData\\Local\\AGDNS\\settings.json env AGDNS_TOKEN=hunter2secret url https://dns.malw.link/dns-query?access_token=hunter2secret provider https://dns.malw.link/dns-query";
+      string cleanReport = SupportReport.Sanitize(dirtyReport, ctx);
+      Check(!cleanReport.Contains("ivan.petrov") && !cleanReport.Contains("DESKTOP-IVAN01") && !cleanReport.Contains("hunter2secret") && cleanReport.Contains("dns.malw.link"),
+       "OX-03: report redaction removes user/machine/profile paths and secret values, keeps provider hosts (got=" + cleanReport + ")");
+      string futPath = Path.Combine(Path.GetTempPath(), "agdns-ox03-future-" + Guid.NewGuid().ToString("N") + ".json");
+      try {
+       File.WriteAllText(futPath, "{\"SettingsVersion\":99}");
+       var fut = SettingsRecovery.Parse(File.ReadAllText(futPath));
+       Check(fut.Reason == "FUTURE_VERSION" && fut.Settings == null && File.ReadAllText(futPath).Contains("99"),
+        "OX-03: future settings schema is refused without touching the file (downgrade stays safe)");
+      } finally { try { File.Delete(futPath); } catch { } }
+      var localBeta = new AppSettings { Channel = "beta" };
+      var importedOx03 = ConfigFile.Import(file, localBeta);
+      Check(importedOx03.Ok && importedOx03.Applied.Channel == "stable" && localBeta.Channel == "beta",
+       "OX-03: config import cannot smuggle the local channel identity (export carries none)");
+     }
    }finally{try{Directory.Delete(scratch,true);}catch{}}
   }
  }

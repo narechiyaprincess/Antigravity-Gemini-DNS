@@ -326,7 +326,7 @@ Reject {Enable-State $true $false} 'NRPT_GPO_CONFLICT' 'GPO policy fails closed 
 Check ($script:Writes -eq 0) 'GPO conflict performs zero writes'
 function Get-Effective { & $origGetEff }
 
-# Case 10: stale/orphaned AgDns:* rule cleaned automatically on Enable/Retry without touching foreign rules
+# Case 10 (O1-04): stale/orphaned AgDns:* rule without journal confirmation is retained and reported on Enable (never deleted by signature alone); foreign rules untouched
 Reset-Mocks
 $staleOwner='deadbeef000011112222333344445555'
 $staleRule=[pscustomobject]@{Name='{00000000-0000-0000-0000-0000000000d1}';Namespace=@('daily-cloudcode-pa.googleapis.com');NameServers='192.0.2.99';DisplayName=('AgDns '+$staleOwner);Comment=('AgDns:'+$staleOwner)}
@@ -335,12 +335,12 @@ $script:FakeRules=@($staleRule,$corpRule)
 $ctxStale=Get-AssistedContext
 Check (!$ctxStale.ForeignConflict -and $ctxStale.StaleAgdnsCount -eq 1) 'stale AgDns rule does not block coordinator and is flagged as stale'
 $stRecovered=Enable-State $true $false
-Check ($stRecovered.Active -and @($script:FakeRules | Where-Object {$_.Name -eq '{00000000-0000-0000-0000-0000000000d1}'}).Count -eq 0 -and @($script:FakeRules | Where-Object {$_.Name -eq '{00000000-0000-0000-0000-0000000000d2}'}).Count -eq 1 -and $script:FakeRules.Count -eq 3) 'enable cleans only stale AgDns rule and preserves broader foreign rule'
+Check ($stRecovered.Active -and @($script:FakeRules | Where-Object {$_.Name -eq '{00000000-0000-0000-0000-0000000000d1}'}).Count -eq 1 -and @($script:FakeRules | Where-Object {$_.Name -eq '{00000000-0000-0000-0000-0000000000d2}'}).Count -eq 1 -and $script:FakeRules.Count -eq 4 -and ($stRecovered.StaleAgdnsSuspectsRetained -contains '{00000000-0000-0000-0000-0000000000d1}') -and @($stRecovered.StaleRulesCleaned).Count -eq 0) 'O1-04: enable retains signature-only stale AgDns rule as reported suspect and preserves broader foreign rule'
 $writesBeforeRetry=$script:Writes
 $stRetry=Enable-State $true $false
-Check ($stRetry.Active -and $script:Writes -eq $writesBeforeRetry -and $script:FakeRules.Count -eq 3) 'repeat connect/retry after cleanup is idempotent with zero extra writes'
+Check ($stRetry.Active -and $script:Writes -eq $writesBeforeRetry -and $script:FakeRules.Count -eq 4) 'repeat connect/retry after suspect retention is idempotent with zero extra writes'
 Restore-State (Read-State) | Out-Null
-Check ($script:FakeRules.Count -eq 1 -and $script:FakeRules[0].Comment -eq 'Corp') 'restore leaves broader foreign rule intact'
+Check ($script:FakeRules.Count -eq 2 -and @($script:FakeRules | Where-Object {$_.Comment -eq 'Corp'}).Count -eq 1 -and @($script:FakeRules | Where-Object {$_.Name -eq '{00000000-0000-0000-0000-0000000000d1}'}).Count -eq 1) 'O1-04: restore removes only journal-owned rules; retained suspect and broader foreign rule intact'
 
 # Case 7: Active VPN adapter intercepting DNS answers surfaces VPN_DNS_BLOCKED and rolls back cleanly
 Reset-Mocks

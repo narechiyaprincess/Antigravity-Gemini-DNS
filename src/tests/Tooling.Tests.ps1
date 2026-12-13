@@ -42,15 +42,15 @@ $cancel=Join-Path $scratch 'cancel';[IO.File]::WriteAllText($cancel,'cancel')
 $r=Run-Code 'Start-Sleep 60' 5000 $cancel
 Check ($r.ExitCode -eq 125 -and $r.Cancelled -and $r.ElapsedMilliseconds -lt 3000) 'cancellation is bounded'
 # Both packagers validate the version against the product project.
-$projectFile=Join-Path $PSScriptRoot '..\app\AntigravityGeminiDns.csproj'
+$projectFile=Join-Path $PSScriptRoot '..\app\AGDNS.csproj'
 $productVersion=[regex]::Match((Get-Content -LiteralPath $projectFile -Raw),'<Version>([^<]+)</Version>').Groups[1].Value
 if($productVersion -notmatch '^\d+\.\d+\.\d+(?:\.\d+)?$'){throw 'Expected a numeric product version'}
 $fixture=Join-Path $scratch 'version fixture.exe'
 $fixtureSource='using System; class Fixture { static void Main(){Console.WriteLine("PRODUCT_VERSION");} }'
 Add-Type -TypeDefinition ($fixtureSource.Replace('PRODUCT_VERSION',$productVersion)) -OutputAssembly $fixture -OutputType ConsoleApplication
 $project=Join-Path $scratch 'project root';[IO.Directory]::CreateDirectory((Join-Path $project 'release'))|Out-Null
-$old=Join-Path $project 'release\AntigravityGeminiDns.exe';[IO.File]::WriteAllText($old,'old candidate')
-$lnk=Join-Path $project 'Открыть Antigravity-Gemini DNS.lnk';[IO.File]::WriteAllText($lnk,'old shortcut')
+$old=Join-Path $project 'release\AGDNS.exe';[IO.File]::WriteAllText($old,'old candidate')
+$lnk=Join-Path $project 'Открыть AGDNS.lnk';[IO.File]::WriteAllText($lnk,'old shortcut')
 $unknown=Join-Path $project 'release\unknown DNS backup.txt';[IO.File]::WriteAllText($unknown,'protected')
 $similar=Join-Path $project 'Открыть чужой DNS.lnk';[IO.File]::WriteAllText($similar,'protected shortcut')
 $historical=Join-Path $project '.package-backups\historical\history.txt';[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($historical))|Out-Null;[IO.File]::WriteAllText($historical,'protected history')
@@ -76,13 +76,46 @@ $packTool=(Resolve-Path (Join-Path $PSScriptRoot '..\app\Package.ps1')).Path
 $packOut=Join-Path $scratch 'portable package'
 $packArgs='-NoProfile -File "'+$packTool+'" -ExePath "'+$fixture+'" -OutputDirectory "'+$packOut+'"'
 $r=Invoke-BoundedProcess -FilePath $shell -Arguments $packArgs -WindowsPowerShell
-$zipPath=Join-Path $packOut "AntigravityGeminiDns-$productVersion-win-x64.zip"
+$zipPath=Join-Path $packOut "AGDNS-$productVersion-win-x64.zip"
 Check ($r.ExitCode -eq 0 -and (Test-Path -LiteralPath $zipPath)) 'portable archive success and embedded identity'
 $sumLines=@(Get-Content -LiteralPath (Join-Path $packOut 'SHA256SUMS.txt'))
 Check ($sumLines.Count -eq 1 -and $sumLines[0] -eq ((Get-FileHash -LiteralPath $zipPath).Hash+'  '+[IO.Path]::GetFileName($zipPath))) 'portable checksum covers the delivered archive without absent files'
 $zipHash=(Get-FileHash -LiteralPath $zipPath).Hash
 $r=Invoke-BoundedProcess -FilePath $shell -Arguments $packArgs -WindowsPowerShell
 Check ($r.ExitCode -ne 0 -and (Get-FileHash -LiteralPath $zipPath).Hash -eq $zipHash) 'portable package preserves previous archive'
+# O6-02 package contract validator: synthetic portable archive passes; extra/missing/duplicate/sums variants fail.
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$validator=(Resolve-Path (Join-Path $PSScriptRoot '..\tools\Validate-Package.ps1')).Path
+$fixtureHash=(Get-FileHash -LiteralPath $fixture).Hash
+$r=Invoke-BoundedProcess -FilePath $shell -Arguments ('-NoProfile -File "'+$validator+'" -ZipPath "'+$zipPath+'" -ExpectedExeSha256 "'+$fixtureHash+'"') -WindowsPowerShell
+Check ($r.ExitCode -eq 0 -and $r.Stdout.Contains('PACKAGE_CONTRACT_PASS')) 'O6-02 validator accepts synthetic portable archive with matching exe hash'
+function New-FixtureZip([string]$dest,[string[]]$entryNames){
+ $z=[IO.Compression.ZipFile]::Open($dest,[IO.Compression.ZipArchiveMode]::Create)
+ try{
+  foreach($n in $entryNames){
+   if($n -eq 'AGDNS.exe'){$src=$fixture}else{$src=Join-Path $scratch ('notice-'+[guid]::NewGuid().ToString('N')+'.txt');[IO.File]::WriteAllText($src,'fixture notice')}
+   [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($z,$src,$n,[IO.Compression.CompressionLevel]::Optimal)
+  }
+ }finally{$z.Dispose()}
+}
+$requiredEntries=@('AGDNS.exe','LICENSE','docs/licenses/DOTNET-LICENSE.txt','docs/licenses/DOTNET-THIRD-PARTY-NOTICES.txt','docs/licenses/WINDOWS-DESKTOP-LICENSE.txt','docs/licenses/WINDOWS-DESKTOP-THIRD-PARTY-NOTICES.txt')
+$extraZip=Join-Path $scratch 'extra.zip';New-FixtureZip $extraZip ($requiredEntries+@('evil.txt'))
+$r=Invoke-BoundedProcess -FilePath $shell -Arguments ('-NoProfile -File "'+$validator+'" -ZipPath "'+$extraZip+'"') -WindowsPowerShell
+Check ($r.ExitCode -ne 0 -and ($r.Stdout+$r.Stderr+$r.Error) -match 'EXTRA_ENTRY') 'O6-02 validator rejects extra entry'
+$missingZip=Join-Path $scratch 'missing.zip';New-FixtureZip $missingZip @($requiredEntries|Where-Object{$_ -ne 'LICENSE'})
+$r=Invoke-BoundedProcess -FilePath $shell -Arguments ('-NoProfile -File "'+$validator+'" -ZipPath "'+$missingZip+'"') -WindowsPowerShell
+Check ($r.ExitCode -ne 0 -and ($r.Stdout+$r.Stderr+$r.Error) -match 'MISSING_ENTRY') 'O6-02 validator rejects missing required notice'
+$dupZip=Join-Path $scratch 'dup.zip';New-FixtureZip $dupZip ($requiredEntries+@('AGDNS.exe'))
+$r=Invoke-BoundedProcess -FilePath $shell -Arguments ('-NoProfile -File "'+$validator+'" -ZipPath "'+$dupZip+'"') -WindowsPowerShell
+Check ($r.ExitCode -ne 0 -and ($r.Stdout+$r.Stderr+$r.Error) -match 'DUPLICATE_ENTRY') 'O6-02 validator rejects duplicate entry'
+$tamperDir=Join-Path $scratch 'tamper';[IO.Directory]::CreateDirectory($tamperDir)|Out-Null
+Copy-Item -LiteralPath $zipPath -Destination (Join-Path $tamperDir ([IO.Path]::GetFileName($zipPath)))
+$tamperSums=Join-Path $tamperDir 'SHA256SUMS.txt'
+$sumText=Get-Content -Raw -LiteralPath (Join-Path $packOut 'SHA256SUMS.txt')
+[IO.File]::WriteAllText($tamperSums,('0'+$sumText.Substring(1)))
+$r=Invoke-BoundedProcess -FilePath $shell -Arguments ('-NoProfile -File "'+$validator+'" -ZipPath "'+(Join-Path $tamperDir ([IO.Path]::GetFileName($zipPath)))+'"') -WindowsPowerShell
+Check ($r.ExitCode -ne 0 -and ($r.Stdout+$r.Stderr+$r.Error) -match 'SUMS_ZIP_HASH_MISMATCH') 'O6-02 validator rejects tampered SHA256SUMS'
 $partial=Join-Path $scratch 'partial package'
 $r=Invoke-BoundedProcess -FilePath $shell -Arguments ('-NoProfile -File "'+$packTool+'" -ExePath "'+$fixture+'" -OutputDirectory "'+$partial+'" -ReadmePath "'+(Join-Path $scratch 'absent readme.txt')+'"') -WindowsPowerShell
 $pr=Get-ChildItem -LiteralPath $partial -Filter 'package-receipt-*.json'|ForEach-Object{Get-Content -Raw -LiteralPath $_.FullName|ConvertFrom-Json}
@@ -121,7 +154,7 @@ foreach($folder in @($devTools,$devApp,$devTests,$devTestOut)){[IO.Directory]::C
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\tools\dev.ps1') -Destination $devTools
 [IO.File]::WriteAllText((Join-Path $devApp 'Build.ps1'),'exit 0')
 [IO.File]::WriteAllText((Join-Path $devTests 'Build-Tests.ps1'),'exit 0')
-$failSelf=Join-Path $devTestOut 'AntigravityGeminiDns.exe'
+$failSelf=Join-Path $devTestOut 'AGDNS.exe'
 Add-Type -TypeDefinition 'using System; class FailedSelfTestFixture { static int Main(){Console.WriteLine("SELFTEST FAILED");return 7;} }' -OutputAssembly $failSelf -OutputType ConsoleApplication
 $r=Invoke-BoundedProcess -FilePath $shell -Arguments ('-NoProfile -File "'+(Join-Path $devTools 'dev.ps1')+'"') -WindowsPowerShell
 Check ($r.ExitCode -eq 7 -and $r.Stdout.Contains('SELFTEST FAILED')) 'developer loop preserves nonzero self-test exit'
@@ -145,10 +178,10 @@ try{
 # IMP-15 (VS-24 / RB-06): Package.ps1 with -SourceZipPath produces canonical 2-line SHA256SUMS.txt covering both portable and source ZIPs.
 $dualOut=Join-Path $scratch 'dual package'
 [IO.Directory]::CreateDirectory($dualOut)|Out-Null
-$fakeSrcZip=Join-Path $dualOut "AntigravityGeminiDns-$productVersion-src.zip"
+$fakeSrcZip=Join-Path $dualOut "AGDNS-$productVersion-src.zip"
 [IO.File]::WriteAllBytes($fakeSrcZip,[byte[]](0x50,0x4B,0x05,0x06,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0))
 $r=Invoke-BoundedProcess -FilePath $shell -Arguments ('-NoProfile -File "'+$packTool+'" -ExePath "'+$fixture+'" -OutputDirectory "'+$dualOut+'" -SourceZipPath "'+$fakeSrcZip+'"') -WindowsPowerShell
-$dualPortZip=Join-Path $dualOut "AntigravityGeminiDns-$productVersion-win-x64.zip"
+$dualPortZip=Join-Path $dualOut "AGDNS-$productVersion-win-x64.zip"
 $dualSums=@(Get-Content -LiteralPath (Join-Path $dualOut 'SHA256SUMS.txt'))
 Check ($r.ExitCode -eq 0 -and $dualSums.Count -eq 2 -and $dualSums[0] -eq ((Get-FileHash -LiteralPath $dualPortZip).Hash+'  '+[IO.Path]::GetFileName($dualPortZip)) -and $dualSums[1] -eq ((Get-FileHash -LiteralPath $fakeSrcZip).Hash+'  '+[IO.Path]::GetFileName($fakeSrcZip))) 'portable package with -SourceZipPath writes exact two-line SHA256SUMS.txt'
 Write-Output ('TOOLING_FIXTURES_PASS '+$count+' scratch='+$scratch)

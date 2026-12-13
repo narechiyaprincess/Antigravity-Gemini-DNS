@@ -5,7 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public sealed partial class MainForm {
   internal PillButton BridgeActionForTest=>bridge;
   internal bool ContextFitsForTest=>ContextTextHeight()<=subLabel.Height;

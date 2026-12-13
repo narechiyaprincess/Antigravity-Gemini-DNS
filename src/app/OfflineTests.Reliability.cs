@@ -1,6 +1,6 @@
 using System;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // v1.1 Reliability: Crash Guard decisions and the local port 53 owner tables. Pure functions only; nothing here touches the network or the system.
  public static partial class OfflineTests {
   static void RunReliabilityTests() {

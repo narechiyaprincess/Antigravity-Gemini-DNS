@@ -8,7 +8,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // Does a browser take its DNS from Windows (and so go through the bridge for "All Google") or does it bring its own secure DNS (DoH) and skip the
  // bridge's rules? Read-only: the registry, a few settings files of the browser and nothing else. The program never changes a browser's settings.
  // Sources: the Chrome/Edge enterprise policy docs (DnsOverHttpsMode, DnsOverHttpsTemplates), Mozilla policy templates (DNSOverHTTPS), network.trr.mode.

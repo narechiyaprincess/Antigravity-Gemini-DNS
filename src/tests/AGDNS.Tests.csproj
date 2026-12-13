@@ -7,11 +7,11 @@
   <UseWindowsForms>true</UseWindowsForms>
   <ImplicitUsings>disable</ImplicitUsings>
   <Nullable>disable</Nullable>
-  <AssemblyName>AntigravityGeminiDns</AssemblyName>
-  <RootNamespace>AntigravityGeminiDns</RootNamespace>
-  <Version>1.2.2</Version>
-  <Product>Antigravity-Gemini DNS</Product>
-  <AssemblyTitle>Antigravity-Gemini DNS</AssemblyTitle>
+  <AssemblyName>AGDNS</AssemblyName>
+  <RootNamespace>AGDNS</RootNamespace>
+  <Version>1.2.3</Version>
+  <Product>AGDNS</Product>
+  <AssemblyTitle>AGDNS</AssemblyTitle>
   <Description>DNS bridge for Antigravity, Gemini and Google services on Windows (test build)</Description>
   <Copyright>Copyright (c) 2026 narechiyaprincess (MIT License)</Copyright>
   <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
@@ -49,7 +49,7 @@
   <DefaultItemExcludes>$(DefaultItemExcludes);bin\**;obj\**</DefaultItemExcludes>
  </PropertyGroup>
  <ItemGroup Condition="'$(PublishTrimmed)' == 'true'">
-  <TrimmerRootAssembly Include="AntigravityGeminiDns" />
+  <TrimmerRootAssembly Include="AGDNS" />
  </ItemGroup>
  <ItemGroup>
   <!-- Every product source file of src\app (the directory is flat), including the stand. Generated trees that other
@@ -70,7 +70,7 @@
  <Target Name="_SelectHotReadyToRunAssemblies" AfterTargets="_ComputeAssembliesToPostprocessOnPublish" BeforeTargets="_PrepareForReadyToRunCompilation" Condition="'$(PublishReadyToRun)' == 'true'">
   <ItemGroup>
    <PublishReadyToRunExclude Include="@(ResolvedFileToPublish->'%(Filename)%(Extension)')"
-                             Condition="'%(ResolvedFileToPublish.PostprocessAssembly)' == 'true' and '%(Filename)' != 'System.Private.CoreLib' and '%(Filename)' != 'AntigravityGeminiDns' and '%(Filename)' != 'System.Text.Json' and '%(Filename)' != 'System.Console'" />
+                             Condition="'%(ResolvedFileToPublish.PostprocessAssembly)' == 'true' and '%(Filename)' != 'System.Private.CoreLib' and '%(Filename)' != 'AGDNS' and '%(Filename)' != 'System.Text.Json' and '%(Filename)' != 'System.Console'" />
   </ItemGroup>
  </Target>
  <Target Name="PruneOrphanedBundleSatellites" AfterTargets="PrepareForBundle" Condition="'$(PublishSingleFile)' == 'true' and '$(PublishTrimmed)' == 'true'">

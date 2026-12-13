@@ -6,7 +6,7 @@ using System.Reflection;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class OfflineTests {
   static void RunS11Tests(){
    RunB502DoctorGenerationTests();RunB502TrayBusyTests();RunB502ReportBusyTests();

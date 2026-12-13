@@ -5,7 +5,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // Light = the cheap provider-only check every 10 minutes: journal + DoH/TLS to the active addresses, no engine and no CIM.
  public enum HealthTrigger { Startup, NetworkChange, Resume, Periodic, Manual, Light }
  // Off = no bridge is configured or the user switched it off (nothing to check, nothing to fix). Suspect = a soft failure seen once, confirmed by one more check

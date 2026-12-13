@@ -21,7 +21,7 @@ $script:RunPath = 'HKCU:\Software\AgDnsTest\Run'
 
 Write-Host "--- Executing Tier 6: Release 1.4 Tests ---" -ForegroundColor Cyan
 
-$sourceExe = if ($env:AGDNS_EXE) { $env:AGDNS_EXE } else { Join-Path $projectRoot '..\release\AntigravityGeminiDns.exe' }
+$sourceExe = if ($env:AGDNS_EXE) { $env:AGDNS_EXE } else { Join-Path $projectRoot '..\release\AGDNS.exe' }
 $haveExe = Test-Path -LiteralPath $sourceExe
 $clean = Join-Path $ScratchPath 'clean_exe'
 [IO.Directory]::CreateDirectory($clean) | Out-Null
@@ -89,7 +89,7 @@ Assert-Condition ($missing.Exit -eq 1 -and $missing.Out -match 'ENGINE_TARGETS_M
 
 if ($haveExe) {
     $ver = Invoke-Exe @('--version')
-    $csprojVersion = ([regex]::Match((Get-Content -LiteralPath (Join-Path $sourceRoot 'AntigravityGeminiDns.csproj') -Raw), '<Version>([^<]+)</Version>')).Groups[1].Value
+    $csprojVersion = ([regex]::Match((Get-Content -LiteralPath (Join-Path $sourceRoot 'AGDNS.csproj') -Raw), '<Version>([^<]+)</Version>')).Groups[1].Value
     Assert-Condition ($ver.Exit -eq 0 -and $ver.Out.Trim() -eq $csprojVersion -and $csprojVersion) 'T6_D06' "--version equals <Version> in the .csproj ($csprojVersion)" 'R14-6'
 
     $exportDir = Join-Path $ScratchPath 'exported14'
@@ -368,7 +368,7 @@ foreach ($f in 'Program.cs', 'Recovery.cs', 'Connect.cs') {
     foreach ($m in [regex]::Matches($text, '(?:Code|Error)="([A-Z][A-Z0-9_]+)"')) { $found[$m.Groups[1].Value] = $f }
     foreach ($m in [regex]::Matches($text, 'const string \w+="([A-Z][A-Z0-9_]+)"')) { $found[$m.Groups[1].Value] = $f }
 }
-$ignore = @('AUTH_REQUIRED_FOR_E2E_TEST', 'AG_UNLOCKER_NRPT', 'AG_UNLOCKER_NRPT_V2', 'NOVA_DNS_UNBLOCK')
+$ignore = @('AUTH_REQUIRED_FOR_E2E_TEST', 'AG_UNLOCKER_NRPT', 'AG_UNLOCKER_NRPT_V2', 'NOVA_DNS_UNBLOCK', 'AGDNS')
 $wanted = @($found.Keys | Where-Object { $_ -notin $ignore } | Sort-Object)
 Assert-Condition ($wanted.Count -ge 40) 'T6_E01' "The source scan found the engine/exe codes ($($wanted.Count) distinct)" 'R14-5' -FailureMessage ($wanted -join ',')
 
@@ -389,15 +389,15 @@ if ($haveExe) {
 if ($haveExe) {
     $distDir = Join-Path $ScratchPath 'dist'
     $pk = & (Join-Path $PSHOME 'powershell.exe') -NoProfile -ExecutionPolicy Bypass -File (Join-Path $sourceRoot 'Package.ps1') -ExePath $sourceExe -OutputDirectory $distDir 2>&1 | Out-String
-    $expectedZip = Join-Path $distDir "AntigravityGeminiDns-$csprojVersion-win-x64.zip"
-    Assert-Condition ((Test-Path -LiteralPath $expectedZip) -and (Test-Path -LiteralPath (Join-Path $distDir 'SHA256SUMS.txt'))) 'T6_P01' "Package.ps1 produces AntigravityGeminiDns-$csprojVersion-win-x64.zip and SHA256SUMS.txt" 'R14-6' -FailureMessage $pk
+    $expectedZip = Join-Path $distDir "AGDNS-$csprojVersion-win-x64.zip"
+    Assert-Condition ((Test-Path -LiteralPath $expectedZip) -and (Test-Path -LiteralPath (Join-Path $distDir 'SHA256SUMS.txt'))) 'T6_P01' "Package.ps1 produces AGDNS-$csprojVersion-win-x64.zip and SHA256SUMS.txt" 'R14-6' -FailureMessage $pk
     if (Test-Path -LiteralPath $expectedZip) {
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         $zf = [IO.Compression.ZipFile]::OpenRead($expectedZip)
         try { $entries = @($zf.Entries | ForEach-Object { $_.FullName }) } finally { $zf.Dispose() }
         $sumsText = Get-Content -LiteralPath (Join-Path $distDir 'SHA256SUMS.txt') -Raw
         $zipHash2 = (Get-FileHash -LiteralPath $expectedZip -Algorithm SHA256).Hash.ToLowerInvariant()
-        $required = @('AntigravityGeminiDns.exe', 'LICENSE', 'docs/licenses/DOTNET-LICENSE.txt', 'docs/licenses/DOTNET-THIRD-PARTY-NOTICES.txt', 'docs/licenses/WINDOWS-DESKTOP-LICENSE.txt', 'docs/licenses/WINDOWS-DESKTOP-THIRD-PARTY-NOTICES.txt')
+        $required = @('AGDNS.exe', 'LICENSE', 'docs/licenses/DOTNET-LICENSE.txt', 'docs/licenses/DOTNET-THIRD-PARTY-NOTICES.txt', 'docs/licenses/WINDOWS-DESKTOP-LICENSE.txt', 'docs/licenses/WINDOWS-DESKTOP-THIRD-PARTY-NOTICES.txt')
         Assert-Condition ($entries.Count -eq $required.Count -and -not (Compare-Object $entries $required) -and $sumsText.ToLowerInvariant().Contains($zipHash2 + '  ' + (Split-Path $expectedZip -Leaf).ToLowerInvariant())) 'T6_P02' 'The archive contains exactly the product and license notices and its listed SHA-256 matches' 'R14-6'
     }
 }

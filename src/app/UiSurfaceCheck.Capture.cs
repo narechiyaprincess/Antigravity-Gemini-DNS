@@ -2,7 +2,7 @@ using System;
 using System.Collections.Immutable;
 using System.Threading;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class UiSurfaceCheck {
   internal static PatchTargetStatus[] PatchCaptureStates(){
    var noRules=ImmutableArray<PatchRuleSummary>.Empty;

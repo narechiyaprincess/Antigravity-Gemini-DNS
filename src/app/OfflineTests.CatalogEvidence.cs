@@ -5,7 +5,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class OfflineTests {
   internal static int RunCatalogEvidenceTests(){try{RunCatalogEvidenceCore();Console.WriteLine("CATALOG_EVIDENCE_PASS "+passed);return 0;}catch(Exception e){Console.Error.WriteLine(e);return 1;}}
   static void RunCatalogEvidenceCore() {

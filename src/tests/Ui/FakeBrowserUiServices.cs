@@ -1,7 +1,7 @@
 using System;
 using System.Drawing;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  internal sealed class FakeBrowserUiServices:IBrowserUiServices {
   internal IBrowserEnv BrowserEnvironment;
   internal Action<BrowserInfo> Launcher;

@@ -4,7 +4,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public sealed class ProcessReceipt {
   public int ExitCode = -1; public bool TimedOut, Cancelled, OutputComplete;
   public int Pid; public long ElapsedMilliseconds; public string Stdout="", Stderr="", Error="";

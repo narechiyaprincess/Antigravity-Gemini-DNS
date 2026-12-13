@@ -8,7 +8,7 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class OfflineTests {
   sealed class ControlledElevatedUiBackend:IElevatedStartupBackend {
    internal Func<Task<ElevatedStartupInfo>> Query;
@@ -144,7 +144,7 @@ namespace AntigravityGeminiDns {
   static void CheckElevatedUiProductBoundary(string file) {
    var context=new AssemblyLoadContext("elevated-ui-"+Guid.NewGuid().ToString("N"),true);
    try {
-    var assembly=context.LoadFromAssemblyPath(Path.GetFullPath(file));var form=assembly.GetType("AntigravityGeminiDns.MainForm",true);
+    var assembly=context.LoadFromAssemblyPath(Path.GetFullPath(file));var form=assembly.GetType("AGDNS.MainForm",true);
     const BindingFlags flags=BindingFlags.Instance|BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.DeclaredOnly;
     var members=form.GetFields(flags).Select(x=>x.Name).Concat(form.GetMethods(flags).Select(x=>x.Name));
     Check(!members.Intersect(new[]{"ElevatedBackend","InitializeElevatedBackendForTests","OverrideElevatedBackendForTests","RefreshElevatedEntryForTest","get_ElevatedBusyForTest","get_ElevatedInfoForTest","ToggleElevatedEntryForTest"}).Any(),"elevated product boundary: mutable backend, test initialization/override and entries absent");
@@ -156,7 +156,7 @@ namespace AntigravityGeminiDns {
     var core=form.GetConstructors(flags).Single(c=>c.IsPrivate&&c.GetParameters().Any(p=>p.ParameterType.Name=="IUiSession"));
     Check(liveSession!=null&&B003IL(ctor).Any(i=>i.Operand is ConstructorInfo c&&c.DeclaringType==liveSession)&&
      B003IL(core).Any(i=>i.Operand is MethodBase m&&m.Name=="CreateElevatedBackend")&&
-     B003IL(liveSession.GetMethod("CreateElevatedBackend")).Any(i=>i.Operand is ConstructorInfo c&&c.DeclaringType.FullName=="AntigravityGeminiDns.LiveElevatedStartupBackend"),"elevated product boundary: normal constructor retains live backend default through fixed session factory");
+     B003IL(liveSession.GetMethod("CreateElevatedBackend")).Any(i=>i.Operand is ConstructorInfo c&&c.DeclaringType.FullName=="AGDNS.LiveElevatedStartupBackend"),"elevated product boundary: normal constructor retains live backend default through fixed session factory");
     foreach(string method in new[]{"RefreshElevatedStartupAsync","SwitchElevatedAsync"}) {
      var original=form.GetMethod(method,flags);var state=original.GetCustomAttribute<System.Runtime.CompilerServices.AsyncStateMachineAttribute>().StateMachineType;
      var move=state.GetMethod("MoveNext",BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic);

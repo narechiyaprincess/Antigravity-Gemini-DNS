@@ -4,7 +4,7 @@ using System.Drawing;
 using System.Linq;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public sealed partial class MainForm {
   internal string PrecisionMetricsForTest(BenchRun run){lastBench=run;UpdatePrecisionProfile();return profileTelemetry.Summary;}
   internal long[] PrecisionTrendForTest(IEnumerable<BenchRun> history){benchHistory=history.ToList();UpdatePrecisionProfile();return profileTelemetry.Trend;}

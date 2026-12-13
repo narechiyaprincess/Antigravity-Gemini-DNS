@@ -38,7 +38,7 @@ $baselineMissing = @('Engine.ps1','Integration.ps1','EmergencyRestore.ps1' | Whe
 Assert-Condition ($baselineMissing.Count -eq 0) 'T1_F01_02' 'Historical script fixtures exist' 'F01'
 
 # T1_F01_03: Csproj embeds the companion scripts (single-exe contract; nothing is copied next to the exe)
-$csprojContent = Get-Content (Join-Path $sourceRoot 'AntigravityGeminiDns.csproj') -Raw
+$csprojContent = Get-Content (Join-Path $sourceRoot 'AGDNS.csproj') -Raw
 $copiesScripts = ($csprojContent -match 'EmbeddedResource Include="Engine\.ps1"') -and
                  ($csprojContent -match 'EmbeddedResource Include="Integration\.ps1"') -and
                  ($csprojContent -match 'EmbeddedResource Include="EmergencyRestore\.ps1"') -and
@@ -115,7 +115,7 @@ Assert-Condition $hasCandidateSchema 'T1_F03_04' 'Program.cs declares Candidate 
 
 # T1_F03_05: execute the actual compiled behavioral contracts, including scope admission and caller wiring.
 # Missing/stale EXE must fail; source regexes cannot establish the arguments used at runtime.
-$contractExe = if ($env:AGDNS_TEST_EXE) { $env:AGDNS_TEST_EXE } elseif ($env:AGDNS_EXE) { $env:AGDNS_EXE } else { Join-Path $repoRoot 'release\AntigravityGeminiDns.exe' }
+$contractExe = if ($env:AGDNS_TEST_EXE) { $env:AGDNS_TEST_EXE } elseif ($env:AGDNS_EXE) { $env:AGDNS_EXE } else { Join-Path $repoRoot 'release\AGDNS.exe' }
 $contractRun = $null
 $elevatesWithParams = $false; $contractDetails = 'Compiled EXE missing: ' + $contractExe
 if (Test-Path -LiteralPath $contractExe) {
@@ -269,15 +269,15 @@ $buildMentionsWorkPortable = ($buildContent -match '\.work\\build')
 Assert-Condition $buildMentionsWorkPortable 'T1_F09_03' 'Build.ps1 default path specifies .work\build' 'F09'
 
 # T1_F09_04: README.md documents the supported trimmed build recipe and the build output name
-$readmeHasBaselineSection = ($readmeContent -match 'AntigravityGeminiDns\.exe' -and $readmeContent -match 'PublishTrimmed=true' -and $readmeContent -match 'TrimMode=full')
+$readmeHasBaselineSection = ($readmeContent -match 'AGDNS\.exe' -and $readmeContent -match 'PublishTrimmed=true' -and $readmeContent -match 'TrimMode=full')
 Assert-Condition $readmeHasBaselineSection 'T1_F09_04' 'README.md names the executable and the supported trimmed build recipe' 'F09'
 
 # T1_F09_05: a local launcher shortcut at the project root is optional (it is not part of the repository); when present it must open an existing exe with its own folder as working directory
 $launcher = @(Get-ChildItem -LiteralPath $repoRoot -Filter '*.lnk') | Select-Object -First 1
 $launcherTarget = if ($launcher) { (New-Object -ComObject WScript.Shell).CreateShortcut($launcher.FullName).TargetPath } else { '' }
 $shortcutWorking = if ($launcher) { (New-Object -ComObject WScript.Shell).CreateShortcut($launcher.FullName).WorkingDirectory } else { '' }
-$shortcutExists = (-not $launcher) -or ((Test-Path -LiteralPath $launcherTarget) -and ($shortcutWorking -eq [IO.Path]::GetDirectoryName($launcherTarget)) -and ($launcherTarget -like '*AntigravityGeminiDns.exe'))
-Assert-Condition $shortcutExists 'T1_F09_05' 'Optional root shortcut opens an existing AntigravityGeminiDns.exe with an explicit working directory' 'F09' -FailureMessage ('target: ' + $launcherTarget)
+$shortcutExists = (-not $launcher) -or ((Test-Path -LiteralPath $launcherTarget) -and ($shortcutWorking -eq [IO.Path]::GetDirectoryName($launcherTarget)) -and ($launcherTarget -like '*AGDNS.exe'))
+Assert-Condition $shortcutExists 'T1_F09_05' 'Optional root shortcut opens an existing AGDNS.exe with an explicit working directory' 'F09' -FailureMessage ('target: ' + $launcherTarget)
 
 # ==============================================================================
 # P1: Provider 1 Contract - dns.malw.link (5 tests)
@@ -382,7 +382,7 @@ Assert-Condition $p3Restored 'T1_P3_05' 'P3 teardown verifies zero residual rule
 # ==============================================================================
 # S6: Optional Windows Logon Autostart Contract (5 tests)
 # ==============================================================================
-$workPortableExe = Join-Path $projectRoot '.work\build\AntigravityGeminiDns.exe'
+$workPortableExe = Join-Path $projectRoot '.work\build\AGDNS.exe'
 
 # T1_S6_01: Autostart default state is disabled (default-off invariant)
 $asInit = Get-AutostartStatus

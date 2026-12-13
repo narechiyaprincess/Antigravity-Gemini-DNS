@@ -12,7 +12,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // Everything in this file is read-only with respect to the system: it sends DoH queries and TLS handshakes to the providers
  // and writes only its own history file. It never touches NRPT, DoH registrations, adapters or state.json.
 

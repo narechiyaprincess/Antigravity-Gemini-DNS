@@ -9,7 +9,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
 
  public static class Branding {
   [DllImport("user32.dll")]static extern bool DestroyIcon(IntPtr h);
@@ -119,7 +119,7 @@ namespace AntigravityGeminiDns {
  internal enum LogoBadge{None,Off,Applied,Verified,Warning,Error}
 
  internal sealed partial class LogoBox:Surface{
-  readonly Anim act;readonly ColorAnim badgeFillA;bool spinning;float angle;long last;LogoBadge badge=LogoBadge.None;
+  readonly Anim act;readonly ColorAnim badgeFillA;readonly Anim ringPulse;bool spinning;float angle;long last;LogoBadge badge=LogoBadge.None;
   Bitmap cachedBmp;int cachedSz=-1;float cachedAct=-1f;
   [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public Color BadgeCutout{get;set;}=Color.Empty;
   static Color BadgeFillOf(LogoBadge b)=>b switch{
@@ -129,9 +129,11 @@ namespace AntigravityGeminiDns {
    LogoBadge.Error=>Theme.Danger,
    _=>Theme.Raised
   };
-  [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public LogoBadge Badge{get=>badge;set{if(badge!=value){bool fromNone=badge==LogoBadge.None;badge=value;if(value!=LogoBadge.None)badgeFillA.To(BadgeFillOf(value),fromNone);Invalidate();}}}
+  [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public LogoBadge Badge{get=>badge;set{if(badge!=value){bool fromNone=badge==LogoBadge.None;badge=value;if(value!=LogoBadge.None)badgeFillA.To(BadgeFillOf(value),fromNone);if(value!=LogoBadge.None&&RingPulseAllowed()){ringPulse.To(0f,true);ringPulse.To(1f);}Invalidate();}}}
+  // O7-03 one-shot light pass inside the ring: full mode only, visible window, not on battery, animations on.
+  bool RingPulseAllowed()=>Motion.Enabled&&Visible&&FindForm()?.WindowState!=FormWindowState.Minimized&&System.Windows.Forms.SystemInformation.PowerStatus.PowerLineStatus!=PowerLineStatus.Offline;
 
-  public LogoBox(){act=new Anim(this,0f,Theme.StatusMs);badgeFillA=new ColorAnim(this,Theme.Raised,Theme.StatusMs);}
+  public LogoBox(){act=new Anim(this,0f,Theme.StatusMs);badgeFillA=new ColorAnim(this,Theme.Raised,Theme.StatusMs);ringPulse=new Anim(this,0f,800);}
   protected override void Dispose(bool disposing){if(disposing){cachedBmp?.Dispose();cachedBmp=null;}base.Dispose(disposing);}
   [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public bool Active{get=>act.Target>0.5f;set=>act.To(value?1f:0f);}
   [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public bool Spinning{get=>spinning;set{if(spinning==value)return;spinning=value;if(value&&Motion.Enabled){last=Stopwatch.GetTimestamp();Motion.Run(Spin);}Invalidate();}}
@@ -159,6 +161,16 @@ namespace AntigravityGeminiDns {
    }else{
     // spinning small marks go through the supersampled render, drawn 1:1
     using(var b=Branding.Render(markSz,act.Value,o)){var g=e.Graphics;g.InterpolationMode=InterpolationMode.NearestNeighbor;g.PixelOffsetMode=PixelOffsetMode.Half;g.DrawImage(b,new Rectangle(ox,oy,markSz,markSz));}
+   }
+   // O7-03: one-shot light pass along the ring (quantized to 20 FPS over the 800 ms sweep).
+   float pulse=ringPulse.Value;
+   if(pulse>0f&&pulse<1f){
+    float q=(float)(Math.Floor(pulse*16)/16.0);
+    var g=e.Graphics;var savedPulse=g.Save();
+    g.TranslateTransform(ox+markSz/2f,oy+markSz/2f);g.ScaleTransform(markSz*.8f/256,markSz*.8f/256);g.TranslateTransform(-112,-100);
+    g.TranslateTransform(112,112);g.RotateTransform(16);
+    using(var pen=new Pen(Color.FromArgb((int)(200*(1f-q)),Color.White),13)){g.DrawArc(pen,-92,-34,184,68,-90+360*q,70);}
+    g.Restore(savedPulse);
    }
    if(badge!=LogoBadge.None){
     var g=e.Graphics;var sm=g.SmoothingMode;g.SmoothingMode=SmoothingMode.AntiAlias;

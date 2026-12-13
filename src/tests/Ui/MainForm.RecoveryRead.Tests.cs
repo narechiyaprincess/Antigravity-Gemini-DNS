@@ -1,6 +1,6 @@
 using System;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public sealed partial class MainForm {
   internal Func<string> JournalReader=()=>Recovery.ReadJournal();
   internal Func<bool> CanRepairSilently=()=>Program.IsAdmin();

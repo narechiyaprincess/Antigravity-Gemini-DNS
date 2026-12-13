@@ -9,7 +9,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
 
  // A paint that fails does not stop the program: the control stays as it was and the failure is written down (a short file next to the settings), so the cause can be read later.
  internal static class UiDiag {
@@ -54,21 +54,24 @@ namespace AntigravityGeminiDns {
    Text=Color.FromArgb(238,242,248),
    TextSub=Color.FromArgb(182,193,212),
    Muted=Color.FromArgb(148,160,182),
-   MutedDim=Color.FromArgb(116,127,148),
+   MutedDim=Color.FromArgb(130,142,165),
    HeaderBrand=Color.FromArgb(164,174,192),
    HeaderVersion=Color.FromArgb(118,129,150),
    Accent=Color.FromArgb(44,98,224),
    AccentHover=Color.FromArgb(66,120,242),
+   // Fill-side hover tone: measured so white ActionOn text keeps >=4.5:1 even at the gradient top (Mix +8% white).
+   // AccentHover stays the ink-on-dark tone; the two roles must not share one token.
+   AccentHoverFill=Color.FromArgb(56,102,206),
    AccentPressed=Color.FromArgb(35,80,190),
    StatusInfo=Color.FromArgb(132,174,250),
    Focus=Color.FromArgb(154,190,255),
    FocusGap=Bg,
    Orange=Color.FromArgb(255,138,61),
    Green=Color.FromArgb(52,218,158),
-   GreenSolid=Color.FromArgb(22,134,96),
+   GreenSolid=Color.FromArgb(19,118,84),
    GreenPressed=Color.FromArgb(17,108,77),
    Amber=Color.FromArgb(240,192,82),
-   AmberSolid=Color.FromArgb(196,148,44),
+   AmberSolid=Color.FromArgb(172,128,32),
    AmberPressed=Color.FromArgb(164,122,34),
    Red=Color.FromArgb(232,106,114),
    Danger=Color.FromArgb(172,48,60),
@@ -321,7 +324,7 @@ namespace AntigravityGeminiDns {
   }
   bool Step(){
    if(owner.IsDisposed){running=false;return false;}
-   if(!Motion.Enabled){val=to;running=false;owner.Invalidate();return false;}
+   if(!Motion.Enabled||!owner.Visible){val=to;running=false;if(Motion.Enabled)owner.Invalidate();return false;}
    float t=(float)((Stopwatch.GetTimestamp()-start)*1000.0/Stopwatch.Frequency/ms);
    if(t>=1f){val=to;running=false;owner.Invalidate();return false;}
    val=from+(to-from)*Motion.Ease(t);owner.Invalidate();return true;

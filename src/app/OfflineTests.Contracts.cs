@@ -3,7 +3,7 @@ using System.Collections.Immutable;
 using System.Linq;
 using System.Text.Json;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class OfflineTests {
   static readonly DateTimeOffset PolicyNow=new DateTimeOffset(2026,10,17,12,0,0,TimeSpan.Zero);
   static CompileRequest PolicyFixture(bool direct=false) {

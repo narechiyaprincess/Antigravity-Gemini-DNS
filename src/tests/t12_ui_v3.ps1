@@ -16,17 +16,17 @@ Write-Host "--- Executing Tier 12: interface pass v3 Tests ---" -ForegroundColor
 
 function Get-Src([string]$Name) { if($Name -eq 'MainForm.cs'){return Get-MainFormCompositionSource $sourceRoot}; if($Name -eq 'UiKit.cs'){return Get-UiKitCompositionSource $sourceRoot}; Get-Content -LiteralPath (Join-Path $sourceRoot $Name) -Raw -Encoding UTF8 }
 
-# N01: the program is called "Antigravity-Gemini DNS" in every string it shows; registry keys, mutexes and data folders keep the old identifiers (AppIdentity.StorageName, see docs/COMPATIBILITY-IDENTIFIERS.md)
+# N01: the program is called "AGDNS" in every string it shows; registry keys, mutexes and data folders keep the old identifiers (AppIdentity.StorageName, see docs/COMPATIBILITY-IDENTIFIERS.md)
 $offenders = @()
 foreach ($f in Get-ChildItem -LiteralPath $sourceRoot -Filter *.cs) {
     if ($f.Name -like 'OfflineTests*') { continue }
     foreach ($m in [regex]::Matches((Get-Content -LiteralPath $f.FullName -Raw -Encoding UTF8), '"[^"\r\n]*(Antigravity (DNS )?Unlocker|DNS Unlocker)[^"\r\n]*"')) { $offenders += "$($f.Name) :: $($m.Value)" }
 }
 Assert-Condition ($offenders.Count -eq 0) 'T12_N01' 'No string of the program says "Antigravity Unlocker" or "DNS Unlocker" (window, tray, notifications, dialogs, info, report, help)' 'R-UIV3' -FailureMessage (($offenders | Select-Object -First 5) -join ' | ')
-$csproj = Get-Src 'AntigravityGeminiDns.csproj'
+$csproj = Get-Src 'AGDNS.csproj'
 $mf = Get-Src 'MainForm.cs'
 $programIdentity = Get-Src 'Program.cs'
-Assert-Condition ($csproj -match '<AssemblyName>AntigravityGeminiDns</AssemblyName>' -and $csproj -match '<Version>1\.2\.2</Version>' -and $programIdentity -match 'StorageName="AntigravityDnsUnlocker"' -and $programIdentity -match 'ValueName=AppIdentity\.StorageName' -and $programIdentity -match 'SingleInstanceIpc\.TryAcquire' -and $programIdentity -match 'BuildInstanceName\("UI"' -and $programIdentity -match 'BuildInstanceName\("Show"' -and $programIdentity -match '@"Local\\"\+AppIdentity\.StorageName\+"-"\+kind\+"-v2-"' -and $programIdentity -match 'SHA256\.HashData') 'T12_N02' 'The assembly name, version 1.2.2 and the compatibility registry/mutex identity are preserved' 'R-UIV3'
+Assert-Condition ($csproj -match '<AssemblyName>AGDNS</AssemblyName>' -and $csproj -match '<Version>1\.2\.3</Version>' -and $programIdentity -match 'StorageName="AntigravityDnsUnlocker"' -and $programIdentity -match 'ValueName=AppIdentity\.StorageName' -and $programIdentity -match 'SingleInstanceIpc\.TryAcquire' -and $programIdentity -match 'BuildInstanceName\("UI"' -and $programIdentity -match 'BuildInstanceName\("Show"' -and $programIdentity -match '@"Local\\"\+AppIdentity\.StorageName\+"-"\+kind\+"-v2-"' -and $programIdentity -match 'SHA256\.HashData') 'T12_N02' 'The assembly name, version 1.2.3 and the compatibility registry/mutex identity are preserved' 'R-UIV3'
 
 # N03: "DNS is not proxied": no text says so; the one place that names a proxy says what it is (the provider's intermediary server)
 $lang = Get-Src 'Lang.cs'
@@ -53,10 +53,10 @@ Assert-Condition ($ui -match 'public string Browser=""') 'T12_B05' 'AppSettings 
 
 
 # I01: info page text
-Assert-Condition ($mf -match 'MakeLabel\("AGDNS",' -and $mf -match 'MakeLabel\("Antigravity-Gemini DNS",' -and $mf -match 'Разработано ' -and $mf -match 'UpdateChecker\.RepoUrl' -and $mf -match 'UpdateChecker\.TelegramNewsUrl') 'T12_I01' 'Info: open-plane About screen with AGDNS identity, authorship, and GitHub/Telegram links' 'R-UIV3'
+Assert-Condition ($mf -match 'MakeLabel\("AGDNS",' -and $mf -match 'MakeLabel\("AGDNS",' -and $mf -match 'Разработано ' -and $mf -match 'UpdateChecker\.RepoUrl' -and $mf -match 'UpdateChecker\.TelegramNewsUrl') 'T12_I01' 'Info: open-plane About screen with AGDNS identity, authorship, and GitHub/Telegram links' 'R-UIV3'
 
 # S01: the live-window stress (per-monitor DPI changes, animation, real mouse messages, tips, the browser question, repeated repaints) paints without a single failure
-$sourceExe = if ($env:AGDNS_TEST_EXE) { $env:AGDNS_TEST_EXE } elseif ($env:AGDNS_EXE) { $env:AGDNS_EXE } else { Join-Path $projectRoot '..\release\AntigravityGeminiDns.exe' }
+$sourceExe = if ($env:AGDNS_TEST_EXE) { $env:AGDNS_TEST_EXE } elseif ($env:AGDNS_EXE) { $env:AGDNS_EXE } else { Join-Path $projectRoot '..\release\AGDNS.exe' }
 if ((Test-Path -LiteralPath $sourceExe) -and $env:AGDNS_SKIP_UI_STRESS -ne '1') {
     if ($env:AGDNS_UI_STRESS_LOG -and (Test-Path -LiteralPath $env:AGDNS_UI_STRESS_LOG)) {
         $stressText = [IO.File]::ReadAllText($env:AGDNS_UI_STRESS_LOG, [Text.Encoding]::UTF8)

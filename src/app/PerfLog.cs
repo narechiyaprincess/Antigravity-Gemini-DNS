@@ -4,7 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Threading;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // Local opt-in only. Schema 2 starts at first logger access, not OS process creation.
  // Scope completion means managed call returned, never native worker/callback drain.
  internal static class PerfLog {

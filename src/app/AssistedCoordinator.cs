@@ -5,12 +5,16 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public enum AssistedMode { Auto, Native, Direct, DoNothing, Disable, Observe }
  public enum AssistedOutcome { DirectVerified, NativeVerified, DisabledVerified, NoChange, CancelledNoChange, Refused, StalePreview, Suspended, RecoveredVerified, RecoveryRequired }
  public sealed record AssistedRequest(AssistedMode Mode,string Profile,string Template,ImmutableArray<string> Servers,
   ImmutableArray<string> Targets,bool Gemini=false,bool Google=false,bool Repair=false,bool Core=true);
- public sealed record AssistedSnapshot(string Network,string Revision,string Baseline,string Phase,bool Active,bool ForeignConflict,string Output);
+ public sealed record AssistedSnapshot(string Network,string Revision,string Baseline,string Phase,bool Active,bool ForeignConflict,string Output){
+   // O2-01: explicit ALT hosts state from the same engine status snapshot. The Direct gate must
+   // read it directly instead of inferring ALT from ForeignConflict side effects.
+   public bool AltActive{get;init;}
+  }
  public sealed record AssistedProof(bool Passed,string Level,string Path,string Network,string Revision,DateTimeOffset ObservedUtc,DateTimeOffset ExpiresUtc,string Reason);
  // RouteContext binds provider pins and observed target destinations; the engine derives the same set from its fresh preflight before writes.
  public sealed record AssistedPrepared(AssistedRequest Request,AssistedSnapshot Before,CompileRequest Compile,EffectivePolicy Preview,DateTimeOffset ExpiresUtc,string RouteContext=null,ImmutableArray<string> RouteDestinations=default);
@@ -58,7 +62,7 @@ namespace AntigravityGeminiDns {
   bool Fresh(AssistedProof proof,AssistedSnapshot s,string level)=>proof!=null&&proof.Passed&&proof.Level==level&&
    !string.IsNullOrWhiteSpace(proof.Path)&&Known(s)&&proof.Network==s.Network&&proof.Revision==s.Revision&&
    proof.ObservedUtc<=clock()&&clock()<proof.ExpiresUtc&&proof.ExpiresUtc>proof.ObservedUtc;
-  static bool SameContext(AssistedSnapshot a,AssistedSnapshot b)=>Known(a)&&Known(b)&&a.Network==b.Network&&a.Revision==b.Revision;
+  static bool SameContext(AssistedSnapshot a,AssistedSnapshot b)=>Known(a)&&Known(b)&&a.Network==b.Network&&a.Revision==b.Revision&&a.AltActive==b.AltActive;
   static bool IsConnect(AssistedMode mode)=>mode==AssistedMode.Auto||mode==AssistedMode.Native||mode==AssistedMode.Direct;
   bool Superseded(long generation)=>generation!=Interlocked.Read(ref intent);
   AssistedResult Result(AssistedOutcome outcome,string code,bool changed=false,string output=null,AssistedProof proof=null)=>new(outcome,code,changed,proof?.Level??"NONE",output,proof);
@@ -195,6 +199,7 @@ namespace AntigravityGeminiDns {
     }
     if(before.Phase!="Absent"&&before.Phase!="Restored"&&before.Phase!="Active")return Result(AssistedOutcome.Refused,"UNFINISHED_NATIVE_JOURNAL",false,before.Output);
     // An active bridge is not an unconfigured Direct route. Native explicitly requests policy even if transport works already.
+    if(before.AltActive&&(request.Mode==AssistedMode.Auto||request.Mode==AssistedMode.Direct))return Result(request.Mode==AssistedMode.Direct?AssistedOutcome.NoChange:AssistedOutcome.Suspended,"ALT_HOSTS_ACTIVE",false,before.Output);
     if((request.Mode==AssistedMode.Auto||request.Mode==AssistedMode.Direct)&&!before.Active&&!before.ForeignConflict&&(before.Phase=="Absent"||before.Phase=="Restored")) {
      var direct=await backend.Direct(request,before,token);var current=await backend.Capture(request,token);
      if(Superseded(generation))return Result(AssistedOutcome.CancelledNoChange,"SUPERSEDED_BEFORE_MUTATION");

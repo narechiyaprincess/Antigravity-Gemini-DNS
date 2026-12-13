@@ -4,7 +4,7 @@ using System.Collections.Immutable;
 using System.Linq;
 using System.Net.NetworkInformation;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class OfflineTests {
   internal static int RunRouteContextContracts() {
    int checks=0;
@@ -47,6 +47,102 @@ namespace AntigravityGeminiDns {
    refused=false;try{LiveAssistedBackend.PreparedRouteDestinations(pins,Array.Empty<Candidate>());}catch(FormatException){refused=true;}
    Assert(refused,"missing selected target observation refuses preparation");
    Console.WriteLine("B203_ROUTE_AVAILABLE_PASS "+checks+"; native split/churn/next-hop qualification NOT VERIFIED");return 0;
+  }
+  internal static int RunStateSnapshotContracts() {
+   int checks=0;
+   void Assert(bool ok,string name){if(!ok)throw new Exception("O101_FAIL "+name);checks++;Console.WriteLine("PASS "+name);}
+   var now=DateTimeOffset.UtcNow;
+   SnapshotContext Ctx(string op="op1",string net="net-a",string cfg="cfg-1",long gen=7,IEnumerable<string> scope=null)=>
+    new SnapshotContext(op,net,cfg,gen,scope??new[]{"antigravity","gemini"},now);
+   LayerVerification Layer(string id,VerificationState state,string reason="",IEnumerable<string> scope=null)=>
+    new LayerVerification(id,state,reason,scope??new[]{"antigravity","gemini"},now);
+   StateSnapshot Snap(SnapshotContext ctx,params LayerVerification[] layers)=>
+    new StateSnapshot(ctx,ConfigurationState.Ready,SystemChangesState.Applied,ConnectionModeState.ManagedDoH,
+     ClientState.Installed,PatcherState.Unchecked,RecoveryState.None,BackgroundTaskState.Terminal,UpdateAreaState.Unknown,layers);
+   string[] required={"dns","tls"};
+   var current=Ctx();
+   var allVerified=Snap(Ctx(),Layer("dns",VerificationState.Verified),Layer("tls",VerificationState.Verified));
+   var verdict=allVerified.EvaluateVerification(current,required);
+   Assert(verdict.Verdict==VerificationVerdict.Verified&&verdict.Reason=="ALL_LAYERS_VERIFIED","O1-01 current context with all layers verified and full scope is Verified");
+   // Late positive answer after the network moved on (MODEL_BRIEF scenario): history, never current proof.
+   var late=allVerified.EvaluateVerification(Ctx(net:"net-b"),required);
+   Assert(late.Verdict==VerificationVerdict.Stale&&late.Reason==SnapshotReasons.NetworkChanged,"O1-01 late verified layers from network A are Stale after network B");
+   var cfgLate=allVerified.EvaluateVerification(Ctx(cfg:"cfg-2"),required);
+   Assert(cfgLate.Verdict==VerificationVerdict.Stale&&cfgLate.Reason==SnapshotReasons.ConfigChanged,"O1-01 profile/config change makes verified layers Stale");
+   var genLate=allVerified.EvaluateVerification(Ctx(gen:8),required);
+   Assert(genLate.Verdict==VerificationVerdict.Stale&&genLate.Reason==SnapshotReasons.Superseded,"O1-01 superseded generation is Stale");
+   var scopeLate=allVerified.EvaluateVerification(Ctx(scope:new[]{"antigravity"}),required);
+   Assert(scopeLate.Verdict==VerificationVerdict.Stale&&scopeLate.Reason==SnapshotReasons.ScopeChanged,"O1-01 scope change is Stale");
+   var unknownCtx=allVerified.EvaluateVerification(Ctx(net:null),required);
+   Assert(unknownCtx.Verdict!=VerificationVerdict.Verified&&unknownCtx.Reason==SnapshotReasons.ContextUnknown,"O1-01 unknown current context can never be Verified");
+   var mixedScope=Snap(Ctx(),Layer("dns",VerificationState.Verified,scope:new[]{"antigravity"}),Layer("tls",VerificationState.Verified,scope:new[]{"antigravity"}));
+   var mixed=mixedScope.EvaluateVerification(current,required);
+   Assert(mixed.Verdict==VerificationVerdict.Partial&&mixed.Reason=="SCOPE_PARTIAL","O1-01 verified only for a subset of the requested scope is Partial, not Verified");
+   var pending=Snap(Ctx(),Layer("dns",VerificationState.Running),Layer("tls",VerificationState.Verified));
+   var pendingVerdict=pending.EvaluateVerification(current,required);
+   Assert(pendingVerdict.Verdict==VerificationVerdict.Pending&&pendingVerdict.Reason=="LAYER_RUNNING:dns","O1-01 a running layer is Pending");
+   var blocked=Snap(Ctx(),Layer("dns",VerificationState.Blocked,"DNS_BLOCKED_BY_POLICY"),Layer("tls",VerificationState.Verified));
+   var blockedVerdict=blocked.EvaluateVerification(current,required);
+   Assert(blockedVerdict.Verdict==VerificationVerdict.Blocked&&blockedVerdict.Reason=="DNS_BLOCKED_BY_POLICY","O1-01 blocked layer keeps its exact reason code");
+   var degraded=Snap(Ctx(),Layer("dns",VerificationState.Degraded,"DNS_SLOW"),Layer("tls",VerificationState.Verified));
+   Assert(degraded.EvaluateVerification(current,required).Verdict==VerificationVerdict.Degraded,"O1-01 degraded layer is Degraded, not Verified");
+   var partial=Snap(Ctx(),Layer("dns",VerificationState.Verified),Layer("tls",VerificationState.Unknown));
+   var partialVerdict=partial.EvaluateVerification(current,required);
+   Assert(partialVerdict.Verdict==VerificationVerdict.Partial&&partialVerdict.Reason=="LAYER_INCOMPLETE:tls","O1-01 verified plus unknown is Partial");
+   var missing=Snap(Ctx(),Layer("dns",VerificationState.Verified));
+   var missingVerdict=missing.EvaluateVerification(current,required);
+   Assert(missingVerdict.Verdict==VerificationVerdict.Partial&&missingVerdict.Reason=="LAYER_MISSING:tls","O1-01 missing required layer with one verified is Partial");
+   var notRun=Snap(Ctx(),Layer("dns",VerificationState.NotRun),Layer("tls",VerificationState.NotRun));
+   Assert(notRun.EvaluateVerification(current,required).Verdict==VerificationVerdict.NotRun,"O1-01 all NotRun layers are NotRun");
+   var unknown=Snap(Ctx(),Layer("dns",VerificationState.Unknown),Layer("tls",VerificationState.Unknown));
+   Assert(unknown.EvaluateVerification(current,required).Verdict==VerificationVerdict.Unknown,"O1-01 all Unknown layers are Unknown");
+   var staleLayer=Snap(Ctx(),Layer("dns",VerificationState.Stale),Layer("tls",VerificationState.Unknown));
+   Assert(staleLayer.EvaluateVerification(current,required).Reason=="LAYER_STALE:dns","O1-01 stale layer is reported with its layer id");
+   var scopeList=new List<string>{"antigravity","gemini"};
+   var immutableCtx=Ctx(scope:scopeList);scopeList.Add("browser");scopeList.Clear();
+   Assert(immutableCtx.Scope.Length==2,"O1-01 context scope is a defensive copy");
+   var layerList=new List<LayerVerification>{Layer("dns",VerificationState.Verified)};
+   var immutableSnap=Snap(Ctx(),layerList.ToArray());layerList.Clear();
+   Assert(immutableSnap.Verification.Length==1&&immutableSnap.Configuration==ConfigurationState.Ready&&immutableSnap.Connection==ConnectionModeState.ManagedDoH&&immutableSnap.Update==UpdateAreaState.Unknown,"O1-01 snapshot stores the nine spec areas immutably");
+   // O1-02 projection: one pure function of (snapshot, current context) — every surface
+   // reading it gets identical fields/codes; the four semantic stages stay distinct.
+   var projVerified=StatusProjection.Project(allVerified,current,required);
+   Assert(projVerified.Configured&&projVerified.TransportVerified&&!projVerified.ClientResponded&&projVerified.SemanticStage=="TRANSPORT_VERIFIED","O1-02 verified transport is not a client response");
+   var clientSnap=Snap(Ctx(),Layer("dns",VerificationState.Verified),Layer("tls",VerificationState.Verified));
+   var clientFull=new StateSnapshot(Ctx(),ConfigurationState.Ready,SystemChangesState.Applied,ConnectionModeState.ManagedDoH,ClientState.AppResponseObserved,PatcherState.Unchecked,RecoveryState.None,BackgroundTaskState.Terminal,UpdateAreaState.Unknown,clientSnap.Verification);
+   var projClient=StatusProjection.Project(clientFull,current,required);
+   Assert(projClient.ClientResponded&&projClient.SemanticStage=="CLIENT_RESPONDED","O1-02 only an actual client observation yields CLIENT_RESPONDED");
+   var projLate=StatusProjection.Project(allVerified,Ctx(net:"net-b"),required);
+   Assert(!projLate.TransportVerified&&projLate.Verdict==VerificationVerdict.Stale&&projLate.ReasonCode==SnapshotReasons.NetworkChanged&&projLate.SemanticStage=="CONFIGURED","O1-02 late verified layers from network A project as configured-but-stale on network B, never transport-verified");
+   var projPending=StatusProjection.Project(pending,current,required);
+   Assert(projPending.Checking&&!projPending.TransportVerified&&projPending.SemanticStage=="CHECKING","O1-02 running layers project as CHECKING");
+   var unconfigured=new StateSnapshot(Ctx(),ConfigurationState.Unconfigured,SystemChangesState.NoOwnedChanges,ConnectionModeState.Direct,ClientState.NotSelected,PatcherState.Unchecked,RecoveryState.None,BackgroundTaskState.Terminal,UpdateAreaState.Unknown,Array.Empty<LayerVerification>());
+   var projUnconfigured=StatusProjection.Project(unconfigured,current,required);
+   Assert(!projUnconfigured.Configured&&projUnconfigured.SemanticStage=="NOT_CONFIGURED","O1-02 no configuration projects as NOT_CONFIGURED");
+   // O1-02 remainder: Doctor and CLI surfaces read the same projection semantics.
+   var dreport=new DoctorReport{Layers=new[]{new DoctorLayer{Id="dns",Level=DoctorLevel.Ok},new DoctorLayer{Id="tls",Level=DoctorLevel.Ok}},ContextRevision="ctx-1",Utc=DateTime.UtcNow};
+   var dproj=dreport.SnapshotProjection();
+   Assert(dproj.TransportVerified&&dproj.SemanticStage=="TRANSPORT_VERIFIED"&&!dproj.ClientResponded,"O1-02 Doctor surface: Ok layers verify transport, client response never claimed");
+   var dreportBad=new DoctorReport{Layers=new[]{new DoctorLayer{Id="dns",Level=DoctorLevel.Fail},new DoctorLayer{Id="tls",Level=DoctorLevel.Ok}},ContextRevision="ctx-1",Utc=DateTime.UtcNow};
+   Assert(dreportBad.SnapshotProjection().Verdict==VerificationVerdict.Blocked,"O1-02 Doctor surface: Fail layer blocks the verdict");
+   var dreportSkip=new DoctorReport{Layers=new[]{new DoctorLayer{Id="dns",Level=DoctorLevel.Skipped},new DoctorLayer{Id="tls",Level=DoctorLevel.Ok}},ContextRevision="ctx-1",Utc=DateTime.UtcNow};
+   Assert(!dreportSkip.SnapshotProjection().TransportVerified,"O1-02 Doctor surface: Skipped layer is Unknown, never a pass");
+   string djson=dreport.ToJson();
+   using(var djdoc=System.Text.Json.JsonDocument.Parse(djson)){
+    Assert(djdoc.RootElement.TryGetProperty("Snapshot",out var dsnap)&&dsnap.GetProperty("SemanticStage").GetString()=="TRANSPORT_VERIFIED"&&djdoc.RootElement.TryGetProperty("Verdict",out _),"O1-02 Doctor CLI JSON carries the Snapshot projection additively, Verdict preserved");
+   }
+   var cliActive=Program.AppendSnapshotProjection("{\"State\":\"DNS_active\",\"Code\":\"OK\",\"Active\":true,\"JournalPhase\":\"Active\",\"Protocol\":\"DoH\",\"AltHostsActive\":false,\"TransportProof\":\"Not verified on wire\"}");
+   using(var cdoc=System.Text.Json.JsonDocument.Parse(cliActive)){
+    var snapEl=cdoc.RootElement.GetProperty("Snapshot");
+    Assert(cdoc.RootElement.GetProperty("State").GetString()=="DNS_active"&&snapEl.GetProperty("Configured").GetBoolean()&&!snapEl.GetProperty("TransportVerified").GetBoolean()&&snapEl.GetProperty("SemanticStage").GetString()=="CONFIGURED","O1-02 CLI status surface: additive Snapshot, old fields intact, readback is not wire proof");
+   }
+   var cliOff=Program.AppendSnapshotProjection("{\"State\":\"Not configured\",\"Code\":\"NOT_CONFIGURED\",\"Active\":false,\"JournalPhase\":\"Restored\",\"Protocol\":\"Not configured\",\"AltHostsActive\":false,\"TransportProof\":\"Not verified on wire\"}");
+   using(var cdoc2=System.Text.Json.JsonDocument.Parse(cliOff)){
+    var snapEl2=cdoc2.RootElement.GetProperty("Snapshot");
+    Assert(!snapEl2.GetProperty("Configured").GetBoolean()&&snapEl2.GetProperty("SemanticStage").GetString()=="NOT_CONFIGURED","O1-02 CLI status surface: unconfigured status projects NOT_CONFIGURED");
+   }
+   Assert(Program.AppendSnapshotProjection("not json")=="not json","O1-02 CLI status surface: unparsable engine output returned unchanged");
+   Console.WriteLine("O101_STATE_SNAPSHOT_PASS "+checks);return 0;
   }
  }
 }

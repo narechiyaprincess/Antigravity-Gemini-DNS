@@ -4,7 +4,7 @@ using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class OfflineTests {
   sealed class FailingQueryTransport:IBenchTransport {
    public readonly TaskCompletionSource<bool> Stopped=new(TaskCreationOptions.RunContinuationsAsynchronously);

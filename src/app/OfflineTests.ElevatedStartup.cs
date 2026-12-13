@@ -4,7 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class OfflineTests {
   sealed class FakeElevatedBackend:IElevatedStartupBackend {
    public ElevatedStartupState State=ElevatedStartupState.Off;public int EnableResult=ElevatedStartup.Ok,DisableResult=ElevatedStartup.Ok,Enables,Disables,Queries;
@@ -20,7 +20,7 @@ namespace AntigravityGeminiDns {
    var parsed=ElevatedStartup.ParseTaskXml(xml);
    Check(parsed!=null&&parsed.Value.Highest&&parsed.Value.Enabled&&parsed.Value.Sid==sid&&string.Equals(parsed.Value.Exe,exe,StringComparison.OrdinalIgnoreCase),"elevated startup: the task XML round-trips with the highest run level, the account and the protected exe");
    Check(xml.Contains("LogonTrigger")&&xml.Contains("InteractiveToken")&&xml.Contains("--minimized")&&xml.Contains("PT0S")&&!xml.Contains("SYSTEM"),"elevated startup: the task is a logon task of the user, interactive, started minimised, never as SYSTEM");
-   var amp=ElevatedStartup.ParseTaskXml(ElevatedStartup.BuildTaskXml(sid,@"C:\Program Files\A&B <x>\AntigravityGeminiDns.exe".Replace("<x>","x")));
+   var amp=ElevatedStartup.ParseTaskXml(ElevatedStartup.BuildTaskXml(sid,@"C:\Program Files\A&B <x>\AGDNS.exe".Replace("<x>","x")));
    Check(amp!=null&&amp.Value.Exe.Contains("A&B"),"elevated startup: XML special characters in the path are escaped, not interpreted");
    try{
     string realSid=System.Security.Principal.WindowsIdentity.GetCurrent().User.Value;
@@ -41,7 +41,7 @@ namespace AntigravityGeminiDns {
     pfSec.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(new System.Security.Principal.SecurityIdentifier("S-1-5-32-545"),System.Security.AccessControl.FileSystemRights.WriteData,System.Security.AccessControl.InheritanceFlags.None,System.Security.AccessControl.PropagationFlags.None,System.Security.AccessControl.AccessControlType.Allow));
     Check(ElevatedStartup.UsersCanWrite(pfSec),"elevated startup: Users WriteData is still strictly rejected as unsafe");
    }
-   foreach(string bad in new[]{"AntigravityGeminiDns.exe",@"C:\x\a.bat",@"C:\x\a"".exe","",null,"C:\\x\\a\n.exe"})
+   foreach(string bad in new[]{"AGDNS.exe",@"C:\x\a.bat",@"C:\x\a"".exe","",null,"C:\\x\\a\n.exe"})
     Check(!ElevatedStartup.ValidExePath(bad),"elevated startup: path refused: "+(bad??"null").Replace("\n","\\n"));
    foreach(string bad in new[]{"S-1-5-18","S-1-5-32-544","garbage","","S-1-5-21-1-2-3-4\"&calc"}) {
     bool refused;try{ElevatedStartup.BuildTaskXml(bad,exe);refused=false;}catch(ArgumentException){refused=true;}
@@ -56,7 +56,7 @@ namespace AntigravityGeminiDns {
    Check(ElevatedStartup.Decide(sid,ok,"AA","BB",false).State==ElevatedStartupState.Stale,"elevated startup: a protected copy that differs from this exe = Stale (update needs one confirmation)");
    Check(ElevatedStartup.Decide(sid,ok,null,"BB",false).State==ElevatedStartupState.Stale,"elevated startup: a registered task whose copy is gone = Stale");
    Check(ElevatedStartup.Decide(sid,null,"AA","AA",false).State==ElevatedStartupState.Off,"elevated startup: no task = Off");
-   Check(ElevatedStartup.Decide(sid,(@"C:\Users\x\Downloads\AntigravityGeminiDns.exe",true,sid,true),"AA","AA",false).State==ElevatedStartupState.Off,"elevated startup: a task that points at a user-writable exe is never treated as ours");
+   Check(ElevatedStartup.Decide(sid,(@"C:\Users\x\Downloads\AGDNS.exe",true,sid,true),"AA","AA",false).State==ElevatedStartupState.Off,"elevated startup: a task that points at a user-writable exe is never treated as ours");
    Check(ElevatedStartup.Decide(sid,(exe,false,sid,true),"AA","AA",false).State==ElevatedStartupState.Off&&ElevatedStartup.Decide(sid,(exe,true,"S-1-5-21-9-9-9-9",true),"AA","AA",false).State==ElevatedStartupState.Off&&ElevatedStartup.Decide(sid,(exe,true,sid,false),"AA","AA",false).State==ElevatedStartupState.Off,"elevated startup: a lower level, another account or a disabled task = Off");
    Check(ElevatedStartup.Decide(sid,null,null,null,true).State==ElevatedStartupState.Unknown,"elevated startup: a query that failed is Unknown, not Off");
    // Exercise the very gate used before the protected EXE write and again before

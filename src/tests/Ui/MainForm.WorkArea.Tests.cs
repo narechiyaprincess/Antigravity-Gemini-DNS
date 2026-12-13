@@ -2,7 +2,7 @@ using System;
 using System.Drawing;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public sealed partial class MainForm {
   internal Func<Rectangle> WorkAreaForTest;
   partial void OverrideWorkAreaForTests(ref bool handled,ref Rectangle area){if(WorkAreaForTest!=null){area=WorkAreaForTest();handled=true;}}

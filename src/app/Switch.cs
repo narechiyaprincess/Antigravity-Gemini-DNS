@@ -4,7 +4,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // the current provider has no usable address. The program looks for another catalog profile that works on this network and OFFERS it.
  // Nothing is switched silently: the offer becomes a connection only through the trust dialog and the ordinary enable (which handles a running bridge
  // as a compensated profile switch). A bridge that exists is never removed by the search.
@@ -12,6 +12,7 @@ namespace AntigravityGeminiDns {
   public string ProfileId;   // the profile that passed the check
   public string FromId;      // the profile that had no usable address
   public string Reason;      // the code that triggered the search
+  public bool ContextStale;  // pool proof came from another network context (re-checked live before the offer)
  }
 
  public enum SwitchKind { Offer, NoWorking, Cancelled }
@@ -21,6 +22,7 @@ namespace AntigravityGeminiDns {
 
  public sealed class PoolEntry {
   public string Id;public string Utc;   // the profile and the time of the measurement that found it working (round-trip UTC)
+  public string Context="";             // O7-01: network/targets fingerprint of that measurement; "" = legacy untagged
  }
 
  // v1.3 Top-3 pool: the best fully working profiles of the last real measurement. A switch checks them first; pure, with the clock passed in.
@@ -29,24 +31,44 @@ namespace AntigravityGeminiDns {
   public static readonly TimeSpan MaxAge=TimeSpan.FromDays(7);
 
   // the best selectable, non-experimental profiles of a run, by rank; a synthetic (self-test) or cancelled run gives nothing
-  public static List<PoolEntry> From(BenchRun run,DateTime nowUtc) {
+  public static List<PoolEntry> From(BenchRun run,DateTime nowUtc,string context="") {
    if(run==null||run.Cancelled||run.Synthetic)return new List<PoolEntry>();
    return run.Results.Where(r=>Benchmark.CanSelect(r)&&!r.Experimental&&!r.Custom&&!r.BogusAnswer&&!r.AntiBotDetected&&!r.RateLimited&&!r.HttpWarning).OrderBy(r=>r.Rank==0?int.MaxValue:r.Rank).Take(Size)
-    .Select(r=>new PoolEntry{Id=r.Id,Utc=nowUtc.ToUniversalTime().ToString("o")}).ToList();
+    .Select(r=>new PoolEntry{Id=r.Id,Utc=nowUtc.ToUniversalTime().ToString("o"),Context=context??""}).ToList();
   }
 
-  // ids still usable: measured within MaxAge (not in the future), not the profile that just failed, in the saved order
-  public static string[] Usable(List<PoolEntry> pool,DateTime nowUtc,string excludeId) {
+  // ids still usable: measured within MaxAge (not in the future), not the profile that just failed.
+  // O7-01 context order: same-context proof first (saved order), then untagged legacy entries, then other-context proof.
+  public static string[] Usable(List<PoolEntry> pool,DateTime nowUtc,string excludeId,string currentContext=null) {
    if(pool==null)return new string[0];
-   var ids=new List<string>();
-   foreach(var e in pool) {
-    if(e==null||string.IsNullOrEmpty(e.Id)||string.Equals(e.Id,excludeId,StringComparison.OrdinalIgnoreCase))continue;
-    if(!DateTime.TryParse(e.Utc,System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.RoundtripKind,out var t))continue;
+   bool usable(PoolEntry e,out int tier){
+    tier=2;
+    if(e==null||string.IsNullOrEmpty(e.Id)||string.Equals(e.Id,excludeId,StringComparison.OrdinalIgnoreCase))return false;
+    if(!DateTime.TryParse(e.Utc,System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.RoundtripKind,out var t))return false;
     var age=nowUtc.ToUniversalTime()-t.ToUniversalTime();
-    if(age<TimeSpan.Zero||age>MaxAge||ids.Contains(e.Id,StringComparer.OrdinalIgnoreCase))continue;
-    ids.Add(e.Id);
+    if(age<TimeSpan.Zero||age>MaxAge)return false;
+    if(string.IsNullOrEmpty(currentContext)||string.Equals(e.Context,currentContext,StringComparison.OrdinalIgnoreCase))tier=0;
+    else if(string.IsNullOrEmpty(e.Context))tier=1;
+    return true;
    }
-   return ids.ToArray();
+   var picked=new List<(int Tier,int Index,string Id)>();
+   var byId=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
+   for(int i=0;i<pool.Count;i++){
+    if(!usable(pool[i],out int tier))continue;
+    if(byId.TryGetValue(pool[i].Id,out int at)){
+     if(tier<picked[at].Tier)picked[at]=(tier,i,pool[i].Id);
+     continue;
+    }
+    byId[pool[i].Id]=picked.Count;
+    picked.Add((tier,i,pool[i].Id));
+   }
+   return picked.OrderBy(p=>p.Tier).ThenBy(p=>p.Index).Select(p=>p.Id).ToArray();
+  }
+  // O7-01: true when the pool proof for id exists but was measured under a different context.
+  public static bool IsContextStale(List<PoolEntry> pool,string id,string currentContext) {
+   if(pool==null||string.IsNullOrEmpty(id)||string.IsNullOrEmpty(currentContext))return false;
+   var e=pool.FirstOrDefault(x=>x!=null&&string.Equals(x.Id,id,StringComparison.OrdinalIgnoreCase)&&!string.IsNullOrEmpty(x.Context));
+   return e!=null&&!string.Equals(e.Context,currentContext,StringComparison.OrdinalIgnoreCase);
   }
 
   public static bool Contains(IEnumerable<string> ids,string id)=>ids!=null&&ids.Contains(id,StringComparer.OrdinalIgnoreCase);

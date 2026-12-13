@@ -4,7 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public sealed record LocalCatalogRoots(int Schema,string Channel,ImmutableArray<CatalogRoot> Roots);
  public static class CatalogCli {
   public static bool IsCommand(string[] args)=>args.Any(x=>x.StartsWith("--catalog-",StringComparison.OrdinalIgnoreCase));

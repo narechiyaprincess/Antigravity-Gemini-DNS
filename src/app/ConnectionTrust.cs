@@ -9,7 +9,7 @@ using System.Text.Json;
 using System.Threading;
 using Microsoft.Win32;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // Legacy values are migration inputs, never semantic permission. A persistent
  // boundary is separate from the fresh, exact compiler grant for each preview.
  public static class ConnectionTrust {

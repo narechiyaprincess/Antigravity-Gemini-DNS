@@ -8,7 +8,7 @@ using System.Text;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class OfflineTests {
   public static int RunUiSessionBoundaryContracts(string productAssembly=null){
    string key=@"Software\AgDnsTest\UiSession-"+Guid.NewGuid().ToString("N"),oldKey=AutostartHelper.KeyName;bool created=false;
@@ -36,7 +36,7 @@ namespace AntigravityGeminiDns {
   static void CheckUiSessionProductBoundary(string file){
    var context=new AssemblyLoadContext("ui-session-"+Guid.NewGuid().ToString("N"),true);
    try{
-    var assembly=context.LoadFromAssemblyPath(Path.GetFullPath(file));var form=assembly.GetType("AntigravityGeminiDns.MainForm",true);
+    var assembly=context.LoadFromAssemblyPath(Path.GetFullPath(file));var form=assembly.GetType("AGDNS.MainForm",true);
     const BindingFlags instance=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
     var constructors=form.GetConstructors(BindingFlags.Public|BindingFlags.Instance);
     Check(constructors.Length==1&&constructors[0].GetParameters().Length==1&&constructors[0].GetParameters()[0].Name=="startHidden"&&constructors[0].GetParameters()[0].ParameterType==typeof(bool)&&Equals(constructors[0].GetParameters()[0].DefaultValue,false),"UI session product: only ordinary optional startup construction is public");

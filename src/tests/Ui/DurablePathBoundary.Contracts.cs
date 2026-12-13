@@ -5,7 +5,7 @@ using System.Reflection;
 using System.Runtime.Loader;
 using System.Text.Json;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class OfflineTests {
   public static int RunDurablePathBoundaryContracts(string productAssembly=null) {
    try {
@@ -93,7 +93,7 @@ namespace AntigravityGeminiDns {
    var context=new AssemblyLoadContext("durable-path-product-"+Guid.NewGuid().ToString("N"),true);
    try {
     var assembly=context.LoadFromAssemblyPath(Path.GetFullPath(file));const BindingFlags flags=BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic;
-    Type TypeOf(string name)=>assembly.GetType("AntigravityGeminiDns."+name,true);
+    Type TypeOf(string name)=>assembly.GetType("AGDNS."+name,true);
     string Read(string type,string method)=>(string)TypeOf(type).GetMethod(method,flags).Invoke(null,new object[]{id});
     foreach(var item in new[]{
      (Type:"Program",Forbidden:new[]{"MutationReceiptLocation","OverrideMutationReceiptForTests"}),

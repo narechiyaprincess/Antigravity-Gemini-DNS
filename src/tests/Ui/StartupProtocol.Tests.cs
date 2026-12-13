@@ -3,7 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  internal static partial class StartupProtocol {
   internal static string FixtureRoot;
   internal static Store FixtureStore;

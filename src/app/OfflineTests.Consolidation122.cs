@@ -12,7 +12,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class OfflineTests {
   sealed class L4BenchMockTransport : IBenchTransport {
    readonly Dictionary<string, (int Ms, TlsInfo L4)> map;
@@ -206,8 +206,8 @@ namespace AntigravityGeminiDns {
       State = UpdateState.UpdateAvailable,
       CurrentVersion = "1.2.1",
       LatestVersion = "1.2.2",
-      AssetName = "AntigravityGeminiDns-1.2.2-win-x64.zip",
-      AssetUrl = "https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.2.2/AntigravityGeminiDns-1.2.2-win-x64.zip",
+      AssetName = "AGDNS-1.2.2-win-x64.zip",
+      AssetUrl = "https://github.com/narechiyaprincess/AGDNS/releases/download/v1.2.2/AGDNS-1.2.2-win-x64.zip",
       AssetSize = 19000000,
       AssetDigestSha256 = new string('A', 64)
      };
@@ -488,11 +488,11 @@ namespace AntigravityGeminiDns {
 
     var cfgOrig = new AppSettings {
      LastUpdateAssetName = "a.zip",
-     LastUpdateAssetUrl = "https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.3.0/a.zip",
+     LastUpdateAssetUrl = "https://github.com/narechiyaprincess/AGDNS/releases/download/v1.3.0/a.zip",
      LastUpdateAssetSize = 12345,
      LastUpdateAssetDigestSha256 = new string('B', 64),
      LastUpdateChecksumName = "SHA256SUMS.txt",
-     LastUpdateChecksumUrl = "https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.3.0/SHA256SUMS.txt",
+     LastUpdateChecksumUrl = "https://github.com/narechiyaprincess/AGDNS/releases/download/v1.3.0/SHA256SUMS.txt",
      StaleElevatedNotifiedVersion = "1.2.1"
     };
     var cfgImp = ConfigFile.Import(ConfigFile.Export(new AppSettings()), cfgOrig);
@@ -680,7 +680,7 @@ namespace AntigravityGeminiDns {
       Directory.CreateDirectory(spRec);
       var store = new StartupProtocol.Store(spUser, spRec);
       string mySid = SingleInstanceIpc.CurrentUserSid();
-      string fakeExe = Path.Combine(fhDir, "AntigravityGeminiDns.exe");
+      string fakeExe = Path.Combine(fhDir, "AGDNS.exe");
       File.WriteAllBytes(fakeExe, new byte[] { 0x4D, 0x5A });
       var req1 = new StartupProtocol.Request(Guid.NewGuid().ToString("N"), "startup-enable", mySid, DateTimeOffset.UtcNow.AddMinutes(5).ToUnixTimeMilliseconds(), fakeExe, "off");
       Check(store.Admit(req1) && File.Exists(store.PendingPath), "fh122-P0: StartupProtocol.Admit writes pending.json");
@@ -936,12 +936,12 @@ namespace AntigravityGeminiDns {
      LatestVersion = "1.3.0",
      ReleaseName = "AGDNS 1.3.0",
      ReleaseNotes = "Cached notes",
-     ReleaseUrl = "https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.3.0",
-     AssetName = "AntigravityGeminiDns-1.3.0-win-x64.zip",
-     AssetUrl = "https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.3.0/AntigravityGeminiDns-1.3.0-win-x64.zip",
+     ReleaseUrl = "https://github.com/narechiyaprincess/AGDNS/releases/tag/v1.3.0",
+     AssetName = "AGDNS-1.3.0-win-x64.zip",
+     AssetUrl = "https://github.com/narechiyaprincess/AGDNS/releases/download/v1.3.0/AGDNS-1.3.0-win-x64.zip",
      AssetSize = 19200000,
      ChecksumAssetName = "SHA256SUMS.txt",
-     ChecksumAssetUrl = "https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.3.0/SHA256SUMS.txt",
+     ChecksumAssetUrl = "https://github.com/narechiyaprincess/AGDNS/releases/download/v1.3.0/SHA256SUMS.txt",
      ETag = "\"v1.3.0-etag\""
     };
     string seenIfNoneMatch = null;
@@ -979,7 +979,7 @@ namespace AntigravityGeminiDns {
      name = "Release 1.3.0",
      body = "## Changes\n- Fast\n" + bigBody,
      published_at = "2026-12-08T10:00:00Z",
-     html_url = "https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.3.0",
+     html_url = "https://github.com/narechiyaprincess/AGDNS/releases/tag/v1.3.0",
      draft = false,
      prerelease = false
     });
@@ -1013,12 +1013,12 @@ namespace AntigravityGeminiDns {
       ReleaseName = "AGDNS 1.3.0",
       ReleaseNotes = "## What's New\r\n" + string.Join("\r\n", Enumerable.Range(1, 30).Select(i => $"- Improvement item **{i}** with `code` and [link](https://example.com/{i})")),
       PublishedUtc = "2026-12-08T10:00:00Z",
-      ReleaseUrl = "https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.3.0",
-      AssetName = "AntigravityGeminiDns-1.3.0-win-x64.zip",
+      ReleaseUrl = "https://github.com/narechiyaprincess/AGDNS/releases/tag/v1.3.0",
+      AssetName = "AGDNS-1.3.0-win-x64.zip",
       AssetSize = 19200000,
-      AssetUrl = "https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.3.0/AntigravityGeminiDns-1.3.0-win-x64.zip",
+      AssetUrl = "https://github.com/narechiyaprincess/AGDNS/releases/download/v1.3.0/AGDNS-1.3.0-win-x64.zip",
       ChecksumAssetName = "SHA256SUMS.txt",
-      ChecksumAssetUrl = "https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.3.0/SHA256SUMS.txt"
+      ChecksumAssetUrl = "https://github.com/narechiyaprincess/AGDNS/releases/download/v1.3.0/SHA256SUMS.txt"
      };
      foreach (bool en in new[] { false, true }) {
       L.En = en;
@@ -1047,7 +1047,7 @@ namespace AntigravityGeminiDns {
       Check(!string.IsNullOrWhiteSpace(emptyFallback) && !emptyFallback.Contains("<img"),
        "122-POLISH: ReleaseNotesFormatter provides clean fallback when only HTML/images remain");
 
-      var aheadRel = new UpdateCheckResult { State = UpdateState.AheadOfRelease, CurrentVersion = "1.2.2", LatestVersion = "1.2.1", ReleaseNotes = dirtyNotes, AssetUrl = "https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.2.1/AntigravityGeminiDns.exe", AssetDigestSha256 = new string('A', 64) };
+      var aheadRel = new UpdateCheckResult { State = UpdateState.AheadOfRelease, CurrentVersion = "1.2.2", LatestVersion = "1.2.1", ReleaseNotes = dirtyNotes, AssetUrl = "https://github.com/narechiyaprincess/AGDNS/releases/download/v1.2.1/AGDNS.exe", AssetDigestSha256 = new string('A', 64) };
       string aheadMeta = UpdateDetailsDialog.BuildMetaLine(aheadRel);
       Check(!aheadMeta.Contains("→") && aheadMeta.Contains("v1.2.1") && !aheadRel.CanSelfUpdate,
        "122-POLISH: AheadOfRelease never formats downgrade arrow 1.2.2 -> 1.2.1 and never allows self-update");
@@ -1069,13 +1069,13 @@ namespace AntigravityGeminiDns {
       // Dedicated internal full offline changelog screen: opens cleanly, translates RU/EN without duplication, scrolls smoothly, closes on Esc/Back/Tab switch
       mfPolish.OpenChangelogForTest();
       Application.DoEvents();
-      Check(mfPolish.ChangelogScreenVisibleForTest && mfPolish.ChangelogTextForTest.Contains("1.2.2") && mfPolish.ChangelogTextForTest.Contains("1.2.1") && mfPolish.ChangelogTextForTest.Contains("1.2.0") && mfPolish.ChangelogTextForTest.Contains("L1–L5"),
-       "122-POLISH: Dedicated offline Changelog screen renders 1.2.2 + previous versions cleanly (RU)");
+      Check(mfPolish.ChangelogScreenVisibleForTest && mfPolish.ChangelogTextForTest.Contains("1.2.3") && mfPolish.ChangelogTextForTest.Contains("1.2.2") && mfPolish.ChangelogTextForTest.Contains("1.2.1") && mfPolish.ChangelogTextForTest.Contains("1.2.0") && mfPolish.ChangelogTextForTest.Contains("L1–L5"),
+       "122-POLISH: Dedicated offline Changelog screen renders 1.2.3 + 1.2.2 + previous versions cleanly (RU)");
       var chScreenProbs = mfPolish.ChangelogScreenLayoutProblems();
       Check(chScreenProbs.Count == 0, "122-ABOUT: Changelog screen has zero layout/overlap issues" + (chScreenProbs.Count == 0 ? "" : " — " + string.Join("; ", chScreenProbs)));
       mfPolish.ApplyLanguage(true);
       Application.DoEvents();
-      Check(mfPolish.ChangelogScreenVisibleForTest && mfPolish.ChangelogTextForTest.Contains("Version 1.2.2") && mfPolish.ChangelogTextForTest.Contains("L1–L5") && !Cyr.IsMatch(mfPolish.ChangelogTextForTest) && !Cyr.IsMatch(mfPolish.ChangelogSummaryTextForTest),
+      Check(mfPolish.ChangelogScreenVisibleForTest && mfPolish.ChangelogTextForTest.Contains("Version 1.2.3") && mfPolish.ChangelogTextForTest.Contains("Version 1.2.2") && mfPolish.ChangelogTextForTest.Contains("L1–L5") && !Cyr.IsMatch(mfPolish.ChangelogTextForTest) && !Cyr.IsMatch(mfPolish.ChangelogSummaryTextForTest),
        "122-POLISH: Dedicated offline Changelog and summary translate cleanly to EN without Cyrillic");
       mfPolish.ApplyLanguage(false);
       Application.DoEvents();
@@ -1146,18 +1146,22 @@ namespace AntigravityGeminiDns {
        Check(fallbackRtb.Text.Contains("История изменений недоступна"),
         "122-FINAL: ReleaseNotesFormatter renders clean fallback when changelog blocks are null/unavailable");
        ReleaseNotesFormatter.RenderToRichTextBox(fallbackRtb, new[] {
-        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "LongIdentifierWithoutSpaces_AntigravityGeminiDnsCustomProfilesValidationEngine_1234567890_End")
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "LongIdentifierWithoutSpaces_AGDNSCustomProfilesValidationEngine_1234567890_End")
        }, 8.75f);
        Check(fallbackRtb.Text.Contains("LongIdentifierWithoutSpaces") && fallbackRtb.ScrollBars == RichTextBoxScrollBars.Both || fallbackRtb.WordWrap,
         "122-FINAL: Changelog RichTextBox wraps long technical identifiers without horizontal overflow");
       }
 
-      // All Info tab update states render cleanly without exception or overlap
+      // All Info tab update states render cleanly without exception or overlap.
+      // At 96 DPI the Info page is designed to scroll (Stage06 contract: no-scroll fits from 120 DPI);
+      // run the no-scrollbar assertions at 120 DPI instead of the hero loop's leftover 96 DPI.
+      UiSurfaceCheck.ChangeDpi(mfPolish, 120);
+      Application.DoEvents();
       foreach (var stCase in new[] {
        new UpdateCheckResult { State = UpdateState.NotChecked, CurrentVersion = AppInfo.Version },
        new UpdateCheckResult { State = UpdateState.Checking, CurrentVersion = AppInfo.Version },
        new UpdateCheckResult { State = UpdateState.UpToDate, CurrentVersion = AppInfo.Version, LatestVersion = AppInfo.Version },
-       new UpdateCheckResult { State = UpdateState.UpdateAvailable, CurrentVersion = AppInfo.Version, LatestVersion = "1.3.0", ReleaseUrl = UpdateChecker.ReleasesPageUrl, AssetName = "AntigravityGeminiDns-1.3.0-win-x64.zip", AssetUrl = "https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.3.0/AntigravityGeminiDns-1.3.0-win-x64.zip", ChecksumAssetUrl = "https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.3.0/SHA256SUMS.txt" },
+       new UpdateCheckResult { State = UpdateState.UpdateAvailable, CurrentVersion = AppInfo.Version, LatestVersion = "1.3.0", ReleaseUrl = UpdateChecker.ReleasesPageUrl, AssetName = "AGDNS-1.3.0-win-x64.zip", AssetUrl = "https://github.com/narechiyaprincess/AGDNS/releases/download/v1.3.0/AGDNS-1.3.0-win-x64.zip", ChecksumAssetUrl = "https://github.com/narechiyaprincess/AGDNS/releases/download/v1.3.0/SHA256SUMS.txt" },
        new UpdateCheckResult { State = UpdateState.AheadOfRelease, CurrentVersion = AppInfo.Version, LatestVersion = "1.2.1" },
        new UpdateCheckResult { State = UpdateState.Error, CurrentVersion = AppInfo.Version, ErrorCode = "NETWORK" },
        new UpdateCheckResult { State = UpdateState.Error, CurrentVersion = AppInfo.Version, ErrorCode = "RATE_LIMIT" },
@@ -1167,16 +1171,27 @@ namespace AntigravityGeminiDns {
        Application.DoEvents();
        var probs = mfPolish.InfoLayoutProblems();
        Check(mfPolish.InfoTitleFitsSingleLineForTest && mfPolish.ChangelogSummaryVisibleForTest && !mfPolish.InfoPageScrollsForTest && probs.Count == 0,
-        $"122-FINAL: Info tab renders update state '{stCase.State}/{stCase.ErrorCode}' cleanly without scrollbars" + (probs.Count == 0 ? "" : " — " + string.Join("; ", probs)));
+        $"122-FINAL: Info tab renders update state '{stCase.State}/{stCase.ErrorCode}' cleanly without scrollbars mainPage={mfPolish.InfoPageScrollsForTest} titleFits={mfPolish.InfoTitleFitsSingleLineForTest} summaryVisible={mfPolish.ChangelogSummaryVisibleForTest} summary='{mfPolish.ChangelogSummaryTextForTest}' bottom={mfPolish.InfoContentBottom} pageH={mfPolish.InfoPageClientHeightForTest} client={mfPolish.ClientSize}" + (probs.Count == 0 ? "" : " — " + string.Join("; ", probs)));
       }
       // Transition UpdateAvailable -> UpToDate leaves zero stale scrollbars
-      mfPolish.SetUpdateStateForTest(new UpdateCheckResult { State = UpdateState.UpdateAvailable, CurrentVersion = AppInfo.Version, LatestVersion = "1.3.0", ReleaseUrl = UpdateChecker.ReleasesPageUrl, AssetName = "AntigravityGeminiDns-1.3.0-win-x64.zip", AssetUrl = "https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.3.0/AntigravityGeminiDns-1.3.0-win-x64.zip", ChecksumAssetUrl = "https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.3.0/SHA256SUMS.txt" });
+      mfPolish.SetUpdateStateForTest(new UpdateCheckResult { State = UpdateState.UpdateAvailable, CurrentVersion = AppInfo.Version, LatestVersion = "1.3.0", ReleaseUrl = UpdateChecker.ReleasesPageUrl, AssetName = "AGDNS-1.3.0-win-x64.zip", AssetUrl = "https://github.com/narechiyaprincess/AGDNS/releases/download/v1.3.0/AGDNS-1.3.0-win-x64.zip", ChecksumAssetUrl = "https://github.com/narechiyaprincess/AGDNS/releases/download/v1.3.0/SHA256SUMS.txt" });
       Application.DoEvents();
       mfPolish.SetUpdateStateForTest(new UpdateCheckResult { State = UpdateState.UpToDate, CurrentVersion = AppInfo.Version, LatestVersion = AppInfo.Version });
       Application.DoEvents();
       var transProbs = mfPolish.InfoLayoutProblems();
       Check(!mfPolish.InfoPageScrollsForTest && transProbs.Count == 0,
        "122-ABOUT: UpdateAvailable -> UpToDate transition clears scrollbars cleanly" + (transProbs.Count == 0 ? "" : " — " + string.Join("; ", transProbs)));
+       // O5-06 presenter: apply-phase failures show their stage + next action instead of a generic GitHub error.
+       foreach (var (code, wantTitle, wantSub) in new[] {
+        ("UPDATE_NOT_READY", "Новая версия не прошла проверку запуска", "Предыдущая версия была восстановлена автоматически"),
+        ("ROLLBACK_FAILED", "Требуется восстановление", "Автоматический откат не удался; сохраните файл квитанции обновления для восстановления"),
+        ("TARGET_CHANGED", "Не удалось установить обновление", "Файл программы изменился во время обновления; он не был перезаписан")
+       }) {
+        mfPolish.SetUpdateStateForTest(new UpdateCheckResult { State = UpdateState.Error, CurrentVersion = AppInfo.Version, ErrorCode = code, ReleaseUrl = UpdateChecker.ReleasesPageUrl });
+        Application.DoEvents();
+        var txt = mfPolish.UpdateStatusTextForTest;
+        Check(txt.Contains(wantTitle) && txt.Contains(wantSub), "O5-06 presenter: " + code + " shows stage + next action (" + txt + ")");
+       }
       // Installing progress state also renders cleanly without overlap
       mfPolish.SetUpdateInstallingForTest(L.T("Скачивание обновления…"), "1.3.0 · 48%", 0.48f);
       Application.DoEvents();
@@ -1184,7 +1199,7 @@ namespace AntigravityGeminiDns {
       Check(!mfPolish.InfoPageScrollsForTest && instProbs.Count == 0, "122-ABOUT: Info tab renders Installing state cleanly without scrollbars" + (instProbs.Count == 0 ? "" : " — " + string.Join("; ", instProbs)));
 
       // Minimum supported work area (short screen) enables clean single vertical scroll without clipping or nav overlap
-      mfPolish.SetUpdateStateForTest(new UpdateCheckResult { State = UpdateState.UpdateAvailable, CurrentVersion = AppInfo.Version, LatestVersion = "1.3.0", ReleaseUrl = UpdateChecker.ReleasesPageUrl, AssetName = "AntigravityGeminiDns-1.3.0-win-x64.zip", AssetUrl = "https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.3.0/AntigravityGeminiDns-1.3.0-win-x64.zip", ChecksumAssetUrl = "https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.3.0/SHA256SUMS.txt" });
+      mfPolish.SetUpdateStateForTest(new UpdateCheckResult { State = UpdateState.UpdateAvailable, CurrentVersion = AppInfo.Version, LatestVersion = "1.3.0", ReleaseUrl = UpdateChecker.ReleasesPageUrl, AssetName = "AGDNS-1.3.0-win-x64.zip", AssetUrl = "https://github.com/narechiyaprincess/AGDNS/releases/download/v1.3.0/AGDNS-1.3.0-win-x64.zip", ChecksumAssetUrl = "https://github.com/narechiyaprincess/AGDNS/releases/download/v1.3.0/SHA256SUMS.txt" });
       mfPolish.FitWorkAreaForTest(new Rectangle(0, 0, 800, 480));
       Application.DoEvents();
       var minProbs = mfPolish.InfoLayoutProblems();
@@ -1361,27 +1376,27 @@ namespace AntigravityGeminiDns {
        byte[] zipBytes;
        using (var msZip = new MemoryStream()) {
         using (var za = new System.IO.Compression.ZipArchive(msZip, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true)) {
-         var entry = za.CreateEntry("AntigravityGeminiDns.exe");
+         var entry = za.CreateEntry("AGDNS.exe");
          using var es = entry.Open();
          es.Write(peNew, 0, peNew.Length);
         }
         zipBytes = msZip.ToArray();
        }
        string zipSha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(zipBytes));
-       string sumsContent = $"{zipSha}  AntigravityGeminiDns-1.2.2-win-x64.zip\r\n{new string('B', 64)}  AntigravityGeminiDns-1.2.2-src.zip\r\n";
+       string sumsContent = $"{zipSha}  AGDNS-1.2.2-win-x64.zip\r\n{new string('B', 64)}  AGDNS-1.2.2-src.zip\r\n";
 
        string apiJson = JsonSerializer.Serialize(new {
         tag_name = "v1.2.2",
-        name = "Antigravity-Gemini DNS 1.2.2",
+        name = "AGDNS 1.2.2",
         body = "## Release 1.2.2\n- Final polish",
         published_at = "2026-12-08T16:00:00Z",
-        html_url = "https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.2",
+        html_url = "https://github.com/narechiyaprincess/AGDNS/releases/tag/v1.2.2",
         draft = false,
         prerelease = false,
         assets = new object[] {
-         new { name = "AntigravityGeminiDns-1.2.2-src.zip", size = 1500000L, browser_download_url = "https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.2.2/AntigravityGeminiDns-1.2.2-src.zip" },
-         new { name = "AntigravityGeminiDns-1.2.2-win-x64.zip", size = (long)zipBytes.Length, digest = "sha256:" + zipSha.ToLowerInvariant(), browser_download_url = "https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.2.2/AntigravityGeminiDns-1.2.2-win-x64.zip" },
-         new { name = "SHA256SUMS.txt", size = (long)Encoding.UTF8.GetByteCount(sumsContent), browser_download_url = "https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.2.2/SHA256SUMS.txt" }
+         new { name = "AGDNS-1.2.2-src.zip", size = 1500000L, browser_download_url = "https://github.com/narechiyaprincess/AGDNS/releases/download/v1.2.2/AGDNS-1.2.2-src.zip" },
+         new { name = "AGDNS-1.2.2-win-x64.zip", size = (long)zipBytes.Length, digest = "sha256:" + zipSha.ToLowerInvariant(), browser_download_url = "https://github.com/narechiyaprincess/AGDNS/releases/download/v1.2.2/AGDNS-1.2.2-win-x64.zip" },
+         new { name = "SHA256SUMS.txt", size = (long)Encoding.UTF8.GetByteCount(sumsContent), browser_download_url = "https://github.com/narechiyaprincess/AGDNS/releases/download/v1.2.2/SHA256SUMS.txt" }
         }
        });
 
@@ -1396,7 +1411,7 @@ namespace AntigravityGeminiDns {
         if (url.EndsWith("/SHA256SUMS.txt", StringComparison.Ordinal)) {
          return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(sumsContent, Encoding.UTF8, "text/plain") });
         }
-        if (url.EndsWith("/AntigravityGeminiDns-1.2.2-win-x64.zip", StringComparison.Ordinal)) {
+        if (url.EndsWith("/AGDNS-1.2.2-win-x64.zip", StringComparison.Ordinal)) {
          byte[] payload = corruptZip ? (byte[])zipBytes.Clone() : zipBytes;
          if (corruptZip) payload[payload.Length - 1] ^= 0xFF;
          var content = new ByteArrayContent(payload);
@@ -1409,7 +1424,7 @@ namespace AntigravityGeminiDns {
        // Step 1: 1.2.1 discovers 1.2.2 and picks win-x64 ZIP (never -src.zip)
        var check121 = UpdateChecker.CheckAsync("1.2.1", CancellationToken.None, handler).GetAwaiter().GetResult();
        Check(check121.State == UpdateState.UpdateAvailable && check121.LatestVersion == "1.2.2" &&
-             check121.AssetName == "AntigravityGeminiDns-1.2.2-win-x64.zip" && check121.CanSelfUpdate,
+             check121.AssetName == "AGDNS-1.2.2-win-x64.zip" && check121.CanSelfUpdate,
         "122-FINAL-UPD: 1.2.1 -> 1.2.2 check selects win-x64 ZIP + SHA256SUMS.txt and skips source archive");
 
        // Step 2: Downgrade guard refuses forged 1.2.2 -> 1.2.1 download
@@ -1441,7 +1456,7 @@ namespace AntigravityGeminiDns {
 
        string targetDir = Path.Combine(updSandbox, "install");
        Directory.CreateDirectory(targetDir);
-       string targetExe = Path.Combine(targetDir, "AntigravityGeminiDns.exe");
+       string targetExe = Path.Combine(targetDir, "AGDNS.exe");
        byte[] peOld = (byte[])peNew.Clone();
        Encoding.ASCII.GetBytes("AGDNS_EXISTING_1_2_1").CopyTo(peOld, 0x200);
        File.WriteAllBytes(targetExe, peOld);
@@ -1458,6 +1473,120 @@ namespace AntigravityGeminiDns {
         errorLogPath: Path.Combine(updSandbox, "ok-err.log"));
        Check(applyOk && string.IsNullOrEmpty(applyErr) && UpdateChecker.ComputeFileSha256(targetExe) == expectedExeSha,
         "122-FINAL-UPD: 1.2.1 -> 1.2.2 ApplyUpdateFromStage atomically upgrades target EXE to verified 1.2.2 bytes");
+
+        // O5-04: durable intent receipt exists before replacement, removed after commit; readiness ack binds op+sha.
+        {
+         string targetDir2 = Path.Combine(updSandbox, "install-receipt");
+         Directory.CreateDirectory(targetDir2);
+         string targetExe2 = Path.Combine(targetDir2, "AGDNS.exe");
+         File.WriteAllBytes(targetExe2, peOld);
+         string oldSha2 = UpdateChecker.ComputeFileSha256(targetExe2);
+         string seenReceipt = null;
+         bool receiptOk = UpdateChecker.ApplyUpdateFromStage(staged.StagedExePath, targetExe2, 0, staged.StagedExeSha256, launchUpdated: false, minimized: false, out string receiptErr,
+          beforeReplaceHook: () => {
+           var found = Directory.GetFiles(targetDir2, "AGDNS-update-*.json");
+           if (found.Length == 1) seenReceipt = File.ReadAllText(found[0]);
+          }, errorLogPath: Path.Combine(updSandbox, "receipt-err.log"));
+         Check(receiptOk && seenReceipt != null && seenReceipt.Contains(oldSha2) && seenReceipt.Contains(expectedExeSha) && Directory.GetFiles(targetDir2, "AGDNS-update-*.json").Length == 0,
+          "O5-04: durable intent receipt binds old/new hashes before replace and is removed after commit");
+         string ackPath = Path.Combine(updSandbox, "ready.ack");
+         string prevAckPath = UpdateChecker.PendingAckPath, prevAckOp = UpdateChecker.PendingAckOpId;
+         try {
+          UpdateChecker.PendingAckPath = ackPath; UpdateChecker.PendingAckOpId = "optest123";
+          UpdateChecker.WriteReadyAck();
+          string selfSha = UpdateChecker.ComputeFileSha256(Environment.ProcessPath);
+          Check(UpdateChecker.TryReadReadyAck(ackPath, "optest123", selfSha) && !UpdateChecker.TryReadReadyAck(ackPath, "wrong-op", selfSha) && !UpdateChecker.TryReadReadyAck(ackPath, "optest123", new string('0', 64)) && !UpdateChecker.TryReadReadyAck(Path.Combine(updSandbox, "missing.ack"), "optest123", selfSha),
+           "O5-04: readiness ack binds OperationId + own EXE sha; wrong op/sha/missing are not ready");
+         } finally { UpdateChecker.PendingAckPath = prevAckPath; UpdateChecker.PendingAckOpId = prevAckOp; }
+
+        // O5-05: autonomous recovery from durable receipt after total startup failure of the new EXE.
+        {
+         string recDir = Path.Combine(updSandbox, "recover");
+         Directory.CreateDirectory(recDir);
+         string recTarget = Path.Combine(recDir, "AGDNS.exe");
+         byte[] peThird = (byte[])peOld.Clone();
+         Encoding.ASCII.GetBytes("AGDNS_EXTERNAL_THIRD").CopyTo(peThird, 0x200);
+         string thirdSha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(peThird));
+         string WriteReceipt(string backup,string newSha,string op){
+          string rp = Path.Combine(recDir, "AGDNS-update-" + op + ".json");
+          string esc(string s) => s.Replace("\\", "\\\\");
+          File.WriteAllText(rp, "{\"OperationId\":\"" + op + "\",\"TargetPath\":\"" + esc(recTarget) + "\",\"OldSha256\":\"" + oldSha + "\",\"NewSha256\":\"" + newSha + "\",\"BackupPath\":\"" + esc(backup) + "\",\"CreatedUtc\":\"2026-12-12T00:00:00Z\"}");
+          return rp;
+         }
+         // broken new EXE (postimage == newSha): recovery restores the exact original.
+         File.WriteAllBytes(recTarget, File.ReadAllBytes(staged.StagedExePath));
+         string bak1 = Path.Combine(recDir, "AGDNS.exe.old-oprec1.bak");
+         File.WriteAllBytes(bak1, peOld);
+         string rp1 = WriteReceipt(bak1, expectedExeSha, "oprec1");
+         bool recOk = UpdateChecker.RecoverFromReceipt(rp1, out string recErr1);
+         Check(recOk && recErr1 == "" && UpdateChecker.ComputeFileSha256(recTarget) == oldSha && !File.Exists(rp1) && !File.Exists(bak1),
+          "O5-05: receipt recovery restores exact original after broken new EXE (offline restart, no actors)");
+         // externally replaced target: refuse, leave foreign bytes and receipt/backup untouched.
+         File.WriteAllBytes(recTarget, peThird);
+         File.WriteAllBytes(bak1, peOld);
+         string rp2 = WriteReceipt(bak1, expectedExeSha, "oprec2");
+         bool recExt = UpdateChecker.RecoverFromReceipt(rp2, out string recErr2);
+         Check(!recExt && recErr2 == "TARGET_EXTERNALLY_CHANGED" && UpdateChecker.ComputeFileSha256(recTarget) == thirdSha && File.Exists(rp2) && File.Exists(bak1),
+          "O5-05: externally replaced target is preserved untouched with receipt kept for diagnosis");
+         // namespace mismatch: backup outside the target directory is refused.
+         string otherDir = Path.Combine(updSandbox, "recover-other"); Directory.CreateDirectory(otherDir);
+         string bakOther = Path.Combine(otherDir, "AGDNS.exe.old-oprec3.bak"); File.WriteAllBytes(bakOther, peOld);
+         string rp3 = WriteReceipt(bakOther, expectedExeSha, "oprec3");
+         bool recNs = UpdateChecker.RecoverFromReceipt(rp3, out string recErr3);
+         Check(!recNs && recErr3 == "RECEIPT_NAMESPACE_MISMATCH" && UpdateChecker.ComputeFileSha256(recTarget) == thirdSha,
+          "O5-05: receipt whose backup lives in another namespace is refused");
+         // already-original idempotent re-entry: succeeds and consumes backup+receipt.
+         File.WriteAllBytes(recTarget, peOld);
+         File.WriteAllBytes(bak1, peOld);
+         string rp4 = WriteReceipt(bak1, expectedExeSha, "oprec4");
+         bool recIdem = UpdateChecker.RecoverFromReceipt(rp4, out string recErr4);
+         Check(recIdem && recErr4 == "" && UpdateChecker.ComputeFileSha256(recTarget) == oldSha && !File.Exists(rp4) && !File.Exists(bak1),
+          "O5-05: already-original target recovers idempotently");
+
+         // OX-01 fault matrix around the same receipt: each fault -> actual state -> safe next action.
+         {
+          // truncated receipt JSON: refused, target (new postimage) and backup untouched.
+          File.WriteAllBytes(recTarget, File.ReadAllBytes(staged.StagedExePath));
+          File.WriteAllBytes(bak1, peOld);
+          string rpT = WriteReceipt(bak1, expectedExeSha, "opox1");
+          string fullJson = File.ReadAllText(rpT);
+          File.WriteAllText(rpT, fullJson.Substring(0, fullJson.Length / 2));
+          bool recTrunc = UpdateChecker.RecoverFromReceipt(rpT, out string recErrT);
+          Check(!recTrunc && recErrT == "RECEIPT_INVALID" && UpdateChecker.ComputeFileSha256(recTarget) == expectedExeSha && File.Exists(bak1),
+           "OX-01 fault=truncated-receipt: refused, postimage and backup preserved for manual recovery");
+          // missing backup: refused by name, target untouched.
+          File.Delete(bak1);
+          string rpM = WriteReceipt(bak1, expectedExeSha, "opox2");
+          bool recMiss = UpdateChecker.RecoverFromReceipt(rpM, out string recErrM);
+          Check(!recMiss && recErrM == "RECEIPT_BACKUP_MISSING" && UpdateChecker.ComputeFileSha256(recTarget) == expectedExeSha && File.Exists(rpM),
+           "OX-01 fault=missing-backup: refused by code, receipt retained");
+          // two simultaneous resumes: final state is the exact original, receipt consumed exactly by the winner.
+          File.WriteAllBytes(bak1, peOld);
+          string rpD = WriteReceipt(bak1, expectedExeSha, "opox3");
+          var resume1 = Task.Run(() => UpdateChecker.RecoverFromReceipt(rpD, out _));
+          var resume2 = Task.Run(() => UpdateChecker.RecoverFromReceipt(rpD, out _));
+          Task.WaitAll(resume1, resume2);
+          Check(UpdateChecker.ComputeFileSha256(recTarget) == oldSha && !File.Exists(rpD),
+           "OX-01 fault=double-resume: simultaneous recovery converges to the exact original, receipt consumed");
+         // OX-05 adversarial receipt shapes: backup==target and duplicate keys must refuse without touching the target.
+         {
+          File.WriteAllBytes(recTarget, peOld);
+          string rpSelf = WriteReceipt(recTarget, expectedExeSha, "opoxself");
+          bool recSelf = UpdateChecker.RecoverFromReceipt(rpSelf, out string recErrSelf);
+          Check(!recSelf && recErrSelf == "RECEIPT_NAMESPACE_MISMATCH" && UpdateChecker.ComputeFileSha256(recTarget) == oldSha && File.Exists(recTarget),
+           "OX-05: receipt whose backup is the target itself is refused and the target survives");
+          File.WriteAllBytes(recTarget, File.ReadAllBytes(staged.StagedExePath));
+          File.WriteAllBytes(bak1, peOld);
+          string rpDup = WriteReceipt(bak1, expectedExeSha, "opoxdup");
+          string dupJson = File.ReadAllText(rpDup).Replace("\"OperationId\":\"opoxdup\"", "\"OperationId\":\"opoxdup\",\"OperationId\":\"other\"");
+          File.WriteAllText(rpDup, dupJson);
+          bool recDup = UpdateChecker.RecoverFromReceipt(rpDup, out string recErrDup);
+          Check(!recDup && recErrDup == "RECEIPT_INVALID" && UpdateChecker.ComputeFileSha256(recTarget) == expectedExeSha,
+           "OX-05: duplicate-key receipt is refused before any restore");
+         }
+         }
+        }
+        }
       } finally {
        try { Directory.Delete(updSandbox, true); } catch { }
       }
@@ -1481,9 +1610,134 @@ namespace AntigravityGeminiDns {
        if (canAnimate) {
         anim.To(0f);
         Check(anim.Target == 0f, "122-FINAL-PERF: Re-enabling UI animations allows Anim to transition cleanly again");
+        // O4-05 hide cycle: hiding the owner (tray/minimize) snaps to the final frame and stops stepping.
+        anim.To(1f);
+        dummy.Hide();
+        for (int i = 0; i < 60; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(5); }
+        Check(anim.Value == 1f, "O4-05: hiding the owner snaps Anim to its final frame instead of invalidating in the tray");
+        dummy.Show();
        }
       } finally {
        Motion.Configure(prevInteractive, prevUser);
+      }
+     }
+
+     // 1.2.3 CompactDialog DPI overlap regression tests (96 / 120 / 144 / 192 DPI x RU / EN)
+     {
+      bool prevLang = L.En;
+      try {
+       foreach (bool en in new[] { false, true }) {
+        L.En = en;
+        string[] messages = {
+         L.T("Сбросить настройки программы, кэш замеров и сохранённое доверие к провайдерам к значениям по умолчанию?\n\nСвои профили (custom-profiles.json), автозапуск Windows и хранилище патчера не затрагиваются."),
+         L.T("Мост сейчас активен — его работа и системные правила DNS не будут затронуты.\n\nСбросить только безопасные настройки интерфейса (язык, трей, уведомления, кэш замеров и браузер) к значениям по умолчанию? Сохранённое доверие к активному провайдеру, свои профили (custom-profiles.json), автозапуск и хранилище патчера сохранятся."),
+         L.T("Применить патч к файлу приложения?") + "\n\n" + L.T("Цель: ") + "CLI (agy)\nC:\\Users\\demo\\AppData\\Local\\agy\\bin\\agy.exe\n" + L.T("Правило: ") + "agy-cli-eligibility-1530-x64\n" + L.T("Цифровая подпись: изменение файла нарушит цифровую подпись Authenticode.") + "\n" + L.T("Права: если файл находится в защищённой папке, Windows запросит UAC.") + "\n" + L.T("Резервная копия: оригинал сохраняется в хранилище AGDNS и может быть возвращён кнопкой «Восстановить оригинал».")
+        };
+        foreach (string msg in messages) {
+         using var dlg = CompactDialog.CreateConfirmForTest(null, L.T("Сброс настроек"), msg, L.En ? "Reset" : "Сбросить", L.En ? "Cancel" : "Отмена", danger: true, defaultNo: true);
+         dlg.PrepareForCapture();
+         dlg.Show();
+         Application.DoEvents();
+         foreach (float scale in new[] { 1.0f, 1.25f, 1.5f, 2.0f }) {
+          dlg.RelayoutMessageForTest(scale);
+          Application.DoEvents();
+          var body = dlg.MessageBodyBoundsForTest;
+          var btns = dlg.MessageButtonBoundsForTest;
+          int needH = dlg.MeasuredBodyTextHeightForTest(scale);
+          bool noOverlap = btns.Length == 2 && btns.All(b => b.Top >= body.Bottom + (int)Math.Floor(8 * scale) && dlg.ClientRectangle.Contains(b)) && !btns[0].IntersectsWith(btns[1]);
+          bool fitsBody = body.Height >= needH - 2 && body.Right <= dlg.ClientSize.Width;
+          Check(noOverlap && fitsBody,
+           $"123-DLG: CompactDialog has zero text/button overlap and fits body text (en={en}, scale={scale:0.00}, body={body}, btns={string.Join(",", btns)}, needH={needH}, client={dlg.ClientSize})");
+         }
+         dlg.Close();
+        }
+       }
+      } finally {
+       L.En = prevLang;
+      }
+     }
+
+     // 1.2.3 Patch tab UI: no patchCts self-cancellation + instant UI refresh after Scan/Apply/Restore/ScanTarget + visual/DPI polish
+     {
+      string uiFxRoot = Path.Combine(Path.GetTempPath(), "agdns-123-patchui-" + Guid.NewGuid().ToString("N"));
+      string uiVault = Path.Combine(uiFxRoot, "vault");
+      string uiPending = Path.Combine(uiFxRoot, "pending");
+      string uiIdePath = Path.Combine(uiFxRoot, "Antigravity IDE", "resources", "app", "out", "main.js");
+      string uiIdeProd = Path.Combine(uiFxRoot, "Antigravity IDE", "resources", "app", "product.json");
+      string uiLsPath = Path.Combine(uiFxRoot, "Antigravity", "resources", "bin", "language_server.exe");
+      string uiLsPkg = Path.Combine(uiFxRoot, "Antigravity", "resources", "app", "package.json");
+      bool prevLang = L.En;
+      try {
+       Directory.CreateDirectory(Path.GetDirectoryName(uiIdePath));
+       Directory.CreateDirectory(Path.GetDirectoryName(uiLsPath));
+       Directory.CreateDirectory(Path.GetDirectoryName(uiLsPkg));
+       File.WriteAllText(uiIdePath, "function check(){return resetIsTierGCPTos(),this._productService.isGoogleInternal;}\n", new UTF8Encoding(false));
+       File.WriteAllText(uiIdeProd, "{\"ideVersion\":\"2.10.0\"}");
+       File.WriteAllBytes(uiLsPath, BuildSyntheticBinaryFromRule(PatchRuleCatalog.BuiltIn.Find("antigravity-ls-region-240-x64")));
+       File.WriteAllText(uiLsPkg, "{\"version\":\"2.40.0\"}");
+
+       L.En = false;
+       using var mfPatch = new MainForm(true);
+       mfPatch.PatchTestScanOptions = new PatchScanOptions { FixtureRoot = uiFxRoot, VaultRoot = uiVault, PendingRoot = uiPending, IncludeHostPaths = false, AllowScanCache = true };
+       mfPatch.PatchTestExecOptions = new PatchExecutionOptions { FixtureRoot = uiFxRoot, VaultRoot = uiVault, PendingRoot = uiPending, IncludeHostPaths = false, AllowElevation = false };
+       mfPatch.PatchTestConfirmHandler = (_, __) => true;
+       mfPatch.Show();
+       mfPatch.SelectTab(2);
+       Application.DoEvents();
+
+       // 1. Progressive scan populates all targets and renders active target cleanly.
+       mfPatch.SelectPatchTargetForTest(PatchTargetId.Antigravity);
+       Pump(mfPatch.RunPatchScanForTestAsync(allowScanCache: false), 10000);
+       Check(mfPatch.PatchStatusForTest(PatchTargetId.Antigravity)?.State == PatchState.Unpatched &&
+             mfPatch.PatchStatusForTest(PatchTargetId.AntigravityIde)?.State == PatchState.Unpatched &&
+             mfPatch.PatchStatusForTest(PatchTargetId.CliAgy)?.State == PatchState.NotInstalled &&
+             mfPatch.PatchApplyEnabledForTest && mfPatch.PatchRestoreIconForTest == IconKind.Undo,
+        "123-PATCH-UI: Progressive scan populates all 3 targets and sets IconKind.Undo on Restore button");
+
+       // 2. Apply must NOT self-cancel post-scan and MUST refresh badge/buttons/details immediately without extra clicks!
+       Pump(mfPatch.RunPatchApplyForTestAsync(), 10000);
+       Check(mfPatch.PatchStatusForTest(PatchTargetId.Antigravity)?.State == PatchState.Patched &&
+             mfPatch.PatchBadgeTextForTest == "Патч применён" &&
+             mfPatch.PatchRestoreEnabledForTest && !mfPatch.PatchApplyEnabledForTest &&
+             mfPatch.PatchNoteTextForTest == "" &&
+             !mfPatch.PatchCompatTextForTest.Contains("Региональное ограничение снято") &&
+             mfPatch.PatchOutputTextForTest.Contains("SHA-256") && mfPatch.PatchOutputTextForTest.Contains("language_server.exe"),
+        "123-PATCH-UI: Apply refreshes status/badge/buttons/details immediately (no patchCts self-cancellation, honest wording, no duplicate note)");
+
+       // 3. Restore must NOT self-cancel post-scan and MUST immediately return Unpatched!
+       Pump(mfPatch.RunPatchRestoreForTestAsync(), 10000);
+       Check(mfPatch.PatchStatusForTest(PatchTargetId.Antigravity)?.State == PatchState.Unpatched &&
+             mfPatch.PatchBadgeTextForTest == "Патч доступен" &&
+             mfPatch.PatchApplyEnabledForTest && !mfPatch.PatchRestoreEnabledForTest,
+        "123-PATCH-UI: Restore refreshes status/badge/buttons immediately without extra clicks");
+
+       // 4. Single-target ScanPatchTargetAsync (used by Browse/Reset/CopySwitch) must NOT self-cancel!
+       mfPatch.SelectPatchTargetForTest(PatchTargetId.AntigravityIde);
+       Pump(mfPatch.RunPatchScanTargetForTestAsync(PatchTargetId.AntigravityIde, allowScanCache: false), 10000);
+       Check(mfPatch.PatchStatusForTest(PatchTargetId.AntigravityIde)?.State == PatchState.Unpatched &&
+             mfPatch.PatchBadgeTextForTest == "Патч доступен",
+        "123-PATCH-UI: ScanPatchTargetAsync completes cleanly without self-cancelling token");
+
+       // 5. Visual & DPI fit check across states x RU/EN x 96/120/144/192 DPI (NotInstalled badge = "Не найдено" / "Not found", Scan button never clipped).
+       mfPatch.PatchTestScanOptions = null;
+       foreach (int dpi in new[] { 96, 120, 144, 192 }) {
+        UiSurfaceCheck.ChangeDpi(mfPatch, dpi);
+        Application.DoEvents();
+        foreach (bool en in new[] { false, true }) {
+         mfPatch.ApplyLanguage(en);
+         mfPatch.SelectPatchTargetForTest(PatchTargetId.CliAgy); // NotInstalled
+         Application.DoEvents();
+         string expectedNotFound = en ? "Not found" : "Не найдено";
+         var probs = mfPatch.PatchLayoutProblemsForTest();
+         Check(mfPatch.PatchBadgeTextForTest == expectedNotFound && mfPatch.PatchBadgeFitsForTest() &&
+               mfPatch.PatchScanButtonFitsForTest() && probs.Count == 0,
+          $"123-PATCH-DPI: NotInstalled badge & Scan button fit cleanly without clipping (dpi={dpi}, formDpi={mfPatch.DeviceDpi}, formSz={mfPatch.ClientSize}, en={en}, badge='{mfPatch.PatchBadgeTextForTest}', probs={string.Join("; ", probs)})");
+        }
+       }
+       UiSurfaceCheck.ChangeDpi(mfPatch, 96);
+      } finally {
+       L.En = prevLang;
+       try { Directory.Delete(uiFxRoot, true); } catch { }
       }
      }
    }

@@ -84,7 +84,7 @@ function Use-JournalReference {if($script:JournalReferencePath -ne $script:State
 $script:Root=Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'AntigravityDnsUnlocker'   # compatibility name, shared with older builds (docs/COMPATIBILITY-IDENTIFIERS.md); the known folder, as the exe does (an environment variable can be set by the user)
 $script:StatePath=Join-Path $script:Root 'state.json'
 # The exe passes its own (or, when elevated, its hash-verified protected copy's) path; the sibling lookup remains for library/test use.
-$script:Exe=if($PSBoundParameters.ContainsKey('ExePath') -and $ExePath){$ExePath}else{Join-Path $PSScriptRoot 'AntigravityGeminiDns.exe'}
+$script:Exe=if($PSBoundParameters.ContainsKey('ExePath') -and $ExePath){$ExePath}else{Join-Path $PSScriptRoot 'AGDNS.exe'}
 $script:RunPath='HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 
 function Test-Admin {
@@ -728,10 +728,21 @@ function Get-FailedSystemHosts($Answers,$Net,$ServerSet,[bool]$Unencrypted=$fals
  }catch{}
  return @($failed)
 }
-function Remove-StaleAgdnsRules($StaleRules) {
+function Test-JournalConfirmedAgdnsRule($Rule,$State) {
+ if($null -eq $Rule -or $null -eq $State -or !$State.PSObject.Properties['Owner'] -or !$State.PSObject.Properties['Rules']){return $false}
+ if($Rule.Comment -ne ('AgDns:'+$State.Owner) -or $Rule.DisplayName -ne ('AgDns '+$State.Owner)){return $false}
+ $intent=@($State.Rules | Where-Object {$_.Name -eq $Rule.Name})
+ if($intent.Count -ne 1){return $false}
+ try{Assert-OwnedRule $Rule $State $intent[0].Namespace}catch{return $false}
+ return $true
+}
+function Remove-StaleAgdnsRules($StaleRules,$State=$null,$AllowSignatureOnly=$false) {
  $removed=@()
  foreach($r in @($StaleRules)){
   if($null -eq $r -or !(Test-IsAgDnsRuleSignature $r)){continue}
+  # Automatic callers pass the journal state (possibly absent): a signature alone never deletes.
+  # Only the explicit resolve-stale path opts into signature-only, and it snapshots the preimage first.
+  if(!$AllowSignatureOnly -and !(Test-JournalConfirmedAgdnsRule $r $State)){continue}
   Remove-DnsClientNrptRule -Name $r.Name -Force -ErrorAction Stop | Out-Null
   $removed+=[string]$r.Name
  }
@@ -830,7 +841,7 @@ function Get-StatusFromObservation($s,$rules,$effective,$doh,$DohObserved=$false
   $state='Alternative active';$code='ALT_HOSTS_ACTIVE'
   if($cb.AltHosts.PSObject.Properties['ProfileName'] -and $cb.AltHosts.ProfileName){$resolver=[string]$cb.AltHosts.ProfileName}
   elseif($cb.AltHosts.PSObject.Properties['Template'] -and $cb.AltHosts.Template){$resolver=[string]$cb.AltHosts.Template}
- }elseif(!$active -and $altHostsFlag -and $altBlockState -in @('Missing','PartialOrDrifted','Unreadable') -and (!$s -or $s.Phase -eq 'Restored')){
+ }elseif(!$active -and $altHostsFlag -and $altBlockState -in @('Missing','PartialOrDrifted','Unreadable','Stale') -and (!$s -or $s.Phase -eq 'Restored')){
   $state='Failed (restorable)';$code='RECOVERY_REQUIRED'
   if($cb.AltHosts.PSObject.Properties['ProfileName'] -and $cb.AltHosts.ProfileName){$resolver=[string]$cb.AltHosts.ProfileName}
   elseif($cb.AltHosts.PSObject.Properties['Template'] -and $cb.AltHosts.Template){$resolver=[string]$cb.AltHosts.Template}
@@ -1441,6 +1452,16 @@ function Test-AltHostsBlockState($Backup,[string]$HostsFile='') {
   $expectedHosts+=$h
  }
  if(Test-HostsConflict $expectedHosts $HostsFile){return 'PartialOrDrifted'}
+ # O2-03: ALT addresses are validated at apply time and carry AltHosts.UpdatedUtc as their
+ # origin timestamp. Exactness of the block alone does not prove the addresses are still
+ # fresh: unknown age or older than 7 days is Stale until an explicit apply/resolve
+ # revalidates them (which rewrites UpdatedUtc). Stale never reports ActiveExact.
+ $altAgeOk=$false
+ if($Backup.AltHosts.PSObject.Properties['UpdatedUtc']){
+  $altUpdated=[DateTimeOffset]::MinValue
+  if([DateTimeOffset]::TryParse([string]$Backup.AltHosts.UpdatedUtc,[ref]$altUpdated) -and $altUpdated -ne [DateTimeOffset]::MinValue -and ([DateTimeOffset]::UtcNow-$altUpdated).TotalDays -le 7){$altAgeOk=$true}
+ }
+ if(!$altAgeOk){return 'Stale'}
  return 'ActiveExact'
 }
 function Test-HasAgdnsAltHostsBlock([string]$HostsFile='') {
@@ -1455,7 +1476,10 @@ function Clear-AgdnsAltHostsBlock([string]$HostsFile='') {
  if(!$HostsFile){$HostsFile=Get-HostsFilePath}
  $changed=$false
  $cb=Read-ConflictBackup
- if(Test-Path -LiteralPath $HostsFile){
+ $altApplied=@(if($cb -and $cb.PSObject.Properties['AltHosts'] -and $cb.AltHosts){@($cb.AltHosts.Applied)}else{@()})
+ # Without recorded Applied entries there is no preimage: retain the block instead of
+ # deleting by marker alone (explicit ResolveHosts remains the user-consented path).
+ if($altApplied.Count -gt 0 -and (Test-Path -LiteralPath $HostsFile)){
   $orig=@([IO.File]::ReadAllLines($HostsFile,[Text.UTF8Encoding]::new($false)))
   $stripped=@(Strip-OwnedAltHostsLines $orig $cb)
   if($stripped.Count -ne $orig.Count){Write-HostsLinesAtomic $HostsFile $stripped;$changed=$true}
@@ -1568,10 +1592,10 @@ function Get-FwOutboundBlockRules {
  }catch{return @()}
 }
 function Get-FwAllAgdnsCompatRules {
- try{return @(Get-NetFirewallRule -Group 'Antigravity-Gemini DNS' -ErrorAction SilentlyContinue | Select-Object Name,DisplayName)}catch{return @()}
+ try{return @(Get-NetFirewallRule -Group 'AGDNS' -ErrorAction SilentlyContinue | Select-Object Name,DisplayName)}catch{return @()}
 }
 function New-FwAllowRule([string]$Name,[string]$DisplayName,[string]$Program,[string]$Protocol='Any',[string[]]$RemoteAddress=@(),[string]$RemotePort='',[string]$Service='') {
- $params=@{Name=$Name;DisplayName=$DisplayName;Group='Antigravity-Gemini DNS';Direction='Outbound';Action='Allow';Enabled='True';Profile='Any';Protocol=$Protocol;ErrorAction='Stop'}
+ $params=@{Name=$Name;DisplayName=$DisplayName;Group='AGDNS';Direction='Outbound';Action='Allow';Enabled='True';Profile='Any';Protocol=$Protocol;ErrorAction='Stop'}
  if($Program){$params['Program']=$Program}
  if($Service){$params['Service']=$Service}
  if(@($RemoteAddress).Count -gt 0){$params['RemoteAddress']=@($RemoteAddress)}
@@ -1591,7 +1615,7 @@ function Assert-FwCompatRuleOwnedOrAbsent([string]$Name) {
   $g=if($ex.PSObject.Properties['Group']){[string]$ex.Group}else{''}
   $act=if($ex.PSObject.Properties['Action']){[string]$ex.Action}else{''}
   $dir=if($ex.PSObject.Properties['Direction']){[string]$ex.Direction}else{''}
-  if($g -cne 'Antigravity-Gemini DNS' -or $act -ine 'Allow' -or $dir -ine 'Outbound'){
+  if($g -cne 'AGDNS' -or $act -ine 'Allow' -or $dir -ine 'Outbound'){
    throw ('FIREWALL_OWNERSHIP_MISMATCH: '+$Name)
   }
  }
@@ -1614,6 +1638,7 @@ function Apply-State($selected,$net,[bool]$Unencrypted,$InitialLease=$null) {
  if($verifyHosts.Count -eq 0){throw $(if($analysis.ConflictCode){$analysis.ConflictCode}else{'NRPT_CONFLICT'})}
  if(!$Unencrypted -and (Test-DohRegistrationConflict $selected @())){throw 'DOH_REGISTRATION_CONFLICT'}
  $preCb=Read-ConflictBackup
+ $prevState=Read-State
  $hadAltHosts=($preCb -and $preCb.PSObject.Properties['AltHosts'] -and $preCb.AltHosts -and [bool]$preCb.AltHosts.Active) -or (Test-HasAgdnsAltHostsBlock)
  Initialize-StateDirectory
  $owner=[guid]::NewGuid().ToString('N')
@@ -1621,7 +1646,7 @@ function Apply-State($selected,$net,[bool]$Unencrypted,$InitialLease=$null) {
  Save-State $s
  try {
   Invoke-EngineCheckpoint 'ApplyingJournal'
-  $cleanedStale=@(Remove-StaleAgdnsRules $analysis.StaleAgdns)
+  $cleanedStale=@(Remove-StaleAgdnsRules $analysis.StaleAgdns $prevState)
   foreach($d in @($s.Doh | Where-Object {$_.Created})) {
    $d.Ownership='Pending';Save-State $s;Invoke-EngineCheckpoint 'PendingDohJournal'
    Add-DnsClientDohServerAddress -ServerAddress $d.Server -DohTemplate $d.Template -AllowFallbackToUdp $false -AutoUpgrade $true -ErrorAction Stop | Out-Null
@@ -1693,6 +1718,7 @@ function Apply-State($selected,$net,[bool]$Unencrypted,$InitialLease=$null) {
   $status | Add-Member -NotePropertyName DnsCacheFlushed -NotePropertyValue $cacheFlushed -Force
   $status | Add-Member -NotePropertyName ContextRevision -NotePropertyValue $context -Force
   $status | Add-Member -NotePropertyName StaleRulesCleaned -NotePropertyValue @($cleanedStale) -Force
+  $status | Add-Member -NotePropertyName StaleAgdnsSuspectsRetained -NotePropertyValue @($analysis.StaleAgdns | Where-Object {[string]$_.Name -notin @($cleanedStale)} | ForEach-Object {[string]$_.Name}) -Force
   $status | Add-Member -NotePropertyName ForeignHealth -NotePropertyValue @($foreignHealth) -Force
   return $status
  }catch {
@@ -1892,7 +1918,16 @@ function Invoke-ResolveConflicts {
  }
 
  if($doStale -and @($analysis.StaleAgdns).Count -gt 0){
-  $resolvedStale=@(Remove-StaleAgdnsRules $analysis.StaleAgdns)
+  # Explicit resolve-stale is the user-consented signature path: snapshot every preimage into
+   # conflict-backup (PermanentCleanup, so a later disconnect-restore does not resurrect it)
+   # and persist before deleting, keeping the removal recoverable via --rollback-conflicts.
+   foreach($sr in @($analysis.StaleAgdns)){
+    if(@($cb.NrptRules | Where-Object {$_.Name -eq $sr.Name}).Count -eq 0){
+     $cb.NrptRules=@(@($cb.NrptRules)+[pscustomobject]@{RestorePolicy='PermanentCleanup';Name=[string]$sr.Name;Namespace=@($sr.Namespace | Where-Object {$_});NameServers=@(Split-Servers $sr.NameServers);DisplayName=$(if($sr.PSObject.Properties['DisplayName']){[string]$sr.DisplayName}else{''});Comment=$(if($sr.PSObject.Properties['Comment']){[string]$sr.Comment}else{''});NameEncoding=$(if($sr.PSObject.Properties['NameEncoding'] -and $sr.NameEncoding){[string]$sr.NameEncoding}else{'Disable'});DirectAccessEnabled=$false;DirectAccessDnsServers=@();DirectAccessProxyName='';DirectAccessProxyType='';DirectAccessQueryIPsecEncryption='';DirectAccessQueryIPsecRequired=$false;DnsSecEnabled=$false;DnsSecQueryIPsecEncryption='';DnsSecQueryIPsecRequired=$false;DnsSecValidationRequired=$false;IPsecCARestriction='';Action='Removed';RemainingNamespaces=@();Source='AgDnsStaleSignature'})
+    }
+   }
+   Save-ConflictBackup $cb
+   $resolvedStale=@(Remove-StaleAgdnsRules $analysis.StaleAgdns $null $true)
  }
 
  if($ResolveNrpt){
@@ -2317,7 +2352,8 @@ function Invoke-RollbackConflicts([switch]$OnlyRestoreOnDisconnect,[switch]$Skip
 # A restore answers with the status after it (Status field), so the window needs no second engine start. A status that cannot be read is simply left out.
 function Invoke-Restore {
  Assert-AssistedContext
- $r=Restore-State (Read-State)
+ $preRestoreState=Read-State
+ $r=Restore-State $preRestoreState
  $cb=$null;$cbErr=$null
  try{$cb=Read-ConflictBackup}catch{$cbErr=$_.Exception.Message}
  $conflictRollback=$null
@@ -2326,13 +2362,20 @@ function Invoke-Restore {
   $conflictRollback=Invoke-RollbackConflicts -OnlyRestoreOnDisconnect -SkipContextCheck
   $r | Add-Member -NotePropertyName ConflictRollback -NotePropertyValue $conflictRollback -Force
  }elseif(!$cbErr){
-  # Even if conflict-backup.json is absent, remove only AGDNS-owned # AGDNS_ALT entries and markers, preserving foreign lines.
+  # Without a readable conflict backup there is no preimage proving any # AGDNS_ALT line is ours:
+  # retain the whole block (foreign lines included) and report it instead of deleting by marker.
+  # A backup with recorded Applied entries is the confirmed path and strips exactly those lines.
   $hostsFile=Get-HostsFilePath
   if(Test-Path -LiteralPath $hostsFile){
    try{
     $orig=@([IO.File]::ReadAllLines($hostsFile,[Text.UTF8Encoding]::new($false)))
-    $stripped=@(Strip-OwnedAltHostsLines $orig $null)
-    if($stripped.Count -ne $orig.Count){Write-HostsLinesAtomic $hostsFile $stripped;[void](Clear-DnsResolverCache)}
+    $altApplied=@(if($cb -and $cb.PSObject.Properties['AltHosts'] -and $cb.AltHosts){@($cb.AltHosts.Applied)}else{@()})
+    if($altApplied.Count -gt 0){
+     $stripped=@(Strip-OwnedAltHostsLines $orig $cb)
+     if($stripped.Count -ne $orig.Count){Write-HostsLinesAtomic $hostsFile $stripped;[void](Clear-DnsResolverCache)}
+    }elseif(@($orig | Where-Object {$_ -match '# AGDNS_ALT(\s|$)'}).Count -gt 0){
+     $r | Add-Member -NotePropertyName AltHostsSuspectsRetained -NotePropertyValue $true -Force
+    }
    }catch{}
   }
  }
@@ -2341,19 +2384,30 @@ function Invoke-Restore {
  try{
   $postRules=@(Get-Rules)
   $orphanAgdns=@($postRules | Where-Object {Test-IsAgDnsRuleSignature $_})
-  if($orphanAgdns.Count -gt 0){$staleCleaned=@(Remove-StaleAgdnsRules $orphanAgdns)}
+  if($orphanAgdns.Count -gt 0){
+    $staleCleaned=@(Remove-StaleAgdnsRules $orphanAgdns $preRestoreState)
+    $staleSuspects=@($orphanAgdns | Where-Object {[string]$_.Name -notin @($staleCleaned)} | ForEach-Object {[string]$_.Name})
+    if($staleSuspects.Count -gt 0){$r | Add-Member -NotePropertyName StaleAgdnsSuspectsRetained -NotePropertyValue @($staleSuspects) -Force}
+   }
  }catch{}
  if($staleCleaned.Count -gt 0){$r | Add-Member -NotePropertyName StaleRulesCleaned -NotePropertyValue @($staleCleaned) -Force}
  # Clean any orphaned AGDNS-Compat-* firewall rules not retained by PermanentCleanup in conflict-backup.json.
  # When conflict-backup.json is unreadable/corrupt ($cbErr), preserve firewall rules instead of assuming none are PermanentCleanup.
  if(!$cbErr){
   try{
-   $retainedFw=@()
    $cbAfter=$null;try{$cbAfter=Read-ConflictBackup}catch{}
-   if($cbAfter -and $cbAfter.PSObject.Properties['FirewallAllowRules']){$retainedFw=@($cbAfter.FirewallAllowRules | ForEach-Object {[string]$_.Name})}
-   foreach($fwRule in @(Get-FwAllAgdnsCompatRules)){
-    if($fwRule -and $fwRule.Name -like 'AGDNS-Compat-*' -and ($fwRule.Name -notin $retainedFw)){
-     try{Remove-FwCompatRule $fwRule.Name}catch{}
+   if($null -eq $cbAfter){
+    # No readable conflict backup: retained PermanentCleanup rules cannot be distinguished
+    # from orphans by name prefix alone, so preserve every AGDNS-Compat rule and report it.
+    $fwSuspects=@(Get-FwAllAgdnsCompatRules | Where-Object {$_.Name -like 'AGDNS-Compat-*'} | ForEach-Object {[string]$_.Name})
+    if($fwSuspects.Count -gt 0){$r | Add-Member -NotePropertyName FirewallCompatSuspectsRetained -NotePropertyValue @($fwSuspects) -Force}
+   }else{
+    $retainedFw=@()
+    if($cbAfter.PSObject.Properties['FirewallAllowRules']){$retainedFw=@($cbAfter.FirewallAllowRules | ForEach-Object {[string]$_.Name})}
+    foreach($fwRule in @(Get-FwAllAgdnsCompatRules)){
+     if($fwRule -and $fwRule.Name -like 'AGDNS-Compat-*' -and ($fwRule.Name -notin $retainedFw)){
+      try{Remove-FwCompatRule $fwRule.Name}catch{}
+     }
     }
    }
   }catch{}

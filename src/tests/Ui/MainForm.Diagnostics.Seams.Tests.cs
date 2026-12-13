@@ -2,7 +2,7 @@ using System;
 using System.Drawing;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public sealed partial class MainForm {
   internal bool DiagnosticEmbeddedForTest=>diagnosticPanel!=null&&diagnosticPanel.Visible&&diagnosticPanel.Parent==this&&diagnosticPanel.Bottom<=nav.Top;
   internal bool DiagnosticRecheckEnabledForTest=>diagnosticView?.RecheckEnabled==true;

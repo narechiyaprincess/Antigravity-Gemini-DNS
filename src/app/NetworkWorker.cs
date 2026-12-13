@@ -7,7 +7,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // One request, one read-only operation, then process exit — or, in session mode, many requests inside one process.
  // Entered before any UI/profile/writer routing.
  internal static class NetworkWorker {

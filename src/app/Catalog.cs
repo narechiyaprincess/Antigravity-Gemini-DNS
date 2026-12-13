@@ -7,7 +7,7 @@ using System.Net;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // Documentary qualification is never a route, consent, capability or live-readiness grant.
  [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
  public sealed class ProviderSourceEvidence {

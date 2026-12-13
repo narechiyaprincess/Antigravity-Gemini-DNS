@@ -5,7 +5,7 @@ using System.Threading;
 using Microsoft.Win32;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class OfflineTests {
   internal static int RunSemanticTrustTests(){try{RunStage01TrustTests();Console.WriteLine("SEMANTIC_TRUST_PASS "+passed);return 0;}catch(Exception e){Console.Error.WriteLine(e);return 1;}}
   static void RunStage01TrustTests(){
@@ -84,6 +84,10 @@ namespace AntigravityGeminiDns {
      Check(!form.AssistedTrust(prepared,cancel.Token)&&!ConnectionTrust.CoversPrepared(prepared),"trust: cancel during final modal persists no grant");
      form.ConsentPrompt=(title,detail)=>false;
      Check(!form.AssistedTrust(prepared)&&!ConnectionTrust.CoversPrepared(prepared),"trust: final consent refusal persists no grant");
+      var plainBefore=f.State with{Output="{\"DohSupported\":false}"};
+      var plainPrepared=prepared with{Before=plainBefore};
+      string plainDetail="";form.ConsentPrompt=(title,detail)=>{plainDetail=detail;return false;};
+      Check(!form.AssistedTrust(plainPrepared)&&plainDetail.Contains("(Plain)")&&!ConnectionTrust.CoversPrepared(plainPrepared),"O2-02 trust: plain route without native DoH is disclosed before consent and refusal persists no grant");
     }
     using(var store=Registry.CurrentUser.CreateSubKey(isolated))store.SetValue(key,"{}",RegistryValueKind.String);
     Check(!ConnectionTrust.Covers(request),"trust: malformed record fails closed");

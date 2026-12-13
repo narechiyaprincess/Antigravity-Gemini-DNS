@@ -3,15 +3,15 @@
 The same `AssistedCoordinator` is used by main/tray/scope UI actions and the bounded CLI. Engine continues to own Windows writes, protected staging, its native journal and the cross-process mutation lock. This path requires no broker, resolver, global proxy or durable scenario lease. Native Windows apply/restore acceptance is separate from offline verification. When the GUI already has administrator rights, its bounded automatic repair can reapply the current bridge; an ordinary process does not request UAC without user action.
 
 ```
-AntigravityGeminiDns.exe --assisted-do-nothing
-AntigravityGeminiDns.exe --assisted-observe
-AntigravityGeminiDns.exe --assisted-inspect
-AntigravityGeminiDns.exe --assisted-direct
-AntigravityGeminiDns.exe --assisted-connect --profile geohide
-AntigravityGeminiDns.exe --assisted-connect --profile geohide --trust-proxy
-AntigravityGeminiDns.exe --assisted-native --profile geohide --trust-proxy
-AntigravityGeminiDns.exe --assisted-disable
-AntigravityGeminiDns.exe --assisted-contract-test
+AGDNS.exe --assisted-do-nothing
+AGDNS.exe --assisted-observe
+AGDNS.exe --assisted-inspect
+AGDNS.exe --assisted-direct
+AGDNS.exe --assisted-connect --profile geohide
+AGDNS.exe --assisted-connect --profile geohide --trust-proxy
+AGDNS.exe --assisted-native --profile geohide --trust-proxy
+AGDNS.exe --assisted-disable
+AGDNS.exe --assisted-contract-test
 ```
 
 `--assisted-do-nothing` performs no backend work. Observe/inspect are read-only with respect to Windows DNS policy, though normal verified script staging may create application files. Direct uses the S03 bounded system DNS/TCP/TLS/HEAD path only when no owned active or conflicting policy exists. A pass claims **IPv4 transport only**, through the current OS/VPN/TUN, and never account/model/stream success. An active bridge is never called Direct. IPv6 and browser/app resolver attribution retain independent UNKNOWN outcomes. Auto tries Direct first; Native explicitly requests native policy. Redirect/uncertain network evidence suspends fallback rather than diagnosing a captive portal or repairing Windows.

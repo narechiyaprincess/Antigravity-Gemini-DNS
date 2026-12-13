@@ -1,7 +1,7 @@
 using System;
 using System.Drawing;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public sealed partial class MainForm {
   // Construction policy is private and immutable. The product only creates the live session;
   // the stand implements its isolated environment in its own partial, before any UI work starts.

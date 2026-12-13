@@ -2,7 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  internal sealed class FakeReadOnlyUiServices:IReadOnlyUiServices {
   internal Func<string,string[],CancellationToken,Task<SpeedResult>> Speed;
   internal Func<CancellationToken,Task<(int Code,string Output)>> Status;

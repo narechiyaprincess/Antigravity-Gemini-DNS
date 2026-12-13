@@ -10,7 +10,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class OfflineTests {
   static int passed;
   static void Check(bool value,string label){if(!value)throw new Exception("FAIL "+label);Console.WriteLine("PASS "+label);passed++;}
@@ -191,14 +191,14 @@ namespace AntigravityGeminiDns {
      string ours1=Path.Combine(dir,"ours1.exe");File.Copy(self,ours1,true);
      // The fixture owns this disposable copy. Optical provisioning can propagate ReadOnly.
      File.SetAttributes(ours1,File.GetAttributes(ours1)&~FileAttributes.ReadOnly);
-     string gone=Path.Combine(dir,"gone","AntigravityGeminiDns.exe");
+     string gone=Path.Combine(dir,"gone","AGDNS.exe");
      void SeedEntry(string target){using var key=Microsoft.Win32.Registry.CurrentUser.CreateSubKey(isoKey);key.SetValue(AutostartHelper.ValueName,"\""+target+"\" --minimized");}
      Check(AutostartHelper.SamePath(src,src.ToUpperInvariant())&&!AutostartHelper.SamePath(src,ours1)&&AutostartHelper.SamePath("\""+src+"\"",src),"autostart: path comparison ignores case and quotes");
      // the entry names a file that is gone: quietly moved to this exe
      SeedEntry(gone);
      Check(AutostartHelper.RepointIfMissing(self)&&AutostartHelper.IsEnabled(self)&&AutostartHelper.CurrentTarget()==self,"autostart: an entry whose file is gone is quietly pointed at the running exe");
      string absentRoot=Enumerable.Range('D',23).Select(c=>((char)c)+":\\").FirstOrDefault(r=>!Directory.Exists(r));
-     if(absentRoot!=null){string onStick=Path.Combine(absentRoot,"Apps","AntigravityGeminiDns.exe");SeedEntry(onStick);
+     if(absentRoot!=null){string onStick=Path.Combine(absentRoot,"Apps","AGDNS.exe");SeedEntry(onStick);
       Check(!AutostartHelper.RepointIfMissing(self)&&AutostartHelper.SamePath(AutostartHelper.CurrentTarget(),onStick),"autostart: an entry on a drive that is not there now (USB stick, offline share) is left alone");}
      AutostartHelper.SetEnabled(true,ours1);
      Check(!AutostartHelper.RepointIfMissing(self)&&AutostartHelper.SamePath(AutostartHelper.CurrentTarget(),ours1),"autostart: an entry whose file exists (another copy) is left alone at start");
@@ -237,7 +237,7 @@ namespace AntigravityGeminiDns {
     string root=Path.Combine(dir,"elevated");
     var prep=ScriptStore.Prepare(true,root,src);
     Check(File.Exists(prep.ExePath)&&prep.ExeSha256==ScriptStore.Sha256File(src)&&ScriptStore.Sha256File(prep.ExePath)==prep.ExeSha256&&ScriptStore.ScriptNames.All(n=>File.Exists(prep.Script(n))),"elevated staging: scripts and a hash-verified exe copy are placed together");
-    File.AppendAllText(prep.ExePath,"x");bool caught=false;try{ScriptStore.Verify(prep);}catch(IOException e){caught=e.Message.Contains("AntigravityGeminiDns.exe");}
+    File.AppendAllText(prep.ExePath,"x");bool caught=false;try{ScriptStore.Verify(prep);}catch(IOException e){caught=e.Message.Contains("AGDNS.exe");}
     Check(caught,"elevated staging: a modified exe copy is detected before launch");
     var again=ScriptStore.Prepare(true,root,src);ScriptStore.Verify(again);
     Check(ScriptStore.Sha256File(again.ExePath)==again.ExeSha256,"elevated staging: re-staging replaces a modified exe copy");
@@ -1331,7 +1331,7 @@ namespace AntigravityGeminiDns {
    // operation history: bounded, local, never throws
    string hist=Path.Combine(Path.GetTempPath(),"agdns-hist-"+Guid.NewGuid().ToString("N")+".json");
    try {
-    var h=new OperationHistory(hist);for(int i=1;i<=60;i++)h.Append("enable","C"+i,true,"p",new DateTime(2026,10,12,0,0,0,DateTimeKind.Utc).AddMinutes(i));
+    var h=new OperationHistory(hist);for(int i=1;i<=60;i++)h.Append("enable","C"+i,true,"p",DateTime.UtcNow.AddMinutes(i));
     var loaded=h.Load();
     Check(loaded.Length==OperationHistory.MaxEntries&&loaded.Last().Code=="C60"&&loaded.First().Code=="C11","report: the operation history keeps the last 50 entries");
     File.WriteAllText(hist,"{ corrupt");Check(h.Load().Length==0,"report: a corrupt history file reads as empty");

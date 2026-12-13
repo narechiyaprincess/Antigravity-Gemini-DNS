@@ -8,7 +8,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // Framed JSON service channel over the engine's stderr (requests) and stdin (responses):
  //   engine -> program (stderr): {"Svc":1,"Id":n,"Op":"...",...}
  //   program -> engine (stdin):  {"Id":n,"Ok":true,"Svc":1,"Result":...}
@@ -18,6 +18,10 @@ namespace AntigravityGeminiDns {
   // Both directions are bounded like the worker protocol: a request or an answer never exceeds 1 MiB.
   internal const int MaximumLine=1024*1024;
   internal static readonly JsonSerializerOptions Compact=new JsonSerializerOptions{IncludeFields=true};
+   // O1-03: process-wide single-flight admission for the only channel writers. The pump is
+   // sequential per Attached instance, but Dispatch itself must never run two zapret mutations
+   // concurrently (two channels / two callers in one process, or a future concurrent pump).
+   static readonly SemaphoreSlim ZapretWriterGate=new(1,1);
   const string RequestPrefix="{\"Svc\":";
 
   internal sealed class Attached:IDisposable {
@@ -119,6 +123,7 @@ namespace AntigravityGeminiDns {
     if(!done){try{done=pump.Wait(500);}catch{done=pump.IsCompleted;}}
     var owned=Interlocked.Exchange(ref session,null);try{owned?.Dispose();}catch{}
     if(done){try{channelCts.Dispose();}catch{}}
+    else{pump.ContinueWith(_=>{try{channelCts.Dispose();}catch{}},TaskScheduler.Default);}
    }
   }
 
@@ -179,7 +184,35 @@ namespace AntigravityGeminiDns {
    return full;
   }
 
-  // One channel operation. Every answer is produced by vetted C# code; read-only queries work for all callers,
+  // The only writers on this channel. A second concurrent mutation is refused immediately
+   // (never queued behind the first), and the gate is released on every outcome — fault included —
+   // so a later retry is admitted once the first mutation reaches its terminal result.
+   static object DispatchZapretMutation(string operation,JsonElement root,bool allowZapretMutation) {
+    if(!allowZapretMutation)throw new UnauthorizedAccessException("ENGINE_ZAPRET_NOT_ADMITTED");
+    if(!ZapretWriterGate.Wait(0))throw new InvalidOperationException("ENGINE_ZAPRET_MUTATION_IN_PROGRESS");
+    try {
+     if(operation=="zapret-apply") {
+      string[] servers=Texts(root,"Servers");
+      string template=Text(root,"Template");
+      string[] targets=Texts(root,"Targets");
+      string policy=Text(root,"RestorePolicy");
+      string machineRoot=ValidateMachineRoot(Text(root,"MachineRoot"));
+#if TESTS
+      return ConflictResolver.ExecuteElevatedZapretApply(servers,template,targets,policy,machineRoot,MachineZapretVerifierOverride);
+#else
+      return ConflictResolver.ExecuteElevatedZapretApply(servers,template,targets,policy,machineRoot);
+#endif
+     }
+     bool onlyRestoreOnDisconnect=root.TryGetProperty("OnlyRestoreOnDisconnect",out var o)&&o.ValueKind==JsonValueKind.True;
+     string rollbackRoot=ValidateMachineRoot(Text(root,"MachineRoot"));
+#if TESTS
+     return ConflictResolver.ExecuteElevatedZapretRollback(onlyRestoreOnDisconnect,rollbackRoot,MachineZapretVerifierOverride);
+#else
+     return ConflictResolver.ExecuteElevatedZapretRollback(onlyRestoreOnDisconnect,rollbackRoot);
+#endif
+    }finally{ZapretWriterGate.Release();}
+   }
+   // One channel operation. Every answer is produced by vetted C# code; read-only queries work for all callers,
   // while privileged Zapret file/backup operations require explicit admission from the elevated caller.
   internal static object Dispatch(string operation,JsonElement root,CancellationToken ct=default,bool allowZapretMutation=false) {
    ct.ThrowIfCancellationRequested();
@@ -222,29 +255,8 @@ namespace AntigravityGeminiDns {
      return Program.InScope(core,gemini,google,()=>Program.Network(servers.Length>0?servers:null,string.IsNullOrWhiteSpace(template)?null:template,includePlain,ct).GetAwaiter().GetResult());
     }
     case "route":return new{RouteContext=EvidenceContext.RouteContext(Texts(root,"Servers"))};
-    case "zapret-apply": {
-     if(!allowZapretMutation)throw new UnauthorizedAccessException("ENGINE_ZAPRET_NOT_ADMITTED");
-     string[] servers=Texts(root,"Servers");
-     string template=Text(root,"Template");
-     string[] targets=Texts(root,"Targets");
-     string policy=Text(root,"RestorePolicy");
-     string machineRoot=ValidateMachineRoot(Text(root,"MachineRoot"));
-#if TESTS
-     return ConflictResolver.ExecuteElevatedZapretApply(servers,template,targets,policy,machineRoot,MachineZapretVerifierOverride);
-#else
-     return ConflictResolver.ExecuteElevatedZapretApply(servers,template,targets,policy,machineRoot);
-#endif
-    }
-    case "zapret-rollback": {
-     if(!allowZapretMutation)throw new UnauthorizedAccessException("ENGINE_ZAPRET_NOT_ADMITTED");
-     bool onlyRestoreOnDisconnect=root.TryGetProperty("OnlyRestoreOnDisconnect",out var o)&&o.ValueKind==JsonValueKind.True;
-     string machineRoot=ValidateMachineRoot(Text(root,"MachineRoot"));
-#if TESTS
-     return ConflictResolver.ExecuteElevatedZapretRollback(onlyRestoreOnDisconnect,machineRoot,MachineZapretVerifierOverride);
-#else
-     return ConflictResolver.ExecuteElevatedZapretRollback(onlyRestoreOnDisconnect,machineRoot);
-#endif
-    }
+    case "zapret-apply":
+     case "zapret-rollback":return DispatchZapretMutation(operation,root,allowZapretMutation);
     default:throw new ArgumentException("Unknown operation");
    }
   }

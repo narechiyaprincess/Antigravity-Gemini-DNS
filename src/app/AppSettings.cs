@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public sealed class AppSettings {
   public bool CloseToTray=true;
   public bool StartHidden=true;
@@ -36,6 +36,7 @@ namespace AntigravityGeminiDns {
   public bool AutoFailover;   // off by default: a confirmed provider failure is offered, never switched by itself
   public bool AnimationsEnabled=true;
   public bool AutoCheckUpdates=true;
+  public string Channel="stable";   // local machine channel identity (never exported via ConfigFile); this Stable build refuses beta/unknown channels fail-closed
   public int UpdateCheckIntervalHours=0;
   public string LastUpdateCheckUtc="",LastUpdateLatestVersion="",LastUpdateReleaseUrl="";
   public string LastUpdateAssetName="",LastUpdateAssetUrl="",LastUpdateAssetDigestSha256="",LastUpdateChecksumName="",LastUpdateChecksumUrl="";

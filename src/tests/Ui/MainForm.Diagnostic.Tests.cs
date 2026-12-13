@@ -4,7 +4,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public sealed partial class MainForm {
   internal FakeDiagnosticUiServices DiagnosticTestServices=>diagnosticUi as FakeDiagnosticUiServices??throw new InvalidOperationException("Diagnostic test services require a smoke form");
   [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]

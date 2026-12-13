@@ -5,15 +5,15 @@
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>disable</Nullable>
-    <AssemblyName>AntigravityGeminiDns</AssemblyName>
-    <Version>1.2.2</Version>
-    <Product>Antigravity-Gemini DNS</Product>
-    <AssemblyTitle>Antigravity-Gemini DNS</AssemblyTitle>
+    <AssemblyName>AGDNS</AssemblyName>
+    <Version>1.2.3</Version>
+    <Product>AGDNS</Product>
+    <AssemblyTitle>AGDNS</AssemblyTitle>
     <Authors>narechiyaprincess</Authors>
     <Company>narechiyaprincess</Company>
     <Description>DNS bridge for Antigravity, Gemini and Google services on Windows</Description>
     <Copyright>Copyright (c) 2026 narechiyaprincess (MIT License)</Copyright>
-    <RootNamespace>AntigravityGeminiDns</RootNamespace>
+    <RootNamespace>AGDNS</RootNamespace>
     <!-- Keep InformationalVersion deterministic with or without .git metadata. -->
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <PublishSingleFile>true</PublishSingleFile>
@@ -51,7 +51,7 @@
     <DefaultItemExcludes>$(DefaultItemExcludes);bin\**;obj\**</DefaultItemExcludes>
   </PropertyGroup>
   <ItemGroup Condition="'$(PublishTrimmed)' == 'true'">
-    <TrimmerRootAssembly Include="AntigravityGeminiDns" />
+    <TrimmerRootAssembly Include="AGDNS" />
   </ItemGroup>
   <ItemGroup>
     <!-- The engine scripts and the provider catalog live inside the exe; ScriptStore stages them with an ACL and SHA-256 check. -->
@@ -64,7 +64,7 @@
     <EmbeddedResource Include="Assets/Gemini.png" LogicalName="Service.Gemini.png" />
   </ItemGroup>
   <ItemGroup>
-    <!-- Exclude test stand and experimental broker from release binaries (compiled only by AntigravityGeminiDns.Tests.csproj with TESTS defined). -->
+    <!-- Exclude test stand and experimental broker from release binaries (compiled only by AGDNS.Tests.csproj with TESTS defined). -->
     <Compile Remove="OfflineTests*.cs" />
     <Compile Remove="SyntheticScenarios.cs" />
     <Compile Remove="UiSurfaceCheck*.cs" />
@@ -73,7 +73,7 @@
   <Target Name="_SelectHotReadyToRunAssemblies" AfterTargets="_ComputeAssembliesToPostprocessOnPublish" BeforeTargets="_PrepareForReadyToRunCompilation" Condition="'$(PublishReadyToRun)' == 'true'">
     <ItemGroup>
       <PublishReadyToRunExclude Include="@(ResolvedFileToPublish->'%(Filename)%(Extension)')"
-                                Condition="'%(ResolvedFileToPublish.PostprocessAssembly)' == 'true' and '%(Filename)' != 'System.Private.CoreLib' and '%(Filename)' != 'AntigravityGeminiDns' and '%(Filename)' != 'System.Text.Json' and '%(Filename)' != 'System.Console'" />
+                                Condition="'%(ResolvedFileToPublish.PostprocessAssembly)' == 'true' and '%(Filename)' != 'System.Private.CoreLib' and '%(Filename)' != 'AGDNS' and '%(Filename)' != 'System.Text.Json' and '%(Filename)' != 'System.Console'" />
     </ItemGroup>
   </Target>
   <Target Name="PruneOrphanedBundleSatellites" AfterTargets="PrepareForBundle" Condition="'$(PublishSingleFile)' == 'true' and '$(PublishTrimmed)' == 'true'">

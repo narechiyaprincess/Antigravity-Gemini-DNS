@@ -15,7 +15,7 @@ $ErrorActionPreference = 'Stop'
 $toolsDir = $PSScriptRoot
 $srcRoot = (Resolve-Path (Join-Path $toolsDir '..')).Path
 $repoRoot = (Resolve-Path (Join-Path $srcRoot '..')).Path
-if (-not $ExePath) { $ExePath = Join-Path $srcRoot '.work\build\AntigravityGeminiDns.exe' }
+if (-not $ExePath) { $ExePath = Join-Path $srcRoot '.work\build\AGDNS.exe' }
 
 $standReport = & (Join-Path $repoRoot 'tools\Test-Stand.ps1') doctor | ConvertFrom-Json
 . (Join-Path $repoRoot 'tools\TestStand.Paths.ps1')

@@ -6,7 +6,7 @@ using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // The ping shown on the main page while the bridge works: the round trip of a TCP connect to the provider's intermediary server for an Antigravity host.
  // Read-only, like the benchmark: one DoH query to the active provider for the proxy address, then a few TLS handshakes with full certificate
  // validation (SNI = the Google host). A sample counts only if TLS passed, so the number always belongs to a proxy that really serves the host.

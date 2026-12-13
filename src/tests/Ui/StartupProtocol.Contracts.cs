@@ -8,7 +8,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class OfflineTests {
   static StartupProtocol.Request StartupRequest(string action="startup-enable",string settlement="off",long? deadline=null)=>
    new(Guid.NewGuid().ToString("N"),action,"S-1-5-21-1-2-3-4",deadline??DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds(),Environment.ProcessPath,settlement);
@@ -192,14 +192,14 @@ namespace AntigravityGeminiDns {
   static void CheckStartupProtocolProduct(string file) {
    var context=new AssemblyLoadContext("startup-protocol-"+Guid.NewGuid().ToString("N"),true);
    try {
-    var assembly=context.LoadFromAssemblyPath(Path.GetFullPath(file));var protocol=assembly.GetType("AntigravityGeminiDns.StartupProtocol",true);
+    var assembly=context.LoadFromAssemblyPath(Path.GetFullPath(file));var protocol=assembly.GetType("AGDNS.StartupProtocol",true);
     const BindingFlags flags=BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.Public;
     var members=protocol.GetFields(flags).Select(f=>f.Name).Concat(protocol.GetMethods(flags).Select(m=>m.Name)).ToArray();
     Check(!members.Any(n=>n.StartsWith("Fixture",StringComparison.Ordinal)||n.Contains("ForTests")||n=="get_RetainedForTest"),"startup protocol product: injection fields/partial hooks/fixture paths absent");
-    Check(assembly.GetType("AntigravityGeminiDns.OfflineTests",false)==null,"startup protocol product: safe fixtures absent");
-    var live=assembly.GetType("AntigravityGeminiDns.LiveElevatedStartupBackend",true);
+    Check(assembly.GetType("AGDNS.OfflineTests",false)==null,"startup protocol product: safe fixtures absent");
+    var live=assembly.GetType("AGDNS.LiveElevatedStartupBackend",true);
     Check(B003IL(live.GetMethod("ChangeAsync",flags|BindingFlags.Instance)).Any(i=>i.Operand is MethodBase m&&m.DeclaringType==protocol&&m.Name=="Change"),"startup protocol product: actual backend uses startup protocol");
-    var child=assembly.GetType("AntigravityGeminiDns.ElevatedStartup",true).GetMethod("RunCli",flags);
+    var child=assembly.GetType("AGDNS.ElevatedStartup",true).GetMethod("RunCli",flags);
     Check(B003IL(child).Any(i=>i.Operand is MethodBase m&&m.DeclaringType==protocol&&m.Name=="Child"),"startup protocol product: actual child enters receipt/deadline protocol");
    }finally{context.Unload();}
   }

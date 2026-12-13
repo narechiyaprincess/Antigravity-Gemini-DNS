@@ -5,7 +5,7 @@ using System.Linq;
 using System.Net;
 using System.Runtime.InteropServices;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // Who listens on local port 53 (v1.1). Read-only: the iphlpapi owner-PID tables, no CIM/WMI, so it answers even when WMI does not.
  // The bridge itself does not bind port 53 (it is NRPT + DoH); a foreign listener is reported before the bridge starts, never treated as fatal.
  public static class LocalPort53 {

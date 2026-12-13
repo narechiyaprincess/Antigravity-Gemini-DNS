@@ -3,7 +3,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public enum AddressKind { Invalid,GlobalUnicast,ThisNetwork,Unspecified,Loopback,Private,Shared,LinkLocal,Multicast,Reserved,Documentation,Benchmark,Protocol,As112,AmT,Orchid,DroneIdentifier,DeprecatedRelay,Teredo,SixToFour,Ipv4Mapped,Ipv4Compatible,Nat64,Nat64Local,Discard,Dummy,SegmentRouting,SiteLocal,ServiceContinuity,PcpAnycast,TurnAnycast,DnsSdAnycast,Nat64Discovery,Relay6a44,LimitedBroadcast }
  // Classification is data, not permission: IANA special-purpose registries (2025-10-09), RFC 4291/7343/9637.
  public static class AddressPolicy {

@@ -1,5 +1,5 @@
 ﻿param(
- [string]$ExePath=(Join-Path $PSScriptRoot '..\.work\build\AntigravityGeminiDns.exe'),
+ [string]$ExePath=(Join-Path $PSScriptRoot '..\.work\build\AGDNS.exe'),
  [string]$OutputDirectory=(Join-Path $PSScriptRoot '..\.work\dist'),
  [string]$ReadmePath='', [string]$SourceZipPath='', [int]$TimeoutSeconds=30, [string]$CancellationFile=''
 )
@@ -16,7 +16,7 @@ $receiptPath=Join-Path $OutputDirectory ('package-receipt-'+[guid]::NewGuid().To
 $receipt=[ordered]@{Status='FAIL';TimestampUtc=[DateTime]::UtcNow.ToString('o');ExePath=$ExePath;Process=$null;ZipPath=$null;ExeSHA256=$null;ZipSHA256=$null;SourceZipPath=$null;SourceZipSHA256=$null;Error=$null}
 $temp=$null
 try{
- $version=[regex]::Match((Get-Content -LiteralPath (Join-Path $PSScriptRoot 'AntigravityGeminiDns.csproj') -Raw),'<Version>([^<]+)</Version>').Groups[1].Value
+ $version=[regex]::Match((Get-Content -LiteralPath (Join-Path $PSScriptRoot 'AGDNS.csproj') -Raw),'<Version>([^<]+)</Version>').Groups[1].Value
  if(-not $version){throw 'Missing project version'}
  $ExePath=(Resolve-Path -LiteralPath $ExePath).Path
  Assert-TestStandNoReparse $ExePath
@@ -25,7 +25,7 @@ try{
  $receipt.Process=$r
  if($r.ExitCode -ne 0){throw ('Version probe failed: exit '+$r.ExitCode+' '+$r.Error)}
  if($r.Stdout.Trim() -ne $version){throw 'Version mismatch; rebuild the candidate'}
- $zipPath=Join-Path $OutputDirectory "AntigravityGeminiDns-$version-win-x64.zip"
+ $zipPath=Join-Path $OutputDirectory "AGDNS-$version-win-x64.zip"
  $sumsPath=Join-Path $OutputDirectory 'SHA256SUMS.txt'
  if((Test-Path -LiteralPath $zipPath) -or (Test-Path -LiteralPath $sumsPath)){throw 'OUTPUT_ALREADY_EXISTS: choose a new output directory; previous packages are preserved'}
  $resolvedSourceZip=$null
@@ -41,7 +41,7 @@ try{
  $temp=Join-Path $OutputDirectory ([guid]::NewGuid().ToString('N')+'.partial.zip')
  $zip=[IO.Compression.ZipFile]::Open($temp,[IO.Compression.ZipArchiveMode]::Create)
  try{
-  [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,$ExePath,'AntigravityGeminiDns.exe',[IO.Compression.CompressionLevel]::Optimal)
+  [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,$ExePath,'AGDNS.exe',[IO.Compression.CompressionLevel]::Optimal)
   $notices=@('LICENSE','docs/licenses/DOTNET-LICENSE.txt','docs/licenses/DOTNET-THIRD-PARTY-NOTICES.txt','docs/licenses/WINDOWS-DESKTOP-LICENSE.txt','docs/licenses/WINDOWS-DESKTOP-THIRD-PARTY-NOTICES.txt')
   foreach($name in $notices){
    $noticePath=(Resolve-Path -LiteralPath (Join-Path $root $name)).Path
@@ -51,7 +51,7 @@ try{
   }
   if($ReadmePath){
    if([IO.Path]::GetExtension($ReadmePath) -notin '.md','.txt'){throw 'Readme must be a Markdown or text file'}
-   if((Split-Path -Leaf $ReadmePath) -in (@('AntigravityGeminiDns.exe')+$notices)){throw 'Readme entry collides with a required file'}
+   if((Split-Path -Leaf $ReadmePath) -in (@('AGDNS.exe')+$notices)){throw 'Readme entry collides with a required file'}
    $readme=(Resolve-Path -LiteralPath $ReadmePath).Path
    Assert-TestStandNoReparse $readme
    Assert-TestStandOutside $readme $standReg
@@ -61,7 +61,7 @@ try{
  # Verify bytes inside the archive, independently of the source hash.
  $receipt.ExeSHA256=(Get-FileHash -LiteralPath $ExePath -Algorithm SHA256).Hash
  $check=[IO.Compression.ZipFile]::OpenRead($temp)
- try{$stream=$check.GetEntry('AntigravityGeminiDns.exe').Open();try{$sha=[Security.Cryptography.SHA256]::Create();try{$inside=[BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','')}finally{$sha.Dispose()}}finally{$stream.Dispose()}}finally{$check.Dispose()}
+ try{$stream=$check.GetEntry('AGDNS.exe').Open();try{$sha=[Security.Cryptography.SHA256]::Create();try{$inside=[BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','')}finally{$sha.Dispose()}}finally{$stream.Dispose()}}finally{$check.Dispose()}
  if($inside -ne $receipt.ExeSHA256){throw 'Archive executable hash mismatch'}
  [IO.File]::Move($temp,$zipPath);$temp=$null
  $receipt.ZipPath=$zipPath;$receipt.ZipSHA256=(Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash

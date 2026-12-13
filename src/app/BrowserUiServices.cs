@@ -2,7 +2,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // Product owns the contract and live adapter. Returned bitmaps are owned/disposed by the form.
  // Orchestration (including the elevated-launch veto) stays in MainForm.
  internal interface IBrowserUiServices {

@@ -2,10 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // v1.2 Doctor: every layer from fixtures with the clock passed in. Nothing here reads the system; the live probe is covered by the --doctor run.
  public static partial class OfflineTests {
-  static readonly string[] DoctorOrder={"network","journal","rules","conflicts","port53","provider","answers","tls","vpn","browser"};
+  static readonly string[] DoctorOrder={"network","journal","rules","conflicts","port53","provider","answers","tls","vpn","browser","patcher"};
 
   static DoctorInput HealthyDoctorInput() {var input=new DoctorInput{
    NetworkUp=true,JournalPhase="Active",BridgeOn=true,ConfigurationKnown=true,RulesOk=true,EngineCode="DNS_CONFIGURED_APPLICATION_NOT_TESTED",SystemAnswersMatch=true,
@@ -21,7 +21,7 @@ namespace AntigravityGeminiDns {
 
   static void RunDoctorTests() {
    var healthy=DoctorWith(i=>{});
-   Check(healthy.Layers.Select(l=>l.Id).SequenceEqual(DoctorOrder),"doctor: ten layers in the fixed order");
+   Check(healthy.Layers.Select(l=>l.Id).SequenceEqual(DoctorOrder),"doctor: eleven layers in the fixed order");
    Check(healthy.FirstFailedId==null&&healthy.Readiness.State==ReadinessState.LikelyReady&&healthy.Readiness.Completeness==EvidenceCompleteness.Complete&&healthy.Verdict==L.T("Сетевые проверки пройдены; работа приложения не проверена"),"doctor: complete network evidence is likely ready, with the application explicitly unverified");
    Check(LevelOf(DoctorWith(i=>i.SystemAnswersMatch=null),Doctor.IdAnswers)==DoctorLevel.Skipped&&
     LevelOf(DoctorWith(i=>i.SystemAnswersMatch=false),Doctor.IdAnswers)==DoctorLevel.Fail,"doctor: direct provider success cannot substitute for matching Windows DNS answers");
@@ -44,6 +44,14 @@ namespace AntigravityGeminiDns {
    Check(LevelOf(wider,"answers")==DoctorLevel.Skipped&&wider.Readiness.Completeness==EvidenceCompleteness.Partial&&wider.Layers.Single(l=>l.Id=="answers").Detail.Contains("wider.example.test"),"doctor: unmeasured critical scope is partial, never a complete success or measured failure");
    Check(LevelOf(DoctorWith(i=>{i.Targets=new[]{"wider.example.test"};i.Provider.Answers.Clear();}),"answers")==DoctorLevel.Skipped,"doctor: when no protected host was measured the answers layer is skipped");
    Check(LevelOf(DoctorWith(i=>i.TlsOk=false),"tls")==DoctorLevel.Fail&&LevelOf(DoctorWith(i=>i.TlsOk=true),"tls")==DoctorLevel.Ok,"doctor: a separately measured TLS result decides the tls layer");
+   Check(LevelOf(DoctorWith(i=>{i.TlsOk=false;i.TlsFailureClass="certificate";}),Doctor.IdTls)==DoctorLevel.Fail&&DoctorWith(i=>{i.TlsOk=false;i.TlsFailureClass="certificate";}).Layers.Single(l=>l.Id==Doctor.IdTls).Summary==L.T("TLS не проходит: ошибка сертификата"),"O2-04 doctor: certificate failure is classified distinctly from generic TLS failure");
+   Check(LevelOf(DoctorWith(i=>{}),"patcher")==DoctorLevel.Skipped,"O3-06 doctor: unmeasured patcher side is skipped, never a bridge failure");
+   Check(LevelOf(DoctorWith(i=>{i.PatchInventory=new[]{new PatchInventoryEntry(PatchTargetId.CliAgy,@"C:\x\agy.exe","0123456789abcdef","discovery","1.5.25","AgyVersionJson",false,false)};i.PatchBackupInstallIds=new[]{"0123456789abcdef"};Doctor.Record(i,Doctor.IdPatcher,"fixture","shallow inventory","fixture",DateTime.UtcNow);}),"patcher")==DoctorLevel.Ok,"O3-06 doctor: found install with vault original is patcher-ok");
+   Check(LevelOf(DoctorWith(i=>{i.PatchInventory=new[]{new PatchInventoryEntry(PatchTargetId.CliAgy,@"C:\x\agy.exe","0123456789abcdef","discovery","1.5.25","AgyVersionJson",false,false)};Doctor.Record(i,Doctor.IdPatcher,"fixture","shallow inventory","fixture",DateTime.UtcNow);}),"patcher")==DoctorLevel.Warning,"O3-06 doctor: found install without vault original is a patcher warning");
+   Check(Doctor.LayerForCode("VAULT_CAS_MISMATCH")==Doctor.IdPatcher&&Doctor.LayerForCode("TARGET_IN_USE")==Doctor.IdPatcher&&Doctor.LayerForCode("PATCH_APPLIED")==Doctor.IdPatcher,"O3-06 doctor: patcher failure codes route to the patcher layer");
+   Check(Doctor.RetryAfterSeconds("TLS_OK_HTTP_429_RATELIMIT;RETRY_AFTER_600")==600&&Doctor.RetryAfterSeconds("TLS_OK_HTTP_429_RATELIMIT;RETRY_AFTER_99999")==3600&&Doctor.RetryAfterSeconds("TLS_OK_HTTP_429")==0,"O2-04 doctor: Retry-After is parsed and capped at 3600 seconds");
+   Check(DoctorWith(i=>i.Provider.TransportDetails["protected.example.test"]="TLS_OK_HTTP_429_RATELIMIT;RETRY_AFTER_600").Verdict.Contains("429")&&DoctorWith(i=>i.Provider.TransportDetails["protected.example.test"]="TLS_OK_HTTP_429_RATELIMIT;RETRY_AFTER_600").Verdict.Contains("10"),"O2-04 doctor: 429 verdict carries capped Retry-After guidance");
+   Check(Doctor.LayerForCode("NRPT_NOT_EFFECTIVE")==Doctor.IdRules&&Doctor.LayerForCode("DOH_NO_VALIDATED_ENDPOINT")==Doctor.IdProvider&&Doctor.LayerForCode("CERT_REVOKED")==Doctor.IdTls&&Doctor.LayerForCode("RECOVERY_REQUIRED")==Doctor.IdJournal&&Doctor.LayerForCode("SOMETHING_ELSE")==null,"O2-04 doctor: failure codes route to their owning layer");
    Check(LevelOf(DoctorWith(i=>i.VpnAdapters=new[]{"Wintun"}),"vpn")==DoctorLevel.Warning,"doctor: an active VPN/TUN adapter is a warning");
    Check(LevelOf(DoctorWith(i=>i.BrowsersWithSecureDns=new[]{"Chrome"}),"browser")==DoctorLevel.Warning,"doctor: a browser with its own Secure DNS is a warning");
 

@@ -5,7 +5,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // Offline black-box hooks for the E2E tier (tests\t8_release_1_6.ps1): a scenario file describes what the "network" answers, the real production logic runs on it.
  // Nothing here opens a socket or touches the system; like --benchmark-synthetic these flags exist for tests only.
  public static class SyntheticScenarios {

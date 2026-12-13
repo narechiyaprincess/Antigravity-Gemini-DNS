@@ -1,9 +1,11 @@
 ﻿using System;
+using System.IO;
+using System.Text;
 using System.Linq;
 using System.Text.Json;
 using System.Diagnostics;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class OfflineTests {
   static void RunB501DiagnosticsContracts(string journal) {
    bool old=L.En;
@@ -50,6 +52,46 @@ namespace AntigravityGeminiDns {
     for(int n=0;n<30;n++){Recovery.BuildInstruction(journal);if(n==0)first=sw.Elapsed.TotalMilliseconds;}
     Console.WriteLine("B501_GUIDANCE_SYNTHETIC first_response_ms="+first.ToString("F3",System.Globalization.CultureInfo.InvariantCulture)+" full_30_ms="+sw.Elapsed.TotalMilliseconds.ToString("F3",System.Globalization.CultureInfo.InvariantCulture));
    }finally{L.En=old;}
+   RunOperationHistoryContracts();
+  }
+  // O2-05: bounded local history — ids, scope fingerprints, aging, multi-writer safety,
+  // corrupt-line tolerance, legacy array migration, unwritable destination, query filters.
+  static void RunOperationHistoryContracts() {
+   string dir=Path.Combine(Path.GetTempPath(),"agdns-hist-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(dir);
+   try{
+    string path=Path.Combine(dir,"operations.json");
+    var h=new OperationHistory(path);
+    var now=DateTime.UtcNow;
+    h.Append("enable","DNS_ACTIVE",true,"free.pereval.top",now);
+    h.Append("diagnose","ENGINE_ERROR",false,"custom",now);
+    var loaded=h.Load();
+    Check(loaded.Length==2&&loaded.All(e=>!string.IsNullOrWhiteSpace(e.Id)&&e.Id.Length==32),"O2-05 history: entries carry operation ids");
+    Check(loaded[0].Scope!=loaded[1].Scope&&loaded[0].Scope.Length==12,"O2-05 history: scope fingerprint differs per profile");
+    h.Append("old","OLD",true,"custom",now.AddDays(-31));
+    h.Append("fresh","OK",true,"custom",now);
+    loaded=h.Load();
+    Check(loaded.All(e=>e.Action!="old")&&loaded.Any(e=>e.Action=="fresh"),"O2-05 history: entries older than the term age out");
+    var writers=Enumerable.Range(0,4).Select(_=>new OperationHistory(path)).ToArray();
+    System.Threading.Tasks.Parallel.For(0,40,i=>writers[i%4].Append("bulk","C"+i,i%2==0,"custom"));
+    loaded=h.Load();
+    Check(loaded.Length<=OperationHistory.MaxEntries&&loaded.Select(e=>e.Id).Distinct().Count()==loaded.Length,"O2-05 history: bounded under multi-writer appends, ids unique");
+    string corrupt=Path.Combine(dir,"corrupt.json");
+    File.WriteAllText(corrupt,"{\"Utc\":\""+now.ToString("o")+"\",\"Action\":\"good1\",\"Code\":\"OK\",\"Ok\":true,\"Profile\":\"custom\",\"Id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"Scope\":\"0123456789ab\"}\n{broken line\n{\"Utc\":\""+now.ToString("o")+"\",\"Action\":\"good2\",\"Code\":\"FAIL\",\"Ok\":false,\"Profile\":\"custom\"}\n",new UTF8Encoding(false));
+    var hc=new OperationHistory(corrupt).Load();
+    Check(hc.Length==2&&hc[0].Action=="good1"&&hc[1].Action=="good2","O2-05 history: corrupt line skipped, valid entries survive");
+    string legacy=Path.Combine(dir,"legacy.json");
+    File.WriteAllText(legacy,"[{\"Utc\":\""+now.ToString("o")+"\",\"Action\":\"legacy\",\"Code\":\"OK\",\"Ok\":true,\"Profile\":\"custom\"}]",new UTF8Encoding(false));
+    var hl=new OperationHistory(legacy).Load();
+    Check(hl.Length==1&&hl[0].Action=="legacy","O2-05 history: legacy JSON-array file still loads");
+    string blocker=Path.Combine(dir,"blocker");File.WriteAllText(blocker,"keep-me");
+    var hb=new OperationHistory(Path.Combine(blocker,"operations.json"));
+    hb.Append("enable","OK",true,"custom");
+    Check(File.ReadAllText(blocker)=="keep-me","O2-05 history: unwritable destination is swallowed without touching the blocker file");
+    var q=h.Query(actions:new[]{"diagnose"},failuresOnly:true);
+    Check(q.Length==1&&q[0].Action=="diagnose","O2-05 history: query filters by subsystem action and failure");
+    var qp=h.Query(fromUtc:now.AddMinutes(-1));
+    Check(qp.Length>=1&&qp.All(e=>DateTime.Parse(e.Utc)>=now.AddMinutes(-1)),"O2-05 history: query filters by period");
+   }finally{try{Directory.Delete(dir,true);}catch{}}
   }
  }
 }

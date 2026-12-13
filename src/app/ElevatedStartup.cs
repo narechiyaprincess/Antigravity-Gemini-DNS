@@ -10,7 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Xml;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // Optional startup with administrator rights: ONE Windows (UAC) confirmation creates a logon task for the current user that runs a protected copy of this exe
  // with the highest available privileges, so connecting and disconnecting need no further prompts. UAC itself is never touched. Switching it off deletes the task.
  // The task never points at the user-writable exe: a same-user program could replace that file and be run elevated at the next logon. The copy lives in
@@ -23,10 +23,10 @@ namespace AntigravityGeminiDns {
   Task<int> DisableAsync(CancellationToken token);
  }
  public static class ElevatedStartup {
-  public const string TaskName="Antigravity-Gemini DNS Elevated Logon";
+  public const string TaskName="AGDNS Elevated Logon";
   public const int Ok=0,Failed=1,NotAdmin=2,AccountMismatch=3,BadSource=4,CopyFailed=5,UnsafeFolder=6,TaskFailed=7,VerifyFailed=8,Cancelled=1223;
-  public static string InstallDir=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"Antigravity-Gemini DNS");
-  public static string InstalledExe=>Path.Combine(InstallDir,"AntigravityGeminiDns.exe");
+  public static string InstallDir=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"AGDNS");
+  public static string InstalledExe=>Path.Combine(InstallDir,"AGDNS.exe");
   public static string Sha256(string path){using var s=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);return Convert.ToHexString(SHA256.HashData(s));}
   // Accept both local/AD domain SIDs (S-1-5-21-...) and Microsoft Entra ID / Azure AD SIDs (S-1-12-1-...).
   internal static bool ValidSid(string sid){try{var s=new SecurityIdentifier(sid);return s.Value==sid&&(sid.StartsWith("S-1-5-21-",StringComparison.Ordinal)||sid.StartsWith("S-1-12-1-",StringComparison.Ordinal));}catch{return false;}}
@@ -53,7 +53,7 @@ namespace AntigravityGeminiDns {
     void Elem(string name,string value)=>xw.WriteElementString(name,TaskXmlNamespace,value);
     xw.WriteStartDocument();
     xw.WriteStartElement("Task",TaskXmlNamespace);xw.WriteAttributeString("version","1.4");
-    xw.WriteStartElement("RegistrationInfo",TaskXmlNamespace);Elem("Description","Antigravity-Gemini DNS: starts the protected copy with administrator rights at logon (created once with one Windows confirmation; remove it in the program's settings).");xw.WriteEndElement();
+    xw.WriteStartElement("RegistrationInfo",TaskXmlNamespace);Elem("Description","AGDNS: starts the protected copy with administrator rights at logon (created once with one Windows confirmation; remove it in the program's settings).");xw.WriteEndElement();
     xw.WriteStartElement("Triggers",TaskXmlNamespace);xw.WriteStartElement("LogonTrigger",TaskXmlNamespace);Elem("Enabled","true");Elem("UserId",sid);Elem("Delay","PT5S");xw.WriteEndElement();xw.WriteEndElement();
     xw.WriteStartElement("Principals",TaskXmlNamespace);xw.WriteStartElement("Principal",TaskXmlNamespace);xw.WriteAttributeString("id","Author");Elem("UserId",sid);Elem("LogonType","InteractiveToken");Elem("RunLevel","HighestAvailable");xw.WriteEndElement();xw.WriteEndElement();
     xw.WriteStartElement("Settings",TaskXmlNamespace);Elem("MultipleInstancesPolicy","IgnoreNew");Elem("DisallowStartIfOnBatteries","false");Elem("StopIfGoingOnBatteries","false");Elem("AllowHardTerminate","true");Elem("StartWhenAvailable","false");Elem("ExecutionTimeLimit","PT0S");Elem("Enabled","true");xw.WriteEndElement();

@@ -5,7 +5,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public sealed partial class MainForm {
   readonly ToggleRow tgAnimations=new ToggleRow();
   readonly ToolTip settingsTip=Theme.CreateToolTip(8000);
@@ -121,7 +121,9 @@ namespace AntigravityGeminiDns {
    bench.Invalidate();
    BenchStatus(()=>L.T("Замер ничего не меняет в системе: только DoH-запросы и проверка TLS."));
    offer=null;speed=null;lock(pings){pings.Clear();}
+   CancelPatchBackgroundScan();
    patchStatuses.Clear();patchSummaries.Clear();patchViewedCopies.Clear();patchScanned=false;
+   PatchScanner.InvalidateScanCache();
    langSel.SelectedIndex=settings.Language=="en"?1:0;
    ApplyLanguage(settings.Language=="en");
    RenderPatchTarget();

@@ -41,7 +41,7 @@ $workRoot = Join-Path $projectRoot '.work'
 if(Test-Path -LiteralPath 'HKCU:\Software\AgDnsTest'){throw 'PREEXISTING_TEST_REGISTRY: preserve HKCU\Software\AgDnsTest before the offline suite'}
 
 Write-Host "======================================================================" -ForegroundColor Cyan
-Write-Host " Antigravity-Gemini DNS - Offline E2E Test Runner (tiers 1-15)" -ForegroundColor Cyan
+Write-Host " AGDNS - Offline E2E Test Runner (tiers 1-15)" -ForegroundColor Cyan
 Write-Host "======================================================================" -ForegroundColor Cyan
 Write-Host "Timestamp (UTC) : $([DateTime]::UtcNow.ToString('yyyy-MM-dd HH:mm:ssZ'))" -ForegroundColor Gray
 Write-Host "Target Tier     : $Tier" -ForegroundColor Gray

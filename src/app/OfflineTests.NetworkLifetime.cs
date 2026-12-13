@@ -7,7 +7,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class OfflineTests {
   sealed class DeadlineThenHealthyTransport : IBenchTransport, IDisposable {
    readonly LiveTransport live=new LiveTransport();

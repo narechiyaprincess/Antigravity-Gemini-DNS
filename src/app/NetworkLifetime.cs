@@ -10,7 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  internal sealed class NetworkAdmissionTimeoutException : OperationCanceledException {
   internal NetworkAdmissionTimeoutException() : base("NETWORK_ADMISSION_TIMEOUT") {}
  }

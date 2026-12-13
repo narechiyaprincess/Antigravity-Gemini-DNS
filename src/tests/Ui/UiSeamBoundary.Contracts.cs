@@ -9,7 +9,7 @@ using System.Runtime.Loader;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class OfflineTests {
   public static int RunUiSeamBoundaryContracts(string productAssembly=null){
    string key=@"Software\AgDnsTest\UiSeams-"+Guid.NewGuid().ToString("N"),oldKey=AutostartHelper.KeyName;
@@ -21,7 +21,7 @@ namespace AntigravityGeminiDns {
     using(var fixture=Registry.CurrentUser.CreateSubKey(key)){if(fixture==null)throw new IOException("GUID fixture unavailable");created=true;}
     AutostartHelper.KeyName=key;
     foreach(var group in UiSeamMemberGroups){
-     var type=typeof(MainForm).Assembly.GetType("AntigravityGeminiDns."+group.Type,true);
+     var type=typeof(MainForm).Assembly.GetType("AGDNS."+group.Type,true);
      var names=type.GetMembers(BindingFlags.Static|BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic).Select(m=>m.Name).ToArray();
      Check(group.Names.All(names.Contains),"UI seam stand: retains extracted members of "+group.Type);
     }
@@ -69,7 +69,7 @@ namespace AntigravityGeminiDns {
    }
    var context=new AssemblyLoadContext("ui-seam-"+Guid.NewGuid().ToString("N"),true);
    try{
-    var assembly=context.LoadFromAssemblyPath(Path.GetFullPath(file));var form=assembly.GetType("AntigravityGeminiDns.MainForm",true);
+    var assembly=context.LoadFromAssemblyPath(Path.GetFullPath(file));var form=assembly.GetType("AGDNS.MainForm",true);
     const BindingFlags flags=BindingFlags.Instance|BindingFlags.NonPublic;
     var calls=B003IL(form.GetMethod("WindowWorkArea",flags)).Where(i=>i.Operand is MethodBase).Select(i=>(MethodBase)i.Operand).ToArray();
     Check(calls.Any(m=>m.DeclaringType==typeof(Screen)&&m.Name=="FromControl")&&calls.Any(m=>m.DeclaringType==typeof(Screen)&&m.Name=="get_WorkingArea")&&!calls.Any(m=>m.Name=="Invoke"),"work area product: actual compiled path uses Screen.FromControl.WorkingArea without a delegate");

@@ -3,7 +3,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // Tray icon status dot colour. The tooltip text always remains the primary source of detail.
  public enum TrayState { Gray, Green, Yellow, Red }
 

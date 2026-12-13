@@ -1,7 +1,7 @@
 using System;
 using System.IO;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class Program {
   internal static Func<string,string> MutationReceiptLocation=id=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),AppIdentity.StorageName,"operation-"+id+".json");
   static partial void OverrideMutationReceiptForTests(string id,ref bool handled,ref string path){handled=true;path=MutationReceiptLocation(id);}

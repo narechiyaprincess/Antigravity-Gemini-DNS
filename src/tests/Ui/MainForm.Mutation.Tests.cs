@@ -1,7 +1,7 @@
 using System;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public sealed partial class MainForm {
   internal Func<string,bool,Task> MutateHook;
   internal Func<Task> ApplyProfileHook;

@@ -7,7 +7,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class OfflineTests {
   static void RunRevocationDependencyContracts() {
    using var key=RSA.Create(2048);var request=new CertificateRequest("CN=trust-dependency.invalid",key,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);

@@ -5,7 +5,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class UiSurfaceCheck {
   [DllImport("gdi32.dll")] static extern IntPtr CreatePen(int style,int width,uint colour);
   [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr obj);

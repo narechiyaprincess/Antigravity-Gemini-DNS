@@ -7,7 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public sealed partial class MainForm {
   readonly ToolTip benchTip=Theme.CreateToolTip(8000);
   readonly PillButton benchApply=new PillButton();
@@ -79,7 +79,8 @@ namespace AntigravityGeminiDns {
     }
     benchRows.Add(new BenchRow{Id=p.SelectionId,Name=p.Name,Slot=p.Slot,Reserve=p.Reserve,CatalogNote=string.IsNullOrEmpty(note)?null:note,Result=kept});
    }
-   bench.Rows.Clear();bench.Rows.AddRange(benchRows);MarkSelectedRow();
+   string focusedId=bench.FocusedRow?.Id;
+   bench.Rows.Clear();bench.Rows.AddRange(benchRows);bench.RestoreFocusById(focusedId);MarkSelectedRow();
    LayoutBench();
    bench.Invalidate();
   }
@@ -107,7 +108,8 @@ namespace AntigravityGeminiDns {
   void ApplyBenchResults(BenchRun run){
    foreach(var row in benchRows){var r=run.Results.FirstOrDefault(x=>x.Id==row.Id);row.Result=r;row.Running=false;row.Stale=lastBenchStale;row.Note=r==null?L.T("не измерялся"):null;}
    var ordered=benchRows.OrderBy(r=>r.Result==null?int.MaxValue:(r.Result.Rank==0?int.MaxValue-1:r.Result.Rank)).ToList();
-   bench.Rows.Clear();bench.Rows.AddRange(ordered);MarkSelectedRow();UpdatePrecisionProfile();profileSelect.Invalidate();
+   string focusedId=bench.FocusedRow?.Id;
+   bench.Rows.Clear();bench.Rows.AddRange(ordered);bench.RestoreFocusById(focusedId);MarkSelectedRow();UpdatePrecisionProfile();profileSelect.Invalidate();
   }
   int benchRunSerial;
   async Task ToggleBenchmark(){
@@ -144,7 +146,7 @@ namespace AntigravityGeminiDns {
     lastBench=run;lastBenchStale=benchNetwork==null||benchNetwork!=BenchmarkContext();ApplyBenchResults(run);
     if(run.Results.Any(r=>r.Attempts>0)){if(windowSession.Interactive)Benchmark.AppendHistory(run);benchHistory.Add(run);while(benchHistory.Count>Benchmark.HistoryLimit)benchHistory.RemoveAt(0);UpdatePrecisionProfile();}
     // the Top-3 working profiles of this measurement: the first ones a switch checks (a synthetic or cancelled run leaves the pool as it was)
-    var pool=ProviderPool.From(run,DateTime.UtcNow);if(pool.Count>0){settings.Pool=pool;SaveSettings();}
+    var pool=ProviderPool.From(run,DateTime.UtcNow,BenchmarkContext());if(pool.Count>0){settings.Pool=pool;SaveSettings();}
     var best=run.Results.FirstOrDefault(r=>r.Best);
     bool partial=run.Results.Any(r=>r.Truncated);
     BenchStatus(()=>run.Cancelled?L.T("Замер отменён. Показаны результаты до остановки.")

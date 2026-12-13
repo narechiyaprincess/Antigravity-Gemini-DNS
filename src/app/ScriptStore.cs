@@ -8,12 +8,12 @@ using System.Security.Principal;
 using System.Runtime.InteropServices;
 using System.Text;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // The PowerShell engine ships inside the exe as resources. Before every launch it is materialised into a directory that
  // ordinary users cannot write to (elevated runs) and its SHA-256 is re-verified immediately before PowerShell starts.
  public static partial class ScriptStore {
   public static readonly string[] ScriptNames={"Engine.ps1","EmergencyRestore.ps1","Integration.ps1","profiles.json"};
-  public const string ExeName="AntigravityGeminiDns.exe";
+  public const string ExeName="AGDNS.exe";
   const string SystemSid="S-1-5-18",AdminsSid="S-1-5-32-544",UsersSid="S-1-5-32-545";
 
   public sealed class Prepared {

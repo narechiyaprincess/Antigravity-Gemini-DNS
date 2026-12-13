@@ -5,7 +5,7 @@ using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Linq;
 using System.Windows.Forms;
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  internal class CompactDialog:Form {
   protected const int ChromeH=34;
 #if TESTS
@@ -19,6 +19,70 @@ namespace AntigravityGeminiDns {
   [DllImport("user32.dll")]static extern bool ReleaseCapture();
   [DllImport("user32.dll")]static extern IntPtr SendMessage(IntPtr hwnd,int message,IntPtr wParam,IntPtr lParam);
   Panel chromeBar;Label chromeTitle;CaptionButton chromeClose;
+  Label msgBody;PillButton[] msgButtons;bool msgSingleRight;int msgLogicalWidth=380;IWin32Window msgOwner;
+  float EffectiveScale(){
+   if(IsHandleCreated)return Theme.ScaleOf(this);
+   if(msgOwner is Control oc&&oc.IsHandleCreated)return Theme.ScaleOf(oc);
+   return Theme.ScaleOf(this);
+  }
+  void LayoutMessageDialog(float scaleOverride=0f){
+   if(msgBody==null||msgButtons==null||msgButtons.Length==0)return;
+   float k=scaleOverride>0f?scaleOverride:EffectiveScale();
+   RescaleDialogChrome(k);
+   var work=Screen.FromControl(msgOwner is Control oc&&oc.IsHandleCreated?oc:(Control)this).WorkingArea;
+   int margin=(int)Math.Round(16*k);
+   int gap=(int)Math.Round(8*k);
+   int btnH=(int)Math.Round(34*k);
+   int bodyToBtnGap=(int)Math.Round(16*k);
+   int bottomPad=(int)Math.Round(16*k);
+   int w=(int)Math.Round(msgLogicalWidth*k);
+   if(!msgSingleRight&&msgButtons.Length==2){
+    int needBtn=Math.Max(msgButtons[0].PreferredWidth(),msgButtons[1].PreferredWidth())-(int)Math.Round(18*k);
+    int needW=2*Math.Max((int)Math.Round(110*k),needBtn)+gap+2*margin;
+    int maxW=Math.Max(w,Math.Min((int)Math.Round(460*k),Math.Max(w,work.Width-2*margin)));
+    if(needW>w)w=Math.Min(needW,maxW);
+   }
+   int maxWorkW=Math.Max((int)Math.Round(260*k),work.Width-margin);
+   if(w>maxWorkW)w=maxWorkW;
+   int topPad=(chromeBar!=null?chromeBar.Height:(int)Math.Round(ChromeH*k))+(int)Math.Round(14*k);
+   int textW=Math.Max(80,w-2*margin);
+   int bodyH=MeasureMessageBodyHeight(textW,k);
+   msgBody.AutoSize=false;
+   msgBody.Bounds=new Rectangle(margin,topPad,textW,bodyH);
+   int btnTop=msgBody.Bottom+bodyToBtnGap;
+   if(msgSingleRight&&msgButtons.Length==1){
+    int btnW=Math.Clamp(Math.Max((int)Math.Round(112*k),msgButtons[0].PreferredWidth()),(int)Math.Round(96*k),Math.Max(40,w-2*margin));
+    msgButtons[0].Bounds=new Rectangle(w-margin-btnW,btnTop,btnW,btnH);
+   }else if(msgButtons.Length==2){
+    int btnW=Math.Max(40,(w-2*margin-gap)/2);
+    msgButtons[0].Bounds=new Rectangle(margin,btnTop,btnW,btnH);
+    msgButtons[1].Bounds=new Rectangle(margin+btnW+gap,btnTop,Math.Max(40,w-margin-(margin+btnW+gap)),btnH);
+   }
+   int totalH=btnTop+btnH+bottomPad;
+   if(totalH>work.Height){
+    int overflow=totalH-work.Height;
+    int shrunkBodyH=Math.Max((int)Math.Round(44*k),bodyH-overflow);
+    msgBody.Bounds=new Rectangle(margin,topPad,textW,shrunkBodyH);
+    btnTop=msgBody.Bottom+bodyToBtnGap;
+    foreach(var b in msgButtons)b.Top=btnTop;
+    totalH=Math.Min(work.Height,btnTop+btnH+bottomPad);
+   }
+   ClientSize=new Size(w,totalH);
+  }
+  int MeasureMessageBodyHeight(int textW,float k){
+   const TextFormatFlags flags=TextFormatFlags.WordBreak|TextFormatFlags.TextBoxControl|TextFormatFlags.NoPrefix;
+   string text=msgBody?.Text??"";
+   Font font=msgBody?.Font??Theme.FontBody();
+   Size measured;
+   if(IsHandleCreated){
+    using var g=CreateGraphics();
+    measured=TextRenderer.MeasureText(g,text,font,new Size(textW,int.MaxValue),flags);
+   }else{
+    measured=TextRenderer.MeasureText(text,font,new Size(textW,int.MaxValue),flags);
+   }
+   // Add breathing room for multi-line DPI rounding so bottom descenders never touch the button row.
+   return Math.Max((int)Math.Round(22*k),measured.Height+(int)Math.Ceiling(6*k));
+  }
   protected internal void BuildDialogChrome(){
    float k=Theme.ScaleOf(this);
    var bar=chromeBar=new Panel{Dock=DockStyle.Top,Height=(int)Math.Round(ChromeH*k),BackColor=Theme.Bg};
@@ -41,6 +105,12 @@ namespace AntigravityGeminiDns {
    }
   }
   internal void FitToWorkArea(){
+   if(msgBody!=null){
+    LayoutMessageDialog();
+    var msgWork=Screen.FromControl(this).WorkingArea;
+    if(!ShowWithoutActivation)Location=new Point(Math.Clamp(Left,msgWork.Left,msgWork.Right-Width),Math.Clamp(Top,msgWork.Top,msgWork.Bottom-Height));
+    return;
+   }
    var work=Screen.FromControl(this).WorkingArea;if(Height>work.Height)Height=work.Height;if(Width>work.Width)Width=work.Width;
    float k=Theme.ScaleOf(this);
    RescaleDialogChrome(k);
@@ -69,6 +139,7 @@ namespace AntigravityGeminiDns {
   protected override void OnHandleCreated(EventArgs e){
    base.OnHandleCreated(e);
    WindowsCapabilities.ApplyDarkChrome(Handle,Theme.Bg,Theme.Text,Theme.Line,true);
+   if(msgBody!=null)LayoutMessageDialog();
    if(Motion.Enabled&&!ShowWithoutActivation)Opacity=0;
   }
   protected override void OnPaint(PaintEventArgs e){
@@ -102,48 +173,69 @@ namespace AntigravityGeminiDns {
    return base.ProcessCmdKey(ref msg,key);
   }
 
-  public static void Alert(IWin32Window owner,string title,string message,string okText=null,bool danger=false){
-   using var dlg=CreateMessageDialog(owner,title,message,out float k,out int bodyBottom);
-   int margin=(int)Math.Round(16*k),btnH=(int)Math.Round(34*k),btnW=(int)Math.Round(112*k);
-   var ok=new PillButton{Text=okText??(L.En?"OK":"Понятно"),Fill=danger?Theme.Danger:Theme.Accent,Width=btnW,Height=btnH,Location=new Point(dlg.ClientSize.Width-margin-btnW,bodyBottom+(int)Math.Round(14*k))};
+  static CompactDialog BuildAlertDialog(IWin32Window owner,string title,string message,string okText,bool danger){
+   var dlg=CreateMessageDialog(owner,title,message);
+   var ok=new PillButton{Text=okText??(L.En?"OK":"Понятно"),Fill=danger?Theme.Danger:Theme.Accent,TabIndex=0};
    ok.Click+=(_,__)=>{dlg.DialogResult=DialogResult.OK;dlg.Close();};
    dlg.Controls.Add(ok);
-   dlg.ClientSize=new Size(dlg.ClientSize.Width,ok.Bottom+(int)Math.Round(16*k));
+   dlg.msgButtons=new[]{ok};
+   dlg.msgSingleRight=true;
+   dlg.LayoutMessageDialog();
    dlg.onEnter=()=>{dlg.DialogResult=DialogResult.OK;dlg.Close();return true;};
+   return dlg;
+  }
+
+  static CompactDialog BuildConfirmDialog(IWin32Window owner,string title,string message,string yesText,string noText,bool danger,bool defaultNo){
+   var dlg=CreateMessageDialog(owner,title,message);
+   var no=new PillButton{Text=noText??(L.En?"Cancel":"Отмена"),Fill=Theme.Raised,TabIndex=defaultNo?0:1};
+   var yes=new PillButton{Text=yesText??(L.En?"Continue":"Продолжить"),Fill=danger?Theme.Danger:Theme.Accent,TabIndex=defaultNo?1:0};
+   no.Click+=(_,__)=>{dlg.DialogResult=DialogResult.Cancel;dlg.Close();};
+   yes.Click+=(_,__)=>{dlg.DialogResult=DialogResult.OK;dlg.Close();};
+   dlg.Controls.Add(no);dlg.Controls.Add(yes);
+   dlg.msgButtons=new[]{no,yes};
+   dlg.msgSingleRight=false;
+   dlg.LayoutMessageDialog();
+   dlg.onEnter=()=>{dlg.DialogResult=defaultNo?DialogResult.Cancel:DialogResult.OK;dlg.Close();return true;};
+   return dlg;
+  }
+
+  public static void Alert(IWin32Window owner,string title,string message,string okText=null,bool danger=false){
+   using var dlg=BuildAlertDialog(owner,title,message,okText,danger);
    dlg.ShowDialog(owner);
   }
 
   public static bool Confirm(IWin32Window owner,string title,string message,string yesText=null,string noText=null,bool danger=false,bool defaultNo=false){
-   using var dlg=CreateMessageDialog(owner,title,message,out float k,out int bodyBottom);
-   int margin=(int)Math.Round(16*k),gap=(int)Math.Round(8*k),btnH=(int)Math.Round(34*k),btnW=(dlg.ClientSize.Width-2*margin-gap)/2;
-   var no=new PillButton{Text=noText??(L.En?"Cancel":"Отмена"),Fill=Theme.Raised,Width=btnW,Height=btnH,Location=new Point(margin,bodyBottom+(int)Math.Round(14*k))};
-   var yes=new PillButton{Text=yesText??(L.En?"Continue":"Продолжить"),Fill=danger?Theme.Danger:Theme.Accent,Width=btnW,Height=btnH,Location=new Point(margin+btnW+gap,no.Top)};
-   no.Click+=(_,__)=>{dlg.DialogResult=DialogResult.Cancel;dlg.Close();};
-   yes.Click+=(_,__)=>{dlg.DialogResult=DialogResult.OK;dlg.Close();};
-   dlg.Controls.Add(no);dlg.Controls.Add(yes);
-   dlg.ClientSize=new Size(dlg.ClientSize.Width,yes.Bottom+(int)Math.Round(16*k));
-   dlg.onEnter=()=>{dlg.DialogResult=defaultNo?DialogResult.Cancel:DialogResult.OK;dlg.Close();return true;};
+   using var dlg=BuildConfirmDialog(owner,title,message,yesText,noText,danger,defaultNo);
    return dlg.ShowDialog(owner)==DialogResult.OK;
   }
 
-  static CompactDialog CreateMessageDialog(IWin32Window owner,string title,string message,out float k,out int bodyBottom){
+  static CompactDialog CreateMessageDialog(IWin32Window owner,string title,string message){
    var dlg=new CompactDialog{
     Text=title??"",FormBorderStyle=FormBorderStyle.None,BackColor=Theme.Bg,ForeColor=Theme.Text,
-    ShowInTaskbar=false,AutoScaleMode=AutoScaleMode.Dpi,AutoScaleDimensions=new SizeF(96,96),
-    StartPosition=owner!=null?FormStartPosition.CenterParent:FormStartPosition.CenterScreen
+    ShowInTaskbar=false,AutoScaleMode=AutoScaleMode.None,
+    StartPosition=owner!=null?FormStartPosition.CenterParent:FormStartPosition.CenterScreen,
+    msgOwner=owner
    };
-   k=Theme.ScaleOf(dlg);
-   int w=(int)Math.Round(380*k),margin=(int)Math.Round(16*k),topPad=(int)Math.Round((ChromeH+14)*k);
-   dlg.ClientSize=new Size(w,(int)Math.Round(200*k));
+   float k=dlg.EffectiveScale();
+   dlg.ClientSize=new Size((int)Math.Round(dlg.msgLogicalWidth*k),(int)Math.Round(200*k));
    dlg.BuildDialogChrome();
    var body=new Label{
     Text=message??"",UseMnemonic=false,Font=Theme.FontBody(),ForeColor=Theme.TextSub,BackColor=Theme.Bg,
-    Location=new Point(margin,topPad),MaximumSize=new Size(w-2*margin,0),AutoSize=true
+    AutoSize=false
    };
+   dlg.msgBody=body;
    dlg.Controls.Add(body);
-   body.PerformLayout();
-   bodyBottom=body.Bottom;
    return dlg;
   }
+#if TESTS
+  internal static CompactDialog CreateConfirmForTest(IWin32Window owner,string title,string message,string yesText=null,string noText=null,bool danger=false,bool defaultNo=false)=>
+   BuildConfirmDialog(owner,title,message,yesText,noText,danger,defaultNo);
+  internal static CompactDialog CreateAlertForTest(IWin32Window owner,string title,string message,string okText=null,bool danger=false)=>
+   BuildAlertDialog(owner,title,message,okText,danger);
+  internal void RelayoutMessageForTest(float scaleOverride=0f)=>LayoutMessageDialog(scaleOverride);
+  internal Rectangle MessageBodyBoundsForTest=>msgBody?.Bounds??Rectangle.Empty;
+  internal Rectangle[] MessageButtonBoundsForTest=>msgButtons?.Select(b=>b.Bounds).ToArray()??Array.Empty<Rectangle>();
+  internal int MeasuredBodyTextHeightForTest(float scaleOverride=0f)=>msgBody==null?0:MeasureMessageBodyHeight(Math.Max(80,msgBody.Width),scaleOverride>0f?scaleOverride:EffectiveScale());
+#endif
  }
 }

@@ -7,20 +7,25 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public sealed partial class MainForm {
   internal void ConnectionOutcome(Func<string> note){connectionOutcomeFn=note;UpdateDetailsText();}
   string statusDetail=>detailFn?.Invoke();
   string CompactStatusDetail=>statusDetail?.Replace("\r","").Replace("\n"," ");
   void Title(Func<string> f){titleFn=f;statusLabel.Text=f();}
   void Detail(Func<string> f){detailFn=f;}
-  CodeInfo SwitchOfferStatus(string from,string to){Title(()=>BridgeTitle);Detail(()=>CodeTable.SwitchOfferText(from,to)+"\n"+CodeTable.Lookup("PROVIDER_SWITCH_OFFERED").Action);return CodeTable.Lookup("PROVIDER_SWITCH_OFFERED");}
+  CodeInfo SwitchOfferStatus(string from,string to,bool contextStale=false){Title(()=>BridgeTitle);Detail(()=>CodeTable.SwitchOfferText(from,to)+(contextStale?"\n"+L.T("Этот профиль работал в другой сети; пригодность проверена сейчас."):"")+"\n"+CodeTable.Lookup("PROVIDER_SWITCH_OFFERED").Action);return CodeTable.Lookup("PROVIDER_SWITCH_OFFERED");}
   bool partialBridge;
   static bool IsConflictCode(string c)=>c=="NRPT_CONFLICT"||c=="NRPT_OR_HOSTS_CONFLICT"||c=="HOSTS_CONFLICT"||c=="NRPT_GPO_CONFLICT"||c=="VPN_DNS_BLOCKED"||c=="DOH_REGISTRATION_CONFLICT"||c=="OWNED_RULE_CHANGED"||c=="NRPT_NOT_EFFECTIVE"||c=="ALT_HOSTS_ACTIVE"||c=="FIREWALL_BLOCKED"||c=="VPN_KILLSWITCH_BLOCKING"||c=="ZAPRET_INTERFERENCE"||c=="DEAD_LOCAL_PROXY";
   bool HasBlockingPolicyConflict=>!needsRestore&&!isActive&&!altHostsActive&&statusDetail!=null&&
    (lastCode=="NRPT_CONFLICT"||lastCode=="NRPT_OR_HOSTS_CONFLICT"||lastCode=="HOSTS_CONFLICT"||lastCode=="NRPT_GPO_CONFLICT");
   bool CanOpenConflictResolver=>IsConflictCode(lastCode)||hasConflictBackup||altHostsActive||ConflictResolver.HasUserBackup();
-  void OpenBridgeDetails(){
+  void OpenBridgeDetails(bool contextualDoctor=true){
+   // O2-04: failures with a known Doctor layer open Doctor focused on that cause;
+   // unmapped codes keep the plain text details path. The bridge-button conflict path
+   // passes false and stays on the refreshed text details it already shows.
+   var focusLayer=contextualDoctor?Doctor.LayerForCode(lastCode):null;
+   if(focusLayer!=null){var _=DoctorAsync(focusLayer);return;}
    string text=IsConflictCode(lastCode)?statusDetail:null;
    if(HasBlockingPolicyConflict)text+="\n\n"+(L.En?
     "Press “Resolve…” below to detect the exact layer, remove or isolate conflicting rules with backup, or enable scoped fallback hosts mode.":
@@ -39,7 +44,7 @@ namespace AntigravityGeminiDns {
   static string ClampTrayTooltip(string text)=>string.IsNullOrEmpty(text)?"AGDNS":text.Length<=63?text:text.Substring(0,62)+"…";
   BridgePresentation ResolveBridgePresentation(bool showFix,bool showAlt){
    string title=BridgeTitle;
-   bool checkedReady=BridgeVerified;
+   var proj=CurrentStatusProjection();bool checkedReady=BridgeVerified&&proj.TransportVerified;
    bool hasError=recoveryNeeded||showFix||ServiceHasFailure||altHostsDrifted||(needsRestore&&!isActive&&!Checking&&!busy)||(!isActive&&(!altHostsActive||health?.Kind==HealthKind.Drift||lastCode=="RECOVERY_REQUIRED"||lastCode=="HOSTS_CONFLICT"||lastCode=="ALT_HOSTS_MISMATCH")&&statusDetail!=null);
    bool hasWarning=trustRevokedWhileActive||partialBridge||ServiceHasWarnings||(altHostsActive&&!isActive&&!hasError)||evidenceUncertain;
    string subtitle;
@@ -66,7 +71,7 @@ namespace AntigravityGeminiDns {
     :hasError?Theme.Red
     :(trustRevokedWhileActive||ServiceHasWarnings||partialBridge||evidenceUncertain||altHostsActive||(needsRestore&&!isActive))?Theme.Amber
     :Theme.Text;
-   bool trayCaution=Checking||hasWarning;
+   bool trayCaution=proj.Checking||hasWarning;
    var trayState=TrayColor.From(isActive||altHostsActive,trayCaution,busy,hasError,showFix||(needsRestore&&!isActive&&!Checking&&!busy));
    string working=L.T("Выполняю…")+(recoveryNeeded?" · "+L.T("требуется восстановление"):"");
    string trayTip=busy?"AGDNS — "+working
@@ -120,7 +125,7 @@ namespace AntigravityGeminiDns {
     }
     if(HasBlockingPolicyConflict){
      await RefreshStatus(conflictCheck:true);
-     if(!IsDisposed&&!busy&&HasBlockingPolicyConflict)OpenBridgeDetails();
+     if(!IsDisposed&&!busy&&HasBlockingPolicyConflict)OpenBridgeDetails(false);
      return;
     }
     if(HasPendingScopeChange||!needsRestore)await Mutate("enable");else await Mutate("restore");
@@ -628,7 +633,7 @@ namespace AntigravityGeminiDns {
      if(hasPhase)needsRestore=ph!="Absent"&&ph!="Restored";
      string code=(status.TryGetProperty("Code",out var c)&&c.ValueKind==JsonValueKind.String?c.GetString():null)??(root.TryGetProperty("Code",out var rc)&&rc.ValueKind==JsonValueKind.String?rc.GetString():"");
      string codeTok=CodeTable.TokenOf(code);
-     altHostsDrifted=!needsRestore&&!altHosts&&(altState=="Missing"||altState=="PartialOrDrifted"||altState=="Unreadable");
+     altHostsDrifted=!needsRestore&&!altHosts&&(altState=="Missing"||altState=="PartialOrDrifted"||altState=="Unreadable"||altState=="Stale");
      altHostsActive=(altHosts||altHostsDrifted)&&!needsRestore;
      // "Requires recovery": the journal is neither Active nor Restored (an interrupted apply or restore). One button: "Восстановить".
      recoveryNeeded=hasPhase&&(ph=="Applying"||ph=="Restoring"||ph=="Failed");

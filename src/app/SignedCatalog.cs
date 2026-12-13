@@ -5,7 +5,7 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // Data provenance only: neither this document nor the updater can contain a TrustGrant.
  public sealed record CatalogManifest(int Schema,string Channel,long Sequence,string KeyId,string Algorithm,
   DateTimeOffset IssuedUtc,DateTimeOffset ExpiresUtc,int MinimumClient,int MaximumClient,int Compiler,string PayloadSha256);

@@ -6,7 +6,7 @@ using System.Reflection.PortableExecutable;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class OfflineTests {
   public static int RunRecoveryUiBoundaryContracts(string productAssembly=null) {
    try {

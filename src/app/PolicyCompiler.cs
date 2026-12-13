@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static class PolicyCompiler {
   static ImmutableArray<string> Sort(IEnumerable<string> values)=>PackValidator.Sort(values);
   static ImmutableArray<string> Scopes(ImmutableArray<string> values){PolicyNames.List(values,128);return Sort(values.Select(PolicyNames.Normalize));}

@@ -6,7 +6,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // ui-surfaces: the Windows surfaces the window uses that the self-test does not open (tray menu, tray icon, message box, save dialog, tooltip,
  // clipboard). Each surface is opened once for real in the canonical release configuration.
  // Dialogs are closed by a timer; clipboard restoration also runs when the round-trip throws.

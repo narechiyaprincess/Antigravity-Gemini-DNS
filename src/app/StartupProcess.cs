@@ -6,7 +6,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // Exactly one cooperating PowerShell process owns each task command. No script body is dispatched until
  // assignment to the single-process kill-on-close job succeeds. A failed wait never retires ownership.
  internal static class StartupProcess {

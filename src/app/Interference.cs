@@ -8,7 +8,7 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.Win32;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  internal static class Interference {
   static readonly string[] ProxyVariables={"HTTPS_PROXY","HTTP_PROXY","ALL_PROXY","NO_PROXY","AG_LS_PROXY","CLOUD_CODE_URL"};
   static readonly string[] IdeKeys={"http.proxy","jetski.cloudCodeUrl"};

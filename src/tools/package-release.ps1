@@ -5,14 +5,14 @@ $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'BoundedProcess.ps1')
 $src=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $repo=if($ProjectRoot){(Resolve-Path -LiteralPath $ProjectRoot).Path}else{(Resolve-Path (Join-Path $src '..')).Path}
-if(-not $ExePath){$ExePath=Join-Path $src '.work\build\AntigravityGeminiDns.exe'}
+if(-not $ExePath){$ExePath=Join-Path $src '.work\build\AGDNS.exe'}
 $runId=[guid]::NewGuid().ToString('N')
 if(-not $ReceiptPath){$ReceiptPath=Join-Path $repo ('.package-receipts\'+$runId+'.json')}
 $ReceiptPath=[IO.Path]::GetFullPath($ReceiptPath)
 if(Test-Path -LiteralPath $ReceiptPath){throw 'Receipt already exists; preserve prior evidence'}
 [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($ReceiptPath))|Out-Null
-$dst=Join-Path $repo 'release\AntigravityGeminiDns.exe'
-$lnk=Join-Path $repo 'Открыть Antigravity-Gemini DNS.lnk'
+$dst=Join-Path $repo 'release\AGDNS.exe'
+$lnk=Join-Path $repo 'Открыть AGDNS.lnk'
 $backup=Join-Path $repo ('.package-backups\'+$runId)
 $receipt=[ordered]@{Status='FAIL';DryRun=[bool]$WhatIf;TimestampUtc=[DateTime]::UtcNow.ToString('o');Source=$ExePath;SourceSHA256=$null;Plan=@();Actions=@();Rollback=@();Error=$null}
 $mutated=@();$preimages=@{}
@@ -29,7 +29,7 @@ function Assert-Scope([string]$path){
 try{
  $exe=(Resolve-Path -LiteralPath $ExePath).Path
  if($exe -ieq $dst){throw 'Source must differ from replacement destination'}
- $csv=[regex]::Match((Get-Content -LiteralPath (Join-Path $src 'app\AntigravityGeminiDns.csproj') -Raw),'<Version>([^<]+)</Version>').Groups[1].Value
+ $csv=[regex]::Match((Get-Content -LiteralPath (Join-Path $src 'app\AGDNS.csproj') -Raw),'<Version>([^<]+)</Version>').Groups[1].Value
  $probe=Invoke-BoundedProcess -FilePath $exe -Arguments '--version' -TimeoutMilliseconds 30000
  if($probe.ExitCode -ne 0 -or $probe.Stdout.Trim() -ne $csv){throw 'Candidate version probe failed'}
  $hash=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash;$receipt.SourceSHA256=$hash
@@ -55,7 +55,7 @@ try{
   if((Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash -ne $hash){throw 'Copied candidate hash mismatch'}
   $ws=New-Object -ComObject WScript.Shell
   $tempLink=Join-Path $backup 'candidate-shortcut.lnk'
-  $shortcut=$ws.CreateShortcut($tempLink);$shortcut.TargetPath=$dst;$shortcut.WorkingDirectory=[IO.Path]::GetDirectoryName($dst);$shortcut.IconLocation=$dst+',0';$shortcut.Description='Antigravity-Gemini DNS';$shortcut.Save()
+  $shortcut=$ws.CreateShortcut($tempLink);$shortcut.TargetPath=$dst;$shortcut.WorkingDirectory=[IO.Path]::GetDirectoryName($dst);$shortcut.IconLocation=$dst+',0';$shortcut.Description='AGDNS';$shortcut.Save()
   [void](Assert-Scope $lnk);$mutated+=,$lnk
   [IO.File]::Copy($tempLink,$lnk,$true);$receipt.Actions+=@{Action='ReplaceExactFile';Path=$lnk}
   if($ws.CreateShortcut($lnk).TargetPath -ine $dst){throw 'Shortcut target mismatch'}

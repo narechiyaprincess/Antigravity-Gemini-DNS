@@ -6,7 +6,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  partial class OfflineTests {
   static void RunConflictResolutionTests() {
    // 1. Multi-layer scan accuracy: real blockers vs false positives
@@ -240,12 +240,18 @@ namespace AntigravityGeminiDns {
      Check(zAdded>=0&&Directory.Exists(Path.Combine(zDir,"lists")),"conv002 AG-P1-09: Zapret exclusion directory accessible");
     }finally{try{Directory.Delete(zDir,true);}catch{}}
 
-    // AG-P1-15: UpdateChecker pins official repository Releases URL
-    var evilUpd=UpdateChecker.EvaluateVersions("1.2.0","1.2.1","https://evil.example/releases/v1.2.1",DateTime.UtcNow);
-    var wrongRepo=UpdateChecker.EvaluateVersions("1.2.0","1.2.1","https://github.com/other/repo/releases/tag/v1.2.1",DateTime.UtcNow);
-    var goodUpd=UpdateChecker.EvaluateVersions("1.2.0","1.2.1","https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.1",DateTime.UtcNow);
-    Check(evilUpd.ReleaseUrl==UpdateChecker.ReleasesPageUrl&&wrongRepo.ReleaseUrl==UpdateChecker.ReleasesPageUrl&&goodUpd.ReleaseUrl=="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.1",
-     "conv002 AG-P1-15: UpdateChecker pins official GitHub Releases URL");
+    // AG-P1-15: UpdateChecker pins official repository Releases URL (both Antigravity-Gemini-DNS and AGDNS slugs)
+    var evilUpd=UpdateChecker.EvaluateVersions("1.2.0","1.2.3","https://evil.example/releases/v1.2.3",DateTime.UtcNow);
+    var wrongRepo=UpdateChecker.EvaluateVersions("1.2.0","1.2.3","https://github.com/other/repo/releases/tag/v1.2.3",DateTime.UtcNow);
+    var goodUpd=UpdateChecker.EvaluateVersions("1.2.0","1.2.3","https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.3",DateTime.UtcNow);
+    var aliasUpd=UpdateChecker.EvaluateVersions("1.2.0","1.2.3","https://github.com/narechiyaprincess/AGDNS/releases/tag/v1.2.3",DateTime.UtcNow);
+    Check(UpdateChecker.RepoUrl=="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS"&&
+          UpdateChecker.ReleasesPageUrl=="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases"&&
+          UpdateChecker.LatestReleaseApiUrl=="https://api.github.com/repos/narechiyaprincess/Antigravity-Gemini-DNS/releases/latest"&&
+          evilUpd.ReleaseUrl==UpdateChecker.ReleasesPageUrl&&wrongRepo.ReleaseUrl==UpdateChecker.ReleasesPageUrl&&
+          goodUpd.ReleaseUrl=="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.3"&&
+          aliasUpd.ReleaseUrl=="https://github.com/narechiyaprincess/AGDNS/releases/tag/v1.2.3",
+     "conv002 AG-P1-15: UpdateChecker pins Antigravity-Gemini-DNS primary URL and keeps AGDNS slug compatibility");
 
     // AG-P2-03: IPv6 [::1] and multi-scheme loopback parsing, DefaultPlan partialHealthy safety
     var epPorts=ConflictResolver.TryParseLoopbackEndpoints("http=127.0.0.1:10808;https=[::1]:10809");
@@ -430,6 +436,24 @@ namespace AntigravityGeminiDns {
       bool ambOk=ConflictResolver.RollbackUserBackup(uBp,onlyRestoreOnDisconnect:false);
       Check(!ambOk&&File.ReadAllText(hostsTxt).Contains("dns.google # edited externally")&&ConflictResolver.HasUserBackup(uBp)&&!File.Exists(ipsTxt),
        "IMP-03: ambiguous external drift refuses blind overwrite on modified file while cleaning untouched second file");
+      // 6) (O1-05) Crash after terminal journal commit: durable state is committed postimage+backup;
+      // the compensation catch must not run, retry is idempotent, rollback restores exact preimage.
+      File.WriteAllBytes(hostsTxt,bomOrig);try{File.Delete(uBp);}catch{}if(File.Exists(ipsTxt))File.Delete(ipsTxt);
+      var bkTerm=new UserConflictBackup();
+      bool hookFired=false;
+      ConflictResolver.ZapretWalFaultHook=stage=>{
+       if(stage=="after-journal-commit"){hookFired=true;throw new InvalidOperationException("HARD_CRASH_AFTER_COMMIT");}
+      };
+      try{ConflictResolver.ApplyZapretExclusionsTransactional(uDir,new[]{"9.9.9.9"},"https://dns.google/dns-query",new[]{"daily-cloudcode-pa.googleapis.com"},bkTerm,"RestoreOnDisconnect",uBp);}catch(InvalidOperationException){}
+      ConflictResolver.ZapretWalFaultHook=null;
+      Check(hookFired&&File.ReadAllText(hostsTxt).Contains("dns.google")&&ConflictResolver.HasUserBackup(uBp),
+       "O1-05: crash after terminal Zapret journal commit leaves committed postimage and durable backup (not compensated)");
+      var bkRetry=new UserConflictBackup();
+      var retryRes=ConflictResolver.ApplyZapretExclusionsTransactional(uDir,new[]{"9.9.9.9"},"https://dns.google/dns-query",new[]{"daily-cloudcode-pa.googleapis.com"},bkRetry,"RestoreOnDisconnect",uBp);
+      Check(retryRes.Ok,"O1-05: retry after terminal-commit crash succeeds idempotently");
+      bool termRb=ConflictResolver.RollbackUserBackup(uBp,onlyRestoreOnDisconnect:false);
+      Check(termRb&&File.ReadAllText(hostsTxt).Contains("orig-bom.example")&&!File.ReadAllText(hostsTxt).Contains("dns.google"),
+       "O1-05: rollback after terminal-commit crash restores exact preimage");
      }finally{
       ConflictResolver.ZapretWalFaultHook=null;
       try{Directory.Delete(uDir,true);}catch{}
@@ -591,7 +615,7 @@ namespace AntigravityGeminiDns {
       "rc1-02: PreparedRouteDestinations includes IPv6 TargetAnswersV6 fallback and plain DNS pins");
     }
 
-    // RC1-03: Doctor surfaces Win10 compatibility note and AmneziaVPN strict Kill Switch as Fail without altering 10-layer contract
+    // RC1-03: Doctor surfaces Win10 compatibility note and AmneziaVPN strict Kill Switch as Fail without altering the fixed layer contract
     {
      var w10=new DoctorInput{
       ContextRevision="rc1-w10",ConfigurationKnown=true,NetworkUp=true,JournalPhase="Active",BridgeOn=true,RulesOk=true,
@@ -604,8 +628,8 @@ namespace AntigravityGeminiDns {
      foreach(string id in new[]{Doctor.IdNetwork,Doctor.IdJournal,Doctor.IdRules,Doctor.IdConflicts,Doctor.IdPort53,Doctor.IdProvider,Doctor.IdAnswers,Doctor.IdTls,Doctor.IdVpn,Doctor.IdBrowser})
       Doctor.Record(w10,id,"fixture","test","test",now);
      var rep10=Doctor.Evaluate(w10,now);
-     Check(w10.DohSupported==false&&rep10.Layers.Length==10&&rep10.Layers.First(l=>l.Id==Doctor.IdRules).Detail.Contains("Windows 10"),
-      "rc1-03: Doctor surfaces Windows 10 compatibility mode in rules detail while preserving 10-layer contract");
+     Check(w10.DohSupported==false&&rep10.Layers.Length==11&&rep10.Layers.First(l=>l.Id==Doctor.IdRules).Detail.Contains("Windows 10"),
+      "rc1-03: Doctor surfaces Windows 10 compatibility mode in rules detail while preserving the fixed layer contract (11 with patcher)");
      w10.AmneziaKillSwitch=true;
      var repKs=Doctor.Evaluate(w10,now);
      Check(repKs.Layers.First(l=>l.Id==Doctor.IdConflicts).Level==DoctorLevel.Fail&&repKs.FirstFailedId==Doctor.IdConflicts,
@@ -655,7 +679,11 @@ namespace AntigravityGeminiDns {
      float collapsedRowH=tbl.RowHeightPx;
      tbl.ReserveExpanded=true;
      float expandedRowH=tbl.RowHeightPx;
-     Check(Math.Abs(collapsedRowH-expandedRowH)<0.5f&&collapsedRowH>=36f&&collapsedRowH<=44f,"rc1-06b: BenchTable row height stays fixed and compact across collapsed/expanded reserve pool");
+     // RowH is a logical 40dp scaled by K (UiKit.Benchmark.cs:40*K): the 36-44px compact band is
+     // in 96-DPI logical pixels, so normalise by the control scale instead of comparing physical px.
+     float rowK=Theme.ScaleOf(tbl);
+     float logicalRowH=rowK>0?collapsedRowH/rowK:collapsedRowH;
+     Check(Math.Abs(collapsedRowH-expandedRowH)<0.5f&&logicalRowH>=36f&&logicalRowH<=44f,"rc1-06b: BenchTable row height stays fixed and compact across collapsed/expanded reserve pool (collapsed="+collapsedRowH+" expanded="+expandedRowH+" logical="+logicalRowH+" k="+rowK+")");
      using var bmpTop=new Bitmap(tbl.Width,tbl.Height);
      tbl.SetScrollForTest(0);
      tbl.DrawToBitmap(bmpTop,new Rectangle(0,0,tbl.Width,tbl.Height));

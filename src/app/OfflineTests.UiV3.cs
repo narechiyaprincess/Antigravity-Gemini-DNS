@@ -6,7 +6,7 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // UI tests: bridge card, scope selector, browser dialog and line icons.
  // The browser logic runs on invented registries and files (MemoryBrowserEnv); nothing here reads this computer's browsers.
  public static partial class OfflineTests {
@@ -285,7 +285,7 @@ namespace AntigravityGeminiDns {
       Check(hits.Count==0,"ui v3: no «Unlocker» and no «прокси / proxy» in any text of the window ("+(en?"English":"Russian")+")"+(hits.Count==0?"":" — "+string.Join("; ",hits.Distinct().Take(8))));
       form.SelectTab(4);Application.DoEvents();
       var info=form.LabelsOf(4).Select(l=>l.Text).ToList();
-      Check(info.Contains("AGDNS")&&info.Contains("Antigravity-Gemini DNS")&&info.Any(t=>t.StartsWith(L.T("Версия")+" "+AppInfo.Version+"  ·  Windows "))&&info.Contains(L.T("Разработано ")+"@narechiyaprincess"),"ui v3: the info page shows AGDNS, Antigravity-Gemini DNS, version + platform, and authorship ("+(en?"English":"Russian")+")");
+      Check(info.Contains("AGDNS")&&info.Contains("AGDNS")&&info.Any(t=>t.StartsWith(L.T("Версия")+" "+AppInfo.Version+"  ·  Windows "))&&info.Contains(L.T("Разработано ")+"@narechiyaprincess"),"ui v3: the info page shows AGDNS, AGDNS, version + platform, and authorship ("+(en?"English":"Russian")+")");
       Check(form.InfoRows.Length==2&&form.InfoRows[0].Text=="GitHub"&&form.InfoRows[1].Text==L.T("Новости и проекты"),"ui v3: the info page has strictly two external links (GitHub and News & projects) ("+(en?"English":"Russian")+")");
       // the description: concise technical scope (selective DNS rules, DoH, built-in patcher, no VPN tunnel)
       string d=form.InfoText;

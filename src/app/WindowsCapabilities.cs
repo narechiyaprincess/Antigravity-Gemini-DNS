@@ -2,7 +2,7 @@ using System;
 using System.Drawing;
 using System.Runtime.InteropServices;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // Runtime OS version, build, and system-capability detection for unified Windows 10 + Windows 11 support.
  // Never assumes Windows 11 unconditionally: inspects actual OS build and runtime engine capability flags.
  internal static class WindowsCapabilities {

@@ -6,7 +6,7 @@ using System.Runtime.Loader;
 using System.Text.Json;
 using Microsoft.Win32;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class OfflineTests {
   internal static object AutostartRegistryFixture(string nonce) {
    if(!Guid.TryParseExact(nonce,"N",out _)||nonce.Length!=32||nonce!=nonce.ToLowerInvariant())throw new ArgumentException("Registry fixture nonce");
@@ -56,12 +56,12 @@ namespace AntigravityGeminiDns {
   static void CheckAutostartRegistryProduct(string file) {
    var context=new AssemblyLoadContext("registry-routing-"+Guid.NewGuid().ToString("N"),true);
    try {
-    var assembly=context.LoadFromAssemblyPath(Path.GetFullPath(file));var helper=assembly.GetType("AntigravityGeminiDns.AutostartHelper",true);
+    var assembly=context.LoadFromAssemblyPath(Path.GetFullPath(file));var helper=assembly.GetType("AGDNS.AutostartHelper",true);
     const BindingFlags flags=BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic;
     Check(helper.GetField("KeyName",flags)==null&&helper.GetMethod("OverrideRegistryKeyForTests",flags)==null&&helper.GetMethod("ResolveFixtureKey",flags)==null,"registry product boundary: mutable key/env resolver/partial hook absent");
     Check((string)helper.GetProperty("RegistryKeyName",flags).GetValue(null)==@"Software\Microsoft\Windows\CurrentVersion\Run","registry product boundary: actual compiled product key is fixed");
     byte[] bytes=File.ReadAllBytes(file);Check(bytes.AsSpan().IndexOf(System.Text.Encoding.Unicode.GetBytes("AGDNS_TEST_RUN_KEY"))<0,"registry product boundary: environment redirect token absent from actual product DLL");
-    Check(assembly.GetType("AntigravityGeminiDns.OfflineTests",false)==null,"registry product boundary: registry fixtures absent");
+    Check(assembly.GetType("AGDNS.OfflineTests",false)==null,"registry product boundary: registry fixtures absent");
    }finally{context.Unload();}
   }
  }

@@ -6,7 +6,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class OfflineTests {
   sealed class PinQueueTransport:IBenchTransport {
    internal readonly List<string> Order=new();internal readonly HashSet<string> Good=new(),Reject=new(),Admission=new();

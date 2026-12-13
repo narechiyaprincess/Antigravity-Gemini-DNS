@@ -183,7 +183,7 @@ Assert-Condition $s06Clean 'T4_S06' 'Scenario 6: Disaster recovery cleans up App
 $buildScript = Join-Path $sourceRoot 'Build.ps1'
 $buildRaw = Get-Content $buildScript -Raw
 $hasWorkPortableDefault = ($buildRaw -match '\.work\\build')
-$hasCsprojTarget = ($buildRaw -match 'AntigravityGeminiDns\.csproj')
+$hasCsprojTarget = ($buildRaw -match 'AGDNS\.csproj')
 $portableDirExists = Test-Path $portableRoot
 $s07Valid = ($hasWorkPortableDefault -and $hasCsprojTarget -and $portableDirExists)
 Assert-Condition $s07Valid 'T4_S07' 'Scenario 7: Packaging contracts isolate build output to src\.work\build' 'F01+Packaging'

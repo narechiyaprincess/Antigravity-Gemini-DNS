@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
 Reproducible offline UI baseline capture and before/after pixel comparison helper.
-Reuses AntigravityGeminiDns.exe (TESTS stand) without modifying product binaries or host settings.
+Reuses AGDNS.exe (TESTS stand) without modifying product binaries or host settings.
 #>
 param(
  [string]$TestExePath = '',
@@ -23,7 +23,7 @@ $OutputDir = [IO.Path]::GetFullPath($OutputDir)
 if (-not $TestExePath) {
  $buildOut = Join-Path $OutputDir '_test-stand'
  & (Join-Path $repoRoot 'src\tests\Build-Tests.ps1') -OutputDirectory $buildOut | Out-Null
- $TestExePath = Join-Path $buildOut 'AntigravityGeminiDns.exe'
+ $TestExePath = Join-Path $buildOut 'AGDNS.exe'
 }
 $TestExePath = [IO.Path]::GetFullPath($TestExePath)
 if (-not (Test-Path -LiteralPath $TestExePath)) {

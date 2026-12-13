@@ -6,5 +6,5 @@ $dn=if($env:AGDNS_DOTNET){$env:AGDNS_DOTNET}else{'dotnet'}
 if($LASTEXITCODE -ne 0){exit 1}
 & powershell.exe -NoProfile -File (Join-Path $root 'tests\Build-Tests.ps1') -Dotnet $dn -OutputDirectory (Join-Path $root "$Out\tests")
 if($LASTEXITCODE -ne 0){exit 1}
-& (Join-Path $root "$Out\tests\AntigravityGeminiDns.exe") --self-test | Select-Object -Last 3
+& (Join-Path $root "$Out\tests\AGDNS.exe") --self-test | Select-Object -Last 3
 exit $LASTEXITCODE

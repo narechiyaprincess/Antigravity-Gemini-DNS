@@ -12,7 +12,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class Broker {
   static readonly SemaphoreSlim DispatchGate=new(1,1);
   static CancellationTokenSource stopping;
@@ -190,7 +190,7 @@ namespace AntigravityGeminiDns {
     using(var file=new FileStream(BrokerNative.Image,FileMode.CreateNew,FileAccess.Write,FileShare.None,4096,FileOptions.WriteThrough)){file.Write(bytes);file.Flush(true);}
     File.WriteAllText(BrokerNative.Manifest,ScriptStore.Sha256(bytes));BrokerNative.VerifyInstalled();
    }
-   TraceInstall("before-create-service");using var service=BrokerNative.CreateService(scm,BrokerNative.ServiceName,"Antigravity-Gemini DNS optional recovery broker",0xF01FF,0x10,2,1,BrokerNative.ServiceCommand,null,IntPtr.Zero,null,"LocalSystem",null);TraceInstall("create-service-returned");
+   TraceInstall("before-create-service");using var service=BrokerNative.CreateService(scm,BrokerNative.ServiceName,"AGDNS optional recovery broker",0xF01FF,0x10,2,1,BrokerNative.ServiceCommand,null,IntPtr.Zero,null,"LocalSystem",null);TraceInstall("create-service-returned");
    if(service.IsInvalid)throw new Win32Exception(System.Runtime.InteropServices.Marshal.GetLastWin32Error());
    TraceInstall("before-protect-service");BrokerNative.ProtectService(service);
    TraceInstall("before-configure-recovery");BrokerNative.ConfigureRecovery(service);

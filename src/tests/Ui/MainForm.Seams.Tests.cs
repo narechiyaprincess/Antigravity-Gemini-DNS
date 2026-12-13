@@ -11,7 +11,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public sealed partial class MainForm {
   internal bool Busy=>busy;
   internal void PresentForTest(string engineOutput)=>Present(engineOutput);
@@ -143,6 +143,32 @@ namespace AntigravityGeminiDns {
    if(page.HorizontalScroll.Visible)bad.Add("unexpected horizontal scrollbar on Info tab");
    return bad;
   }
+  // O4-03: Patch page counterpart of InfoLayoutProblems — every visible label/button inside its card, no h-scroll.
+  internal List<string> PatchLayoutProblemsForTest(){
+   var bad=new List<string>();if(patchStatusCard==null)return bad;
+   FitServiceViewport();
+   var page=pages[TabPatch];
+   if(page.HorizontalScroll.Visible)bad.Add("unexpected horizontal scrollbar on Patch tab");
+   void Walk(Control parent){
+    foreach(Control c in parent.Controls){
+     if(c.Visible){
+      var area=c.Parent is Panel pp&&pp.AutoScroll?pp.DisplayRectangle:c.Parent?.ClientRectangle??Rectangle.Empty;
+      if(c.Parent!=null&&!area.Contains(c.Bounds))bad.Add("«"+(c.AccessibleName??c.Text??c.Name)+"» leaves its card: "+c.Bounds+" in "+area+" ("+c.GetType().Name+")");
+      if(c is Label l&&!l.AutoEllipsis&&l.Text.Length>0){
+       int need=l.GetPreferredSize(new Size(Math.Max(1,l.Width),0)).Height;
+       if(need>l.Height+1)bad.Add("«"+l.Text.Substring(0,Math.Min(24,l.Text.Length))+"» needs "+need+" px, has "+l.Height);
+      }
+     }
+     Walk(c);
+    }
+   }
+   Walk(page);
+   return bad;
+  }
+  internal string PatchPathTextForTest=>patchPath.Text;
+  internal string PatchPathTipForTest=>patchPathTip.GetToolTip(patchPath);
+  internal string UpdateStatusTextForTest=>updateStatusTitle.Text+"|"+updateStatusSub.Text;
+  internal void TogglePatchPathForTest(){patchPathExpanded=!patchPathExpanded;UpdatePatchButtons();patchLayoutKey=null;if(IsHandleCreated)FitServiceViewport();Application.DoEvents();}
   internal List<string> ChangelogScreenLayoutProblems(){
    var bad=new List<string>();if(changelogPanel==null||!changelogPanel.Visible)return bad;
    FitChangelogScreen();LayoutChangelogScreen();
@@ -492,6 +518,43 @@ namespace AntigravityGeminiDns {
    cms.DrawToBitmap(bmp,new Rectangle(Point.Empty,bmp.Size));
    cms.Close();Application.DoEvents();
    return bmp;
+  }
+  internal PatchScanOptions PatchTestScanOptions;
+  internal PatchExecutionOptions PatchTestExecOptions;
+  internal Func<bool,string,bool?> PatchTestConfirmHandler;
+  partial void ConfigurePatchOptionsForTests(ref PatchScanOptions scan,ref PatchExecutionOptions exec){
+   if(PatchTestScanOptions!=null)scan=PatchTestScanOptions;
+   if(PatchTestExecOptions!=null)exec=PatchTestExecOptions;
+  }
+  partial void ConfirmPatchActionForTests(bool isRestore,string summary,ref bool? decision){
+   if(PatchTestConfirmHandler!=null)decision=PatchTestConfirmHandler(isRestore,summary);
+  }
+  internal Task RunPatchScanForTestAsync(bool allowScanCache=false)=>ScanPatchAsync(allowScanCache);
+  internal Task RunPatchScanTargetForTestAsync(PatchTargetId id,bool allowScanCache=false)=>ScanPatchTargetAsync(id,allowScanCache);
+  internal Task RunPatchApplyForTestAsync()=>ApplyPatchAsync();
+  internal Task RunPatchRestoreForTestAsync()=>RestorePatchAsync();
+  internal void SelectPatchTargetForTest(PatchTargetId id){
+   int idx=Array.IndexOf(PatchTargets,id);
+   if(idx>=0){patchTarget=id;patchTargetSel.SelectedIndex=idx;RenderPatchTarget();Application.DoEvents();}
+  }
+  internal PatchTargetStatus PatchStatusForTest(PatchTargetId id)=>patchStatuses.TryGetValue(id,out var st)?st:null;
+  internal string PatchBadgeTextForTest=>patchBadge.Text;
+  internal string PatchCompatTextForTest=>patchCompat.Text;
+  internal string PatchNoteTextForTest=>patchNote.Text;
+  internal string PatchOutputTextForTest=>patchOutput.Text;
+  internal bool PatchApplyEnabledForTest=>patchApplyBtn.Visible&&patchApplyBtn.Enabled;
+  internal bool PatchRestoreEnabledForTest=>patchRestoreBtn.Visible&&patchRestoreBtn.Enabled;
+  internal IconKind PatchRestoreIconForTest=>patchRestoreBtn.Icon;
+  internal bool PatchScanButtonFitsForTest(){
+   float k=Theme.ScaleOf(patchScanBtn);
+   int tw=TextRenderer.MeasureText(patchScanBtn.Text??"",patchScanBtn.Font,Size.Empty,TextFormatFlags.SingleLine|TextFormatFlags.NoPadding).Width;
+   int iw=(int)Math.Ceiling(Math.Clamp(patchScanBtn.Font.SizeInPoints*1.45f,12f,16f)*k);
+   int need=tw+iw+(int)Math.Round(30*k);
+   return patchScanBtn.Width>=need;
+  }
+  internal bool PatchBadgeFitsForTest(){
+   int tw=TextRenderer.MeasureText(patchBadge.Text??"",patchBadge.Font,Size.Empty,TextFormatFlags.SingleLine|TextFormatFlags.NoPadding|TextFormatFlags.NoPrefix).Width;
+   return patchBadge.Width>=tw;
   }
   internal Dictionary<string,object> SmokePresentationSnapshot(string mode){
    InitTrayForTest();

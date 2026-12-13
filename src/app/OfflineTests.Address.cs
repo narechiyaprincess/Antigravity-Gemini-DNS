@@ -1,7 +1,7 @@
 using System;
 using System.Net;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class OfflineTests {
   static void RunAddressContracts() {
    foreach(var (text,kind) in new[]{

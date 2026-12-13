@@ -6,7 +6,7 @@ using System.Drawing.Drawing2D;
 using System.Linq;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
 
  internal sealed class BenchRow {
   public string Id,Name,Slot;public ProfileResult Result;public bool Running,Stale,Selected,Inspected,ActiveOnBridge,Reserve;public string Note,CatalogNote;
@@ -65,6 +65,13 @@ namespace AntigravityGeminiDns {
   internal int HeaderHeightPx=>(int)Math.Floor(HeaderH);
   internal float RowHeightPx=>RowH;
   internal BenchRow FocusedRow{get{var d=DisplayRows;return d.Length==0?null:d[Math.Clamp(focusedRow,0,d.Length-1)];}}
+  // Rows are rebuilt/reordered by Id outside (results by rank, profile rebuilds); keyboard focus is an index,
+  // so callers restore it by Id to keep the same row focused instead of whichever row lands at the old index.
+  internal void RestoreFocusById(string id){
+   if(string.IsNullOrEmpty(id))return;
+   var d=DisplayRows;
+   for(int i=0;i<d.Length;i++)if(string.Equals(d[i].Id,id,StringComparison.OrdinalIgnoreCase)){focusedRow=i;focusedReserveToggle=false;AccessibleDescription=Describe(d[i]);Invalidate();return;}
+  }
   protected override bool IsInputKey(Keys key)=>key==Keys.Up||key==Keys.Down||key==Keys.Home||key==Keys.End||key==Keys.Enter||key==Keys.Space||base.IsInputKey(key);
   protected override void OnKeyDown(KeyEventArgs e){
    var displayed=DisplayRows;

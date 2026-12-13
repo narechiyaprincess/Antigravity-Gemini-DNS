@@ -2,7 +2,7 @@
 
 The catalog is data only. Import never changes Windows policy, provider trust, settings, or recovery journals. Native policy still needs the coordinator, an independent TrustGrant and fresh capability evidence. There is no downloader, public endpoint, release signing key or remote root-update mechanism.
 
-Use `AntigravityGeminiDns.exe --catalog-contract-test` for the isolated offline suite. To make a disposable fixture, run PowerShell 7 on .NET 10:
+Use `AGDNS.exe --catalog-contract-test` for the isolated offline suite. To make a disposable fixture, run PowerShell 7 on .NET 10:
 
 ```powershell
 ./src/tools/New-LocalCatalogFixture.ps1 -AssemblyPath <built-app.dll> -OutputDirectory <new-fixture-directory> -Sequence 1
@@ -11,10 +11,10 @@ Use `AntigravityGeminiDns.exe --catalog-contract-test` for the isolated offline 
 The generator uses .NET ECDSA P-256 and exports only its public root and signed catalog; it never writes a private key. Each generated root is explicitly for the `local-test` channel. The seed is the embedded provider catalog converted by the existing compatibility adapter, with no claim of complete application scenarios.
 
 ```text
-AntigravityGeminiDns.exe --catalog-local-status <store-directory> <roots.local-test.json>
-AntigravityGeminiDns.exe --catalog-local-import <store-directory> <roots.local-test.json> <catalog.local-test.json>
-AntigravityGeminiDns.exe --catalog-local-rollback <store-directory> <roots.local-test.json>
-AntigravityGeminiDns.exe --catalog-local-ui <store-directory> <roots.local-test.json>
+AGDNS.exe --catalog-local-status <store-directory> <roots.local-test.json>
+AGDNS.exe --catalog-local-import <store-directory> <roots.local-test.json> <catalog.local-test.json>
+AGDNS.exe --catalog-local-rollback <store-directory> <roots.local-test.json>
+AGDNS.exe --catalog-local-ui <store-directory> <roots.local-test.json>
 ```
 
 All commands are standalone, take exact positional arguments and run without elevation. Import performs a real compiler Direct dry-run for every scenario with empty providers, grants and Windows resources. Import commits catalog data only. Status reads signed data offline.

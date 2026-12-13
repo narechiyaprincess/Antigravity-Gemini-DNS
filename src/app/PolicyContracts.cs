@@ -7,7 +7,7 @@ using System.Net;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // Contracts are data only. No adapter here invokes the Windows engine or performs probes.
  public enum RouteKind { Direct, NativeDoh }
  public enum SharedDomainPolicy { Reject, CompatibleBinding }

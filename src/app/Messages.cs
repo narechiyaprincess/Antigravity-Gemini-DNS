@@ -2,7 +2,7 @@
 using System.Collections.Generic;
 using System.Text.RegularExpressions;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // What the single action next to a message does in the window.
  public enum ActionKind { None, Retry, Restore, Details, Fix, Switch }
 

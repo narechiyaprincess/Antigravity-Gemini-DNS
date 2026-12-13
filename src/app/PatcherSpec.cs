@@ -7,7 +7,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public enum PatchTargetId {
   Antigravity,
   AntigravityIde,
@@ -40,6 +40,20 @@ namespace AntigravityGeminiDns {
    bool CanRestore,
    bool RequiresElevation,
    bool IsIdeHub = false
+  ) {
+   public string InstallId => PatchTargetCatalog.InstallIdFor(Path);
+  }
+
+  // O3-02: shallow inventory row — identity and version only, never a patch proof.
+  public sealed record PatchInventoryEntry(
+   PatchTargetId TargetId,
+   string Path,
+   string InstallId,
+   string Origin,
+   string Version,
+   string VersionSource,
+   bool IsCustomPath,
+   bool IsAdditionalCopy
   );
 
   public enum PatchExternalBackupState {
@@ -143,7 +157,18 @@ namespace AntigravityGeminiDns {
    throw new ArgumentOutOfRangeException(nameof(id), id, "Unknown patch target.");
   }
 
-  public static bool TryParseId(string raw, out PatchTargetId id) {
+  // O3-01: stable per-install identity from the canonical path only. The same file reached
+   // through case or separator variants yields the same id; different copies never share one.
+   // This is an inventory identity for selection/plans — it grants no mutation permission.
+   public static string InstallIdFor(string canonicalPath) {
+    if (string.IsNullOrWhiteSpace(canonicalPath)) return null;
+    string canon;
+    try { canon = System.IO.Path.GetFullPath(canonicalPath.Trim().Trim('"', '\'')); } catch { canon = canonicalPath.Trim(); }
+    using (var sha = System.Security.Cryptography.SHA256.Create())
+     return Convert.ToHexString(sha.ComputeHash(Encoding.UTF8.GetBytes(canon.ToLowerInvariant()))).Substring(0, 16).ToLowerInvariant();
+   }
+
+   public static bool TryParseId(string raw, out PatchTargetId id) {
    id = PatchTargetId.Antigravity;
    if (string.IsNullOrWhiteSpace(raw)) return false;
    switch (raw.Trim().ToLowerInvariant()) {
@@ -169,6 +194,15 @@ namespace AntigravityGeminiDns {
   }
  }
 
+ public sealed record PatchByteSiteVariant(
+  string VariantId,
+  string PatternHex,
+  int PatchOffset,
+  string ExpectedOriginalHex,
+  string ReplacementHex,
+  string Architecture = null
+ );
+
  public sealed record PatchByteSite(
   string SiteId,
   string PatternHex,
@@ -176,8 +210,12 @@ namespace AntigravityGeminiDns {
   string ExpectedOriginalHex,
   string ReplacementHex,
   bool AllowMultiple,
-  string Architecture = "any"
- );
+  string Architecture = "any",
+  ImmutableArray<PatchByteSiteVariant> AlternativeSites = default
+ ) {
+  public ImmutableArray<PatchByteSiteVariant> AlternativeSites { get; init; } =
+   AlternativeSites.IsDefault ? ImmutableArray<PatchByteSiteVariant>.Empty : AlternativeSites;
+ }
 
  public sealed record PatchTextReplacement(
   string SiteId,
@@ -185,7 +223,8 @@ namespace AntigravityGeminiDns {
   string ReplaceText,
   bool AllowMultiple,
   bool IsRegex = false,
-  string PatchedMarker = null
+  string PatchedMarker = null,
+  string PatchedMarkerRegex = null
  );
 
  public sealed record PatchRule(
@@ -263,6 +302,9 @@ namespace AntigravityGeminiDns {
                             (State == PatchState.ExternalPatch && ExternalBackupState == PatchExternalBackupState.VerifiedOriginal);
   public bool CanDryRun => State == PatchState.Unpatched && AvailableRules.Any(r => r.Compatible);
   public bool CanInspect => State != PatchState.NotInstalled && !string.IsNullOrWhiteSpace(TargetPath);
+  // O3-01: stable per-install identity (canonical path derived) and inventory origin.
+  public string InstallId => PatchTargetCatalog.InstallIdFor(TargetPath);
+  public string EffectiveOrigin => IsCustomPath ? "manual" : "discovery";
  }
 
  public sealed record PatchDiffHunk(
@@ -302,6 +344,8 @@ namespace AntigravityGeminiDns {
  ) {
   public ImmutableArray<PatchSiteDiagnostic> SiteDiagnostics { get; init; } =
    SiteDiagnostics.IsDefault ? ImmutableArray<PatchSiteDiagnostic>.Empty : SiteDiagnostics;
+  // O3-03: plan identity is the target install, derived from the canonical target path.
+  public string InstallId => PatchTargetCatalog.InstallIdFor(TargetPath);
  }
 
  public sealed record PatchCopyOutcome(
@@ -340,7 +384,10 @@ namespace AntigravityGeminiDns {
   byte?[] UnpatchedMask,
   byte?[] PatchedMask,
   byte?[] ExpectedOriginalMask,
-  byte[] Replacement
+  byte[] Replacement,
+  int PatchOffset = 0,
+  string VariantId = "primary",
+  string EffectiveArchitecture = "any"
  );
 
  internal static class PatcherJson {
@@ -391,6 +438,75 @@ namespace AntigravityGeminiDns {
     DisplayNameEn: "x64 · Region bypass (language_server)",
     DescriptionEn: "Bypasses the regional gate in the Antigravity client binary (x64)."
    ),
+   // 2.40.0+ uses disp32 for both stack loads. Generalized structural masks with per-site variants
+   // cover disp32/disp8 stack offsets and RAX/RCX/RDX registers with register-consistent replacements.
+   new PatchRule(
+    Id: "antigravity-ls-region-240-x64",
+    TargetId: PatchTargetId.Antigravity,
+    DisplayName: "2.40+ x64 · Обход региона (language_server)",
+    Description: "Локальный патч регионального ограничения клиента Antigravity 2.40+ (x64).",
+    MinVersion: "2.40.0",
+    MaxVersion: null,
+    Kind: PatchKind.BinaryFixedLength,
+    ByteSites: ImmutableArray.Create(
+     new PatchByteSite(
+      SiteId: "ls-region-gate-240-x64",
+      PatternHex: "80 78 08 00 74 ?? 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 60 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 68",
+      PatchOffset: 0,
+      ExpectedOriginalHex: "80 78 08 00 74 ??",
+      ReplacementHex: "C6 40 08 01 90 90",
+      AllowMultiple: false,
+      Architecture: "x64",
+      AlternativeSites: ImmutableArray.Create(
+       new PatchByteSiteVariant(
+        VariantId: "disp32-rcx",
+        PatternHex: "80 79 08 00 74 ?? 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 60 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 68",
+        PatchOffset: 0,
+        ExpectedOriginalHex: "80 79 08 00 74 ??",
+        ReplacementHex: "C6 41 08 01 90 90",
+        Architecture: "x64"
+       ),
+       new PatchByteSiteVariant(
+        VariantId: "disp32-rdx",
+        PatternHex: "80 7A 08 00 74 ?? 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 60 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 68",
+        PatchOffset: 0,
+        ExpectedOriginalHex: "80 7A 08 00 74 ??",
+        ReplacementHex: "C6 42 08 01 90 90",
+        Architecture: "x64"
+       ),
+       new PatchByteSiteVariant(
+        VariantId: "disp8-rax",
+        PatternHex: "80 78 08 00 74 ?? 48 8B ?? 24 ?? 48 89 ?? 60 48 8B ?? 24 ?? 48 89 ?? 68",
+        PatchOffset: 0,
+        ExpectedOriginalHex: "80 78 08 00 74 ??",
+        ReplacementHex: "C6 40 08 01 90 90",
+        Architecture: "x64"
+       ),
+       new PatchByteSiteVariant(
+        VariantId: "disp8-disp32-rax",
+        PatternHex: "80 78 08 00 74 ?? 48 8B ?? 24 ?? 48 89 ?? 60 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 68",
+        PatchOffset: 0,
+        ExpectedOriginalHex: "80 78 08 00 74 ??",
+        ReplacementHex: "C6 40 08 01 90 90",
+        Architecture: "x64"
+       ),
+       new PatchByteSiteVariant(
+        VariantId: "disp32-disp8-rax",
+        PatternHex: "80 78 08 00 74 ?? 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 60 48 8B ?? 24 ?? 48 89 ?? 68",
+        PatchOffset: 0,
+        ExpectedOriginalHex: "80 78 08 00 74 ??",
+        ReplacementHex: "C6 40 08 01 90 90",
+        Architecture: "x64"
+       )
+      )
+     )
+    ),
+    TextReplacements: ImmutableArray<PatchTextReplacement>.Empty,
+    RequiresVerifiedBuild: true,
+    IsBuiltIn: true,
+    DisplayNameEn: "2.40+ x64 · Region bypass (language_server)",
+    DescriptionEn: "Local patch for the regional gate in Antigravity 2.40+ client binary (x64)."
+   ),
    new PatchRule(
     Id: "antigravity-ide-region-js",
     TargetId: PatchTargetId.AntigravityIde,
@@ -403,11 +519,12 @@ namespace AntigravityGeminiDns {
     TextReplacements: ImmutableArray.Create(
      new PatchTextReplacement(
       SiteId: "ide-region-gate",
-      SearchText: @"(resetIsTierGCPTos\(\),)this\.[A-Za-z_$0-9]+\.isGoogleInternal\b",
-      ReplaceText: "${1}true",
+      SearchText: @"(resetIsTierGCPTos\(\)\s*,\s*)(?:this|[A-Za-z_$][A-Za-z_$0-9]*)(?:\.[A-Za-z_$][A-Za-z_$0-9]*)+\.isGoogleInternal\b",
+      ReplaceText: "resetIsTierGCPTos(),true",
       AllowMultiple: true,
       IsRegex: true,
-      PatchedMarker: "resetIsTierGCPTos(),true"
+      PatchedMarker: "resetIsTierGCPTos(),true",
+      PatchedMarkerRegex: @"resetIsTierGCPTos\(\)\s*,\s*true\b"
      )
     ),
     RequiresVerifiedBuild: true,
@@ -518,6 +635,154 @@ namespace AntigravityGeminiDns {
     IsBuiltIn: true,
     DisplayNameEn: "x64 · Region bypass (agy 1.5.25+)",
     DescriptionEn: "Bypasses all verified regional eligibility gates in agy.exe 1.5.25+ for CLI and Antigravity IDE hub (x64)."
+   ),
+   new PatchRule(
+    Id: "agy-cli-eligibility-1530-x64",
+    TargetId: PatchTargetId.CliAgy,
+    DisplayName: "x64 · Экран региона (agy 1.5.30+)",
+    Description: "Локальный патч региональных проверок CLI и hub-сервера Antigravity IDE в agy.exe 1.5.30+ (x64).",
+    MinVersion: "1.5.30",
+    MaxVersion: null,
+    Kind: PatchKind.BinaryFixedLength,
+    ByteSites: ImmutableArray.Create(
+     new PatchByteSite(
+      SiteId: "agy-eligibility-x64",
+      PatternHex: "48 85 C0 0F 85 ?? ?? ?? ?? 48 85 C9 0F 84 ?? ?? ?? ?? 80 79 08 00 0F 85 ?? ?? ?? ?? 48 8B ?? 24",
+      PatchOffset: 18,
+      ExpectedOriginalHex: "80 79 08 00",
+      ReplacementHex: "48 85 C9 90",
+      AllowMultiple: false,
+      Architecture: "x64",
+      AlternativeSites: ImmutableArray.Create(
+       new PatchByteSiteVariant(
+        VariantId: "rax-stack",
+        PatternHex: "48 85 C9 0F 85 ?? ?? ?? ?? 48 85 C0 0F 84 ?? ?? ?? ?? 80 78 08 00 0F 85 ?? ?? ?? ?? 48 8B ?? 24",
+        PatchOffset: 18,
+        ExpectedOriginalHex: "80 78 08 00",
+        ReplacementHex: "48 85 C0 90",
+        Architecture: "x64"
+       ),
+       new PatchByteSiteVariant(
+        VariantId: "rdx-stack",
+        PatternHex: "48 85 C0 0F 85 ?? ?? ?? ?? 48 85 D2 0F 84 ?? ?? ?? ?? 80 7A 08 00 0F 85 ?? ?? ?? ?? 48 8B ?? 24",
+        PatchOffset: 18,
+        ExpectedOriginalHex: "80 7A 08 00",
+        ReplacementHex: "48 85 D2 90",
+        Architecture: "x64"
+       )
+      )
+     ),
+     new PatchByteSite(
+      SiteId: "agy-auth-result-x64",
+      PatternHex: "48 85 C9 0F 84 ?? ?? ?? ?? 80 79 08 00 0F 85 ?? ?? ?? ?? 48 89 ?? E8",
+      PatchOffset: 9,
+      ExpectedOriginalHex: "80 79 08 00",
+      ReplacementHex: "48 85 C9 90",
+      AllowMultiple: false,
+      Architecture: "x64",
+      AlternativeSites: ImmutableArray.Create(
+       new PatchByteSiteVariant(
+        VariantId: "rax-call",
+        PatternHex: "48 85 C0 0F 84 ?? ?? ?? ?? 80 78 08 00 0F 85 ?? ?? ?? ?? 48 89 ?? E8",
+        PatchOffset: 9,
+        ExpectedOriginalHex: "80 78 08 00",
+        ReplacementHex: "48 85 C0 90",
+        Architecture: "x64"
+       ),
+       new PatchByteSiteVariant(
+        VariantId: "rdx-call",
+        PatternHex: "48 85 D2 0F 84 ?? ?? ?? ?? 80 7A 08 00 0F 85 ?? ?? ?? ?? 48 89 ?? E8",
+        PatchOffset: 9,
+        ExpectedOriginalHex: "80 7A 08 00",
+        ReplacementHex: "48 85 D2 90",
+        Architecture: "x64"
+       )
+      )
+     ),
+     new PatchByteSite(
+      SiteId: "agy-ls-region-x64",
+      PatternHex: "80 78 08 00 74 ?? 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 60 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 68",
+      PatchOffset: 0,
+      ExpectedOriginalHex: "80 78 08 00 74 ??",
+      ReplacementHex: "C6 40 08 01 90 90",
+      AllowMultiple: false,
+      Architecture: "x64",
+      AlternativeSites: ImmutableArray.Create(
+       new PatchByteSiteVariant(
+        VariantId: "disp32-rcx",
+        PatternHex: "80 79 08 00 74 ?? 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 60 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 68",
+        PatchOffset: 0,
+        ExpectedOriginalHex: "80 79 08 00 74 ??",
+        ReplacementHex: "C6 41 08 01 90 90",
+        Architecture: "x64"
+       ),
+       new PatchByteSiteVariant(
+        VariantId: "disp32-rdx",
+        PatternHex: "80 7A 08 00 74 ?? 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 60 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 68",
+        PatchOffset: 0,
+        ExpectedOriginalHex: "80 7A 08 00 74 ??",
+        ReplacementHex: "C6 42 08 01 90 90",
+        Architecture: "x64"
+       ),
+       new PatchByteSiteVariant(
+        VariantId: "disp8-rax",
+        PatternHex: "80 78 08 00 74 ?? 48 8B ?? 24 ?? 48 89 ?? 60 48 8B ?? 24 ?? 48 89 ?? 68",
+        PatchOffset: 0,
+        ExpectedOriginalHex: "80 78 08 00 74 ??",
+        ReplacementHex: "C6 40 08 01 90 90",
+        Architecture: "x64"
+       ),
+       new PatchByteSiteVariant(
+        VariantId: "disp8-disp32-rax",
+        PatternHex: "80 78 08 00 74 ?? 48 8B ?? 24 ?? 48 89 ?? 60 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 68",
+        PatchOffset: 0,
+        ExpectedOriginalHex: "80 78 08 00 74 ??",
+        ReplacementHex: "C6 40 08 01 90 90",
+        Architecture: "x64"
+       ),
+       new PatchByteSiteVariant(
+        VariantId: "disp32-disp8-rax",
+        PatternHex: "80 78 08 00 74 ?? 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 60 48 8B ?? 24 ?? 48 89 ?? 68",
+        PatchOffset: 0,
+        ExpectedOriginalHex: "80 78 08 00 74 ??",
+        ReplacementHex: "C6 40 08 01 90 90",
+        Architecture: "x64"
+       )
+      )
+     ),
+     new PatchByteSite(
+      SiteId: "agy-check-free-tier-x64",
+      PatternHex: "48 89 48 10 48 8D 0D ?? ?? ?? ?? 48 89 48 48 48 89 50 50 C9 C3 ?? FF ?? ?? 39 ??",
+      PatchOffset: 4,
+      ExpectedOriginalHex: "48 8D 0D ?? ?? ?? ?? 48 89 48 48 48 89 50 50",
+      ReplacementHex: "C6 40 08 01 31 C9 48 89 48 18 90 90 90 90 90",
+      AllowMultiple: false,
+      Architecture: "x64",
+      AlternativeSites: ImmutableArray.Create(
+       new PatchByteSiteVariant(
+        VariantId: "return-nil",
+        PatternHex: "48 89 48 10 48 8D 0D ?? ?? ?? ?? 48 89 48 48 48 89 50 50 C9 C3 31 C0 C9 C3",
+        PatchOffset: 4,
+        ExpectedOriginalHex: "48 8D 0D ?? ?? ?? ?? 48 89 48 48 48 89 50 50",
+        ReplacementHex: "C6 40 08 01 31 C9 48 89 48 18 90 90 90 90 90",
+        Architecture: "x64"
+       ),
+       new PatchByteSiteVariant(
+        VariantId: "loop-lea-rdx",
+        PatternHex: "48 89 48 10 48 8D 15 ?? ?? ?? ?? 48 89 50 48 48 89 48 50 C9 C3 ?? FF ?? ?? 39 ??",
+        PatchOffset: 4,
+        ExpectedOriginalHex: "48 8D 15 ?? ?? ?? ?? 48 89 50 48 48 89 48 50",
+        ReplacementHex: "C6 40 08 01 31 C9 48 89 48 18 90 90 90 90 90",
+        Architecture: "x64"
+       )
+      )
+     )
+    ),
+    TextReplacements: ImmutableArray<PatchTextReplacement>.Empty,
+    RequiresVerifiedBuild: true,
+    IsBuiltIn: true,
+    DisplayNameEn: "x64 · Region bypass (agy 1.5.30+)",
+    DescriptionEn: "Local patch for verified regional eligibility gates in agy.exe 1.5.30+ for CLI and Antigravity IDE hub (x64)."
    )
   });
 
@@ -616,7 +881,7 @@ namespace AntigravityGeminiDns {
     }
     var siteIds = new HashSet<string>(StringComparer.Ordinal);
     foreach (var site in rule.ByteSites) {
-     if (!TryCompileByteSite(site, out _, out string siteError)) {
+     if (!TryCompileByteSiteVariants(site, out _, out string siteError)) {
       error = $"Rule {rule.Id}: {siteError}";
       return false;
      }
@@ -663,7 +928,15 @@ namespace AntigravityGeminiDns {
        return false;
       }
      }
-     if (ContainsForbiddenAuthMarker(tr.SearchText) || ContainsForbiddenAuthMarker(tr.ReplaceText) || ContainsForbiddenAuthMarker(tr.PatchedMarker)) {
+     if (!string.IsNullOrEmpty(tr.PatchedMarkerRegex)) {
+      try {
+       _ = new Regex(tr.PatchedMarkerRegex, RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
+      } catch (ArgumentException ex) {
+       error = $"Rule {rule.Id}/{tr.SiteId}: invalid PatchedMarkerRegex: {ex.Message}";
+       return false;
+      }
+     }
+     if (ContainsForbiddenAuthMarker(tr.SearchText) || ContainsForbiddenAuthMarker(tr.ReplaceText) || ContainsForbiddenAuthMarker(tr.PatchedMarker) || ContainsForbiddenAuthMarker(tr.PatchedMarkerRegex)) {
       error = $"{PatcherCodes.AuthBypassForbidden}: rule {rule.Id} references prohibited auth/update bypass identifiers.";
       return false;
      }
@@ -681,6 +954,41 @@ namespace AntigravityGeminiDns {
     if (text.IndexOf(marker, StringComparison.OrdinalIgnoreCase) >= 0) return true;
    }
    return false;
+  }
+
+  internal static bool TryCompileByteSiteVariants(PatchByteSite site, out List<CompiledByteSite> variants, out string error) {
+   variants = null;
+   error = null;
+   if (!TryCompileByteSite(site, out var primary, out error)) return false;
+   var list = new List<CompiledByteSite> { primary };
+   if (!site.AlternativeSites.IsDefaultOrEmpty) {
+    if (site.AlternativeSites.Length > 16) {
+     error = $"Site {site.SiteId} exceeds maximum 16 alternative variants.";
+     return false;
+    }
+    var seenVariantIds = new HashSet<string>(StringComparer.Ordinal) { "primary" };
+    for (int i = 0; i < site.AlternativeSites.Length; i++) {
+     var alt = site.AlternativeSites[i];
+     if (alt == null) {
+      error = $"Site {site.SiteId}: null alternative variant at index {i}.";
+      return false;
+     }
+     string vid = string.IsNullOrWhiteSpace(alt.VariantId) ? $"alt-{i + 1}" : alt.VariantId.Trim();
+     if (!seenVariantIds.Add(vid)) {
+      error = $"Site {site.SiteId}: duplicate VariantId {vid}.";
+      return false;
+     }
+     string effArch = string.IsNullOrWhiteSpace(alt.Architecture) ? (site.Architecture ?? "any") : alt.Architecture;
+     var syntheticSite = new PatchByteSite(site.SiteId, alt.PatternHex, alt.PatchOffset, alt.ExpectedOriginalHex, alt.ReplacementHex, site.AllowMultiple, effArch);
+     if (!TryCompileByteSite(syntheticSite, out var compiledAlt, out string altErr)) {
+      error = $"Site {site.SiteId}/{vid}: {altErr}";
+      return false;
+     }
+     list.Add(compiledAlt with { Site = site, PatchOffset = alt.PatchOffset, VariantId = vid, EffectiveArchitecture = effArch });
+    }
+   }
+   variants = list;
+   return true;
   }
 
   internal static bool TryCompileByteSite(PatchByteSite site, out CompiledByteSite compiled, out string error) {
@@ -733,7 +1041,7 @@ namespace AntigravityGeminiDns {
    for (int i = 0; i < repl.Length; i++) {
     patchedMask[site.PatchOffset + i] = repl[i];
    }
-   compiled = new CompiledByteSite(site, mask, patchedMask, origMask, repl);
+   compiled = new CompiledByteSite(site, mask, patchedMask, origMask, repl, site.PatchOffset, "primary", string.IsNullOrWhiteSpace(site.Architecture) ? "any" : site.Architecture);
    return true;
   }
 

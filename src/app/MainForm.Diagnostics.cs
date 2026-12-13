@@ -2,11 +2,11 @@ using System;
 using System.Drawing;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public sealed partial class MainForm {
   Panel diagnosticPanel;
   DoctorView diagnosticView;
-  void ShowDiagnostic(DoctorReport report=null,string message=null){
+  void ShowDiagnostic(DoctorReport report=null,string message=null,string focusLayerId=null){
    if(diagnosticPanel==null){
     diagnosticPanel=new Panel{BackColor=Theme.Bg,Visible=false};
     diagnosticView=new DoctorView{Dock=DockStyle.Fill};
@@ -14,7 +14,7 @@ namespace AntigravityGeminiDns {
     diagnosticView.RecheckRequested+=async()=>await DoctorAsync();
     diagnosticPanel.Controls.Add(diagnosticView);Controls.Add(diagnosticPanel);
    }
-   diagnosticView.ShowReport(report,message,busy||doctorRunning||reportRunning);
+   diagnosticView.ShowReport(report,message,busy||doctorRunning||reportRunning,focusLayerId);
    diagnosticPanel.Visible=true;FitDiagnostic();diagnosticPanel.BringToFront();EnterOverlayFocus(diagnosticView.CloseButton);
   }
   void FitDiagnostic(){
@@ -131,7 +131,7 @@ namespace AntigravityGeminiDns {
     Icons.DrawChevron(e.Graphics,new RectangleF((Width-sz)/2f,(Height-sz)/2f,sz,sz),Expanded?Theme.Text:Theme.Muted,Expanded?ChevronDirection.Down:ChevronDirection.Right,1.5f*k);
    }
   }
-  public void ShowReport(DoctorReport value,string message,bool running){
+  public void ShowReport(DoctorReport value,string message,bool running,string focusLayerId=null){
    report=value;
    title.Text=L.T("Диагностика");close.Text=L.T("Назад");copy.Text=L.T("Копировать");recheck.Text=L.T("Повторить");
    foreach(var button in new[]{close,copy,recheck})button.AccessibleName=button.Text;
@@ -147,6 +147,9 @@ namespace AntigravityGeminiDns {
    copy.Enabled=value!=null;recheck.Enabled=!running;
    rows.SuspendLayout();while(rows.Controls.Count>0){var c=rows.Controls[0];rows.Controls.RemoveAt(0);c.Dispose();}
    var layers=System.Linq.Enumerable.ToArray(System.Linq.Enumerable.OrderBy(value?.Layers??Array.Empty<DoctorLayer>(),l=>l.Level==DoctorLevel.Fail?0:l.Level==DoctorLevel.Warning?1:l.Level==DoctorLevel.Skipped?2:3));
+    // O2-04: contextual entry — expand and scroll to the requested layer (or the first failure).
+    string targetId=focusLayerId??value?.FirstFailedId;int targetIdx=-1;
+    var toggles=new System.Collections.Generic.List<System.Action>();
    int y=R(2);int rowW=Math.Max(1,rows.ClientSize.Width-R(16));
    for(int idx=0;idx<layers.Length;idx++){
     var layer=layers[idx];bool hasNext=idx+1<layers.Length;
@@ -180,11 +183,18 @@ namespace AntigravityGeminiDns {
      }
      row.Invalidate();Arrange();
     }
-    summary.LinkClicked+=(_,__)=>ToggleDetail();
+    toggles.Add(ToggleDetail);if(layer.Id==targetId)targetIdx=idx;
+     summary.LinkClicked+=(_,__)=>ToggleDetail();
     chev.Click+=(_,__)=>ToggleDetail();
     row.Controls.AddRange(new Control[]{name,level,summary,chev});rows.Controls.Add(row);y+=R(50);
    }
    rows.AutoScrollPosition=Point.Empty;rows.ResumeLayout();Arrange();
+    if(targetIdx>=0&&targetIdx<toggles.Count){
+     toggles[targetIdx]();
+     var targetRow=rows.Controls[targetIdx];
+     int maxScroll=Math.Max(0,rows.VerticalScroll.Maximum-rows.ClientSize.Height);
+     try{rows.VerticalScroll.Value=Math.Min(Math.Max(0,targetRow.Top),maxScroll);}catch{}
+    }
   }
   protected override void Dispose(bool disposing){
    base.Dispose(disposing);

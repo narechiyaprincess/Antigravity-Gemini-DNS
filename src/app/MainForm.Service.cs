@@ -6,7 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public sealed partial class MainForm {
   internal enum HeroTone{Idle,Busy,Applied,Verified,Warning,Error}
 
@@ -341,10 +341,14 @@ namespace AntigravityGeminiDns {
       if(page.ClientSize.Width!=width)LayoutInfo();
      }else if(i==TabPatch){
       int prevW=page.ClientSize.Width;
-      FitWidths();int need=LayoutPatch();
+      int need=LayoutPatch();
       Size wantMin=need>page.ClientSize.Height?new Size(0,need):Size.Empty;
       if(page.AutoScrollMinSize!=wantMin){page.AutoScrollMinSize=wantMin;}
-      if(page.ClientSize.Width!=prevW){FitWidths();LayoutPatch();}
+      if(page.ClientSize.Width!=prevW){
+       need=LayoutPatch();
+       Size wantMin2=need>page.ClientSize.Height?new Size(0,need):Size.Empty;
+       if(page.AutoScrollMinSize!=wantMin2){page.AutoScrollMinSize=wantMin2;}
+      }
      }else if(i==TabBench){
       LayoutBench();
      }else{
@@ -431,7 +435,7 @@ namespace AntigravityGeminiDns {
    LeaveOverlayFocus();
   }
 
-  async Task DoctorAsync(){
+  async Task DoctorAsync(string focusLayerId=null){
    if(busy||doctorRunning||reportRunning||IsDisposed||!diagnosticUi.CanRunDoctor)return;
    if(!diagnosticReturnTab.HasValue&&nav.Selected!=TabBench)diagnosticReturnTab=nav.Selected;
    if(nav.Selected!=TabBench){
@@ -453,7 +457,7 @@ namespace AntigravityGeminiDns {
      return;
     }
     serviceReport=report;serviceContext=captured.Context;serviceRevision=captured.Revision;
-    if(windowSession.Interactive&&diagnosticPanel.Visible)ShowDiagnostic(report);
+    if(windowSession.Interactive&&diagnosticPanel.Visible)ShowDiagnostic(report,null,focusLayerId);
    }catch(OperationCanceledException){if(windowSession.Interactive&&!IsDisposed&&diagnosticPanel.Visible)ShowDiagnostic(null,L.En?"Check cancelled":"Проверка отменена");}catch(Exception e){if(!IsDisposed){LogEvent(L.T("Самодиагностика не завершена"),"Doctor error: "+e.Message,"ERR");if(windowSession.Interactive&&diagnosticPanel.Visible)ShowDiagnostic(null,L.En?"Check failed · see Logs":"Проверка не завершена · см. Логи");}}
    finally{doctorCts=null;doctorRunning=false;if(!IsDisposed)UpdateButtons();}
   }

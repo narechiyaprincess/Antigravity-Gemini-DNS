@@ -14,7 +14,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public enum UpdateState {
   NotChecked,
   Checking,
@@ -87,8 +87,17 @@ namespace AntigravityGeminiDns {
   const string AllowedApiHost="api.github.com";
 
   const string AllowedReleaseHost="github.com";
-  const string AllowedReleasePathPrefix="/narechiyaprincess/Antigravity-Gemini-DNS/releases/";
-  const string AllowedDownloadPathPrefix="/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/";
+  // The public GitHub repository currently lives at narechiyaprincess/Antigravity-Gemini-DNS.
+  // Both Antigravity-Gemini-DNS and AGDNS prefixes remain accepted so releases and self-update
+  // keep working seamlessly if the repository is later renamed to AGDNS.
+  static readonly string[] AllowedReleasePathPrefixes={
+   "/narechiyaprincess/Antigravity-Gemini-DNS/releases/",
+   "/narechiyaprincess/AGDNS/releases/"
+  };
+  static readonly string[] AllowedDownloadPathPrefixes={
+   "/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/",
+   "/narechiyaprincess/AGDNS/releases/download/"
+  };
   static readonly string[] AllowedRedirectHosts={
    "github.com",
    "objects.githubusercontent.com",
@@ -275,13 +284,25 @@ namespace AntigravityGeminiDns {
     assets.Add(new ReleaseAssetCandidate{Name=name,Url=safeDl,Size=size,DigestSha256=digest});
    }
    if(assets.Count==0)return;
-   string exactZip="AntigravityGeminiDns-"+result.LatestVersion+"-win-x64.zip";
-   string exactExe="AntigravityGeminiDns-"+result.LatestVersion+"-win-x64.exe";
+   string exactZip="AGDNS-"+result.LatestVersion+"-win-x64.zip";
+   string exactExe="AGDNS-"+result.LatestVersion+"-win-x64.exe";
+   // Legacy asset names (AntigravityGeminiDns-*) stay acceptable during the rename transition: an old build
+   // publishing under the previous name must remain installable by this checker, and vice versa for one cycle.
+   string legacyExactZip="AntigravityGeminiDns-"+result.LatestVersion+"-win-x64.zip";
+   string legacyExactExe="AntigravityGeminiDns-"+result.LatestVersion+"-win-x64.exe";
    ReleaseAssetCandidate chosen=
     assets.FirstOrDefault(x=>string.Equals(x.Name,exactZip,StringComparison.OrdinalIgnoreCase))??
-    assets.FirstOrDefault(x=>x.Name.EndsWith(".zip",StringComparison.OrdinalIgnoreCase)&&x.Name.StartsWith("AntigravityGeminiDns",StringComparison.OrdinalIgnoreCase)&&x.Name.Contains("win-x64",StringComparison.OrdinalIgnoreCase)&&!IsExcludedAssetName(x.Name))??
+    assets.FirstOrDefault(x=>string.Equals(x.Name,legacyExactZip,StringComparison.OrdinalIgnoreCase))??
+    assets.FirstOrDefault(x=>x.Name.EndsWith(".zip",StringComparison.OrdinalIgnoreCase)&&(x.Name.StartsWith("AGDNS",StringComparison.OrdinalIgnoreCase)||x.Name.StartsWith("AntigravityGeminiDns",StringComparison.OrdinalIgnoreCase))&&x.Name.Contains("win-x64",StringComparison.OrdinalIgnoreCase)&&!IsExcludedAssetName(x.Name))??
+    assets.FirstOrDefault(x=>string.Equals(x.Name,"AGDNS.exe",StringComparison.OrdinalIgnoreCase))??
     assets.FirstOrDefault(x=>string.Equals(x.Name,"AntigravityGeminiDns.exe",StringComparison.OrdinalIgnoreCase))??
-    assets.FirstOrDefault(x=>string.Equals(x.Name,exactExe,StringComparison.OrdinalIgnoreCase));
+    assets.FirstOrDefault(x=>string.Equals(x.Name,exactExe,StringComparison.OrdinalIgnoreCase))??
+    assets.FirstOrDefault(x=>string.Equals(x.Name,legacyExactExe,StringComparison.OrdinalIgnoreCase));
+   // Collision: two assets sharing the chosen name but pointing at different URLs is ambiguous payload — refuse.
+   if(chosen!=null){
+    var twins=assets.Where(x=>string.Equals(x.Name,chosen.Name,StringComparison.OrdinalIgnoreCase)).ToList();
+    if(twins.Count>1&&twins.Select(x=>x.Url).Distinct(StringComparer.OrdinalIgnoreCase).Count()>1)chosen=null;
+   }
    if(chosen!=null){
     result.AssetName=chosen.Name;
     result.AssetUrl=chosen.Url;
@@ -355,8 +376,9 @@ namespace AntigravityGeminiDns {
    if(!string.IsNullOrWhiteSpace(url)&&Uri.TryCreate(url.Trim(),UriKind.Absolute,out var uri)&&
     uri.Scheme==Uri.UriSchemeHttps&&string.IsNullOrEmpty(uri.UserInfo)&&uri.Port==443&&
     uri.Host.Equals(AllowedReleaseHost,StringComparison.OrdinalIgnoreCase)&&
-    (uri.AbsolutePath.Equals("/narechiyaprincess/Antigravity-Gemini-DNS/releases",StringComparison.OrdinalIgnoreCase)||
-     uri.AbsolutePath.StartsWith(AllowedReleasePathPrefix,StringComparison.OrdinalIgnoreCase)))
+    (uri.AbsolutePath.Equals("/narechiyaprincess/AGDNS/releases",StringComparison.OrdinalIgnoreCase)||
+     uri.AbsolutePath.Equals("/narechiyaprincess/Antigravity-Gemini-DNS/releases",StringComparison.OrdinalIgnoreCase)||
+     AllowedReleasePathPrefixes.Any(p=>uri.AbsolutePath.StartsWith(p,StringComparison.OrdinalIgnoreCase))))
     return uri.AbsoluteUri;
    return ReleasesPageUrl;
   }
@@ -365,7 +387,7 @@ namespace AntigravityGeminiDns {
    if(!string.IsNullOrWhiteSpace(url)&&Uri.TryCreate(url.Trim(),UriKind.Absolute,out var uri)&&
     uri.Scheme==Uri.UriSchemeHttps&&string.IsNullOrEmpty(uri.UserInfo)&&uri.Port==443&&
     uri.Host.Equals(AllowedReleaseHost,StringComparison.OrdinalIgnoreCase)&&
-    uri.AbsolutePath.StartsWith(AllowedDownloadPathPrefix,StringComparison.OrdinalIgnoreCase))
+    AllowedDownloadPathPrefixes.Any(p=>uri.AbsolutePath.StartsWith(p,StringComparison.OrdinalIgnoreCase)))
     return uri.AbsoluteUri;
    return "";
   }
@@ -397,6 +419,54 @@ namespace AntigravityGeminiDns {
     }
    }
    return false;
+  }
+
+  // O5-02 closed update descriptor: signed provenance is verified separately from the byte hash.
+  // No production trust root exists until K03, so verification fail-closes (NO_TRUST_ROOT) unless the
+  // caller pins a key; DEV/tests pin a locally generated test root only.
+  public sealed class UpdateDescriptor {
+   public string Schema="",Channel="",Version="",Platform="",Publisher="",Sha256="",MinVersion="",MaxVersion="",IssuedUtc="",ExpiresUtc="",Signature="";
+   public long Size,Sequence;
+  }
+  static readonly HashSet<string> DescriptorFields=new HashSet<string>(StringComparer.Ordinal){"schema","channel","version","platform","publisher","size","sha256","minVersion","maxVersion","sequence","issuedUtc","expiresUtc","signature"};
+  public static bool TryParseUpdateDescriptor(string json,out UpdateDescriptor d) {
+   d=null;if(string.IsNullOrWhiteSpace(json))return false;
+   try{
+    using var doc=JsonDocument.Parse(json);var r=doc.RootElement;if(r.ValueKind!=JsonValueKind.Object)return false;
+    var seenFields=new HashSet<string>(StringComparer.Ordinal);
+    foreach(var p in r.EnumerateObject()){if(!DescriptorFields.Contains(p.Name)||!seenFields.Add(p.Name))return false;}
+    string S(string n)=>r.TryGetProperty(n,out var v)&&v.ValueKind==JsonValueKind.String?v.GetString()??"":null;
+    bool L(string n,out long v){v=0;return r.TryGetProperty(n,out var e)&&e.ValueKind==JsonValueKind.Number&&e.TryGetInt64(out v);}
+    string schema=S("schema"),channel=S("channel"),version=S("version"),platform=S("platform"),publisher=S("publisher"),sha=S("sha256"),min=S("minVersion"),max=S("maxVersion"),issued=S("issuedUtc"),expires=S("expiresUtc"),sig=S("signature");
+    if(schema!="agdns-update-descriptor"||string.IsNullOrWhiteSpace(channel)||string.IsNullOrWhiteSpace(publisher))return false;
+    if(platform!="win-x64"||sha==null||NormalizeDigestSha256(sha)==""||!L("size",out long size)||size<=0||!L("sequence",out long seq)||seq<0)return false;
+    if(version==null||!TryParseVersion(version,out _,out _)||min==null||!TryParseVersion(min,out _,out _)||max==null||!TryParseVersion(max,out _,out _))return false;
+    if(string.IsNullOrWhiteSpace(issued)||string.IsNullOrWhiteSpace(expires)||string.IsNullOrWhiteSpace(sig))return false;
+    d=new UpdateDescriptor{Schema=schema,Channel=channel,Version=NormalizeVersion(version),Platform=platform,Publisher=publisher,Size=size,Sha256=NormalizeDigestSha256(sha),MinVersion=NormalizeVersion(min),MaxVersion=NormalizeVersion(max),Sequence=seq,IssuedUtc=issued,ExpiresUtc=expires,Signature=sig};
+    return true;
+   }catch{return false;}
+  }
+  internal static string DescriptorCanonical(UpdateDescriptor d)=>string.Join("|",d.Schema,d.Channel,NormalizeVersion(d.Version),d.Platform,d.Publisher,d.Size.ToString(CultureInfo.InvariantCulture),d.Sha256.ToUpperInvariant(),NormalizeVersion(d.MinVersion),NormalizeVersion(d.MaxVersion),d.Sequence.ToString(CultureInfo.InvariantCulture),d.IssuedUtc,d.ExpiresUtc);
+  public static bool VerifyUpdateDescriptor(UpdateDescriptor d,byte[] stagedBytes,string expectedChannel,string currentVersion,long lastSequence,DateTime utcNow,string pinnedPublicKeySpkiB64,out string errorCode) {
+   errorCode="DESCRIPTOR_INVALID";
+   if(d==null||stagedBytes==null||stagedBytes.Length==0)return false;
+   if(string.IsNullOrWhiteSpace(pinnedPublicKeySpkiB64)){errorCode="NO_TRUST_ROOT";return false;}
+   if(!string.Equals(d.Channel,expectedChannel??"",StringComparison.OrdinalIgnoreCase)){errorCode="DESCRIPTOR_CHANNEL";return false;}
+   if(!DateTimeOffset.TryParse(d.ExpiresUtc,CultureInfo.InvariantCulture,DateTimeStyles.AssumeUniversal|DateTimeStyles.AdjustToUniversal,out var exp))return false;
+   if(exp.UtcDateTime<=utcNow){errorCode="DESCRIPTOR_EXPIRED";return false;}
+   if(d.Sequence<=lastSequence){errorCode="DESCRIPTOR_REPLAY";return false;}
+   string cur=NormalizeVersion(currentVersion);
+   if(CompareVersions(cur,NormalizeVersion(d.MinVersion))<0||CompareVersions(cur,NormalizeVersion(d.MaxVersion))>0){errorCode="DESCRIPTOR_INCOMPATIBLE";return false;}
+   if(stagedBytes.LongLength!=d.Size){errorCode="DESCRIPTOR_SIZE";return false;}
+   string actual=Convert.ToHexString(SHA256.HashData(stagedBytes));
+   if(!string.Equals(actual,d.Sha256,StringComparison.OrdinalIgnoreCase)){errorCode="DESCRIPTOR_HASH";return false;}
+   try{
+    using var ecdsa=ECDsa.Create();
+    ecdsa.ImportSubjectPublicKeyInfo(Convert.FromBase64String(pinnedPublicKeySpkiB64),out _);
+    byte[] data=Encoding.UTF8.GetBytes(DescriptorCanonical(d));
+    if(!ecdsa.VerifyData(data,Convert.FromBase64String(d.Signature),HashAlgorithmName.SHA256,DSASignatureFormat.IeeeP1363FixedFieldConcatenation)){errorCode="DESCRIPTOR_SIGNATURE";return false;}
+   }catch{errorCode="DESCRIPTOR_SIGNATURE";return false;}
+   errorCode="";return true;
   }
 
   public static bool ValidatePeX64(string filePath,out string reasonCode) {
@@ -465,8 +535,12 @@ namespace AntigravityGeminiDns {
   }
 
   public static bool IsSafeApiRedirectUri(Uri uri) {
-   return uri!=null&&uri.IsAbsoluteUri&&uri.Scheme==Uri.UriSchemeHttps&&string.IsNullOrEmpty(uri.UserInfo)&&uri.Port==443&&
-    uri.Host.Equals(AllowedApiHost,StringComparison.OrdinalIgnoreCase);
+   if(uri==null||!uri.IsAbsoluteUri||uri.Scheme!=Uri.UriSchemeHttps||!string.IsNullOrEmpty(uri.UserInfo)||uri.Port!=443||
+      !uri.Host.Equals(AllowedApiHost,StringComparison.OrdinalIgnoreCase))return false;
+   string p=uri.AbsolutePath??"";
+   return p.StartsWith("/repos/narechiyaprincess/Antigravity-Gemini-DNS/",StringComparison.OrdinalIgnoreCase)||
+          p.StartsWith("/repos/narechiyaprincess/AGDNS/",StringComparison.OrdinalIgnoreCase)||
+          p.StartsWith("/repositories/",StringComparison.OrdinalIgnoreCase);
   }
 
   static string ExtractETag(HttpResponseMessage resp) {
@@ -665,6 +739,17 @@ namespace AntigravityGeminiDns {
    }
   }
 
+  // O5-03 admission guard: evaluated before any network/staging work. A Beta-configured copy of this
+  // Stable build is read-only for updates; an unknown channel identity fail-closes the same way.
+  public static string UpdateAdmissionRefusal(UpdateCheckResult release,string channel) {
+   string ch=(channel??"").Trim().ToLowerInvariant();
+   if(ch=="beta")return "BETA_READ_ONLY";
+   if(ch!=""&&ch!="stable")return "CHANNEL_UNKNOWN";
+   if(release==null||release.State!=UpdateState.UpdateAvailable)return "NO_UPDATE_AVAILABLE";
+   if(string.IsNullOrWhiteSpace(release.AssetName))return "ASSET_UNAVAILABLE";
+   return "";
+  }
+
   public static async Task<UpdateStageResult> DownloadAndStageAsync(
    UpdateCheckResult release,
    IProgress<UpdateProgress> progress,
@@ -672,10 +757,11 @@ namespace AntigravityGeminiDns {
    HttpMessageHandler handlerOverride=null,
    string updatesRoot=null,
    Func<string,CancellationToken,Task<string>> versionProbeOverride=null,
-   TimeSpan? timeout=null
+   TimeSpan? timeout=null,
+   string channel=null
   ) {
-   if(release==null||release.State!=UpdateState.UpdateAvailable)
-    return new UpdateStageResult{Ok=false,ErrorCode="NO_UPDATE_AVAILABLE"};
+   string admission=UpdateAdmissionRefusal(release,channel);
+   if(admission!="")return new UpdateStageResult{Ok=false,ErrorCode=admission};
    if(string.IsNullOrWhiteSpace(release.LatestVersion)||!TryParseVersion(release.LatestVersion,out _,out _)||
       (!string.IsNullOrWhiteSpace(release.CurrentVersion)&&TryParseVersion(release.CurrentVersion,out _,out _)&&CompareVersions(release.CurrentVersion,release.LatestVersion)>=0))
     return new UpdateStageResult{Ok=false,ErrorCode="NO_UPDATE_AVAILABLE"};
@@ -691,7 +777,7 @@ namespace AntigravityGeminiDns {
    string root=Path.GetFullPath(useProtectedRoot?ProtectedUpdatesRootDir:(string.IsNullOrWhiteSpace(updatesRoot)?UpdatesRootDir:updatesRoot));
    string stageDir=Path.Combine(root,"stage-"+Guid.NewGuid().ToString("N"));
    string partPath=Path.Combine(stageDir,"download.part");
-   string stagedExe=Path.Combine(stageDir,"AntigravityGeminiDns.exe");
+   string stagedExe=Path.Combine(stageDir,"AGDNS.exe");
    bool keepStage=false;
    var callerToken=ct;
    using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -792,7 +878,7 @@ namespace AntigravityGeminiDns {
     if(!string.Equals(actualPackageSha,expectedSha,StringComparison.OrdinalIgnoreCase))
      return new UpdateStageResult{Ok=false,ErrorCode="CHECKSUM_MISMATCH"};
 
-    // 3. Extract AntigravityGeminiDns.exe safely (Zip Slip & bomb guarded) or move standalone EXE.
+    // 3. Extract AGDNS.exe safely (Zip Slip & bomb guarded) or move standalone EXE.
     if(release.AssetName.EndsWith(".zip",StringComparison.OrdinalIgnoreCase)){
      try{
       using var zip=ZipFile.OpenRead(partPath);
@@ -801,7 +887,7 @@ namespace AntigravityGeminiDns {
        string norm=(entry.FullName??"").Replace('\\','/');
        if(norm.StartsWith("/",StringComparison.Ordinal)||norm.Contains("..",StringComparison.Ordinal))
         return new UpdateStageResult{Ok=false,ErrorCode="ARCHIVE_INVALID"};
-       if(string.Equals(norm,"AntigravityGeminiDns.exe",StringComparison.OrdinalIgnoreCase)){
+       if(string.Equals(norm,"AGDNS.exe",StringComparison.OrdinalIgnoreCase)||string.Equals(norm,"AntigravityGeminiDns.exe",StringComparison.OrdinalIgnoreCase)){
         if(exeEntry!=null)return new UpdateStageResult{Ok=false,ErrorCode="ARCHIVE_INVALID"};
         exeEntry=entry;
        }
@@ -987,6 +1073,66 @@ namespace AntigravityGeminiDns {
    }
   }
 
+  // Post-update readiness ack channel: set from --update-ready-ack/--update-op-id in Program.Main.
+  // While pending, MainForm suppresses settings migration and autostart repoint (no writes before commit).
+  public static string PendingAckPath="",PendingAckOpId="";
+  public static bool UpdateAckPending=>PendingAckPath!=""&&PendingAckOpId!="";
+  public static bool TryReadReadyAck(string ackPath,string opId,string expectedSha256) {
+   try{
+    if(string.IsNullOrWhiteSpace(ackPath)||!File.Exists(ackPath))return false;
+    using var doc=JsonDocument.Parse(File.ReadAllText(ackPath));
+    var r=doc.RootElement;if(r.ValueKind!=JsonValueKind.Object)return false;
+    string gotOp=r.TryGetProperty("OperationId",out var o)&&o.ValueKind==JsonValueKind.String?o.GetString():"";
+    string gotSha=r.TryGetProperty("Sha256",out var s)&&s.ValueKind==JsonValueKind.String?s.GetString():"";
+    return string.Equals(gotOp,opId,StringComparison.Ordinal)&&string.Equals(gotSha,expectedSha256,StringComparison.OrdinalIgnoreCase);
+   }catch{return false;}
+  }
+  public static void WriteReadyAck() {
+   if(!UpdateAckPending)return;
+   try{
+    string self=Environment.ProcessPath;if(string.IsNullOrEmpty(self))return;
+    string json=JsonSerializer.Serialize(new{OperationId=PendingAckOpId,Sha256=ComputeFileSha256(self),Path=self,Pid=Environment.ProcessId});
+    string dir=Path.GetDirectoryName(PendingAckPath);if(!string.IsNullOrEmpty(dir))Directory.CreateDirectory(dir);
+    using var fs=new FileStream(PendingAckPath,FileMode.Create,FileAccess.Write,FileShare.None);
+    byte[] bytes=Encoding.UTF8.GetBytes(json);fs.Write(bytes,0,bytes.Length);fs.Flush(true);
+   }catch{}
+  }
+
+  // O5-05: autonomous recovery from a durable intent receipt. Runs from any copy (previous EXE),
+  // restores only the exact postimage the receipt binds; an externally replaced target is left untouched.
+  public static bool RecoverFromReceipt(string receiptPath,out string errorCode) {
+   errorCode="RECEIPT_INVALID";
+   try{
+    if(string.IsNullOrWhiteSpace(receiptPath)||!File.Exists(receiptPath))return false;
+    using var doc=JsonDocument.Parse(File.ReadAllText(receiptPath));
+    var r=doc.RootElement;if(r.ValueKind!=JsonValueKind.Object)return false;
+    string S(string n)=>r.TryGetProperty(n,out var v)&&v.ValueKind==JsonValueKind.String?v.GetString()??"":"";
+    var seenRec=new HashSet<string>(StringComparer.Ordinal);
+    foreach(var p in r.EnumerateObject())if(!seenRec.Add(p.Name))return false;
+    string opId=S("OperationId"),target=S("TargetPath"),oldSha=S("OldSha256"),newSha=S("NewSha256"),backup=S("BackupPath");
+    if(opId==""||target==""||backup==""||!Sha256HexRx.IsMatch(oldSha)||!Sha256HexRx.IsMatch(newSha))return false;
+    string targetFull=Path.GetFullPath(target),backupFull=Path.GetFullPath(backup);
+    // Namespace binding: backup must live beside the target it claims to restore.
+    if(!string.Equals(Path.GetDirectoryName(targetFull),Path.GetDirectoryName(backupFull),StringComparison.OrdinalIgnoreCase)||string.Equals(targetFull,backupFull,StringComparison.OrdinalIgnoreCase)){errorCode="RECEIPT_NAMESPACE_MISMATCH";return false;}
+    if(!File.Exists(backupFull)){errorCode="RECEIPT_BACKUP_MISSING";return false;}
+    if(!string.Equals(ComputeFileSha256(backupFull),oldSha,StringComparison.OrdinalIgnoreCase)){errorCode="RECEIPT_BACKUP_HASH_MISMATCH";return false;}
+    string curSha=File.Exists(targetFull)?ComputeFileSha256(targetFull):"";
+    if(string.Equals(curSha,oldSha,StringComparison.OrdinalIgnoreCase)){
+     // Already original (idempotent re-entry after offline restart): consume backup + receipt.
+     try{File.Delete(backupFull);}catch{}
+     try{File.Delete(receiptPath);}catch{}
+     errorCode="";return true;
+    }
+    if(!string.Equals(curSha,newSha,StringComparison.OrdinalIgnoreCase)){errorCode="TARGET_EXTERNALLY_CHANGED";return false;}
+    var attrs=File.GetAttributes(targetFull);
+    if((attrs&FileAttributes.ReadOnly)!=0)File.SetAttributes(targetFull,attrs&~FileAttributes.ReadOnly);
+    RetryFileOp(()=>File.Replace(backupFull,targetFull,null,ignoreMetadataErrors:true));
+    if(!string.Equals(ComputeFileSha256(targetFull),oldSha,StringComparison.OrdinalIgnoreCase)){errorCode="RECOVERY_VERIFY_FAILED";return false;}
+    try{File.Delete(receiptPath);}catch{}
+    errorCode="";return true;
+   }catch{return false;}
+  }
+
   public static bool ApplyUpdateFromStage(
    string stagedExePath,
    string targetExePath,
@@ -1001,7 +1147,7 @@ namespace AntigravityGeminiDns {
   ) {
    errorCode="";
    string opId=Guid.NewGuid().ToString("N").Substring(0,12);
-   string targetFull=null,stagedFull=null,backupPath=null,newTmpPath=null,origSha=null;
+   string targetFull=null,stagedFull=null,backupPath=null,newTmpPath=null,origSha=null,receiptPath=null,ackPath=null;
    bool targetSafeToRelaunch=false,targetWasReadOnly=false;
    errorLogPath??=LastUpdateErrorLog;
    string FailEarly(string code,string detail) {
@@ -1036,6 +1182,8 @@ namespace AntigravityGeminiDns {
     }
 
     string targetDir=Path.GetDirectoryName(targetFull);
+    receiptPath=Path.Combine(targetDir,"AGDNS-update-"+opId+".json");
+    ackPath=receiptPath+".ack";
     long stagedLen=new FileInfo(stagedFull).Length;
     if(!HasSufficientDiskSpace(targetDir,stagedLen*2+8L*1024*1024)){
      errorCode=FailEarly("INSUFFICIENT_DISK_SPACE","Insufficient free disk space in target directory.");return false;
@@ -1048,6 +1196,13 @@ namespace AntigravityGeminiDns {
     if(!string.Equals(ComputeFileSha256(newTmpPath),expectedSha256,StringComparison.OrdinalIgnoreCase)){
      errorCode=FailEarly("STAGE_COPY_VERIFY_FAILED","Copied staging executable failed hash verification.");return false;
     }
+
+    // Durable intent receipt before touching the target: after a crash here the backup + receipt are
+    // the recovery record (O5-05), deleted only after verified commit or completed rollback.
+    try{
+     string receiptJson=JsonSerializer.Serialize(new{OperationId=opId,TargetPath=targetFull,OldSha256=origSha,NewSha256=expectedSha256.ToUpperInvariant(),BackupPath=backupPath,StagedPath=stagedFull,CreatedUtc=DateTime.UtcNow.ToString("o")});
+     using(var fs=new FileStream(receiptPath,FileMode.CreateNew,FileAccess.Write,FileShare.None)){byte[] bytes=Encoding.UTF8.GetBytes(receiptJson);fs.Write(bytes,0,bytes.Length);fs.Flush(true);}
+    }catch{try{File.Delete(receiptPath);}catch{}errorCode=FailEarly("RECEIPT_FAILED","Could not write durable update receipt.");return false;}
 
     beforeReplaceHook?.Invoke();
 
@@ -1090,16 +1245,26 @@ namespace AntigravityGeminiDns {
       psi.ArgumentList.Add("--post-update-cleanup");
       psi.ArgumentList.Add(stageDir);
      }
+     psi.ArgumentList.Add("--update-ready-ack");psi.ArgumentList.Add(ackPath);
+     psi.ArgumentList.Add("--update-op-id");psi.ArgumentList.Add(opId);
      if(minimized)psi.ArgumentList.Add("--minimized");
      errorCode="RELAUNCH_FAILED";
+     try{if(!string.IsNullOrEmpty(ackPath))File.Delete(ackPath);}catch{}
      using var process=Process.Start(psi)??throw new IOException("Could not start the updated executable.");
-     // Guard against an updated binary that starts but immediately crashes with a non-zero exit code.
-     if(process.WaitForExit(1500)&&process.ExitCode!=0){
-      throw new IOException("Updated executable exited immediately with code "+process.ExitCode+".");
+     // Readiness is an explicit ack binding OperationId + new EXE hash, never mere process survival.
+     bool ready=false;
+     var ackDeadline=DateTime.UtcNow.AddSeconds(15);
+     while(DateTime.UtcNow<ackDeadline){
+      if(process.HasExited)break;
+      if(TryReadReadyAck(ackPath,opId,expectedSha256)){ready=true;break;}
+      Thread.Sleep(100);
      }
+     if(!ready)throw new IOException("UPDATE_NOT_READY");
      errorCode="";
     }
     try{File.Delete(backupPath);}catch{}
+    try{File.Delete(receiptPath);}catch{}
+    try{File.Delete(ackPath);}catch{}
     try{PatcherNativeIo.VerifyNoReparseInPath(errorLogPath,allowMissingTail:true);if(File.Exists(errorLogPath))File.Delete(errorLogPath);}catch{}
     return true;
    }catch(Exception ex){
@@ -1124,6 +1289,9 @@ namespace AntigravityGeminiDns {
       return false;
      }
     }
+    // Rollback completed above (backup restored or already-original): the intent receipt has served its purpose.
+    try{if(!string.IsNullOrEmpty(receiptPath))File.Delete(receiptPath);}catch{}
+    try{if(!string.IsNullOrEmpty(ackPath))File.Delete(ackPath);}catch{}
     if(launchUpdated&&origSha!=null&&errorCode!="TARGET_CHANGED"){
      try{
       if(string.Equals(ComputeFileSha256(targetFull),origSha,StringComparison.OrdinalIgnoreCase)){

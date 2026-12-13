@@ -1,7 +1,7 @@
 using System.Drawing;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  internal sealed partial class Segmented {
   internal int PaintFailures;
   partial void RecordPaintFailureForTests(){PaintFailures++;}

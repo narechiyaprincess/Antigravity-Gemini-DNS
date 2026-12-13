@@ -54,11 +54,11 @@ Assert-Condition ($starts -ge 2 -and $guarded -eq $starts -and $elsewhere -eq $s
 # T14_P01: the local release\ folder (not in the repository) holds only this product's exe, under the current or the legacy published name; there is no portable\ folder
 $release = Join-Path $repoRoot 'release'
 $rf = @(if (Test-Path -LiteralPath $release) { Get-ChildItem -LiteralPath $release -Force | ForEach-Object { $_.Name } })
-Assert-Condition ((($rf.Count -eq 0) -or (@($rf | Where-Object { $_ -notin 'AntigravityGeminiDns.exe','AntigravityDNS.exe' }).Count -eq 0)) -and -not (Test-Path -LiteralPath (Join-Path $repoRoot 'portable'))) 'T14_P01' 'release\ holds only this product''s exe and there is no portable\ folder' 'R10-PKG' -FailureMessage ('found: ' + ($rf -join ', '))
+Assert-Condition ((($rf.Count -eq 0) -or (@($rf | Where-Object { $_ -notin 'AGDNS.exe','AntigravityDNS.exe' }).Count -eq 0)) -and -not (Test-Path -LiteralPath (Join-Path $repoRoot 'portable'))) 'T14_P01' 'release\ holds only this product''s exe and there is no portable\ folder' 'R10-PKG' -FailureMessage ('found: ' + ($rf -join ', '))
 
 # T14_P02: package-release.ps1 checks the published exe against the build and its version, points the shortcut at it and never closes a process
 $pk = Get-Content -LiteralPath (Join-Path $projectRoot 'tools\package-release.ps1') -Raw -Encoding UTF8
-Assert-Condition ($pk.Contains('Invoke-BoundedProcess') -and $pk.Contains('$probe.Stdout.Trim() -ne $csv') -and $pk.Contains('release\AntigravityGeminiDns.exe') -and $pk.Contains('Get-FileHash -LiteralPath $dst') -and $pk.Contains('Copied candidate hash mismatch') -and $pk.Contains('Destination changed after planning') -and ($pk -match 'exit 1') -and ($pk -notmatch 'Stop-Process|taskkill')) 'T14_P02' 'package-release verifies version, exact destination/hash and unchanged plan without closing user processes' 'R10-PKG'
+Assert-Condition ($pk.Contains('Invoke-BoundedProcess') -and $pk.Contains('$probe.Stdout.Trim() -ne $csv') -and $pk.Contains('release\AGDNS.exe') -and $pk.Contains('Get-FileHash -LiteralPath $dst') -and $pk.Contains('Copied candidate hash mismatch') -and $pk.Contains('Destination changed after planning') -and ($pk -match 'exit 1') -and ($pk -notmatch 'Stop-Process|taskkill')) 'T14_P02' 'package-release verifies version, exact destination/hash and unchanged plan without closing user processes' 'R10-PKG'
 
 Assert-HostSafetyBaselineUnchanged "Tier 14 Completion"
 Write-Host "--- Tier 14 Completed ---" -ForegroundColor Cyan

@@ -5,7 +5,7 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class OfflineTests {
   public static int RunSignedCatalog(){try{RunSignedCatalogContracts();Console.WriteLine("SIGNED_CATALOG_PASS "+passed);return 0;}catch(Exception e){Console.Error.WriteLine(e);return 1;}}
   static void RunSignedCatalogContracts() {

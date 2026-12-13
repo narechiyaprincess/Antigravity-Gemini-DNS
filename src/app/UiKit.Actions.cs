@@ -8,7 +8,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
 
  internal sealed partial class PillButton:Surface{
   public bool OrbitToggle;public bool OrbitBusy;public Color OrbitInk=Theme.Muted;
@@ -113,7 +113,7 @@ namespace AntigravityGeminiDns {
     c=Theme.Mix(c,Color.Black,.14f*downA.Value);
     edge=Theme.Mix(b,Theme.Bg,.38f-.16f*hoverA.Value);
    }else if(b==Theme.Accent){
-    Color hovered=Theme.Mix(Theme.Accent,Theme.AccentHover,hoverA.Value);
+    Color hovered=Theme.Mix(Theme.Accent,Theme.AccentHoverFill,hoverA.Value);
     c=Theme.Mix(hovered,Theme.AccentPressed,downA.Value);
     ink=Theme.ActionOn;
     edge=Theme.Mix(c,Theme.ActionOn,.08f);
@@ -238,7 +238,7 @@ namespace AntigravityGeminiDns {
   }
  }
 
- internal enum IconKind{None,Power,Tray,Minimize,Bell,Globe,Server,Compass,Download,Shield,Patch,Cli,Refresh,Copy,Search,Pulse,Stopwatch,Sliders,Terminal,Wrench,Info,Back,Close,Spark,Folder,Layers,Database,Award}
+ internal enum IconKind{None,Power,Tray,Minimize,Bell,Globe,Server,Compass,Download,Shield,Patch,Cli,Refresh,Undo,Copy,Search,Pulse,Stopwatch,Sliders,Terminal,Wrench,Info,Back,Close,Spark,Folder,Layers,Database,Award}
 
  internal enum ChevronDirection{Right,Down,Left,Up}
 
@@ -252,6 +252,7 @@ namespace AntigravityGeminiDns {
     case IconKind.Cli:return new PointF(1.3f,-1.4f);
     case IconKind.Search:return new PointF(.6f,.5f);
     case IconKind.Refresh:return new PointF(-.3f,0f);
+    case IconKind.Undo:return new PointF(.3f,0f);
     case IconKind.Wrench:return new PointF(-.6f,.5f);
     case IconKind.Stopwatch:return new PointF(0f,.4f);
     case IconKind.Back:return new PointF(.85f,0f);
@@ -347,6 +348,10 @@ namespace AntigravityGeminiDns {
      case IconKind.Refresh:   // circular open arrow
       g.DrawArc(pen,new RectangleF(2.4f,2.4f,11.2f,11.2f),-40f,290f);
       g.DrawLines(pen,new[]{new PointF(9.6f,3.0f),new PointF(12.2f,4.1f),new PointF(12.8f,1.4f)});
+      break;
+     case IconKind.Undo:   // counter-clockwise rollback arrow (exact mirror of Refresh)
+      g.DrawArc(pen,new RectangleF(2.4f,2.4f,11.2f,11.2f),-70f,290f);
+      g.DrawLines(pen,new[]{new PointF(6.4f,3.0f),new PointF(3.8f,4.1f),new PointF(3.2f,1.4f)});
       break;
      case IconKind.Copy:   // overlapping rounded cards
       using(var back=new GraphicsPath()){

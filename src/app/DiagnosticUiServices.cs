@@ -2,7 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  internal interface IDiagnosticUiServices {
   bool CanRunDoctor {get;}
   string CatalogRevision();

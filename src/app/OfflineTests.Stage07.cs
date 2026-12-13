@@ -4,7 +4,7 @@ using System.Drawing;
 using System.Linq;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // The profile card of the bridge in the layout of the reference (status dot, age + refresh mark, «Задержка» with its trend and the share of answers,
  // three fixed labels under the ruler) and the status of the profile in its header.
  public static partial class OfflineTests {

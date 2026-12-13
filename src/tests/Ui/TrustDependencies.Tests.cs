@@ -1,7 +1,7 @@
 using System;
 using System.Security.Cryptography.X509Certificates;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class ScriptStore {
   internal static Func<string> ImagePathProvider=RunningImagePath;
   static partial void OverrideImagePathForTests(ref bool handled,ref string path){handled=true;path=ImagePathProvider();}

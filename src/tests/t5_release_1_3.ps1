@@ -25,7 +25,7 @@ $script:RunPath = 'HKCU:\Software\AgDnsTest\Run'  # isolated: tests never touch 
 
 Write-Host "--- Executing Tier 5: Release 1.3.0 Tests ---" -ForegroundColor Cyan
 
-$sourceExe = if ($env:AGDNS_EXE) { $env:AGDNS_EXE } else { Join-Path $projectRoot '..\release\AntigravityGeminiDns.exe' }
+$sourceExe = if ($env:AGDNS_EXE) { $env:AGDNS_EXE } else { Join-Path $projectRoot '..\release\AGDNS.exe' }
 $haveExe = Test-Path -LiteralPath $sourceExe
 Assert-Condition $haveExe 'T5_X00' "Built exe is available for the single-exe tests ($sourceExe)" 'R13-EXE' -FailureMessage 'Run src\app\Build.ps1 first (or set AGDNS_EXE)'
 
@@ -121,9 +121,9 @@ foreach ($bad in @('http://dns.example/dns-query', 'ftp://dns.example/dns-query'
 
 # Engine accepts the exe path from the host process (embedded-script mode) and keeps the sibling lookup as the default.
 $engineFile = Join-Path $sourceRoot 'Engine.ps1'
-$withParam = & (Join-Path $PSHOME 'powershell.exe') -NoProfile -ExecutionPolicy Bypass -Command ". '$engineFile' -LibraryOnly -ExePath 'C:\Staged\bin\AntigravityGeminiDns.exe'; `$script:Exe"
+$withParam = & (Join-Path $PSHOME 'powershell.exe') -NoProfile -ExecutionPolicy Bypass -Command ". '$engineFile' -LibraryOnly -ExePath 'C:\Staged\bin\AGDNS.exe'; `$script:Exe"
 $withoutParam = & (Join-Path $PSHOME 'powershell.exe') -NoProfile -ExecutionPolicy Bypass -Command ". '$engineFile' -LibraryOnly; `$script:Exe"
-Assert-Condition ($withParam -eq 'C:\Staged\bin\AntigravityGeminiDns.exe' -and $withoutParam -eq (Join-Path $sourceRoot 'AntigravityGeminiDns.exe')) 'T5_P04' 'Engine.ps1 -ExePath selects the callback exe; library use still defaults to the sibling file' 'R13-PORT'
+Assert-Condition ($withParam -eq 'C:\Staged\bin\AGDNS.exe' -and $withoutParam -eq (Join-Path $sourceRoot 'AGDNS.exe')) 'T5_P04' 'Engine.ps1 -ExePath selects the callback exe; library use still defaults to the sibling file' 'R13-PORT'
 
 # ==============================================================================
 # R13-EXE: one exe, nothing beside it
@@ -132,8 +132,8 @@ Assert-Condition ($haveExe -and @(Get-ChildItem -LiteralPath $clean -Force).Coun
 if ($haveExe) {
     $exeSize = (Get-Item -LiteralPath $exe).Length
     # The final release keeps a compressed single file with full framework trimming, product assembly rooted, and selective ReadyToRun for hot startup assemblies.
-    $projectXml=Get-Content -LiteralPath (Join-Path $sourceRoot 'AntigravityGeminiDns.csproj') -Raw
-    Assert-Condition ($exeSize -gt 0 -and $exeSize -lt 25MB -and $projectXml -match '<PublishSingleFile>true</PublishSingleFile>' -and $projectXml -match '<PublishTrimmed>true</PublishTrimmed>' -and $projectXml -match '<TrimMode>full</TrimMode>' -and $projectXml -match '<TrimmerRootAssembly Include="AntigravityGeminiDns"' -and $projectXml -match '<PublishReadyToRun>true</PublishReadyToRun>' -and $projectXml -match '<PublishReadyToRunComposite>false</PublishReadyToRunComposite>' -and $projectXml -match '<EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>') 'T5_E02' "Trimmed selective-R2R compressed single-file configuration; size $([math]::Round($exeSize/1MB,1)) MiB below 25 MiB" 'R13-EXE'
+    $projectXml=Get-Content -LiteralPath (Join-Path $sourceRoot 'AGDNS.csproj') -Raw
+    Assert-Condition ($exeSize -gt 0 -and $exeSize -lt 25MB -and $projectXml -match '<PublishSingleFile>true</PublishSingleFile>' -and $projectXml -match '<PublishTrimmed>true</PublishTrimmed>' -and $projectXml -match '<TrimMode>full</TrimMode>' -and $projectXml -match '<TrimmerRootAssembly Include="AGDNS"' -and $projectXml -match '<PublishReadyToRun>true</PublishReadyToRun>' -and $projectXml -match '<PublishReadyToRunComposite>false</PublishReadyToRunComposite>' -and $projectXml -match '<EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>') 'T5_E02' "Trimmed selective-R2R compressed single-file configuration; size $([math]::Round($exeSize/1MB,1)) MiB below 25 MiB" 'R13-EXE'
 
     # Shared --self-test pass across E2E tiers (T5_E03, T7_H11, T8_C08/C14/D06).
     $standTool = if ($env:AGDNS_TEST_EXE) { $env:AGDNS_TEST_EXE } else { $exe }
@@ -277,7 +277,7 @@ $wh = [regex]::Match($mf, 'const int W=(\d+),H=(\d+)')
 # Smaller work areas use one scrolling viewport; navigation stays pinned.
 Assert-Condition ($wh.Success -and [int]$wh.Groups[1].Value -eq 376 -and [int]$wh.Groups[2].Value -eq 564 -and $serviceUi -match 'page.AutoScroll=true' -and $serviceUi -match 'rect.Bottom-nav.Height') 'T5_U03' "The 376x564 DIP canvas keeps a scrolling viewport and bottom navigation" 'R13-UI'
 $chromeUi = Get-Content -LiteralPath (Join-Path $sourceRoot 'MainForm.Chrome.cs') -Raw -Encoding UTF8
-Assert-Condition ($serviceUi -match 'Readiness\.State==ReadinessState\.Ready' -and $serviceUi -match 'Completeness==EvidenceCompleteness\.Complete' -and $serviceUi -match 'Confirmed==serviceReport\.Readiness\.Required' -and $serviceUi -match 'bool BridgeVerified=>isActive&&!busy&&!recoveryNeeded&&!partialBridge&&!trustRevokedWhileActive&&!evidenceUncertain&&health==null&&!ServiceHasWarnings&&!ServiceHasFailure&&\(ServiceReady\|\|HasFreshBridgeCheck\)' -and $mf -match 'bool checkedReady=BridgeVerified;' -and $mf -match 'Color ink=checkedReady\?Theme\.Green' -and $mf -match 'statusLabel\.ForeColor=pres\.TitleInk' -and $mf -match '"Мост подключён"' -and $chromeUi -match 'windowMark') 'T5_U04' 'Green requires verified native bridge or complete Doctor readiness without warnings/uncertainty; connected policy text and compact chrome mark are preserved' 'R13-UI'
+Assert-Condition ($serviceUi -match 'Readiness\.State==ReadinessState\.Ready' -and $serviceUi -match 'Completeness==EvidenceCompleteness\.Complete' -and $serviceUi -match 'Confirmed==serviceReport\.Readiness\.Required' -and $serviceUi -match 'bool BridgeVerified=>isActive&&!busy&&!recoveryNeeded&&!partialBridge&&!trustRevokedWhileActive&&!evidenceUncertain&&health==null&&!ServiceHasWarnings&&!ServiceHasFailure&&\(ServiceReady\|\|HasFreshBridgeCheck\)' -and $mf -match 'bool checkedReady=BridgeVerified&&proj\.TransportVerified;' -and $mf -match 'Color ink=checkedReady\?Theme\.Green' -and $mf -match 'statusLabel\.ForeColor=pres\.TitleInk' -and $mf -match '"Мост подключён"' -and $chromeUi -match 'windowMark') 'T5_U04' 'Green requires verified native bridge or complete Doctor readiness without warnings/uncertainty; connected policy text and compact chrome mark are preserved' 'R13-UI'
 Assert-Condition ($mf -match 'NotifyIcon' -and $mf -match 'CloseToTray' -and $mf -match 'RegisterShowEvent' -and $progText -match 'StorageName="AntigravityDnsUnlocker"' -and $progText -match 'SingleInstanceIpc\.TryAcquire' -and $progText -match '@"Local\\"\+AppIdentity\.StorageName\+"-"\+kind\+"-v2-"' -and $assistedUi -match 'AuthorizeConnectionSet' -and $assistedUi -match 'ConnectionTrust.CoversPrepared' -and $assistedUi -match 'if\(!ConfirmConsent[^\r\n]+return false;' -and $assistedUi -notmatch 'ConnectionTrust\.(Has\(|CatalogConsent)' -and $providerConsent -match 'ShowDialog\(owner\)==DialogResult\.Yes' -and $connectionTrust -match 'CoveredPins' -and $connectionTrust -match 'EndpointIdentity' -and $mf -match 'TryParseCustom' -and $mf -match 'TelegramNewsUrl') 'T5_U05' 'Tray, close-to-tray, single instance, trust consent, custom profile and Telegram link are preserved' 'R13-UI'
 Assert-Condition ($uk -match 'Labels=\{"Мост","Замер"' -and $uk -match 'class BenchTable' -and $mf -match 'benchLogs' -and $mf -match '"Замер"' -and $mf -match 'benchCts\?\.Cancel') 'T5_U06' 'A "Замер" tab with a results table, Measure/Cancel and Logs exists' 'R13-UI'
 Assert-Condition ($mf -match 'Benchmark\.AppendHistory' -and $mf -match 'LoadBenchHistory' -and $mf -match 'Task\.Run\(\(\)=>Benchmark\.RunAsync' -and $mf -match 'benchCooldownUntil') 'T5_U07' 'Benchmark runs off the UI thread, persists history, and has a cooldown against repeated runs' 'R13-UI'

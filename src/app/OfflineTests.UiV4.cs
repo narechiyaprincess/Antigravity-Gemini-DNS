@@ -7,7 +7,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // UI tests: autostart, immediate scope changes, profile latency,
  // the browser screen (order, one-sentence verdict, «Назад»), the language switched without a restart, the symmetric highlight of the tab bar.
  public static partial class OfflineTests {
@@ -186,7 +186,7 @@ namespace AntigravityGeminiDns {
    string dir=Path.Combine(Path.GetTempPath(),"agdns-asui-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(dir);
    bool en0=L.En;
    try {
-    string self=Environment.ProcessPath;string other=Path.Combine(dir,"AntigravityGeminiDns.exe");File.Copy(self,other,true);File.SetAttributes(other,FileAttributes.Normal); // seed copy is ReadOnly; the disposable copy must be writable so the product delete path is exercised (R-E read-only fixture note)
+    string self=Environment.ProcessPath;string other=Path.Combine(dir,"AGDNS.exe");File.Copy(self,other,true);File.SetAttributes(other,FileAttributes.Normal); // seed copy is ReadOnly; the disposable copy must be writable so the product delete path is exercised (R-E read-only fixture note)
     string foreign=Path.Combine(dir,"foreign","PING.EXE");Directory.CreateDirectory(Path.GetDirectoryName(foreign));File.Copy(Environment.SystemDirectory+@"\PING.EXE",foreign,true);
     AutostartHelper.SetEnabled(true,other);
     using(var form=new MainForm(true)) {
@@ -439,6 +439,16 @@ namespace AntigravityGeminiDns {
      // the verdict is one line in the sub-title position: right under the question, above the list, with its dot
      var lay=form.BrowserLayout();
      Check(lay[1].Top>=lay[6].Bottom&&lay[1].Bottom<=lay[0].Top&&form.VerdictControl.Visible&&lay[1].Height<=(int)(40*form.LayoutScale),"browser window: the verdict sits right under the question, above the list, in a line of at most two rows");
+     // O4-04: at 96 DPI in both languages the longest warning (unknown Firefox) still fits two rows and
+     // the Continue/Back footer stays inside the client instead of being pushed below the fold.
+     foreach(bool en in new[]{false,true}){
+      UiSurfaceCheck.ChangeDpi(form,96);form.ApplyLanguage(en);Application.DoEvents();
+      form.ShowBrowserPanelForTest(false);Pump(form.BrowserWork);form.SelectBrowserForTest("firefox");Pump(form.BrowserWork);
+      var lay96=form.BrowserLayout();
+      bool footerInClient=lay96[4].Right<=form.ClientSize.Width&&lay96[5].Right<=form.ClientSize.Width&&lay96[4].Bottom<=form.ClientSize.Height&&lay96[5].Bottom<=form.ClientSize.Height;
+      Check(lay96[1].Height<=(int)(40*form.LayoutScale)&&form.BrowserContinueEnabled&&form.BrowserBackVisible&&footerInClient,"O4-04 browser: longest warning fits two rows at 96 DPI with footer visible en="+en+" headline='"+form.BrowserHeadline+"' verdictH="+lay96[1].Height+" continueEnabled="+form.BrowserContinueEnabled+" backVisible="+form.BrowserBackVisible+" continue="+lay96[4]+" back="+lay96[5]+" client="+form.ClientSize);
+     }
+     form.ApplyLanguage(false);Application.DoEvents();
      form.BrowserBackForTest();
      Check(!form.BrowserPanelVisible,"browser window: «Назад» closes the screen");
      form.ShowBrowserPanelForTest(false);Pump(form.BrowserWork);form.KeyForTest(Keys.Escape);
@@ -481,6 +491,28 @@ namespace AntigravityGeminiDns {
     form.ApplyLanguage(true);Application.DoEvents();
     form.ApplyLanguage(false);Application.DoEvents();
     Check(!form.IsDisposed,"patch tab: RU/EN live switch renders safely without crash");
+    // O4-03: every patch capture state (missing/unknown/patched/ready) fits the Patch page in both languages,
+    // collapsed and with path details expanded; a very long custom path stays ellipsised with full text retained.
+    foreach(bool en in new[]{false,true}){
+     form.ApplyLanguage(en);Application.DoEvents();
+     foreach(var states in new[]{UiSurfaceCheck.PatchCaptureStates(),UiSurfaceCheck.PatchCaptureReadyStates()}){
+      for(int idx=0;idx<3;idx++){
+       form.SelectTab(2);form.SmokePatchTarget(idx,false,states);Application.DoEvents();
+       var probs=form.PatchLayoutProblemsForTest();
+       Check(probs.Count==0,"O4-03 patch layout: target "+idx+" en="+en+" fits"+(probs.Count==0?"":" — "+string.Join("; ",probs)));
+       form.TogglePatchPathForTest();Application.DoEvents();
+       probs=form.PatchLayoutProblemsForTest();
+       Check(probs.Count==0,"O4-03 patch layout expanded: target "+idx+" en="+en+" fits"+(probs.Count==0?"":" — "+string.Join("; ",probs)));
+       form.TogglePatchPathForTest();Application.DoEvents();
+      }
+     }
+     string longPath=@"C:\Users\a-very-long-user-name\AppData\Local\Programs\Antigravity IDE (2599) - custom folder\resources\app\out\main.js";
+     var longStates=new[]{new PatchTargetStatus(PatchTargetId.AntigravityIde,"Antigravity IDE",PatchState.IncompatibleVersion,"",longPath,"2.10.0-long-build-2026.12","Fixture",new string('B',64),12897485,false,false,false,null,PatcherCodes.NoVerifiedRuleForBuild,null,null,System.Collections.Immutable.ImmutableArray<PatchRuleSummary>.Empty,Architecture:"JS")};
+     form.SelectTab(2);form.SmokePatchTarget(1,false,longStates);form.TogglePatchPathForTest();Application.DoEvents();
+     var longProbs=form.PatchLayoutProblemsForTest();
+     Check(longProbs.Count==0&&form.PatchPathTextForTest.EndsWith(@"\main.js")&&(form.PatchPathTextForTest==longPath||form.PatchPathTextForTest.Contains("…"))&&form.PatchPathTipForTest==longPath,"O4-03 patch layout: long path/version fits expanded (compact text, full path in tooltip) en="+en+(longProbs.Count==0?"":" — "+string.Join("; ",longProbs)));
+    }
+    form.ApplyLanguage(false);Application.DoEvents();
     foreach(bool en in new[]{false,true}){
      form.ApplyLanguage(en);
      form.SmokeState("switch");
@@ -612,19 +644,19 @@ namespace AntigravityGeminiDns {
   static void RunUpdateInstallTests() {
     string relJson=@"{
      ""tag_name"":""v1.3.0"",
-     ""html_url"":""https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.3.0"",
+     ""html_url"":""https://github.com/narechiyaprincess/AGDNS/releases/tag/v1.3.0"",
      ""draft"":false,""prerelease"":false,
      ""assets"":[
-      {""name"":""AntigravityGeminiDns-1.3.0-source.zip"",""size"":100,""browser_download_url"":""https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.3.0/AntigravityGeminiDns-1.3.0-source.zip""},
-      {""name"":""AntigravityGeminiDns-1.3.0-win-x64.zip"",""size"":1024,""browser_download_url"":""https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.3.0/AntigravityGeminiDns-1.3.0-win-x64.zip""},
-      {""name"":""SHA256SUMS.txt"",""size"":120,""browser_download_url"":""https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.3.0/SHA256SUMS.txt""},
+      {""name"":""AGDNS-1.3.0-source.zip"",""size"":100,""browser_download_url"":""https://github.com/narechiyaprincess/AGDNS/releases/download/v1.3.0/AGDNS-1.3.0-source.zip""},
+      {""name"":""AGDNS-1.3.0-win-x64.zip"",""size"":1024,""browser_download_url"":""https://github.com/narechiyaprincess/AGDNS/releases/download/v1.3.0/AGDNS-1.3.0-win-x64.zip""},
+      {""name"":""SHA256SUMS.txt"",""size"":120,""browser_download_url"":""https://github.com/narechiyaprincess/AGDNS/releases/download/v1.3.0/SHA256SUMS.txt""},
       {""name"":""evil.zip"",""size"":50,""browser_download_url"":""https://evil.example/releases/download/v1.3.0/evil.zip""}
      ]}";
     var parsed=UpdateChecker.ParseGitHubReleaseJson(relJson,"1.2.0",new DateTime(2026,11,26,18,0,0,DateTimeKind.Utc));
-    Check(parsed.State==UpdateState.UpdateAvailable&&parsed.AssetName=="AntigravityGeminiDns-1.3.0-win-x64.zip"&&parsed.ChecksumAssetName=="SHA256SUMS.txt"&&parsed.CanSelfUpdate,"update: selects win-x64 zip and SHA256SUMS.txt while ignoring source/foreign assets");
-    Check(UpdateChecker.TryParseSha256Sums("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  AntigravityGeminiDns-1.3.0-win-x64.zip\r\n","AntigravityGeminiDns-1.3.0-win-x64.zip",out string h1)&&h1==new string('A',64),"update: parses SHA256SUMS.txt standard format");
-    Check(UpdateChecker.TryParseSha256Sums("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb *./AntigravityGeminiDns-1.3.0-win-x64.zip\n","AntigravityGeminiDns-1.3.0-win-x64.zip",out string h2)&&h2==new string('B',64),"update: parses SHA256SUMS.txt binary-mode format");
-    Check(!UpdateChecker.TryParseSha256Sums("cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc  other.zip","AntigravityGeminiDns-1.3.0-win-x64.zip",out _),"update: rejects missing asset in SHA256SUMS.txt");
+    Check(parsed.State==UpdateState.UpdateAvailable&&parsed.AssetName=="AGDNS-1.3.0-win-x64.zip"&&parsed.ChecksumAssetName=="SHA256SUMS.txt"&&parsed.CanSelfUpdate,"update: selects win-x64 zip and SHA256SUMS.txt while ignoring source/foreign assets");
+    Check(UpdateChecker.TryParseSha256Sums("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  AGDNS-1.3.0-win-x64.zip\r\n","AGDNS-1.3.0-win-x64.zip",out string h1)&&h1==new string('A',64),"update: parses SHA256SUMS.txt standard format");
+    Check(UpdateChecker.TryParseSha256Sums("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb *./AGDNS-1.3.0-win-x64.zip\n","AGDNS-1.3.0-win-x64.zip",out string h2)&&h2==new string('B',64),"update: parses SHA256SUMS.txt binary-mode format");
+    Check(!UpdateChecker.TryParseSha256Sums("cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc  other.zip","AGDNS-1.3.0-win-x64.zip",out _),"update: rejects missing asset in SHA256SUMS.txt");
 
     static byte[] MakeSyntheticPe(ushort machine,byte marker,ushort? optMagicOverride=null,ushort characteristics=0x0022){
      var pe=new byte[1024];
@@ -655,9 +687,9 @@ namespace AntigravityGeminiDns {
     try{
      byte[] peOld=MakeSyntheticPe(0x8664,0x12);
      byte[] peNew=MakeSyntheticPe(0x8664,0x13);
-     byte[] zipGood=MakeZip(("AntigravityGeminiDns.exe",peNew),("README.md",System.Text.Encoding.UTF8.GetBytes("ok")));
+     byte[] zipGood=MakeZip(("AGDNS.exe",peNew),("README.md",System.Text.Encoding.UTF8.GetBytes("ok")));
      string zipGoodSha=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(zipGood));
-     string sumsGood=zipGoodSha+"  AntigravityGeminiDns-1.3.0-win-x64.zip\r\n";
+     string sumsGood=zipGoodSha+"  AGDNS-1.3.0-win-x64.zip\r\n";
 
      // 1. Happy path via 302 redirect to objects.githubusercontent.com
      using(var hOk=new FakeUpdateHandler((req,_)=>{
@@ -676,7 +708,7 @@ namespace AntigravityGeminiDns {
 
       // Controlled atomic swap simulation preserving settings.json and state.json
       string installDir=Path.Combine(updRoot,"install");Directory.CreateDirectory(installDir);
-      string targetExe=Path.Combine(installDir,"AntigravityGeminiDns.exe");
+      string targetExe=Path.Combine(installDir,"AGDNS.exe");
       string settingsFile=Path.Combine(installDir,"settings.json");
       string stateFile=Path.Combine(installDir,"state.json");
       File.WriteAllBytes(targetExe,peOld);
@@ -733,7 +765,7 @@ namespace AntigravityGeminiDns {
 
      // 3. Checksum mismatch rejected
      using(var hBadSha=new FakeUpdateHandler((req,_)=>{
-      if(req.RequestUri.AbsoluteUri.EndsWith("SHA256SUMS.txt"))return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=new System.Net.Http.StringContent(new string('0',64)+"  AntigravityGeminiDns-1.3.0-win-x64.zip")});
+      if(req.RequestUri.AbsoluteUri.EndsWith("SHA256SUMS.txt"))return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=new System.Net.Http.StringContent(new string('0',64)+"  AGDNS-1.3.0-win-x64.zip")});
       return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=new System.Net.Http.ByteArrayContent(zipGood)});
      })){
       var st=UpdateChecker.DownloadAndStageAsync(parsed,null,System.Threading.CancellationToken.None,hBadSha,updRoot,(_,__)=>Task.FromResult("1.3.0")).GetAwaiter().GetResult();
@@ -741,10 +773,10 @@ namespace AntigravityGeminiDns {
      }
 
      // 4. Zip Slip rejected
-     byte[] zipSlip=MakeZip(("../escape.exe",peNew),("AntigravityGeminiDns.exe",peNew));
+     byte[] zipSlip=MakeZip(("../escape.exe",peNew),("AGDNS.exe",peNew));
      string zipSlipSha=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(zipSlip));
      using(var hSlip=new FakeUpdateHandler((req,_)=>{
-      if(req.RequestUri.AbsoluteUri.EndsWith("SHA256SUMS.txt"))return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=new System.Net.Http.StringContent(zipSlipSha+"  AntigravityGeminiDns-1.3.0-win-x64.zip")});
+      if(req.RequestUri.AbsoluteUri.EndsWith("SHA256SUMS.txt"))return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=new System.Net.Http.StringContent(zipSlipSha+"  AGDNS-1.3.0-win-x64.zip")});
       return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=new System.Net.Http.ByteArrayContent(zipSlip)});
      })){
       var st=UpdateChecker.DownloadAndStageAsync(parsed,null,System.Threading.CancellationToken.None,hSlip,updRoot,(_,__)=>Task.FromResult("1.3.0")).GetAwaiter().GetResult();
@@ -752,10 +784,10 @@ namespace AntigravityGeminiDns {
      }
 
      // 5. Wrong PE architecture rejected (x86 0x014C)
-     byte[] zipX86=MakeZip(("AntigravityGeminiDns.exe",MakeSyntheticPe(0x014C,0x99)));
+     byte[] zipX86=MakeZip(("AGDNS.exe",MakeSyntheticPe(0x014C,0x99)));
      string zipX86Sha=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(zipX86));
      using(var hX86=new FakeUpdateHandler((req,_)=>{
-      if(req.RequestUri.AbsoluteUri.EndsWith("SHA256SUMS.txt"))return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=new System.Net.Http.StringContent(zipX86Sha+"  AntigravityGeminiDns-1.3.0-win-x64.zip")});
+      if(req.RequestUri.AbsoluteUri.EndsWith("SHA256SUMS.txt"))return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=new System.Net.Http.StringContent(zipX86Sha+"  AGDNS-1.3.0-win-x64.zip")});
       return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=new System.Net.Http.ByteArrayContent(zipX86)});
      })){
       var st=UpdateChecker.DownloadAndStageAsync(parsed,null,System.Threading.CancellationToken.None,hX86,updRoot,(_,__)=>Task.FromResult("1.3.0")).GetAwaiter().GetResult();
@@ -778,14 +810,14 @@ namespace AntigravityGeminiDns {
      Check(!stNoSum.Ok&&stNoSum.ErrorCode=="CHECKSUM_MISSING","update stage: refuses download when checksum is absent");
 
      // 8. CLI validation for --apply-update & --post-update-cleanup
-     Program.ValidateCliArgs(new[]{"--apply-update","--update-target",@"C:\Temp\AntigravityGeminiDns.exe","--update-pid","1234","--update-expected-sha",new string('A',64)});
+     Program.ValidateCliArgs(new[]{"--apply-update","--update-target",@"C:\Temp\AGDNS.exe","--update-pid","1234","--update-expected-sha",new string('A',64)});
      Program.ValidateCliArgs(new[]{"--post-update-cleanup",@"C:\Temp\stage"});
      bool badApplyRejected=false;
      try{Program.ValidateCliArgs(new[]{"--apply-update","--update-target",@"C:\Temp\a.exe"});}catch(ArgumentException){badApplyRejected=true;}
      Check(badApplyRejected,"update CLI: malformed --apply-update rejected");
 
      // 9. Hardening v1.2.1 (F-UPD-01 & F-UPD-02): UTF-8 BOM SHA256SUMS, PE32+ magic & overflow guard, ReadOnly EXE replace, stale stage boundary, latch restart gate.
-     Check(UpdateChecker.TryParseSha256Sums("\uFEFF"+sumsGood,"AntigravityGeminiDns-1.3.0-win-x64.zip",out string bomHash)&&bomHash==zipGoodSha,
+     Check(UpdateChecker.TryParseSha256Sums("\uFEFF"+sumsGood,"AGDNS-1.3.0-win-x64.zip",out string bomHash)&&bomHash==zipGoodSha,
       "F-UPD-01: TryParseSha256Sums handles leading UTF-8 BOM cleanly");
      string pe32Fake=Path.Combine(updRoot,"pe32-wrong-magic.exe");
      File.WriteAllBytes(pe32Fake,MakeSyntheticPe(0x8664,0x44,0x010B));
@@ -847,7 +879,7 @@ namespace AntigravityGeminiDns {
    var badJson=UpdateChecker.ParseGitHubReleaseJson("{broken", "1.2.0", now);
    Check(badJson.State==UpdateState.Error&&badJson.ErrorCode=="INVALID_RESPONSE","update: malformed JSON handled");
 
-   using(var h200=new FakeUpdateHandler((_,__)=>Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=new System.Net.Http.StringContent("{\"tag_name\":\"v1.3.0\",\"html_url\":\"https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.3.0\",\"draft\":false,\"prerelease\":false}")}))){
+   using(var h200=new FakeUpdateHandler((_,__)=>Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=new System.Net.Http.StringContent("{\"tag_name\":\"v1.3.0\",\"html_url\":\"https://github.com/narechiyaprincess/AGDNS/releases/tag/v1.3.0\",\"draft\":false,\"prerelease\":false}")}))){
     var r=UpdateChecker.CheckAsync("1.2.0",System.Threading.CancellationToken.None,h200).GetAwaiter().GetResult();
     Check(r.State==UpdateState.UpdateAvailable&&r.LatestVersion=="1.3.0"&&r.ReleaseUrl.EndsWith("/v1.3.0"),"update: HTTP 200 newer tag -> UpdateAvailable");
    }
@@ -873,7 +905,7 @@ namespace AntigravityGeminiDns {
     var legacyCache=new AppSettings{
      LastUpdateCheckUtc=now.ToString("o"),
      LastUpdateLatestVersion="1.3.0",
-     LastUpdateReleaseUrl="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.3.0"
+     LastUpdateReleaseUrl="https://github.com/narechiyaprincess/AGDNS/releases/tag/v1.3.0"
     };
     var resLegacy=UpdateChecker.FromCache(legacyCache,"1.2.0");
     Check(resLegacy.State==UpdateState.UpdateAvailable&&!resLegacy.CanSelfUpdate,"IMP-08 F-006: legacy partial update cache leaves CanSelfUpdate false");
@@ -882,13 +914,13 @@ namespace AntigravityGeminiDns {
     var fullCache=new AppSettings{
      LastUpdateCheckUtc=now.ToString("o"),
      LastUpdateLatestVersion="1.3.0",
-     LastUpdateReleaseUrl="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.3.0",
-     LastUpdateAssetName="AntigravityGeminiDns-1.3.0-win-x64.zip",
-     LastUpdateAssetUrl="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.3.0/AntigravityGeminiDns-1.3.0-win-x64.zip",
+     LastUpdateReleaseUrl="https://github.com/narechiyaprincess/AGDNS/releases/tag/v1.3.0",
+     LastUpdateAssetName="AGDNS-1.3.0-win-x64.zip",
+     LastUpdateAssetUrl="https://github.com/narechiyaprincess/AGDNS/releases/download/v1.3.0/AGDNS-1.3.0-win-x64.zip",
      LastUpdateAssetSize=4096,
      LastUpdateAssetDigestSha256="sha256:"+cachedDigest,
      LastUpdateChecksumName="SHA256SUMS.txt",
-     LastUpdateChecksumUrl="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.3.0/SHA256SUMS.txt"
+     LastUpdateChecksumUrl="https://github.com/narechiyaprincess/AGDNS/releases/download/v1.3.0/SHA256SUMS.txt"
     };
     var resFull=UpdateChecker.FromCache(fullCache,"1.2.0");
     Check(resFull.State==UpdateState.UpdateAvailable&&resFull.CanSelfUpdate&&resFull.AssetName==fullCache.LastUpdateAssetName&&resFull.AssetUrl==fullCache.LastUpdateAssetUrl&&resFull.AssetSize==4096&&resFull.AssetDigestSha256==cachedDigest.ToUpperInvariant()&&resFull.ChecksumAssetName=="SHA256SUMS.txt"&&resFull.ChecksumAssetUrl==fullCache.LastUpdateChecksumUrl,
@@ -910,7 +942,7 @@ namespace AntigravityGeminiDns {
       new UpdateCheckResult{State=UpdateState.Checking,CurrentVersion="1.2.0"},
       new UpdateCheckResult{State=UpdateState.UpToDate,CurrentVersion="1.2.0"},
       new UpdateCheckResult{State=UpdateState.UpdateAvailable,CurrentVersion="1.2.0",LatestVersion="1.3.0",ReleaseUrl=UpdateChecker.ReleasesPageUrl},
-      new UpdateCheckResult{State=UpdateState.UpdateAvailable,CurrentVersion="1.2.0",LatestVersion="1.3.0",ReleaseUrl=UpdateChecker.ReleasesPageUrl,AssetName="AntigravityGeminiDns-1.3.0-win-x64.zip",AssetUrl="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.3.0/AntigravityGeminiDns-1.3.0-win-x64.zip",ChecksumAssetName="SHA256SUMS.txt",ChecksumAssetUrl="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.3.0/SHA256SUMS.txt"},
+      new UpdateCheckResult{State=UpdateState.UpdateAvailable,CurrentVersion="1.2.0",LatestVersion="1.3.0",ReleaseUrl=UpdateChecker.ReleasesPageUrl,AssetName="AGDNS-1.3.0-win-x64.zip",AssetUrl="https://github.com/narechiyaprincess/AGDNS/releases/download/v1.3.0/AGDNS-1.3.0-win-x64.zip",ChecksumAssetName="SHA256SUMS.txt",ChecksumAssetUrl="https://github.com/narechiyaprincess/AGDNS/releases/download/v1.3.0/SHA256SUMS.txt"},
       new UpdateCheckResult{State=UpdateState.AheadOfRelease,CurrentVersion="1.2.0",LatestVersion="1.1.0"},
       new UpdateCheckResult{State=UpdateState.Error,CurrentVersion="1.2.0",ErrorCode="NETWORK"}
      };
@@ -1106,6 +1138,10 @@ namespace AntigravityGeminiDns {
       int expandedHeight=row0.Height;
       dvHost.ClientSize=new Size(320,520);Application.DoEvents();
       Check(row0.Height>=expandedHeight&&row1.Top>=row0.Bottom,"IMP-07 F-022: resized DoctorView recalculates expanded row height without overlap");
+       var repFocus=new DoctorReport{Utc=DateTime.UtcNow,Verdict="Focus verdict",Layers=new[]{new DoctorLayer{Id="provider",Level=DoctorLevel.Ok,Summary="Provider ok",Detail="provider detail"},new DoctorLayer{Id="tls",Level=DoctorLevel.Fail,Summary="TLS bad",Detail="tls detail"}},Readiness=new ReadinessResult{Confirmed=1,Required=2,State=ReadinessState.Failed}};
+       dv.ShowReport(repFocus,null,false,"tls");Application.DoEvents();
+       var focusRow=(Panel)dv.RowsPanelForTest.Controls[0];
+       Check(focusRow.Controls.Count==5,"O2-04: contextual Doctor entry expands the requested failed layer without a click");
       dvHost.Close();
      }finally{MainForm.ClipboardCopyOverride=prevClip;}
 
@@ -1216,6 +1252,26 @@ namespace AntigravityGeminiDns {
      onKeyDown.Invoke(dl,new object[]{new KeyEventArgs(Keys.Enter)});
      Check(kps.SelectedIndex==2,"IMP-11 F-018: ProfileDropdownList Up from expanded Reserve toggle selects reserve item via Enter");
      psHost.Close();
+
+     // O4-02: keyboard focus follows the same row Id when results reorder the table (ApplyBenchResults ranks rows).
+     using var fpHost=new Form{ClientSize=new Size(460,360),ShowInTaskbar=false};
+     using var fbt=new BenchTable{Dock=DockStyle.Fill};
+     fbt.Rows.Add(new BenchRow{Id="p1",Name="Primary 1",Reserve=false});
+     fbt.Rows.Add(new BenchRow{Id="p2",Name="Primary 2",Reserve=false});
+     fbt.Rows.Add(new BenchRow{Id="r1",Name="Reserve 1",Reserve=true});
+     fpHost.Controls.Add(fbt);
+     fpHost.Show();Application.DoEvents();
+     fbt.Focus();
+     onKeyDown.Invoke(fbt,new object[]{new KeyEventArgs(Keys.Down)});
+     string focusedId=fbt.FocusedRow?.Id;
+     var reversed=fbt.Rows.AsEnumerable().Reverse().ToList();
+     fbt.Rows.Clear();fbt.Rows.AddRange(reversed);
+     Check(fbt.FocusedRow?.Id!=focusedId,"O4-02 characterization: index focus alone jumps to another row after reorder");
+     fbt.RestoreFocusById(focusedId);
+     Check(fbt.FocusedRow?.Id==focusedId,"O4-02: BenchTable keyboard focus follows the same row Id across result reorder");
+     fbt.RestoreFocusById("missing-id");
+     Check(fbt.FocusedRow?.Id==focusedId,"O4-02: unknown focus Id leaves focus unchanged");
+     fpHost.Close();
      imp11Form.Close();
     }
 

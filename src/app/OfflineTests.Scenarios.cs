@@ -7,7 +7,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class OfflineTests {
   sealed class ScenarioFixture:IScenarioTransport {
    public string Answer="8.8.8.8",V6=null;public ScenarioExchange Exchange=new(true,true,200,null);public int Heads;public bool Timeout;

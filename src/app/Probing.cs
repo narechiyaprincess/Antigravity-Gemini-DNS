@@ -10,7 +10,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public sealed class TlsInfo {
   public bool Ok; public string Error; public string Protocol; public string Alpn; public string Subject; public string Issuer; public string NotAfter;
   public string PolicyErrors="None"; public long ConnectMs; public long HandshakeMs;

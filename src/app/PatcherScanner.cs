@@ -8,9 +8,10 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Threading;
 using Microsoft.Win32;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public sealed class PatchScanOptions {
   public string FixtureRoot { get; init; }
   public string VaultRoot { get; init; }
@@ -22,6 +23,11 @@ namespace AntigravityGeminiDns {
   public IReadOnlyDictionary<PatchTargetId, string> TargetPathOverrides { get; init; }
   internal IReadOnlyDictionary<PatchTargetId, string> ViewedCopyOverrides { get; init; }
   internal string CallerUserProfileOverride { get; init; }
+  // O3-02: cooperative cancellation checked between targets/copies and before the deep read.
+  public CancellationToken CancellationToken { get; init; }
+  // O3-02: deep-scan cache is a UI hint only (keyed by install+size+stamp+rule epoch).
+  // Executor proof scans never set it, so a cached status can never authorize a write.
+  public bool AllowScanCache { get; init; }
 
   internal string GetTargetPathOverride(PatchTargetId id) {
    if (!string.IsNullOrWhiteSpace(TargetPathOverride)) return TargetPathOverride;
@@ -46,6 +52,11 @@ namespace AntigravityGeminiDns {
   string MissingCustomPath = null
  ) {
   public ImmutableArray<string> AdditionalPaths { get; init; } = AdditionalPaths.IsDefault ? ImmutableArray<string>.Empty : AdditionalPaths;
+  // O3-01: stable per-install identity plus how this copy entered the inventory
+  // (discovery from known/registry candidates, manual user path, or test fixture root).
+  public string InstallId => PatchTargetCatalog.InstallIdFor(Path);
+  public string Origin { get; init; }
+  public string EffectiveOrigin => Origin ?? (IsCustomPath ? "manual" : "discovery");
  }
 
  internal sealed record PatchEditAction(
@@ -149,21 +160,51 @@ namespace AntigravityGeminiDns {
   }
  }
 
+ internal sealed class MaskScanMemo {
+  internal readonly Dictionary<string, List<int>> MaskHits = new(StringComparer.Ordinal);
+  internal readonly Dictionary<string, List<int>> AnchorHits = new(StringComparer.Ordinal);
+ }
+
  internal static class PatchRuleEvaluator {
-  public static RuleEvaluation EvaluateBytesOnly(PatchRule rule, byte[] targetBytes, bool computePredictedBytes = true) {
+  public static RuleEvaluation EvaluateBytesOnly(PatchRule rule, byte[] targetBytes, bool computePredictedBytes = true) =>
+   EvaluateBytesOnly(rule, targetBytes, computePredictedBytes, maskMemo: null);
+
+  internal static RuleEvaluation EvaluateBytesOnly(PatchRule rule, byte[] targetBytes, bool computePredictedBytes, MaskScanMemo maskMemo) {
    if (rule == null) throw new ArgumentNullException(nameof(rule));
    string arch = rule.Kind == PatchKind.BinaryFixedLength ? (DetectPeArchitecture(targetBytes) ?? "unknown") : "JS";
    var res = rule.Kind == PatchKind.BinaryFixedLength
-    ? EvaluateBinary(rule, targetBytes, computePredictedBytes)
+    ? EvaluateBinary(rule, targetBytes, computePredictedBytes, maskMemo)
     : EvaluateText(rule, targetBytes, computePredictedBytes);
    bool sigMatched = res.IsAlreadyPatched || res.Compatible || res.IsPartial;
    return res with { Architecture = arch, SignatureMatched = sigMatched };
   }
 
-  public static RuleEvaluation Evaluate(PatchRule rule, byte[] targetBytes, string detectedVersion, bool computePredictedBytes = true) {
+  public static RuleEvaluation Evaluate(PatchRule rule, byte[] targetBytes, string detectedVersion, bool computePredictedBytes = true) =>
+   Evaluate(rule, targetBytes, detectedVersion, computePredictedBytes, maskMemo: null);
+
+  internal static RuleEvaluation Evaluate(PatchRule rule, byte[] targetBytes, string detectedVersion, bool computePredictedBytes, MaskScanMemo maskMemo) {
    if (rule == null) throw new ArgumentNullException(nameof(rule));
-   var byteEval = EvaluateBytesOnly(rule, targetBytes, computePredictedBytes);
-   if (!PatchRuleCatalog.IsVersionCompatible(rule, detectedVersion, out string verNote)) {
+   bool versionOk = PatchRuleCatalog.IsVersionCompatible(rule, detectedVersion, out string verNote);
+   // Fast-skip 230-300 MB byte scans when version is explicitly known and excluded by rule MinVersion/MaxVersion.
+   if (!versionOk && !string.IsNullOrWhiteSpace(detectedVersion) &&
+       rule.Kind == PatchKind.BinaryFixedLength && targetBytes != null && targetBytes.Length > 16 * 1024 * 1024) {
+    return new RuleEvaluation(
+     rule,
+     Compatible: false,
+     IsAlreadyPatched: false,
+     IsPartial: false,
+     ReasonCode: PatcherCodes.VersionMismatch,
+     Note: verNote,
+     Edits: ImmutableArray<PatchEditAction>.Empty,
+     PredictedBytes: null,
+     Hunks: ImmutableArray<PatchDiffHunk>.Empty,
+     Architecture: DetectPeArchitecture(targetBytes) ?? "unknown",
+     SignatureMatched: false,
+     SiteDiagnostics: ImmutableArray<PatchSiteDiagnostic>.Empty
+    );
+   }
+   var byteEval = EvaluateBytesOnly(rule, targetBytes, computePredictedBytes, maskMemo);
+   if (!versionOk) {
     string verCode = string.IsNullOrWhiteSpace(detectedVersion) ? PatcherCodes.UnknownVersion : PatcherCodes.VersionMismatch;
     if (string.IsNullOrWhiteSpace(detectedVersion) && byteEval.SignatureMatched && !byteEval.IsAlreadyPatched) {
      verNote = L.T("Сигнатура найдена, но версия файла не определена (применение заблокировано политикой проверки версии).");
@@ -201,15 +242,25 @@ namespace AntigravityGeminiDns {
    };
   }
 
-  static RuleEvaluation EvaluateBinary(PatchRule rule, byte[] data, bool computePredictedBytes) {
-   string peArch = DetectPeArchitecture(data);
-   var applicableSites = rule.ByteSites
-    .Where(s => string.IsNullOrWhiteSpace(s.Architecture) ||
-                string.Equals(s.Architecture, "any", StringComparison.OrdinalIgnoreCase) ||
-                (peArch != null && string.Equals(s.Architecture, peArch, StringComparison.OrdinalIgnoreCase)))
-    .ToList();
+  static bool MatchesArchitecture(string siteArch, string peArch) =>
+   string.IsNullOrWhiteSpace(siteArch) ||
+   string.Equals(siteArch, "any", StringComparison.OrdinalIgnoreCase) ||
+   (peArch != null && string.Equals(siteArch, peArch, StringComparison.OrdinalIgnoreCase));
 
-   if (applicableSites.Count == 0) {
+  static RuleEvaluation EvaluateBinary(PatchRule rule, byte[] data, bool computePredictedBytes, MaskScanMemo maskMemo) {
+   string peArch = DetectPeArchitecture(data);
+   var applicableLogicalSites = new List<(PatchByteSite Site, List<CompiledByteSite> Variants)>();
+   foreach (var site in rule.ByteSites) {
+    if (!PatchRuleCatalog.TryCompileByteSiteVariants(site, out var allVariants, out string err)) {
+     return new RuleEvaluation(rule, false, false, false, PatcherCodes.InvalidRule, err, ImmutableArray<PatchEditAction>.Empty, null, ImmutableArray<PatchDiffHunk>.Empty);
+    }
+    var archVariants = allVariants.Where(v => MatchesArchitecture(v.EffectiveArchitecture, peArch)).ToList();
+    if (archVariants.Count > 0) {
+     applicableLogicalSites.Add((site, archVariants));
+    }
+   }
+
+   if (applicableLogicalSites.Count == 0) {
     return new RuleEvaluation(rule, false, false, false, PatcherCodes.NoVerifiedRuleForBuild,
      L.T("Архитектура бинарного файла не поддерживается."),
      ImmutableArray<PatchEditAction>.Empty, null, ImmutableArray<PatchDiffHunk>.Empty);
@@ -223,46 +274,66 @@ namespace AntigravityGeminiDns {
    string ambiguousSiteId = null;
    string mixedSiteId = null;
 
-   foreach (var site in applicableSites) {
-    if (!PatchRuleCatalog.TryCompileByteSite(site, out var compiled, out string err)) {
-     return new RuleEvaluation(rule, false, false, false, PatcherCodes.InvalidRule, err, ImmutableArray<PatchEditAction>.Empty, null, ImmutableArray<PatchDiffHunk>.Empty);
+   foreach (var (site, variants) in applicableLogicalSites) {
+    var unpatchedByOffset = new Dictionary<int, (byte[] Replacement, string VariantId)>();
+    var patchedOffsets = new HashSet<int>();
+    bool variantConflict = false;
+
+    foreach (var compiled in variants) {
+     var unpatchedMatches = FindMaskMatchesMemo(data, compiled.UnpatchedMask, compiled.PatchOffset, compiled.ExpectedOriginalMask, maskMemo);
+     var patchedExactMask = compiled.Replacement.Select(b => (byte?)b).ToArray();
+     var patchedMatches = FindMaskMatchesMemo(data, compiled.PatchedMask, compiled.PatchOffset, patchedExactMask, maskMemo);
+
+     foreach (int matchStart in unpatchedMatches) {
+      int editOffset = matchStart + compiled.PatchOffset;
+      if (unpatchedByOffset.TryGetValue(editOffset, out var existing)) {
+       if (!existing.Replacement.SequenceEqual(compiled.Replacement)) {
+        variantConflict = true;
+       }
+      } else {
+       unpatchedByOffset[editOffset] = (compiled.Replacement, compiled.VariantId);
+      }
+     }
+     foreach (int matchStart in patchedMatches) {
+      patchedOffsets.Add(matchStart + compiled.PatchOffset);
+     }
     }
 
-    var unpatchedMatches = FindMaskMatches(data, compiled.UnpatchedMask, site.PatchOffset, compiled.ExpectedOriginalMask);
-    var patchedExactMask = compiled.Replacement.Select(b => (byte?)b).ToArray();
-    var patchedMatches = FindMaskMatches(data, compiled.PatchedMask, site.PatchOffset, patchedExactMask);
+    int unpatchedCount = unpatchedByOffset.Count;
+    int patchedCount = patchedOffsets.Count;
 
-    if (!site.AllowMultiple && (unpatchedMatches.Count > 1 || patchedMatches.Count > 1)) {
-     siteDiags.Add(new PatchSiteDiagnostic(site.SiteId, PatchSiteMatchState.Ambiguous, unpatchedMatches.Count, patchedMatches.Count));
+    if (variantConflict || (!site.AllowMultiple && (unpatchedCount > 1 || patchedCount > 1))) {
+     siteDiags.Add(new PatchSiteDiagnostic(site.SiteId, PatchSiteMatchState.Ambiguous, unpatchedCount, patchedCount));
      ambiguousSiteId ??= site.SiteId;
      continue;
     }
 
-    if (unpatchedMatches.Count > 0 && patchedMatches.Count > 0) {
-     siteDiags.Add(new PatchSiteDiagnostic(site.SiteId, PatchSiteMatchState.Mixed, unpatchedMatches.Count, patchedMatches.Count));
+    if (unpatchedCount > 0 && patchedCount > 0) {
+     siteDiags.Add(new PatchSiteDiagnostic(site.SiteId, PatchSiteMatchState.Mixed, unpatchedCount, patchedCount));
      mixedSiteId ??= site.SiteId;
      continue;
     }
 
-    if (unpatchedMatches.Count > 0) {
+    if (unpatchedCount > 0) {
      unpatchedSiteHits++;
-     siteDiags.Add(new PatchSiteDiagnostic(site.SiteId, PatchSiteMatchState.Unpatched, unpatchedMatches.Count, 0));
-     foreach (int matchStart in unpatchedMatches) {
-      int editOffset = matchStart + site.PatchOffset;
-      byte[] actualOriginal = new byte[compiled.Replacement.Length];
+     siteDiags.Add(new PatchSiteDiagnostic(site.SiteId, PatchSiteMatchState.Unpatched, unpatchedCount, 0));
+     foreach (var kv in unpatchedByOffset.OrderBy(x => x.Key)) {
+      int editOffset = kv.Key;
+      byte[] repl = kv.Value.Replacement;
+      byte[] actualOriginal = new byte[repl.Length];
       Buffer.BlockCopy(data, editOffset, actualOriginal, 0, actualOriginal.Length);
-      edits.Add(new PatchEditAction(site.SiteId, editOffset, actualOriginal, compiled.Replacement));
+      edits.Add(new PatchEditAction(site.SiteId, editOffset, actualOriginal, repl));
       hunks.Add(new PatchDiffHunk(
        site.SiteId,
        editOffset,
        actualOriginal.Length,
        FormatHexPreview(actualOriginal),
-       FormatHexPreview(compiled.Replacement)
+       FormatHexPreview(repl)
       ));
      }
-    } else if (patchedMatches.Count > 0) {
+    } else if (patchedCount > 0) {
      patchedSiteHits++;
-     siteDiags.Add(new PatchSiteDiagnostic(site.SiteId, PatchSiteMatchState.Patched, 0, patchedMatches.Count));
+     siteDiags.Add(new PatchSiteDiagnostic(site.SiteId, PatchSiteMatchState.Patched, 0, patchedCount));
     } else {
      siteDiags.Add(new PatchSiteDiagnostic(site.SiteId, PatchSiteMatchState.Missing, 0, 0));
     }
@@ -288,9 +359,9 @@ namespace AntigravityGeminiDns {
      ImmutableArray<PatchEditAction>.Empty, null, ImmutableArray<PatchDiffHunk>.Empty, SiteDiagnostics: diagsImmutable);
    }
 
-   if (unpatchedSiteHits == 0 && patchedSiteHits == applicableSites.Count) {
+   if (unpatchedSiteHits == 0 && patchedSiteHits == applicableLogicalSites.Count) {
     return new RuleEvaluation(rule, true, true, false, PatcherCodes.AlreadyPatched,
-     L.T("Региональное ограничение снято."),
+     L.T("Изменение файла патчем подтверждено; доступ аккаунта не проверяется."),
      ImmutableArray<PatchEditAction>.Empty, data, ImmutableArray<PatchDiffHunk>.Empty, SiteDiagnostics: diagsImmutable);
    }
 
@@ -300,11 +371,11 @@ namespace AntigravityGeminiDns {
      ImmutableArray<PatchEditAction>.Empty, null, ImmutableArray<PatchDiffHunk>.Empty, SiteDiagnostics: diagsImmutable);
    }
 
-   if (unpatchedSiteHits != applicableSites.Count) {
+   if (unpatchedSiteHits != applicableLogicalSites.Count) {
     string missNote = PatcherMessages.NoVerifiedRuleMessage;
     if (unpatchedSiteHits > 0) {
      var missingIds = siteDiags.Where(d => d.State == PatchSiteMatchState.Missing).Select(d => d.SiteId).ToArray();
-     missNote = L.F("Совпало участков: {0}/{1} (изменено в сборке: {2}). Применение заблокировано.", unpatchedSiteHits, applicableSites.Count, string.Join(", ", missingIds));
+     missNote = L.F("Совпало участков: {0}/{1} (изменено в сборке: {2}). Применение заблокировано.", unpatchedSiteHits, applicableLogicalSites.Count, string.Join(", ", missingIds));
     }
     return new RuleEvaluation(rule, false, false, false, PatcherCodes.NoVerifiedRuleForBuild,
      missNote,
@@ -401,10 +472,27 @@ namespace AntigravityGeminiDns {
      }
     }
 
-    string patchedNeedle = string.IsNullOrEmpty(tr.PatchedMarker) ? tr.ReplaceText : tr.PatchedMarker;
-    var replacePositions = FindStringPositions(text, patchedNeedle)
-     .Where(rp => !searchHits.Any(sp => rp >= sp.Index && rp < sp.Index + sp.Length))
-     .ToList();
+    List<int> replacePositions;
+    if (!string.IsNullOrEmpty(tr.PatchedMarkerRegex)) {
+     replacePositions = new List<int>();
+     try {
+      var pRx = new Regex(tr.PatchedMarkerRegex, RegexOptions.CultureInvariant, TimeSpan.FromSeconds(4));
+      foreach (Match pm in pRx.Matches(text)) {
+       if (pm.Success && pm.Length > 0 && !searchHits.Any(sp => pm.Index >= sp.Index && pm.Index < sp.Index + sp.Length)) {
+        replacePositions.Add(pm.Index);
+       }
+      }
+     } catch (RegexMatchTimeoutException) {
+      return new RuleEvaluation(rule, false, false, false, PatcherCodes.ReadFailed,
+       L.T("Превышено время анализа текстового файла (regex timeout)."),
+       ImmutableArray<PatchEditAction>.Empty, null, ImmutableArray<PatchDiffHunk>.Empty);
+     }
+    } else {
+     string patchedNeedle = string.IsNullOrEmpty(tr.PatchedMarker) ? tr.ReplaceText : tr.PatchedMarker;
+     replacePositions = FindStringPositions(text, patchedNeedle)
+      .Where(rp => !searchHits.Any(sp => rp >= sp.Index && rp < sp.Index + sp.Length))
+      .ToList();
+    }
 
     if (!tr.AllowMultiple && (searchHits.Count > 1 || replacePositions.Count > 1)) {
      textDiags.Add(new PatchSiteDiagnostic(tr.SiteId, PatchSiteMatchState.Ambiguous, searchHits.Count, replacePositions.Count));
@@ -444,7 +532,7 @@ namespace AntigravityGeminiDns {
 
    if (unpatchedCount == 0 && patchedCount == rule.TextReplacements.Length) {
     return new RuleEvaluation(rule, true, true, false, PatcherCodes.AlreadyPatched,
-     L.T("Региональное ограничение снято."),
+     L.T("Изменение файла патчем подтверждено; доступ аккаунта не проверяется."),
      ImmutableArray<PatchEditAction>.Empty, data, ImmutableArray<PatchDiffHunk>.Empty, SiteDiagnostics: textDiagsImmutable);
    }
 
@@ -506,7 +594,24 @@ namespace AntigravityGeminiDns {
    );
   }
 
-  static List<int> FindMaskMatches(byte[] data, byte?[] mask, int patchOffset, byte?[] expectedSliceMask) {
+  static string MaskMemoKey(byte?[] mask, int patchOffset, byte?[] expectedSliceMask) {
+   var sb = new StringBuilder(mask.Length * 2 + expectedSliceMask.Length * 2 + 8);
+   foreach (var b in mask) sb.Append(b.HasValue ? b.Value.ToString("X2") : "..");
+   sb.Append('|').Append(patchOffset).Append('|');
+   foreach (var b in expectedSliceMask) sb.Append(b.HasValue ? b.Value.ToString("X2") : "..");
+   return sb.ToString();
+  }
+
+  static List<int> FindMaskMatchesMemo(byte[] data, byte?[] mask, int patchOffset, byte?[] expectedSliceMask, MaskScanMemo maskMemo) {
+   if (maskMemo == null) return FindMaskMatches(data, mask, patchOffset, expectedSliceMask, null);
+   string key = MaskMemoKey(mask, patchOffset, expectedSliceMask);
+   if (maskMemo.MaskHits.TryGetValue(key, out var cached)) return cached;
+   var found = FindMaskMatches(data, mask, patchOffset, expectedSliceMask, maskMemo.AnchorHits);
+   maskMemo.MaskHits[key] = found;
+   return found;
+  }
+
+  static List<int> FindMaskMatches(byte[] data, byte?[] mask, int patchOffset, byte?[] expectedSliceMask, Dictionary<string, List<int>> anchorMemo = null) {
    var hits = new List<int>();
    int len = mask.Length;
    if (data.Length < len) return hits;
@@ -527,6 +632,63 @@ namespace AntigravityGeminiDns {
    byte[] anchor = new byte[bestLen];
    for (int j = 0; j < bestLen; j++) anchor[j] = mask[bestStart + j].Value;
 
+   int maxCandStart = data.Length - len;
+
+   bool MatchesAt(int candStart) {
+    if (candStart < 0 || candStart > maxCandStart) return false;
+    for (int j = 0; j < len; j++) {
+     if (mask[j].HasValue && data[candStart + j] != mask[j].Value) return false;
+    }
+    for (int k = 0; k < expectedSliceMask.Length; k++) {
+     if (expectedSliceMask[k].HasValue && data[candStart + patchOffset + k] != expectedSliceMask[k].Value) return false;
+    }
+    return true;
+   }
+
+   // Reuse anchor hit offsets across sibling variants/rules sharing the same fixed byte run.
+   if (anchorMemo != null && bestLen >= 4) {
+    string anchorKey = Convert.ToHexString(anchor);
+    if (!anchorMemo.TryGetValue(anchorKey, out var cachedPositions)) {
+     const int maxCachedAnchorHits = 65536;
+     var positions = new List<int>();
+     ReadOnlySpan<byte> fullSpan = data;
+     ReadOnlySpan<byte> anchorSpanMemo = anchor;
+     int pos = 0;
+     int maxPos = data.Length - bestLen;
+     bool overflow = false;
+     while (pos <= maxPos) {
+      int rel = fullSpan.Slice(pos, maxPos - pos + bestLen).IndexOf(anchorSpanMemo);
+      if (rel < 0) break;
+      int anchorPos = pos + rel;
+      if (!overflow) {
+       if (positions.Count < maxCachedAnchorHits) {
+        positions.Add(anchorPos);
+       } else {
+        overflow = true;
+        foreach (int p0 in positions) {
+         int c0 = p0 - bestStart;
+         if (MatchesAt(c0)) hits.Add(c0);
+        }
+        positions = null;
+       }
+      }
+      if (overflow) {
+       int c = anchorPos - bestStart;
+       if (MatchesAt(c)) hits.Add(c);
+      }
+      pos = anchorPos + 1;
+     }
+     if (overflow) return hits;
+     anchorMemo[anchorKey] = positions;
+     cachedPositions = positions;
+    }
+    foreach (int anchorPos in cachedPositions) {
+     int candStart = anchorPos - bestStart;
+     if (MatchesAt(candStart)) hits.Add(candStart);
+    }
+    return hits;
+   }
+
    ReadOnlySpan<byte> dataSpan = data;
    ReadOnlySpan<byte> anchorSpan = anchor;
    int searchPos = bestStart;
@@ -537,23 +699,7 @@ namespace AntigravityGeminiDns {
     if (rel < 0) break;
     int anchorPos = searchPos + rel;
     int candStart = anchorPos - bestStart;
-
-    bool match = true;
-    for (int j = 0; j < len; j++) {
-     if (mask[j].HasValue && data[candStart + j] != mask[j].Value) {
-      match = false;
-      break;
-     }
-    }
-    if (match) {
-     for (int k = 0; k < expectedSliceMask.Length; k++) {
-      if (expectedSliceMask[k].HasValue && data[candStart + patchOffset + k] != expectedSliceMask[k].Value) {
-       match = false;
-       break;
-      }
-     }
-    }
-    if (match) hits.Add(candStart);
+    if (MatchesAt(candStart)) hits.Add(candStart);
     searchPos = anchorPos + 1;
    }
    return hits;
@@ -595,13 +741,39 @@ namespace AntigravityGeminiDns {
    options ??= new PatchScanOptions();
    var builder = ImmutableArray.CreateBuilder<PatchTargetStatus>(PatchTargetCatalog.All.Length);
    foreach (var desc in PatchTargetCatalog.All) {
-    builder.Add(ScanTarget(desc.Id, options));
+    options.CancellationToken.ThrowIfCancellationRequested();
+     builder.Add(ScanTarget(desc.Id, options));
    }
    return builder.ToImmutable();
   }
 
   public static PatchTargetStatus ScanTarget(PatchTargetId targetId, PatchScanOptions options = null) =>
    ScanTargetCore(targetId, options, inspectAdditionalCopies: true);
+
+  // O3-02: shallow listing only — discovery plus bounded version probes, never a deep byte scan
+  // of the target binary. Entries carry identity/origin/version; patch state still requires the
+  // deep ScanTarget proof, so a shallow row can never be mistaken for eligibility.
+  public static ImmutableArray<PatchInventoryEntry> ShallowInventory(PatchScanOptions options = null) {
+   options??=new PatchScanOptions();
+   var builder=ImmutableArray.CreateBuilder<PatchInventoryEntry>();
+   foreach(var desc in PatchTargetCatalog.All) {
+    options.CancellationToken.ThrowIfCancellationRequested();
+    var discovered=DiscoverTarget(desc.Id,options,skipLargeGoScan:true);
+    if(discovered.Path==null) {
+     builder.Add(new PatchInventoryEntry(desc.Id,null,null,discovered.EffectiveOrigin,null,null,discovered.IsCustomPath,false));
+     continue;
+    }
+    builder.Add(new PatchInventoryEntry(desc.Id,discovered.Path,discovered.InstallId,discovered.EffectiveOrigin,discovered.Version,discovered.VersionSource,discovered.IsCustomPath,false));
+    if(!discovered.AdditionalPaths.IsDefaultOrEmpty)
+     foreach(var extra in discovered.AdditionalPaths) {
+      options.CancellationToken.ThrowIfCancellationRequested();
+      if(string.IsNullOrWhiteSpace(extra))continue;
+      var (v,vs)=DetectVersion(desc.Id,extra,null,null,skipLargeGoScan:true);
+      builder.Add(new PatchInventoryEntry(desc.Id,extra,PatchTargetCatalog.InstallIdFor(extra),!string.IsNullOrWhiteSpace(options.FixtureRoot)?"fixture":"discovery",v,vs,false,true));
+     }
+   }
+   return builder.ToImmutable();
+  }
 
   internal static bool IsIdeHubCliPath(PatchTargetId targetId, string path) =>
    targetId == PatchTargetId.CliAgy && !string.IsNullOrWhiteSpace(path) &&
@@ -611,7 +783,7 @@ namespace AntigravityGeminiDns {
    if (string.IsNullOrWhiteSpace(candidatePath)) return false;
    try {
     string canon = Path.GetFullPath(candidatePath.Trim().Trim('"', '\''));
-    var discovered = DiscoverTarget(targetId, new PatchScanOptions { IncludeHostPaths = true });
+    var discovered = DiscoverTarget(targetId, new PatchScanOptions { IncludeHostPaths = true }, skipLargeGoScan: true);
     if (!string.IsNullOrWhiteSpace(discovered.Path) && string.Equals(Path.GetFullPath(discovered.Path), canon, StringComparison.OrdinalIgnoreCase)) {
      return true;
     }
@@ -624,13 +796,132 @@ namespace AntigravityGeminiDns {
    return false;
   }
 
-  static ImmutableArray<PatchCopyStatus> InspectAdditionalCopies(PatchTargetId targetId, ImmutableArray<string> additionalPaths, PatchScanOptions options) {
+#if TESTS
+  internal static Func<bool> IsAdminOverrideForTests;
+  internal static Func<string, (bool Valid, string Publisher)> TrustedGoogleSigOverrideForTests;
+#endif
+
+  internal static bool EffectiveIsAdmin() =>
+#if TESTS
+   IsAdminOverrideForTests != null ? IsAdminOverrideForTests() : Program.IsAdmin();
+#else
+   Program.IsAdmin();
+#endif
+
+  internal static bool IsVerifiedGooglePublisher(string filePath) {
+#if TESTS
+   if (TrustedGoogleSigOverrideForTests != null) {
+    var ov = TrustedGoogleSigOverrideForTests(filePath);
+    return ov.Valid && string.Equals(ov.Publisher, "Google LLC", StringComparison.Ordinal);
+   }
+#endif
+   return IsSignedByTrustedGooglePublisher(filePath);
+  }
+
+  internal static (PatchSignatureState State, string Detail, string Publisher, int HResult) InspectAuthenticodeEffective(string filePath) {
+#if TESTS
+   if (TrustedGoogleSigOverrideForTests != null) {
+    var ov = TrustedGoogleSigOverrideForTests(filePath);
+    if (ov.Valid) {
+     return (PatchSignatureState.Valid, string.IsNullOrWhiteSpace(ov.Publisher) ? "Authenticode Valid" : $"Authenticode Valid ({ov.Publisher})", ov.Publisher, 0);
+    }
+    return (PatchSignatureState.NotSigned, "Not signed", ov.Publisher, 0);
+   }
+#endif
+   return InspectAuthenticodeDetailed(filePath);
+  }
+
+  static bool HasTrustedGoogleSigTestOverride =>
+#if TESTS
+   TrustedGoogleSigOverrideForTests != null;
+#else
+   false;
+#endif
+
+  internal static bool CanUseAdminSignedGoogleCliFallback(
+   PatchTargetId targetId,
+   string filePath,
+   string effectiveVer,
+   bool includeHostPaths,
+   PatchSignatureState sigState
+  ) {
+   return EffectiveIsAdmin() &&
+          targetId == PatchTargetId.CliAgy &&
+          string.IsNullOrWhiteSpace(effectiveVer) &&
+          (includeHostPaths || HasTrustedGoogleSigTestOverride) &&
+          !string.IsNullOrWhiteSpace(filePath) &&
+          sigState == PatchSignatureState.Valid &&
+          IsVerifiedGooglePublisher(filePath);
+  }
+
+  // Safe read-only fallback when AGDNS itself runs elevated (Program.IsAdmin() == true):
+  // never launches third-party agy.exe elevated, and admits ONLY when Authenticode is Valid + Google LLC
+  // and strictly one built-in verified rule matches cleanly with zero ambiguity or partial drift.
+  internal static RuleEvaluation TryEvaluateAdminSignedGoogleCli(
+   PatchTargetId targetId,
+   PatchRule requestedRule,
+   PatchRuleCatalog catalog,
+   string filePath,
+   byte[] targetBytes,
+   string effectiveVer,
+   bool includeHostPaths,
+   PatchSignatureState sigState,
+   bool computePredictedBytes,
+   MaskScanMemo maskMemo = null
+  ) {
+   if (!CanUseAdminSignedGoogleCliFallback(targetId, filePath, effectiveVer, includeHostPaths, sigState)) {
+    return null;
+   }
+   var builtInEvals = catalog.ForTarget(targetId)
+    .Where(r => r.IsBuiltIn)
+    .Select(r => PatchRuleEvaluator.EvaluateBytesOnly(r, targetBytes, computePredictedBytes: false, maskMemo: maskMemo))
+    .ToList();
+   if (builtInEvals.Any(e => e.IsAlreadyPatched)) {
+    return null;
+   }
+   var cleanMatches = builtInEvals.Where(e => e.Compatible && !e.IsAlreadyPatched && !e.IsPartial).ToList();
+   if (cleanMatches.Count != 1) return null;
+   var winner = cleanMatches[0];
+   if (requestedRule != null && !string.Equals(winner.Rule.Id, requestedRule.Id, StringComparison.Ordinal)) {
+    return null;
+   }
+   return computePredictedBytes
+    ? PatchRuleEvaluator.EvaluateBytesOnly(winner.Rule, targetBytes, computePredictedBytes: true, maskMemo: maskMemo)
+    : winner;
+  }
+
+  sealed record PrimaryCopyScanReuse(
+   string Sha256,
+   long FileSize,
+   string Version,
+   string VersionSource,
+   string Architecture,
+   List<RuleEvaluation> Evaluations,
+   bool AnySigMatched,
+   PatchSignatureState SignatureState,
+   string SignatureDetail,
+   string SignaturePublisher,
+   int SignatureHr
+  );
+
+  static ImmutableArray<PatchCopyStatus> InspectAdditionalCopies(
+   PatchTargetId targetId,
+   ImmutableArray<string> additionalPaths,
+   PatchScanOptions options,
+   PrimaryCopyScanReuse primaryReuse = null
+  ) {
    if (additionalPaths.IsDefaultOrEmpty || additionalPaths.Length == 0) return ImmutableArray<PatchCopyStatus>.Empty;
+   var catalog = options.Catalog ?? PatchRuleCatalog.BuiltIn;
    var list = ImmutableArray.CreateBuilder<PatchCopyStatus>(additionalPaths.Length);
    foreach (string extra in additionalPaths) {
+    options.CancellationToken.ThrowIfCancellationRequested();
     if (string.IsNullOrWhiteSpace(extra)) continue;
     bool isIdeHub = IsIdeHubCliPath(targetId, extra);
     try {
+     if (primaryReuse != null && TryBuildIdenticalTwinCopyStatus(targetId, extra, options, primaryReuse, catalog, isIdeHub, out var fastCopy)) {
+      list.Add(fastCopy);
+      continue;
+     }
      var subOpts = new PatchScanOptions {
       FixtureRoot = options.FixtureRoot,
       VaultRoot = options.VaultRoot,
@@ -639,10 +930,13 @@ namespace AntigravityGeminiDns {
       IncludeHostPaths = options.IncludeHostPaths,
       Catalog = options.Catalog,
       TargetPathOverride = extra,
-      CallerUserProfileOverride = options.CallerUserProfileOverride
+      CallerUserProfileOverride = options.CallerUserProfileOverride,
+      CancellationToken = options.CancellationToken
      };
-     var sub = ScanTargetCore(targetId, subOpts, inspectAdditionalCopies: false);
+     var sub = ScanTargetCoreUncached(targetId, subOpts, inspectAdditionalCopies: false);
      list.Add(new PatchCopyStatus(extra, sub.State, sub.Version, sub.CanApply, sub.CanRestore, sub.RequiresElevation, isIdeHub));
+    } catch (OperationCanceledException) {
+     throw;
     } catch {
      list.Add(new PatchCopyStatus(extra, PatchState.RecoveryNeeded, null, CanApply: false, CanRestore: false, RequiresElevation: false, IsIdeHub: isIdeHub));
     }
@@ -650,22 +944,251 @@ namespace AntigravityGeminiDns {
    return list.ToImmutable();
   }
 
+  static bool TryBuildIdenticalTwinCopyStatus(
+   PatchTargetId targetId,
+   string extraPath,
+   PatchScanOptions options,
+   PrimaryCopyScanReuse primaryReuse,
+   PatchRuleCatalog catalog,
+   bool isIdeHub,
+   out PatchCopyStatus copyStatus
+  ) {
+   copyStatus = null;
+   try {
+    if (string.IsNullOrWhiteSpace(primaryReuse.Sha256) || primaryReuse.FileSize <= 0) return false;
+    string full = Path.GetFullPath(extraPath);
+    if (!File.Exists(full)) return false;
+    var fi = new FileInfo(full);
+    if (fi.Length != primaryReuse.FileSize) return false;
+    string extraSha = PatcherNativeIo.ComputeSha256Safe(full);
+    if (!string.Equals(extraSha, primaryReuse.Sha256, StringComparison.OrdinalIgnoreCase)) return false;
+
+    var (detectedExtraVer, _) = DetectVersion(targetId, full, null, null, skipLargeGoScan: true);
+    if (!string.IsNullOrWhiteSpace(detectedExtraVer) &&
+        !string.Equals(detectedExtraVer, primaryReuse.Version, StringComparison.OrdinalIgnoreCase)) {
+     return false;
+    }
+    string effVer = !string.IsNullOrWhiteSpace(detectedExtraVer) ? detectedExtraVer : primaryReuse.Version;
+    if (string.IsNullOrWhiteSpace(detectedExtraVer) && !options.IncludeHostPaths && !string.IsNullOrWhiteSpace(primaryReuse.Version)) {
+     // In isolated fixture tests, missing local agy.version.json must not borrow sibling version silently.
+     return false;
+    }
+
+    string effectiveVault = PatchJournal.ResolveEffectiveVaultRoot(options.VaultRoot, full, options.CallerUserProfileOverride);
+    var journal = new PatchJournal(effectiveVault);
+    var pendingState = PatcherPendingLatch.Inspect(options.PendingRoot, options.ReceiptRoot ?? journal.ReceiptsDirectory, targetId: targetId);
+    bool writable = PatcherNativeIo.CurrentUserCanWritePath(full);
+    bool needsElevation = !writable;
+    PatchJournalEntry entry = null;
+    bool journalCorrupt = false;
+    try { entry = journal.FindEntryReadOnly(full); } catch { journalCorrupt = true; }
+    bool hasBackup = entry != null && journal.HasVerifiedBackup(entry.OrigHash);
+
+    if (pendingState == PatcherPendingLatch.LatchState.Unresolved || journalCorrupt ||
+        (entry != null && (entry.Phase == "Applying" || entry.Phase == "Restoring" || entry.Phase == "Failed"))) {
+     copyStatus = new PatchCopyStatus(extraPath, PatchState.RecoveryNeeded, effVer, CanApply: false, CanRestore: hasBackup, RequiresElevation: needsElevation, IsIdeHub: isIdeHub);
+     return true;
+    }
+
+    bool hasClean = primaryReuse.Evaluations.Any(e => e.IsAlreadyPatched || (e.Compatible && !e.IsPartial));
+    if (!hasClean && primaryReuse.Evaluations.Any(e => e.IsPartial)) {
+     bool isOwnLegacy = hasBackup && entry != null && entry.Phase == "Patched" && string.Equals(extraSha, entry.PatchedHash, StringComparison.OrdinalIgnoreCase);
+     copyStatus = new PatchCopyStatus(extraPath, isOwnLegacy ? PatchState.RecoveryNeeded : PatchState.StaleAfterUpdate, effVer, CanApply: false, CanRestore: isOwnLegacy && hasBackup, RequiresElevation: needsElevation, IsIdeHub: isIdeHub);
+     return true;
+    }
+
+    if (entry != null && entry.Phase == "Patched") {
+     if (string.Equals(extraSha, entry.PatchedHash, StringComparison.OrdinalIgnoreCase)) {
+      copyStatus = new PatchCopyStatus(extraPath, PatchState.Patched, effVer, CanApply: false, CanRestore: hasBackup, RequiresElevation: needsElevation, IsIdeHub: isIdeHub);
+      return true;
+     }
+     if (!string.Equals(extraSha, entry.OrigHash, StringComparison.OrdinalIgnoreCase)) {
+      bool extPatched = primaryReuse.Evaluations.Any(e => e.IsAlreadyPatched);
+      bool cleanUpd = primaryReuse.Evaluations.Any(e => e.Compatible && !e.IsAlreadyPatched && !e.IsPartial);
+      if (!extPatched && !cleanUpd) {
+       copyStatus = new PatchCopyStatus(extraPath, PatchState.StaleAfterUpdate, effVer, CanApply: false, CanRestore: false, RequiresElevation: needsElevation, IsIdeHub: isIdeHub);
+       return true;
+      }
+     }
+    }
+
+    if (primaryReuse.Evaluations.Any(e => e.IsAlreadyPatched)) {
+     var (extState, _, _) = InspectExternalBackup(targetId, full, extraSha, PatchState.ExternalPatch, catalog);
+     bool canRestoreExt = extState == PatchExternalBackupState.VerifiedOriginal;
+     copyStatus = new PatchCopyStatus(extraPath, PatchState.ExternalPatch, effVer, CanApply: false, CanRestore: canRestoreExt, RequiresElevation: needsElevation, IsIdeHub: isIdeHub);
+     return true;
+    }
+
+    if (primaryReuse.Evaluations.Any(e => e.Compatible && !e.IsAlreadyPatched)) {
+     copyStatus = new PatchCopyStatus(extraPath, PatchState.Unpatched, effVer, CanApply: true, CanRestore: false, RequiresElevation: needsElevation, IsIdeHub: isIdeHub);
+     return true;
+    }
+
+    copyStatus = new PatchCopyStatus(extraPath, PatchState.IncompatibleVersion, effVer, CanApply: false, CanRestore: false, RequiresElevation: needsElevation, IsIdeHub: isIdeHub);
+    return true;
+   } catch {
+    return false;
+   }
+  }
+
+  static readonly System.Collections.Concurrent.ConcurrentDictionary<string,PatchTargetStatus> DeepScanCache=new();
+
+  public static void InvalidateScanCache(PatchTargetId? targetId = null) {
+   if (!targetId.HasValue) {
+    DeepScanCache.Clear();
+    return;
+   }
+   string prefix = targetId.Value.ToString() + "|";
+   foreach (string k in DeepScanCache.Keys) {
+    if (k.StartsWith(prefix, StringComparison.Ordinal)) {
+     DeepScanCache.TryRemove(k, out _);
+    }
+   }
+  }
+
+  static string CatalogEpoch(PatchRuleCatalog catalog,PatchTargetId targetId) {
+   var sb=new StringBuilder();
+   foreach(var r in catalog.ForTarget(targetId)){
+    sb.Append(r.Id).Append('|').Append(r.MinVersion??"").Append('|').Append(r.MaxVersion??"").Append('|');
+    if(!r.ByteSites.IsDefaultOrEmpty){
+     foreach(var s in r.ByteSites){
+      sb.Append(s.SiteId).Append('|').Append(s.PatternHex).Append('|').Append(s.PatchOffset).Append('|').Append(s.ExpectedOriginalHex).Append('|').Append(s.ReplacementHex).Append('|');
+      if(!s.AlternativeSites.IsDefaultOrEmpty){
+       foreach(var a in s.AlternativeSites)sb.Append(a.VariantId).Append(':').Append(a.PatternHex).Append(':').Append(a.PatchOffset).Append(':').Append(a.ReplacementHex).Append(',');
+      }
+      sb.Append(';');
+     }
+    }
+    if(!r.TextReplacements.IsDefaultOrEmpty){
+     foreach(var t in r.TextReplacements)sb.Append(t.SiteId).Append('|').Append(t.SearchText).Append('|').Append(t.ReplaceText).Append('|').Append(t.PatchedMarker??"").Append('|').Append(t.PatchedMarkerRegex??"").Append(';');
+    }
+   }
+   using(var sha=System.Security.Cryptography.SHA256.Create())return Convert.ToHexString(sha.ComputeHash(Encoding.UTF8.GetBytes(sb.ToString()))).Substring(0,12).ToLowerInvariant();
+  }
+
+  static string FileStamp(string path) {
+   if (string.IsNullOrWhiteSpace(path)) return "-";
+   try {
+    if (!File.Exists(path)) return "0";
+    var fi = new FileInfo(path);
+    return fi.Length + ":" + fi.LastWriteTimeUtc.Ticks;
+   } catch { return "?"; }
+  }
+
+  static string PendingDirStamp(string pendingRoot) {
+   try {
+    string root = string.IsNullOrWhiteSpace(pendingRoot) ? PatcherPendingLatch.DefaultPendingRoot : Path.GetFullPath(pendingRoot);
+    if (!Directory.Exists(root)) return "0";
+    var files = Directory.GetFiles(root, "patcher-pending-*.json");
+    if (files.Length == 0) return "0";
+    long maxTicks = 0;
+    foreach (string f in files) {
+     try { long t = File.GetLastWriteTimeUtc(f).Ticks; if (t > maxTicks) maxTicks = t; } catch { }
+    }
+    return files.Length + ":" + maxTicks;
+   } catch { return "?"; }
+  }
+
+  static bool TryBuildDeepScanCacheKey(PatchTargetId targetId, DiscoveredTarget discovered, PatchScanOptions options, PatchRuleCatalog catalog, out string key) {
+   key = null;
+   if (discovered == null || string.IsNullOrWhiteSpace(discovered.Path)) return false;
+   try {
+    var fi = new FileInfo(discovered.Path);
+    if (!fi.Exists) return false;
+    string effectiveVault = PatchJournal.ResolveEffectiveVaultRoot(options.VaultRoot, discovered.Path, options.CallerUserProfileOverride);
+    var journal = new PatchJournal(effectiveVault);
+    string journalStamp = FileStamp(journal.JournalPath);
+    string backupStamp = "-";
+    try {
+     var entry = journal.FindEntryReadOnly(discovered.Path);
+     if (entry != null && !string.IsNullOrWhiteSpace(entry.OrigHash)) {
+      backupStamp = entry.Phase + ":" + FileStamp(journal.BackupPathFor(entry.OrigHash));
+     }
+    } catch { backupStamp = "err"; }
+
+    var sb = new StringBuilder(256);
+    sb.Append(targetId).Append('|')
+      .Append(PatchTargetCatalog.InstallIdFor(discovered.Path)).Append('|')
+      .Append(fi.Length).Append('|').Append(fi.LastWriteTimeUtc.Ticks).Append('|')
+      .Append(CatalogEpoch(catalog, targetId)).Append('|')
+      .Append(L.En ? "en" : "ru").Append('|')
+      .Append(discovered.IsCustomPath ? "1" : "0").Append('|')
+      .Append(discovered.Version ?? "").Append('|').Append(discovered.VersionSource ?? "").Append('|')
+      .Append(EffectiveIsAdmin() ? "adm" : "usr").Append('|')
+      .Append(effectiveVault.ToLowerInvariant()).Append('|')
+      .Append(journalStamp).Append('|').Append(backupStamp).Append('|')
+      .Append(PendingDirStamp(options.PendingRoot)).Append('|');
+
+    // External backup sidecars stamp
+    string[] suffixes = PatchTargetCatalog.Get(targetId).IsElectronJs
+     ? new[] { ".bak", ".ag_backup", ".agybak" }
+     : new[] { ".agybak", ".bak" };
+    foreach (string suf in suffixes) {
+     sb.Append(FileStamp(discovered.Path + suf)).Append(',');
+    }
+    sb.Append('|');
+
+    // Additional copies stamp (path + size + mtime + journal/backup of each copy)
+    if (!discovered.AdditionalPaths.IsDefaultOrEmpty) {
+     foreach (string extra in discovered.AdditionalPaths) {
+      if (string.IsNullOrWhiteSpace(extra)) continue;
+      string extraVault = PatchJournal.ResolveEffectiveVaultRoot(options.VaultRoot, extra, options.CallerUserProfileOverride);
+      var extraJournal = new PatchJournal(extraVault);
+      sb.Append(PatchTargetCatalog.InstallIdFor(extra)).Append('=')
+        .Append(FileStamp(extra)).Append('@')
+        .Append(FileStamp(extraJournal.JournalPath)).Append(';');
+     }
+    }
+
+    // Twin agy.version.json manifest stamp when primary version came from or depends on host manifest
+    if (targetId == PatchTargetId.CliAgy && options.IncludeHostPaths) {
+     string up = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+     string la = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+     if (!string.IsNullOrWhiteSpace(up)) sb.Append("|gm:").Append(FileStamp(Path.Combine(up, ".gemini", "bin", "agy.version.json")));
+     if (!string.IsNullOrWhiteSpace(la)) sb.Append("|la:").Append(FileStamp(Path.Combine(la, "agy", "bin", "agy.version.json")));
+    }
+
+    key = sb.ToString();
+    return true;
+   } catch {
+    return false;
+   }
+  }
+
   static PatchTargetStatus ScanTargetCore(PatchTargetId targetId, PatchScanOptions options, bool inspectAdditionalCopies) {
+   options??=new PatchScanOptions();
+   options.CancellationToken.ThrowIfCancellationRequested();
+   if(!options.AllowScanCache||!inspectAdditionalCopies)return ScanTargetCoreUncached(targetId,options,inspectAdditionalCopies);
+   // UI hint only: keyed by install identity, size, write stamp, rule epoch, language, copies, vault/journal,
+   // pending latch and external sidecars. Never authorizes a write (Executor proof scans run uncached).
+   var catalog = options.Catalog ?? PatchRuleCatalog.BuiltIn;
+   var discovered = DiscoverTarget(targetId, options, skipLargeGoScan: true);
+   if (string.IsNullOrWhiteSpace(discovered.Path) || !TryBuildDeepScanCacheKey(targetId, discovered, options, catalog, out string key)) {
+    return ScanTargetCoreUncached(targetId, options, inspectAdditionalCopies, preDiscovered: discovered);
+   }
+   if (DeepScanCache.TryGetValue(key, out var cached)) return cached;
+   var fresh = ScanTargetCoreUncached(targetId, options, inspectAdditionalCopies, preDiscovered: discovered);
+   if (DeepScanCache.Count >= 64) DeepScanCache.Clear();
+   DeepScanCache[key] = fresh;
+   return fresh;
+  }
+
+  static PatchTargetStatus ScanTargetCoreUncached(PatchTargetId targetId, PatchScanOptions options, bool inspectAdditionalCopies, DiscoveredTarget preDiscovered = null) {
    options ??= new PatchScanOptions();
+   options.CancellationToken.ThrowIfCancellationRequested();
    var desc = PatchTargetCatalog.Get(targetId);
    var catalog = options.Catalog ?? PatchRuleCatalog.BuiltIn;
-   var discovered = DiscoverTarget(targetId, options);
+   var discovered = preDiscovered ?? DiscoverTarget(targetId, options, skipLargeGoScan: true);
    string effectiveVault = PatchJournal.ResolveEffectiveVaultRoot(options.VaultRoot, discovered.Path, options.CallerUserProfileOverride);
    var journal = new PatchJournal(effectiveVault);
 
    // Check patcher-specific pending elevation latch first (scoped to this target when recorded).
    var pendingState = PatcherPendingLatch.Inspect(options.PendingRoot, options.ReceiptRoot ?? journal.ReceiptsDirectory, targetId: targetId);
 
-   var additionalCopies = inspectAdditionalCopies
-    ? InspectAdditionalCopies(targetId, discovered.AdditionalPaths, options)
-    : ImmutableArray<PatchCopyStatus>.Empty;
-
    if (discovered.ReparseErrorPath != null) {
+    var earlyCopies = inspectAdditionalCopies
+     ? InspectAdditionalCopies(targetId, discovered.AdditionalPaths, options)
+     : ImmutableArray<PatchCopyStatus>.Empty;
     return new PatchTargetStatus(
      targetId, desc.DisplayName, PatchState.IncompatibleVersion, PatcherMessages.StateLabel(PatchState.IncompatibleVersion),
      null, null, null, null, 0, false, false, false, null,
@@ -674,11 +1197,15 @@ namespace AntigravityGeminiDns {
      PatcherMessages.ServerLimitationNote,
      ImmutableArray<PatchRuleSummary>.Empty,
      AdditionalPaths: discovered.AdditionalPaths,
-     IsCustomPath: discovered.IsCustomPath
+     IsCustomPath: discovered.IsCustomPath,
+     AdditionalCopies: earlyCopies
     );
    }
 
    if (discovered.Path == null) {
+    var earlyCopies = inspectAdditionalCopies
+     ? InspectAdditionalCopies(targetId, discovered.AdditionalPaths, options)
+     : ImmutableArray<PatchCopyStatus>.Empty;
     var rules = catalog.ForTarget(targetId).Select(r => new PatchRuleSummary(r.Id, r.DisplayNameFor(L.En), r.DescriptionFor(L.En), false, PatcherMessages.StateLabel(PatchState.NotInstalled))).ToImmutableArray();
     string msg = discovered.MissingCustomPath != null
      ? L.F("Выбранный вручную файл не найден: {0}", discovered.MissingCustomPath)
@@ -691,7 +1218,8 @@ namespace AntigravityGeminiDns {
      PatcherMessages.ServerLimitationNote,
      rules,
      AdditionalPaths: discovered.AdditionalPaths,
-     IsCustomPath: discovered.IsCustomPath
+     IsCustomPath: discovered.IsCustomPath,
+     AdditionalCopies: earlyCopies
     );
    }
 
@@ -744,12 +1272,19 @@ namespace AntigravityGeminiDns {
    int sigHr = 0;
    bool sigInspected = desc.IsElectronJs;
    if (!desc.IsElectronJs && inspectAdditionalCopies) {
-    (sigState, sigDetail, sigPublisher, sigHr) = InspectAuthenticodeDetailed(discovered.Path);
+    (sigState, sigDetail, sigPublisher, sigHr) = InspectAuthenticodeEffective(discovered.Path);
     sigInspected = true;
    }
 
    string effectiveVer = discovered.Version;
    string effectiveVerSource = discovered.VersionSource;
+   if (string.IsNullOrWhiteSpace(effectiveVer) && (targetId == PatchTargetId.Antigravity || targetId == PatchTargetId.CliAgy)) {
+    string inMemGoVer = TryReadGoBuildInfoVersion(targetBytes.AsSpan());
+    if (!string.IsNullOrWhiteSpace(inMemGoVer)) {
+     effectiveVer = inMemGoVer;
+     effectiveVerSource = "GoBuildInfo";
+    }
+   }
    if (string.IsNullOrWhiteSpace(effectiveVer) && targetId == PatchTargetId.CliAgy && options.IncludeHostPaths) {
     string hostVer = TryReadTwinCliManifestVersion(discovered.Path, targetBytes, currentSha: currentSha, callerUserProfileOverride: options.CallerUserProfileOverride);
     if (!string.IsNullOrWhiteSpace(hostVer)) {
@@ -768,12 +1303,12 @@ namespace AntigravityGeminiDns {
      effectiveVerSource = "PatchJournal";
     }
    }
-   if (string.IsNullOrWhiteSpace(effectiveVer) && targetId == PatchTargetId.CliAgy && options.IncludeHostPaths) {
+   if (string.IsNullOrWhiteSpace(effectiveVer) && targetId == PatchTargetId.CliAgy && (options.IncludeHostPaths || HasTrustedGoogleSigTestOverride)) {
     if (!sigInspected) {
-     (sigState, sigDetail, sigPublisher, sigHr) = InspectAuthenticodeDetailed(discovered.Path);
+     (sigState, sigDetail, sigPublisher, sigHr) = InspectAuthenticodeEffective(discovered.Path);
      sigInspected = true;
     }
-    if (sigState == PatchSignatureState.Valid) {
+    if (sigState == PatchSignatureState.Valid && !EffectiveIsAdmin() && options.IncludeHostPaths) {
      string cliVer = TryReadSignedCliVersion(discovered.Path, sigState, targetBytes);
      if (!string.IsNullOrWhiteSpace(cliVer)) {
       effectiveVer = cliVer;
@@ -782,11 +1317,36 @@ namespace AntigravityGeminiDns {
     }
    }
 
-   // Evaluate all rules for this target without allocating full predicted output buffers during scan.
+   // Evaluate all rules for this target sharing one per-buffer mask+anchor memo (deduplicates repeated 300 MB passes).
+   var maskMemo = new MaskScanMemo();
    var evaluations = catalog.ForTarget(targetId)
-    .Select(r => PatchRuleEvaluator.Evaluate(r, targetBytes, effectiveVer, computePredictedBytes: false))
+    .Select(r => PatchRuleEvaluator.Evaluate(r, targetBytes, effectiveVer, computePredictedBytes: false, maskMemo: maskMemo))
     .ToList();
+
+   // Safe Admin-mode fallback: when running elevated, never execute agy.exe --version.
+   // If Authenticode is valid Google LLC and strictly one built-in rule's byte signatures match uniquely, admit it.
+   if (string.IsNullOrWhiteSpace(effectiveVer) && !evaluations.Any(e => e.IsAlreadyPatched || (e.Compatible && !e.IsPartial))) {
+    var adminSignedMatch = TryEvaluateAdminSignedGoogleCli(targetId, null, catalog, discovered.Path, targetBytes, effectiveVer, options.IncludeHostPaths, sigState, computePredictedBytes: false, maskMemo: maskMemo);
+    if (adminSignedMatch != null) {
+     for (int i = 0; i < evaluations.Count; i++) {
+      if (string.Equals(evaluations[i].Rule.Id, adminSignedMatch.Rule.Id, StringComparison.Ordinal)) {
+       evaluations[i] = adminSignedMatch;
+       break;
+      }
+     }
+     effectiveVerSource = "SignedGoogleFallback";
+    }
+   }
+
    bool anySigMatched = evaluations.Any(e => e.SignatureMatched);
+
+   var primaryReuse = new PrimaryCopyScanReuse(
+    currentSha, targetBytes.LongLength, effectiveVer, effectiveVerSource, targetArch,
+    evaluations, anySigMatched, sigState, sigDetail, sigPublisher, sigHr
+   );
+   var additionalCopies = inspectAdditionalCopies
+    ? InspectAdditionalCopies(targetId, discovered.AdditionalPaths, options, primaryReuse)
+    : ImmutableArray<PatchCopyStatus>.Empty;
 
    var summaries = evaluations.Select(ev => new PatchRuleSummary(
     ev.Rule.Id,
@@ -1066,20 +1626,47 @@ namespace AntigravityGeminiDns {
      resolvedPath = full;
      return true;
     }
-    // Convenience: if the user selected the main Electron launcher (Antigravity.exe / Antigravity IDE.exe),
-    // try resolving the real target binary/script inside its installation directory.
+    // Convenience: if the user selected a known launcher/wrapper (Antigravity.exe, Antigravity IDE.exe,
+    // Update.exe, agy.cmd/.bat/.ps1), resolve the real target binary/script inside its installation directory.
     string leaf = Path.GetFileName(full);
-    if ((targetId == PatchTargetId.Antigravity || targetId == PatchTargetId.AntigravityIde) &&
-        (string.Equals(leaf, "Antigravity.exe", StringComparison.OrdinalIgnoreCase) ||
-         string.Equals(leaf, "Antigravity IDE.exe", StringComparison.OrdinalIgnoreCase))) {
+    bool isLauncher =
+     string.Equals(leaf, "Antigravity.exe", StringComparison.OrdinalIgnoreCase) ||
+     string.Equals(leaf, "Antigravity IDE.exe", StringComparison.OrdinalIgnoreCase) ||
+     string.Equals(leaf, "Update.exe", StringComparison.OrdinalIgnoreCase) ||
+     (targetId == PatchTargetId.CliAgy && (
+      string.Equals(leaf, "agy.cmd", StringComparison.OrdinalIgnoreCase) ||
+      string.Equals(leaf, "agy.bat", StringComparison.OrdinalIgnoreCase) ||
+      string.Equals(leaf, "agy.ps1", StringComparison.OrdinalIgnoreCase)));
+    if (isLauncher) {
      string parentDir = Path.GetDirectoryName(full);
-     if (!string.IsNullOrEmpty(parentDir) && TryResolveFromInstallDirectory(targetId, parentDir, out resolvedPath, out error)) {
-      return true;
+     if (!string.IsNullOrEmpty(parentDir)) {
+      if (TryResolveFromInstallDirectory(targetId, parentDir, out resolvedPath, out error)) {
+       return true;
+      }
+      if (!string.IsNullOrEmpty(error)) return false;
+      // If launcher/wrapper lives inside a "bin" folder, also inspect its parent installation root.
+      string grandParent = Path.GetDirectoryName(parentDir);
+      if (!string.IsNullOrEmpty(grandParent) &&
+          string.Equals(Path.GetFileName(parentDir), "bin", StringComparison.OrdinalIgnoreCase)) {
+       if (TryResolveFromInstallDirectory(targetId, grandParent, out resolvedPath, out error)) {
+        return true;
+       }
+       if (!string.IsNullOrEmpty(error)) return false;
+      }
      }
-     if (!string.IsNullOrEmpty(error)) return false;
+     string expectedLauncher = Path.GetFileName(PatchTargetCatalog.Get(targetId).RelativeBinaryHint);
+     error = L.F("Рядом с {0} не найден целевой файл {1} для «{2}».", leaf, expectedLauncher, PatchTargetCatalog.Get(targetId).DisplayName);
+     return false;
     }
     string expected = Path.GetFileName(PatchTargetCatalog.Get(targetId).RelativeBinaryHint);
-    error = L.F("Ожидается файл {0}.", expected);
+    string displayName = PatchTargetCatalog.Get(targetId).DisplayName;
+    bool belongsToAnotherTarget =
+     (targetId != PatchTargetId.Antigravity && IsAllowedFilename(PatchTargetId.Antigravity, full)) ||
+     (targetId != PatchTargetId.AntigravityIde && IsAllowedFilename(PatchTargetId.AntigravityIde, full)) ||
+     (targetId != PatchTargetId.CliAgy && IsAllowedFilename(PatchTargetId.CliAgy, full));
+    error = belongsToAnotherTarget
+     ? L.F("Выбран файл {0}, но для цели «{1}» требуется {2} или папка установки.", leaf, displayName, expected)
+     : L.F("Ожидается файл {0} или папка установки «{1}».", expected, displayName);
     return false;
    }
 
@@ -1097,31 +1684,40 @@ namespace AntigravityGeminiDns {
    return false;
   }
 
+  static string[] TargetRelativePaths(PatchTargetId targetId) => targetId switch {
+   PatchTargetId.Antigravity => new[] {
+    @"resources\bin\language_server.exe",
+    @"resources\bin\language_server_windows_x64.exe",
+    @"resources\app\extensions\antigravity\bin\language_server_windows_x64.exe",
+    @"resources\app.asar.unpacked\extensions\antigravity\bin\language_server_windows_x64.exe",
+    @"resources\app.asar.unpacked\bin\language_server.exe",
+    @"resources\app.asar.unpacked\bin\language_server_windows_x64.exe",
+    "language_server.exe",
+    "language_server_windows_x64.exe"
+   },
+   PatchTargetId.AntigravityIde => new[] {
+    @"resources\app\out\main.js",
+    @"resources\app\main.js",
+    @"resources\app.asar.unpacked\out\main.js",
+    @"out\main.js",
+    "main.js"
+   },
+   PatchTargetId.CliAgy => new[] {
+    "agy.exe",
+    @"bin\agy.exe",
+    @"resources\bin\agy.exe",
+    @".gemini\bin\agy.exe",
+    @".antigravity\bin\agy.exe",
+    @"agy\bin\agy.exe",
+    @"agy\agy.exe"
+   },
+   _ => Array.Empty<string>()
+  };
+
   static bool TryResolveFromInstallDirectory(PatchTargetId targetId, string rootDir, out string resolvedPath, out string error) {
    resolvedPath = null;
    error = null;
-   string[] rels = targetId switch {
-    PatchTargetId.Antigravity => new[] {
-     @"resources\bin\language_server.exe",
-     @"resources\bin\language_server_windows_x64.exe",
-     @"resources\app\extensions\antigravity\bin\language_server_windows_x64.exe",
-     "language_server.exe",
-     "language_server_windows_x64.exe"
-    },
-    PatchTargetId.AntigravityIde => new[] {
-     @"resources\app\out\main.js",
-     @"resources\app\main.js",
-     @"out\main.js",
-     "main.js"
-    },
-    PatchTargetId.CliAgy => new[] {
-     "agy.exe",
-     @"bin\agy.exe",
-     @"resources\bin\agy.exe",
-     @".gemini\bin\agy.exe"
-    },
-    _ => Array.Empty<string>()
-   };
+   string[] rels = TargetRelativePaths(targetId);
    foreach (string rel in rels) {
     string cand = Path.GetFullPath(Path.Combine(rootDir, rel));
     if (!IsSubPath(rootDir, cand)) continue;
@@ -1134,10 +1730,27 @@ namespace AntigravityGeminiDns {
      return false;
     }
    }
+   // Support Squirrel/Electron versioned app-* folders directly under the selected installation directory.
+   try {
+    foreach (string appDir in OrderVersionDirsDesc(Directory.GetDirectories(rootDir, "app-*"))) {
+     foreach (string rel in rels) {
+      string cand = Path.GetFullPath(Path.Combine(appDir, rel));
+      if (!IsSubPath(rootDir, cand)) continue;
+      if (PathSegmentExistsOrReparse(cand, out bool hadReparse, out _)) {
+       resolvedPath = cand;
+       return true;
+      }
+      if (hadReparse) {
+       error = L.F("Отклонён небезопасный путь (reparse point): {0}", cand);
+       return false;
+      }
+     }
+    }
+   } catch { }
    return false;
   }
 
-  internal static DiscoveredTarget DiscoverTarget(PatchTargetId targetId, PatchScanOptions options) {
+  internal static DiscoveredTarget DiscoverTarget(PatchTargetId targetId, PatchScanOptions options, bool skipLargeGoScan = false) {
    var candidates = new List<(string FilePath, string AllowRoot, string RegistryVersion)>();
 
    if (!string.IsNullOrWhiteSpace(options.FixtureRoot)) {
@@ -1147,7 +1760,7 @@ namespace AntigravityGeminiDns {
       PatcherNativeIo.VerifyNoReparseInPath(fixRoot, allowMissingTail: false);
      }
     } catch (PatcherException ex) when (ex.Code == PatcherCodes.SymlinkOrReparseRejected) {
-     return new DiscoveredTarget(targetId, null, null, null, fixRoot);
+     return new DiscoveredTarget(targetId, null, null, null, fixRoot){Origin="fixture"};
     }
 
     foreach (string rel in FixtureRelativeCandidates(targetId)) {
@@ -1193,7 +1806,7 @@ namespace AntigravityGeminiDns {
      PatcherNativeIo.VerifyNoReparseInPath(full, allowMissingTail: false);
      if (!File.Exists(full)) continue;
 
-     var (ver, verSource) = DetectVersion(targetId, full, cand.AllowRoot, cand.RegistryVersion);
+     var (ver, verSource) = DetectVersion(targetId, full, cand.AllowRoot, cand.RegistryVersion, skipLargeGoScan);
      found.Add((full, ver, verSource));
     } catch (PatcherException ex) when (ex.Code == PatcherCodes.SymlinkOrReparseRejected) {
      reparseHit ??= full;
@@ -1215,20 +1828,20 @@ namespace AntigravityGeminiDns {
       string customCanon = Path.GetFullPath(customResolved);
       var matched = found.FirstOrDefault(f => string.Equals(f.FilePath, customCanon, StringComparison.OrdinalIgnoreCase));
       if (matched.FilePath == null) {
-       var (cVer, cVerSrc) = DetectVersion(targetId, customCanon, null, null);
+       var (cVer, cVerSrc) = DetectVersion(targetId, customCanon, null, null, skipLargeGoScan);
        matched = (customCanon, cVer, cVerSrc);
       }
       var customExtras = found.Where(f => !string.Equals(f.FilePath, matched.FilePath, StringComparison.OrdinalIgnoreCase)).Select(f => f.FilePath).ToImmutableArray();
-      return new DiscoveredTarget(targetId, matched.FilePath, matched.Version, matched.VersionSource, null, customExtras, IsCustomPath: true);
+      return new DiscoveredTarget(targetId, matched.FilePath, matched.Version, matched.VersionSource, null, customExtras, IsCustomPath: true){Origin="manual"};
      }
      // Check if customOverride failed specifically because of a reparse point.
      try {
       string cleanCust = customOverride.Trim().Trim('"', '\'');
       if (Path.IsPathFullyQualified(cleanCust) && !cleanCust.StartsWith(@"\\", StringComparison.Ordinal)) PatcherNativeIo.VerifyNoReparseInPath(Path.GetFullPath(cleanCust), allowMissingTail: true);
      } catch (PatcherException ex) when (ex.Code == PatcherCodes.SymlinkOrReparseRejected) {
-      return new DiscoveredTarget(targetId, null, null, null, customOverride, found.Select(f => f.FilePath).ToImmutableArray(), IsCustomPath: true);
+      return new DiscoveredTarget(targetId, null, null, null, customOverride, found.Select(f => f.FilePath).ToImmutableArray(), IsCustomPath: true){Origin="manual"};
      } catch { }
-     return new DiscoveredTarget(targetId, null, null, null, null, found.Select(f => f.FilePath).ToImmutableArray(), IsCustomPath: true, MissingCustomPath: customOverride);
+     return new DiscoveredTarget(targetId, null, null, null, null, found.Select(f => f.FilePath).ToImmutableArray(), IsCustomPath: true, MissingCustomPath: customOverride){Origin="manual"};
     }
 
     string viewedOverride = options.GetViewedCopyOverride(targetId);
@@ -1257,26 +1870,26 @@ namespace AntigravityGeminiDns {
      primary = orderedFound[0];
     }
     var extras = orderedFound.Where(f => !string.Equals(f.FilePath, primary.FilePath, StringComparison.OrdinalIgnoreCase)).Select(f => f.FilePath).ToImmutableArray();
-    return new DiscoveredTarget(targetId, primary.FilePath, primary.Version, primary.VersionSource, null, extras);
+    return new DiscoveredTarget(targetId, primary.FilePath, primary.Version, primary.VersionSource, null, extras){Origin=!string.IsNullOrWhiteSpace(options.FixtureRoot)?"fixture":"discovery"};
    }
 
    string customOnly = options.GetTargetPathOverride(targetId);
    if (!string.IsNullOrWhiteSpace(customOnly)) {
     if (ResolveUserTargetPath(targetId, customOnly, out string customResolved, out _)) {
      string customCanon = Path.GetFullPath(customResolved);
-     var (cVer, cVerSrc) = DetectVersion(targetId, customCanon, null, null);
-     return new DiscoveredTarget(targetId, customCanon, cVer, cVerSrc, null, ImmutableArray<string>.Empty, IsCustomPath: true);
+     var (cVer, cVerSrc) = DetectVersion(targetId, customCanon, null, null, skipLargeGoScan);
+     return new DiscoveredTarget(targetId, customCanon, cVer, cVerSrc, null, ImmutableArray<string>.Empty, IsCustomPath: true){Origin="manual"};
     }
     try {
      string cleanCust = customOnly.Trim().Trim('"', '\'');
      if (Path.IsPathFullyQualified(cleanCust) && !cleanCust.StartsWith(@"\\", StringComparison.Ordinal)) PatcherNativeIo.VerifyNoReparseInPath(Path.GetFullPath(cleanCust), allowMissingTail: true);
     } catch (PatcherException ex) when (ex.Code == PatcherCodes.SymlinkOrReparseRejected) {
-     return new DiscoveredTarget(targetId, null, null, null, customOnly, ImmutableArray<string>.Empty, IsCustomPath: true);
+     return new DiscoveredTarget(targetId, null, null, null, customOnly, ImmutableArray<string>.Empty, IsCustomPath: true){Origin="manual"};
     } catch { }
-    return new DiscoveredTarget(targetId, null, null, null, null, ImmutableArray<string>.Empty, IsCustomPath: true, MissingCustomPath: customOnly);
+    return new DiscoveredTarget(targetId, null, null, null, null, ImmutableArray<string>.Empty, IsCustomPath: true, MissingCustomPath: customOnly){Origin="manual"};
    }
 
-   return new DiscoveredTarget(targetId, null, null, null, reparseHit);
+   return new DiscoveredTarget(targetId, null, null, null, reparseHit){Origin=!string.IsNullOrWhiteSpace(options.FixtureRoot)?"fixture":"discovery"};
   }
 
   static bool PathSegmentExistsOrReparse(string fullPath, out bool hasReparse, out string reparseSegment) {
@@ -1344,7 +1957,9 @@ namespace AntigravityGeminiDns {
   static bool IsPackageManagerShimPath(string fullPath) {
    if (string.IsNullOrWhiteSpace(fullPath)) return false;
    return fullPath.IndexOf(@"\scoop\shims\", StringComparison.OrdinalIgnoreCase) >= 0 ||
-          fullPath.IndexOf(@"\chocolatey\bin\", StringComparison.OrdinalIgnoreCase) >= 0;
+          fullPath.IndexOf(@"\scoop\apps\agy\current\", StringComparison.OrdinalIgnoreCase) >= 0 ||
+          fullPath.IndexOf(@"\chocolatey\bin\", StringComparison.OrdinalIgnoreCase) >= 0 ||
+          fullPath.IndexOf(@"\microsoft\winget\links\", StringComparison.OrdinalIgnoreCase) >= 0;
   }
 
   static IEnumerable<string> OrderVersionDirsDesc(IEnumerable<string> dirs) {
@@ -1416,6 +2031,47 @@ namespace AntigravityGeminiDns {
    }
   }
 
+  static void AddRootWithSquirrelCandidates(
+   PatchTargetId targetId,
+   string installRoot,
+   string registryVersion,
+   List<(string FilePath, string AllowRoot, string RegistryVersion)> candidates
+  ) {
+   if (string.IsNullOrWhiteSpace(installRoot)) return;
+   string[] rels = targetId switch {
+    PatchTargetId.Antigravity => new[] {
+     @"resources\bin\language_server.exe",
+     @"resources\bin\language_server_windows_x64.exe",
+     @"resources\app\extensions\antigravity\bin\language_server_windows_x64.exe",
+     @"resources\app.asar.unpacked\extensions\antigravity\bin\language_server_windows_x64.exe",
+     @"resources\app.asar.unpacked\bin\language_server.exe",
+     @"resources\app.asar.unpacked\bin\language_server_windows_x64.exe"
+    },
+    PatchTargetId.AntigravityIde => new[] {
+     @"resources\app\out\main.js",
+     @"resources\app\main.js",
+     @"resources\app.asar.unpacked\out\main.js"
+    },
+    PatchTargetId.CliAgy => new[] {
+     @"resources\bin\agy.exe",
+     @"bin\agy.exe",
+     "agy.exe"
+    },
+    _ => Array.Empty<string>()
+   };
+   foreach (string rel in rels) {
+    candidates.Add((Path.Combine(installRoot, rel), installRoot, registryVersion));
+   }
+   if (!Directory.Exists(installRoot)) return;
+   try {
+    foreach (string appDir in OrderVersionDirsDesc(Directory.GetDirectories(installRoot, "app-*"))) {
+     foreach (string rel in rels) {
+      candidates.Add((Path.Combine(appDir, rel), installRoot, registryVersion));
+     }
+    }
+   } catch { }
+  }
+
   static void AddHostCandidates(PatchTargetId targetId, List<(string FilePath, string AllowRoot, string RegistryVersion)> candidates, string callerUserProfileOverride = null) {
    string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
    string progFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
@@ -1454,42 +2110,51 @@ namespace AntigravityGeminiDns {
     bases.Add(progFilesX86);
     bases.AddRange(localAppDirs);
     foreach (string b in bases.Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase)) {
-     string direct = Path.Combine(b, "Antigravity", "resources", "bin", "language_server.exe");
-     candidates.Add((direct, Path.Combine(b, "Antigravity"), null));
-     candidates.Add((Path.Combine(b, "Antigravity", "resources", "bin", "language_server_windows_x64.exe"), Path.Combine(b, "Antigravity"), null));
-     candidates.Add((Path.Combine(b, "Antigravity", "resources", "app", "extensions", "antigravity", "bin", "language_server_windows_x64.exe"), Path.Combine(b, "Antigravity"), null));
-     // Allow one level of Antigravity* versioned folder under allowlisted Programs/ProgramFiles.
+     AddRootWithSquirrelCandidates(targetId, Path.Combine(b, "Antigravity"), null, candidates);
+     // Allow one level of Antigravity* folder (including Antigravity IDE if it bundles language_server*.exe).
      if (Directory.Exists(b)) {
       try {
        foreach (string dir in Directory.GetDirectories(b, "Antigravity*")) {
-        string name = Path.GetFileName(dir);
-        if (string.Equals(name, "Antigravity IDE", StringComparison.OrdinalIgnoreCase)) continue;
-        candidates.Add((Path.Combine(dir, "resources", "bin", "language_server.exe"), dir, null));
-        candidates.Add((Path.Combine(dir, "resources", "bin", "language_server_windows_x64.exe"), dir, null));
-        candidates.Add((Path.Combine(dir, "resources", "app", "extensions", "antigravity", "bin", "language_server_windows_x64.exe"), dir, null));
+        AddRootWithSquirrelCandidates(targetId, dir, null, candidates);
        }
       } catch { }
      }
     }
-     AddUninstallRegistryCandidates(targetId, trustedInstallParents, candidates);
-     foreach (string prof in userProfiles) AddScoopCandidates(prof, "antigravity", new[] { @"resources\bin\language_server.exe", @"resources\bin\language_server_windows_x64.exe", "language_server.exe" }, candidates);
-     return;
-    }
+    AddUninstallRegistryCandidates(targetId, trustedInstallParents, candidates);
+    AddAppPathsRegistryCandidates(targetId, trustedInstallParents, candidates);
+    foreach (string la in localAppDirs) AddWinGetCandidates(targetId, la, candidates);
+    AddChocolateyCandidates(targetId, programData, candidates);
+    foreach (string prof in userProfiles) AddScoopCandidates(prof, "antigravity", new[] { @"resources\bin\language_server.exe", @"resources\bin\language_server_windows_x64.exe", @"resources\app.asar.unpacked\extensions\antigravity\bin\language_server_windows_x64.exe", "language_server.exe" }, candidates);
+    return;
+   }
 
-    if (targetId == PatchTargetId.AntigravityIde) {
-     var ideBases = new List<string>();
-     foreach (string la in localAppDirs) ideBases.Add(Path.Combine(la, "Programs"));
-     ideBases.Add(progFiles);
-     ideBases.Add(progFilesX86);
-     foreach (string b in ideBases.Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase)) {
-      string root = Path.Combine(b, "Antigravity IDE");
-      candidates.Add((Path.Combine(root, "resources", "app", "out", "main.js"), root, null));
-      candidates.Add((Path.Combine(root, "resources", "app", "main.js"), root, null));
+   if (targetId == PatchTargetId.AntigravityIde) {
+    var ideBases = new List<string>();
+    foreach (string la in localAppDirs) ideBases.Add(Path.Combine(la, "Programs"));
+    ideBases.Add(progFiles);
+    ideBases.Add(progFilesX86);
+    ideBases.AddRange(localAppDirs);
+    foreach (string b in ideBases.Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase)) {
+     AddRootWithSquirrelCandidates(targetId, Path.Combine(b, "Antigravity IDE"), null, candidates);
+     AddRootWithSquirrelCandidates(targetId, Path.Combine(b, "AntigravityIDE"), null, candidates);
+     if (Directory.Exists(b)) {
+      try {
+       foreach (string dir in Directory.GetDirectories(b, "Antigravity*")) {
+        string name = Path.GetFileName(dir);
+        if (name.IndexOf("IDE", StringComparison.OrdinalIgnoreCase) >= 0) {
+         AddRootWithSquirrelCandidates(targetId, dir, null, candidates);
+        }
+       }
+      } catch { }
      }
-     AddUninstallRegistryCandidates(targetId, trustedInstallParents, candidates);
-     foreach (string prof in userProfiles) AddScoopCandidates(prof, "antigravity-ide", new[] { @"resources\app\out\main.js", @"resources\app\main.js" }, candidates);
-     return;
     }
+    AddUninstallRegistryCandidates(targetId, trustedInstallParents, candidates);
+    AddAppPathsRegistryCandidates(targetId, trustedInstallParents, candidates);
+    foreach (string la in localAppDirs) AddWinGetCandidates(targetId, la, candidates);
+    AddChocolateyCandidates(targetId, programData, candidates);
+    foreach (string prof in userProfiles) AddScoopCandidates(prof, "antigravity-ide", new[] { @"resources\app\out\main.js", @"resources\app\main.js" }, candidates);
+    return;
+   }
 
    if (targetId == PatchTargetId.CliAgy) {
     foreach (string prof in userProfiles) {
@@ -1498,20 +2163,32 @@ namespace AntigravityGeminiDns {
       string agyLocal = Path.Combine(profLocal, "agy");
       candidates.Add((Path.Combine(agyLocal, "agy.exe"), agyLocal, null));
       candidates.Add((Path.Combine(agyLocal, "bin", "agy.exe"), agyLocal, null));
-      string agProg = Path.Combine(profLocal, "Programs", "Antigravity");
-      candidates.Add((Path.Combine(agProg, "resources", "bin", "agy.exe"), agProg, null));
-      candidates.Add((Path.Combine(agProg, "bin", "agy.exe"), agProg, null));
-      candidates.Add((Path.Combine(agProg, "agy.exe"), agProg, null));
+      string agyProg = Path.Combine(profLocal, "Programs", "agy");
+      candidates.Add((Path.Combine(agyProg, "agy.exe"), agyProg, null));
+      candidates.Add((Path.Combine(agyProg, "bin", "agy.exe"), agyProg, null));
+      AddRootWithSquirrelCandidates(targetId, Path.Combine(profLocal, "Programs", "Antigravity"), null, candidates);
+      AddRootWithSquirrelCandidates(targetId, Path.Combine(profLocal, "Programs", "Antigravity IDE"), null, candidates);
+      AddRootWithSquirrelCandidates(targetId, Path.Combine(profLocal, "Antigravity IDE"), null, candidates);
      }
      string gemRoot = Path.Combine(prof, ".gemini");
      candidates.Add((Path.Combine(gemRoot, "bin", "agy.exe"), gemRoot, null));
+     string agDotRoot = Path.Combine(prof, ".antigravity");
+     candidates.Add((Path.Combine(agDotRoot, "bin", "agy.exe"), agDotRoot, null));
+     string localBinRoot = Path.Combine(prof, ".local");
+     candidates.Add((Path.Combine(localBinRoot, "bin", "agy.exe"), localBinRoot, null));
     }
     foreach (string pf in new[] { progFiles, progFilesX86 }) {
      if (string.IsNullOrWhiteSpace(pf)) continue;
-     string agPf = Path.Combine(pf, "Antigravity");
-     candidates.Add((Path.Combine(agPf, "bin", "agy.exe"), agPf, null));
-     candidates.Add((Path.Combine(agPf, "agy.exe"), agPf, null));
+     string agyPf = Path.Combine(pf, "agy");
+     candidates.Add((Path.Combine(agyPf, "agy.exe"), agyPf, null));
+     candidates.Add((Path.Combine(agyPf, "bin", "agy.exe"), agyPf, null));
+     AddRootWithSquirrelCandidates(targetId, Path.Combine(pf, "Antigravity"), null, candidates);
+     AddRootWithSquirrelCandidates(targetId, Path.Combine(pf, "Antigravity IDE"), null, candidates);
     }
+    AddUninstallRegistryCandidates(targetId, trustedInstallParents, candidates);
+    AddAppPathsRegistryCandidates(targetId, trustedInstallParents, candidates);
+    foreach (string la in localAppDirs) AddWinGetCandidates(targetId, la, candidates);
+    AddChocolateyCandidates(targetId, programData, candidates);
     // Scoop: inspect non-reparse versioned directories (skip "current" junction).
     var scoopRoots = userProfiles.Select(p => Path.Combine(p, "scoop", "apps", "agy")).ToList();
     if (Environment.GetEnvironmentVariable("SCOOP") is string s && !string.IsNullOrWhiteSpace(s)) scoopRoots.Add(Path.Combine(s, "apps", "agy"));
@@ -1525,27 +2202,126 @@ namespace AntigravityGeminiDns {
       }
      } catch { }
     }
-    // PATH entries (strictly rooted directories, never CWD/relative "." or package manager shims).
+    // PATH entries (strictly rooted non-reparse directories, never CWD/relative ".", package-manager shims, or reparse junctions).
     string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
     foreach (string rawEntry in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)) {
      string entry = rawEntry.Trim().Trim('"');
      if (string.IsNullOrWhiteSpace(entry) || !Path.IsPathFullyQualified(entry) || entry.StartsWith(@"\\", StringComparison.Ordinal)) continue;
      try {
       string fullDir = Path.GetFullPath(entry);
+      if (!IsLocalFixedDrivePath(fullDir) || !Directory.Exists(fullDir)) continue;
       string candPath = Path.Combine(fullDir, "agy.exe");
       if (IsPackageManagerShimPath(candPath)) continue;
-      bool exists = File.Exists(candPath);
-      if (!exists) {
-       // Only inspect non-existent PATH candidates if an agy.exe leaf reparse/dangling symlink itself exists.
-       try {
-        var leafAttrs = File.GetAttributes(candPath);
-        if ((leafAttrs & FileAttributes.ReparsePoint) == 0) continue;
-       } catch { continue; }
-      } else {
-       long len = new FileInfo(candPath).Length;
-       if (len < 512 * 1024) continue; // Skip tiny launcher/shim stubs in PATH so real Go binary wins.
-      }
+      // Skip PATH directories or leaf binaries that traverse a symlink/junction so shims in PATH never poison reparseHit.
+      if (!PathSegmentExistsOrReparse(candPath, out _, out _)) continue;
+      long len = new FileInfo(candPath).Length;
+      if (len < 512 * 1024) continue; // Skip tiny launcher/shim stubs in PATH so real Go binary wins.
       candidates.Add((candPath, fullDir, null));
+     } catch { }
+    }
+   }
+  }
+
+  static void AddAppPathsRegistryCandidates(
+   PatchTargetId targetId,
+   string[] trustedParents,
+   List<(string FilePath, string AllowRoot, string RegistryVersion)> candidates
+  ) {
+   const string appPathsKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths";
+   string[] exeNames = targetId switch {
+    PatchTargetId.Antigravity => new[] { "Antigravity.exe", "Antigravity IDE.exe" },
+    PatchTargetId.AntigravityIde => new[] { "Antigravity IDE.exe", "Antigravity.exe" },
+    PatchTargetId.CliAgy => new[] { "agy.exe", "Antigravity.exe", "Antigravity IDE.exe" },
+    _ => Array.Empty<string>()
+   };
+   var hives = new[] {
+    (RegistryHive.CurrentUser, RegistryView.Registry64),
+    (RegistryHive.CurrentUser, RegistryView.Registry32),
+    (RegistryHive.LocalMachine, RegistryView.Registry64),
+    (RegistryHive.LocalMachine, RegistryView.Registry32)
+   };
+   foreach (var (hive, view) in hives) {
+    try {
+     using var baseKey = RegistryKey.OpenBaseKey(hive, view);
+     using var appPaths = baseKey.OpenSubKey(appPathsKey, writable: false);
+     if (appPaths == null) continue;
+     foreach (string exeName in exeNames) {
+      try {
+       using var sub = appPaths.OpenSubKey(exeName, writable: false);
+       if (sub == null) continue;
+       string raw = (sub.GetValue(null) as string) ?? (sub.GetValue("Path") as string);
+       string dir = ExtractInstallDirFromRegistryValue(raw);
+       if (string.IsNullOrWhiteSpace(dir)) continue;
+       string fullLoc = Path.GetFullPath(dir);
+       if (!trustedParents.Any(p => IsSubPath(p, fullLoc)) && !IsLocalFixedDrivePath(fullLoc)) continue;
+       AddRootWithSquirrelCandidates(targetId, fullLoc, null, candidates);
+      } catch { }
+     }
+    } catch { }
+   }
+  }
+
+  static void AddWinGetCandidates(
+   PatchTargetId targetId,
+   string localAppDir,
+   List<(string FilePath, string AllowRoot, string RegistryVersion)> candidates
+  ) {
+   if (string.IsNullOrWhiteSpace(localAppDir)) return;
+   string pkgRoot = Path.Combine(localAppDir, "Microsoft", "WinGet", "Packages");
+   if (!Directory.Exists(pkgRoot)) return;
+   string[] patterns = targetId switch {
+    PatchTargetId.CliAgy => new[] { "*Antigravity*", "*agy*" },
+    _ => new[] { "*Antigravity*" }
+   };
+   var seenDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+   foreach (string pat in patterns) {
+    try {
+     foreach (string pkgDir in Directory.GetDirectories(pkgRoot, pat)) {
+      if (!seenDirs.Add(pkgDir)) continue;
+      if ((File.GetAttributes(pkgDir) & FileAttributes.ReparsePoint) != 0) continue;
+      AddRootWithSquirrelCandidates(targetId, pkgDir, null, candidates);
+      try {
+       foreach (string subDir in Directory.GetDirectories(pkgDir)) {
+        if ((File.GetAttributes(subDir) & FileAttributes.ReparsePoint) != 0) continue;
+        AddRootWithSquirrelCandidates(targetId, subDir, null, candidates);
+       }
+      } catch { }
+     }
+    } catch { }
+   }
+  }
+
+  static void AddChocolateyCandidates(
+   PatchTargetId targetId,
+   string programData,
+   List<(string FilePath, string AllowRoot, string RegistryVersion)> candidates
+  ) {
+   var chocoLibs = new List<string>();
+   string envChoco = Environment.GetEnvironmentVariable("ChocolateyInstall");
+   if (!string.IsNullOrWhiteSpace(envChoco) && Path.IsPathFullyQualified(envChoco)) {
+    chocoLibs.Add(Path.Combine(envChoco.Trim().Trim('"'), "lib"));
+   }
+   if (!string.IsNullOrWhiteSpace(programData)) {
+    chocoLibs.Add(Path.Combine(programData, "chocolatey", "lib"));
+   }
+   string[] patterns = targetId switch {
+    PatchTargetId.CliAgy => new[] { "*antigravity*", "*agy*" },
+    _ => new[] { "*antigravity*" }
+   };
+   foreach (string libRoot in chocoLibs.Distinct(StringComparer.OrdinalIgnoreCase)) {
+    if (!Directory.Exists(libRoot) || !IsLocalFixedDrivePath(libRoot)) continue;
+    var seenDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    foreach (string pat in patterns) {
+     try {
+      foreach (string pkgDir in Directory.GetDirectories(libRoot, pat)) {
+       if (!seenDirs.Add(pkgDir)) continue;
+       if ((File.GetAttributes(pkgDir) & FileAttributes.ReparsePoint) != 0) continue;
+       AddRootWithSquirrelCandidates(targetId, pkgDir, null, candidates);
+       string toolsDir = Path.Combine(pkgDir, "tools");
+       if (Directory.Exists(toolsDir) && (File.GetAttributes(toolsDir) & FileAttributes.ReparsePoint) == 0) {
+        AddRootWithSquirrelCandidates(targetId, toolsDir, null, candidates);
+       }
+      }
      } catch { }
     }
    }
@@ -1582,31 +2358,23 @@ namespace AntigravityGeminiDns {
   ) {
    const string uninstallPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
    var hives = new[] {
-    (RegistryHive.CurrentUser, RegistryView.Default),
+    (RegistryHive.CurrentUser, RegistryView.Registry64),
+    (RegistryHive.CurrentUser, RegistryView.Registry32),
     (RegistryHive.LocalMachine, RegistryView.Registry64),
     (RegistryHive.LocalMachine, RegistryView.Registry32)
    };
 
    // Also check well-known per-user Electron-builder NSIS install key if present.
-   if (targetId == PatchTargetId.Antigravity || targetId == PatchTargetId.AntigravityIde) {
-    try {
-     using var nsisKey = Registry.CurrentUser.OpenSubKey(@"Software\121a0be4-63bd-531e-acf8-fc3924c7e984", writable: false);
-     string nsisLoc = nsisKey?.GetValue("InstallLocation") as string;
-     if (!string.IsNullOrWhiteSpace(nsisLoc) && Path.IsPathFullyQualified(nsisLoc)) {
-      string fullLoc = Path.GetFullPath(nsisLoc.Trim().Trim('"'));
-      if (IsLocalFixedDrivePath(fullLoc)) {
-       if (targetId == PatchTargetId.Antigravity) {
-        candidates.Add((Path.Combine(fullLoc, "resources", "bin", "language_server.exe"), fullLoc, null));
-        candidates.Add((Path.Combine(fullLoc, "resources", "bin", "language_server_windows_x64.exe"), fullLoc, null));
-        candidates.Add((Path.Combine(fullLoc, "resources", "app", "extensions", "antigravity", "bin", "language_server_windows_x64.exe"), fullLoc, null));
-       } else {
-        candidates.Add((Path.Combine(fullLoc, "resources", "app", "out", "main.js"), fullLoc, null));
-        candidates.Add((Path.Combine(fullLoc, "resources", "app", "main.js"), fullLoc, null));
-       }
-      }
+   try {
+    using var nsisKey = Registry.CurrentUser.OpenSubKey(@"Software\121a0be4-63bd-531e-acf8-fc3924c7e984", writable: false);
+    string nsisLoc = nsisKey?.GetValue("InstallLocation") as string;
+    if (!string.IsNullOrWhiteSpace(nsisLoc) && Path.IsPathFullyQualified(nsisLoc)) {
+     string fullLoc = Path.GetFullPath(nsisLoc.Trim().Trim('"'));
+     if (IsLocalFixedDrivePath(fullLoc)) {
+      AddRootWithSquirrelCandidates(targetId, fullLoc, null, candidates);
      }
-    } catch { }
-   }
+    }
+   } catch { }
 
    foreach (var (hive, view) in hives) {
     try {
@@ -1631,17 +2399,21 @@ namespace AntigravityGeminiDns {
        if (!trustedParents.Any(p => IsSubPath(p, fullLoc)) && !IsLocalFixedDrivePath(fullLoc)) continue;
 
        bool isIdeKey = displayName.IndexOf("Antigravity IDE", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                       displayName.IndexOf("AntigravityIDE", StringComparison.OrdinalIgnoreCase) >= 0 ||
                        subName.Equals("{AA73B3E3-C6C8-45C8-B1DC-4AE56C751432}_is1", StringComparison.OrdinalIgnoreCase);
        bool isAgKey = !isIdeKey && (displayName.IndexOf("Antigravity", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                     subName.Equals("121a0be4-63bd-531e-acf8-fc3924c7e984", StringComparison.OrdinalIgnoreCase));
+       bool isAgyKey = displayName.Equals("agy", StringComparison.OrdinalIgnoreCase) ||
+                       displayName.IndexOf("Antigravity CLI", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                       displayName.IndexOf("agy ", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                       displayName.EndsWith(" agy", StringComparison.OrdinalIgnoreCase);
 
        if (targetId == PatchTargetId.AntigravityIde && (isIdeKey || isAgKey)) {
-        candidates.Add((Path.Combine(fullLoc, "resources", "app", "out", "main.js"), fullLoc, displayVersion));
-        candidates.Add((Path.Combine(fullLoc, "resources", "app", "main.js"), fullLoc, displayVersion));
-       } else if (targetId == PatchTargetId.Antigravity && isAgKey) {
-        candidates.Add((Path.Combine(fullLoc, "resources", "bin", "language_server.exe"), fullLoc, displayVersion));
-        candidates.Add((Path.Combine(fullLoc, "resources", "bin", "language_server_windows_x64.exe"), fullLoc, displayVersion));
-        candidates.Add((Path.Combine(fullLoc, "resources", "app", "extensions", "antigravity", "bin", "language_server_windows_x64.exe"), fullLoc, displayVersion));
+        AddRootWithSquirrelCandidates(targetId, fullLoc, displayVersion, candidates);
+       } else if (targetId == PatchTargetId.Antigravity && (isAgKey || isIdeKey)) {
+        AddRootWithSquirrelCandidates(targetId, fullLoc, displayVersion, candidates);
+       } else if (targetId == PatchTargetId.CliAgy && (isAgKey || isIdeKey || isAgyKey)) {
+        AddRootWithSquirrelCandidates(targetId, fullLoc, displayVersion, candidates);
        }
       } catch { }
      }
@@ -1745,7 +2517,7 @@ namespace AntigravityGeminiDns {
    return null;
   }
 
-  static (string Version, string Source) DetectVersion(PatchTargetId targetId, string filePath, string allowRoot, string registryVersion) {
+  static (string Version, string Source) DetectVersion(PatchTargetId targetId, string filePath, string allowRoot, string registryVersion, bool skipLargeGoScan = false) {
    // 1. PE FileVersionInfo for Windows executables.
    if (targetId == PatchTargetId.Antigravity || targetId == PatchTargetId.CliAgy) {
     string peVer = TryReadPeVersionSafe(filePath);
@@ -1847,9 +2619,15 @@ namespace AntigravityGeminiDns {
 
    // 4. Clean-room Go debug/buildinfo module version fallback for Go PE binaries without PE FileVersionInfo.
    if (targetId == PatchTargetId.Antigravity || targetId == PatchTargetId.CliAgy) {
-    string goVer = TryReadGoBuildInfoVersion(filePath);
-    if (!string.IsNullOrWhiteSpace(goVer)) {
-     return (goVer, "GoBuildInfo");
+    bool allowDiskScan = true;
+    if (skipLargeGoScan) {
+     try { allowDiskScan = new FileInfo(filePath).Length <= 16L * 1024 * 1024; } catch { allowDiskScan = false; }
+    }
+    if (allowDiskScan) {
+     string goVer = TryReadGoBuildInfoVersion(filePath);
+     if (!string.IsNullOrWhiteSpace(goVer)) {
+      return (goVer, "GoBuildInfo");
+     }
     }
    }
 
@@ -1857,6 +2635,48 @@ namespace AntigravityGeminiDns {
   }
 
   static readonly byte[] GoBuildInfoMagic = new byte[] { 0xFF, (byte)' ', (byte)'G', (byte)'o', (byte)' ', (byte)'b', (byte)'u', (byte)'i', (byte)'l', (byte)'d', (byte)'i', (byte)'n', (byte)'f', (byte)':' };
+
+  internal static string TryReadGoBuildInfoVersion(ReadOnlySpan<byte> data) {
+   try {
+    if (data.Length < 64) return null;
+    int searchFrom = 0;
+    while (searchFrom <= data.Length - GoBuildInfoMagic.Length) {
+     int rel = data.Slice(searchFrom).IndexOf(GoBuildInfoMagic);
+     if (rel < 0) break;
+     int idx = searchFrom + rel;
+     if (idx + 34 < data.Length && (data[idx + 15] & 0x02) != 0) {
+      int pos = idx + 32;
+      if (TryReadUvarint(data, ref pos, out ulong goVerLen) && goVerLen < 256 && pos + (int)goVerLen < data.Length) {
+       pos += (int)goVerLen;
+       if (TryReadUvarint(data, ref pos, out ulong modLen) && modLen > 0 && modLen <= 65536) {
+        int avail = Math.Min((int)modLen, data.Length - pos);
+        string inlineMod = Encoding.UTF8.GetString(data.Slice(pos, avail));
+        string inlineVer = ExtractGoBuildInfoVersion(inlineMod);
+        if (!string.IsNullOrWhiteSpace(inlineVer)) return inlineVer;
+       }
+      }
+     }
+     int winLen = Math.Min(data.Length - idx, 8192);
+     string text = Encoding.ASCII.GetString(data.Slice(idx, winLen));
+     string ver = ExtractGoBuildInfoVersion(text);
+     if (!string.IsNullOrWhiteSpace(ver)) return ver;
+     searchFrom = idx + GoBuildInfoMagic.Length;
+    }
+   } catch { }
+   return null;
+  }
+
+  static bool TryReadUvarint(ReadOnlySpan<byte> buf, ref int pos, out ulong value) {
+   value = 0;
+   int shift = 0;
+   while (pos < buf.Length && shift <= 63) {
+    byte b = buf[pos++];
+    value |= (ulong)(b & 0x7F) << shift;
+    if ((b & 0x80) == 0) return true;
+    shift += 7;
+   }
+   return false;
+  }
 
   internal static string TryReadGoBuildInfoVersion(string filePath) {
    try {
@@ -1953,15 +2773,12 @@ namespace AntigravityGeminiDns {
   // Never runs elevated, never runs on unsigned/tampered/reparse/non-fixed-drive binaries, and enforces a strict 2.5s timeout.
   internal static string TryReadSignedCliVersion(string filePath, PatchSignatureState sigState, byte[] targetBytes = null) {
    if (sigState != PatchSignatureState.Valid || string.IsNullOrWhiteSpace(filePath)) return null;
-   if (Program.IsAdmin()) return null;
+   if (EffectiveIsAdmin()) return null;
    try {
     string full = Path.GetFullPath(filePath);
     if (!IsLocalFixedDrivePath(full)) return null;
     if (!string.Equals(Path.GetFileName(full), "agy.exe", StringComparison.OrdinalIgnoreCase)) return null;
     PatcherNativeIo.VerifyNoReparseInPath(full, allowMissingTail: false);
-    if (targetBytes != null && !PatchRuleCatalog.BuiltIn.ForTarget(PatchTargetId.CliAgy).Any(r => PatchRuleEvaluator.EvaluateBytesOnly(r, targetBytes, computePredictedBytes: false).SignatureMatched)) {
-     return null;
-    }
     if (!IsSignedByTrustedGooglePublisher(full)) return null;
     var psi = new ProcessStartInfo {
      FileName = full,

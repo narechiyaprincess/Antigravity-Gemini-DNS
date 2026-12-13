@@ -4,7 +4,7 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.Loader;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class OfflineTests {
   public static int RunTrustDependencyContracts(string productAssembly=null) {
    try {
@@ -62,7 +62,7 @@ namespace AntigravityGeminiDns {
    var context=new AssemblyLoadContext("trust-dependencies-"+Guid.NewGuid().ToString("N"),true);
    try {
     var assembly=context.LoadFromAssemblyPath(Path.GetFullPath(file));const BindingFlags flags=BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic;
-    Type TypeOf(string name)=>assembly.GetType("AntigravityGeminiDns."+name,true);
+    Type TypeOf(string name)=>assembly.GetType("AGDNS."+name,true);
     MethodInfo Method(string type,string method)=>TypeOf(type).GetMethod(method,flags);
     foreach(var item in new[]{
      (Type:"ScriptStore",Forbidden:new[]{"ImagePathProvider","OverrideImagePathForTests","ImagePathEntryForTest"}),
@@ -71,8 +71,8 @@ namespace AntigravityGeminiDns {
      Check(!members.Intersect(item.Forbidden).Any(),"trust product boundary: no mutable callback, reset or test entry in "+item.Type);
     }
     bool Calls(string type,string method,string owner,string target)=>B003IL(Method(type,method)).Any(i=>i.Operand is MethodBase m&&m.DeclaringType.FullName==owner&&m.Name==target);
-    Check(Calls("ScriptStore","ImagePath","AntigravityGeminiDns.ScriptStore","RunningImagePath"),"trust product boundary: compiled image default calls kernel image resolver");
-    Check(Calls("CertRevocation","Revocation","AntigravityGeminiDns.CertRevocation","Live"),"trust product boundary: compiled revocation default calls live checker directly");
+    Check(Calls("ScriptStore","ImagePath","AGDNS.ScriptStore","RunningImagePath"),"trust product boundary: compiled image default calls kernel image resolver");
+    Check(Calls("CertRevocation","Revocation","AGDNS.CertRevocation","Live"),"trust product boundary: compiled revocation default calls live checker directly");
     Check(Calls("CertRevocation","RevocationNow","System.DateTime","get_UtcNow"),"trust product boundary: compiled clock default reads UTC directly");
     Check((string)Method("ScriptStore","ImagePath").Invoke(null,null)==ScriptStore.RunningImagePath(),"trust product boundary: actual DLL image resolver matches current kernel identity");
     var before=DateTime.UtcNow;var actual=(DateTime)Method("CertRevocation","RevocationNow").Invoke(null,null);var after=DateTime.UtcNow;

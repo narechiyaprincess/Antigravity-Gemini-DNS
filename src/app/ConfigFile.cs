@@ -4,7 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // v1.4 configuration in one file. Only preferences travel: what this computer did (journal, history, logs, saved addresses, the measured pool,
  // the crash marker, window position, the browser found here, the previous autostart copy) never leaves it and is never imported.
  // Import is all or nothing: a broken file, an unknown schema, a future version or a template the UI would refuse changes nothing.
@@ -37,7 +37,7 @@ namespace AntigravityGeminiDns {
    try{using(var doc=JsonDocument.Parse(json??"")){root=doc.RootElement.Clone();}}
    catch{return Fail("NOT_JSON",L.T("Файл не читается: это не JSON."));}
    if(root.ValueKind!=JsonValueKind.Object||!root.TryGetProperty("Schema",out var sc)||sc.ValueKind!=JsonValueKind.String||sc.GetString()!=Schema)
-    return Fail("NOT_A_CONFIG",L.T("Это не файл настроек Antigravity-Gemini DNS."));
+    return Fail("NOT_A_CONFIG",L.T("Это не файл настроек AGDNS."));
    if(!root.TryGetProperty("Version",out var vv)||vv.ValueKind!=JsonValueKind.Number||!vv.TryGetInt32(out int version)||version<1)
     return Fail("BAD_VERSION",L.T("Не удалось определить версию файла настроек."));
    if(version>Version)return Fail("FUTURE_VERSION",L.T("Файл создан более новой версией программы. Настройки не изменены."));
@@ -113,7 +113,7 @@ namespace AntigravityGeminiDns {
  }
 }
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // v1.4 settings that cannot be used (broken JSON, wrong types, a version this program does not know): the defaults are used, the file is kept
  // as a copy next to the settings and the reason goes to settings-recovery.log. Nothing here throws into the program.
  public static class SettingsRecovery {

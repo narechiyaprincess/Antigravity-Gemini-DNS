@@ -3,7 +3,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public sealed partial class MainForm {
   partial void ReadRecoveryJournalForTests(ref bool handled,ref string journal);
   string ReadRecoveryJournal(){bool handled=false;string journal=null;ReadRecoveryJournalForTests(ref handled,ref journal);return handled?journal:Recovery.ReadJournal();}
@@ -11,8 +11,34 @@ namespace AntigravityGeminiDns {
    try{using(var doc=JsonDocument.Parse(output))return doc.RootElement.TryGetProperty("NrptEffective",out var n)&&n.ValueKind==JsonValueKind.String&&(n.GetString().StartsWith("Policy + Windows resolver answers match")||n.GetString().StartsWith("Alternative hosts entries match Windows resolver"));}catch{return false;}
   }
   internal (long Revision,string Context) CaptureDiagnosticContext()=>(Volatile.Read(ref evidenceSerial),HealthContext());
+  // O1-01 (C01): the diagnostic evidence context as a typed snapshot context. HealthContext()
+  // already binds network revision, route, targets/profile and journal, so it fills both the
+  // network and config revision slots until O1-02 splits the projection per surface.
+  internal SnapshotContext CaptureSnapshotContext(){
+   string context=HealthContext();
+   return new SnapshotContext("mainform-diagnostic",context,context,Volatile.Read(ref evidenceSerial),null,DateTimeOffset.UtcNow);
+  }
+  // O1-02: the main window's fields as a snapshot. Client stays Unknown here because the
+  // bridge path makes no client observation; DNS/TLS layers never claim AppResponseObserved.
+  internal StateSnapshot CaptureStateSnapshot(){
+   var ctx=CaptureSnapshotContext();
+   VerificationState layerState=HasFreshBridgeCheck||ServiceReady?VerificationState.Verified
+    :(Checking||healthRunning)?VerificationState.Running
+    :evidenceUncertain?VerificationState.Unknown:VerificationState.NotRun;
+   var layers=new[]{new LayerVerification("dns",layerState,"",null,DateTimeOffset.UtcNow),new LayerVerification("tls",layerState,"",null,DateTimeOffset.UtcNow)};
+   return new StateSnapshot(ctx,
+    known?ConfigurationState.Ready:ConfigurationState.Unconfigured,
+    !known?SystemChangesState.Unknown:recoveryNeeded?SystemChangesState.Restoring:partialBridge?SystemChangesState.Partial:(isActive||altHostsActive)?SystemChangesState.Applied:needsRestore?SystemChangesState.Applying:SystemChangesState.NoOwnedChanges,
+    !known?ConnectionModeState.Uncertain:altHostsActive?ConnectionModeState.HostsReserve:isActive?ConnectionModeState.ManagedDoH:ConnectionModeState.Direct,
+    ClientState.Unknown,PatcherState.Unchecked,
+    recoveryNeeded?RecoveryState.Required:needsRestore?RecoveryState.Available:RecoveryState.None,
+    busy?BackgroundTaskState.Running:BackgroundTaskState.Terminal,
+    UpdateAreaState.Unknown,layers);
+  }
+  internal StatusProjection CurrentStatusProjection()=>StatusProjection.Project(CaptureStateSnapshot(),CaptureSnapshotContext(),new[]{"dns","tls"});
   internal void ApplyDiagnosticEvidence(string output,(long Revision,string Context) captured){
-   if(captured.Context==null||captured.Revision!=Volatile.Read(ref evidenceSerial)||captured.Context!=HealthContext()){InvalidateNetworkEvidence();return;}
+   var capturedContext=new SnapshotContext("mainform-diagnostic",captured.Context,captured.Context,captured.Revision,null,DateTimeOffset.UtcNow);
+   if(capturedContext.ClassifyAgainst(CaptureSnapshotContext()).Kind!=SnapshotClassification.Current){InvalidateNetworkEvidence();return;}
    checksPassed=DiagnosisPassed(output);networkEvidenceUtc=DateTime.UtcNow;evidenceUncertain=!checksPassed;
   }
   async Task Run(string action){

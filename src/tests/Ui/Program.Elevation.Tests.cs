@@ -1,6 +1,6 @@
 using System;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class Program {
   internal static Action BeforeElevationSpawn;
   static partial void BeforeElevationSpawnForTests()=>BeforeElevationSpawn?.Invoke();

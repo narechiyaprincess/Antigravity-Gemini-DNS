@@ -2,7 +2,7 @@ using System;
 using System.Runtime.InteropServices;
 using System.Threading;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // Event-driven Windows routing-table change subscription (iphlpapi!NotifyRouteChange2)
  // with bounded burst coalescing. Catches Wi-Fi/Ethernet default-route metric switches,
  // VPN/TUN route takeovers, and cellular transitions even when interface IPs do not change.

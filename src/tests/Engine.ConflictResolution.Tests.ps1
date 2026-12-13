@@ -256,10 +256,10 @@ $script:FakeFwRules=@()
 $script:ResolveFirewall=$true
 $fwRes=Invoke-ResolveConflicts
 $script:ResolveFirewall=$false
-$allows=@($script:FakeFwRules | Where-Object {$_.Group -eq 'Antigravity-Gemini DNS'})
+$allows=@($script:FakeFwRules | Where-Object {$_.Group -eq 'AGDNS'})
 Check ($allows.Count -eq 2 -and $script:FakeFwProfiles[0].DefaultOutboundAction -eq 'Block') 'Firewall default-outbound-block adds scoped Allow rules and preserves DefaultOutboundAction'
 $null=Invoke-RollbackConflicts
-Check ((@($script:FakeFwRules | Where-Object {$_.Group -eq 'Antigravity-Gemini DNS'})).Count -eq 0) 'Firewall rollback removes AGDNS scoped Allow rules cleanly'
+Check ((@($script:FakeFwRules | Where-Object {$_.Group -eq 'AGDNS'})).Count -eq 0) 'Firewall rollback removes AGDNS scoped Allow rules cleanly'
 
 Reset-All
 $script:FakeFwProfiles=@([pscustomobject]@{Name='Private';Enabled=$true;DefaultInboundAction='Block';DefaultOutboundAction='Block'})
@@ -269,7 +269,7 @@ $fwBlockErr=''
 try{ $null=Invoke-ResolveConflicts }catch{ $fwBlockErr=$_.Exception.Message }
 $script:ResolveFirewall=$false
 $blk=@($script:FakeFwRules | Where-Object {$_.Name -eq 'Block-443'})[0]
-Check ($fwBlockErr -match 'FIREWALL_BLOCKED' -and $blk.Enabled -eq 'True' -and (@($script:FakeFwRules | Where-Object {$_.Group -eq 'Antigravity-Gemini DNS'})).Count -eq 0) 'Explicit outbound Block rule refuses with FIREWALL_BLOCKED and is never disabled'
+Check ($fwBlockErr -match 'FIREWALL_BLOCKED' -and $blk.Enabled -eq 'True' -and (@($script:FakeFwRules | Where-Object {$_.Group -eq 'AGDNS'})).Count -eq 0) 'Explicit outbound Block rule refuses with FIREWALL_BLOCKED and is never disabled'
 
 # 7b. Firewall Plain DNS mode adds scoped UDP/TCP 53 Allow rules for Dnscache under DefaultOutboundAction=Block
 Reset-All
@@ -278,7 +278,7 @@ $script:FakeFwRules=@([pscustomobject]@{Name='Block-Domain-Only';DisplayName='Do
 $script:Plain=$true;$script:ResolveFirewall=$true
 $null=Invoke-ResolveConflicts
 $script:Plain=$false;$script:ResolveFirewall=$false
-$plainAllows=@($script:FakeFwRules | Where-Object {$_.Group -eq 'Antigravity-Gemini DNS'})
+$plainAllows=@($script:FakeFwRules | Where-Object {$_.Group -eq 'AGDNS'})
 Check ($plainAllows.Count -eq 4 -and (@($plainAllows | Where-Object {$_.RemotePort -eq '53'}).Count -eq 2)) 'Plain DNS firewall resolution ignores inactive Domain block and adds scoped port 53 Allow rules'
 $null=Invoke-RollbackConflicts
 
@@ -364,14 +364,25 @@ Check (($unclosedStripped -join "`n") -match 'keep-after-unclosed\.local') 'AG-P
 $unsh=@(Get-UnshadowedProbeHosts @('daily-cloudcode-pa.googleapis.com') @('.googleapis.com') @())
 Check ($unsh.Count -eq 1 -and $unsh[0] -eq 'daily-cloudcode-pa.googleapis.com') 'AG-P1-11: Applied exact FQDN is not shadowed by skipped broader suffix'
 
-# 17. Final Hardening: Out-of-scope stale AgDns:* rules are cleaned by Invoke-Restore while foreign rules remain untouched
+# 17. (O1-04) Out-of-scope stale AgDns:* rules without journal confirmation are retained and reported by Invoke-Restore; foreign rules untouched
 Reset-All
 $script:FakeRules=@(
  [pscustomobject]@{Name='{stale-out-of-scope}';Namespace=@('orphan.example.test');NameServers=@('193.233.112.67');DisplayName='AgDns deadbeef01';Comment='AgDns:deadbeef01'},
  [pscustomobject]@{Name='{foreign-keep}';Namespace=@('vpn.internal.corp');NameServers=@('10.0.0.53');DisplayName='Corp VPN';Comment='CorpVpn'}
 )
 $restOut=Invoke-Restore
-Check ((@($script:FakeRules | Where-Object {$_.Name -eq '{stale-out-of-scope}'}).Count -eq 0) -and (@($script:FakeRules | Where-Object {$_.Name -eq '{foreign-keep}'}).Count -eq 1)) 'Hardening FH-17: Invoke-Restore sweeps out-of-scope stale AgDns:* rule without touching foreign rules'
+Check ((@($script:FakeRules | Where-Object {$_.Name -eq '{stale-out-of-scope}'}).Count -eq 1) -and (@($script:FakeRules | Where-Object {$_.Name -eq '{foreign-keep}'}).Count -eq 1) -and ($restOut.StaleAgdnsSuspectsRetained -contains '{stale-out-of-scope}') -and !$restOut.PSObject.Properties['StaleRulesCleaned']) 'O1-04 FH-17: Invoke-Restore retains signature-only stale rule without journal confirmation and reports it as suspect; foreign rules untouched'
+
+# 17b. (O1-04) A stale rule confirmed by the journal (owner + intent name + fingerprint) is swept on Restore.
+Reset-All
+[IO.Directory]::CreateDirectory($script:Root) | Out-Null
+$owner='0123456789abcdef0123456789abcdef'
+$confirmedRule=[pscustomobject]@{Name='{11111111-1111-1111-1111-111111111111}';Namespace=@('orphan2.example.test');NameServers=@('193.233.112.67');DisplayName=('AgDns '+$owner);Comment=('AgDns:'+$owner);NameEncoding='Disable'}
+$script:FakeRules=@($confirmedRule,[pscustomobject]@{Name='{foreign-keep2}';Namespace=@('vpn2.internal.corp');NameServers=@('10.0.0.53');DisplayName='Corp VPN';Comment='CorpVpn'})
+$confirmedState=[pscustomobject]@{Schema=2;LeaseVersion=1;LeaseManaged=$false;Leases=@();Owner=$owner;Phase='Restored';Protocol='DoH';Template='https://dns.adguard-dns.com/dns-query';Servers=@('193.233.112.67');Targets=@('orphan2.example.test');Rules=@([pscustomobject]@{Namespace='orphan2.example.test';Name='{11111111-1111-1111-1111-111111111111}';Fingerprint=(Rule-Fingerprint $confirmedRule)});Doh=@([pscustomobject]@{Server='193.233.112.67';Template='https://dns.adguard-dns.com/dns-query';Created=$true;Ownership='Owned'})}
+[IO.File]::WriteAllText($script:StatePath,($confirmedState | ConvertTo-Json -Depth 6),[Text.UTF8Encoding]::new($false))
+$restConfirmed=Invoke-Restore
+Check ((@($script:FakeRules | Where-Object {$_.Name -eq '{11111111-1111-1111-1111-111111111111}'}).Count -eq 0) -and (@($script:FakeRules | Where-Object {$_.Name -eq '{foreign-keep2}'}).Count -eq 1) -and ($restConfirmed.StaleRulesCleaned -contains '{11111111-1111-1111-1111-111111111111}')) 'O1-04: Invoke-Restore sweeps journal-confirmed stale rule (owner+intent+fingerprint); foreign untouched'
 
 # 18. Final Hardening: Get-FwOutboundBlockRules skips loopback-only RemoteAddress and foreign LocalUser sandbox rules
 Reset-All
@@ -503,7 +514,7 @@ try {
  Set-Item -Path function:Remove-NetFirewallRule -Value $origRemoveFw
 }
 
-# 24. HF2-NET-01: Orphaned AGDNS_ALT_HOSTS block (without conflict-backup.json) is preserved on failed NRPT apply rollback and stripped once NRPT apply verifies.
+# 24. HF2-NET-01 (O1-04): Orphaned AGDNS_ALT_HOSTS block (without conflict-backup.json) is preserved on failed NRPT apply rollback and retained after verified apply (no preimage, no marker-only delete).
 Reset-All
 [IO.File]::WriteAllText($script:HostsFixture,"127.0.0.1 localhost`r`n# AGDNS_ALT_HOSTS_BEGIN`r`n142.250.1.10 daily-cloudcode-pa.googleapis.com`r`n# AGDNS_ALT_HOSTS_END`r`n",[Text.UTF8Encoding]::new($false))
 Check (!(Test-Path -LiteralPath $script:ConflictBackupPath)) 'HF2-NET-01 setup: conflict-backup.json absent while orphaned AltHosts block exists'
@@ -519,7 +530,7 @@ try {
 }
 $okAltSt=Enable-State $true $false
 $hostsAfterOk=[IO.File]::ReadAllText($script:HostsFixture,[Text.UTF8Encoding]::new($false))
-Check ($okAltSt.Active -and !($hostsAfterOk -match 'AGDNS_ALT_HOSTS')) 'HF2-NET-01: verified NRPT apply strips orphaned AltHosts block even without conflict-backup.json'
+Check ($okAltSt.Active -and ($hostsAfterOk -match 'AGDNS_ALT_HOSTS_BEGIN') -and ($hostsAfterOk -match 'daily-cloudcode-pa.googleapis.com')) 'O1-04 HF2-NET-01: verified NRPT apply retains orphaned AltHosts block without backup preimage; explicit ResolveHosts is the removal path'
 $null=Invoke-Restore
 
 # 25. HF2-VM-01: Real CIM NRPT rule with $null DirectAccessDnsServers serializes as [] (never {}) and rolls back under strict Windows DAEnable/DnsSecEnable cmdlet constraints (including legacy 1.2.0 backups with "{}").
@@ -660,9 +671,15 @@ $hActive2=[IO.File]::ReadAllText($script:HostsFixture,[Text.UTF8Encoding]::new($
 $hInjected2=$hActive2 -replace '# AGDNS_ALT_HOSTS_END',"198.51.100.77 user-preserved-without-backup.local`r`n# AGDNS_ALT_HOSTS_END"
 [IO.File]::WriteAllText($script:HostsFixture,$hInjected2,[Text.UTF8Encoding]::new($false))
 if(Test-Path -LiteralPath $script:ConflictBackupPath){Remove-Item -LiteralPath $script:ConflictBackupPath -Force}
-$null=Invoke-Restore
+$restNoBackup=Invoke-Restore
 $hAfterRestore=[IO.File]::ReadAllText($script:HostsFixture,[Text.UTF8Encoding]::new($false))
-Check (($hAfterRestore -match '198\.51\.100\.77 user-preserved-without-backup\.local') -and !($hAfterRestore -match '# AGDNS_ALT')) 'C122 BUG-03: Invoke-Restore without conflict-backup.json preserves foreign user line inside AGDNS_ALT_HOSTS markers while removing # AGDNS_ALT'
+Check (($hAfterRestore -match '198\.51\.100\.77 user-preserved-without-backup\.local') -and ($hAfterRestore -match '# AGDNS_ALT') -and $restNoBackup.AltHostsSuspectsRetained -eq $true) 'O1-04 C122 BUG-03: Invoke-Restore without conflict-backup.json retains the whole AGDNS_ALT block (foreign line included) and reports AltHostsSuspectsRetained instead of deleting by marker'
+
+# 29b. (O1-04) Firewall sweep without a readable conflict backup preserves AGDNS-Compat rules and reports them.
+Reset-All
+$script:FakeFwRules=@([pscustomobject]@{Name='AGDNS-Compat-App-HTTPS';DisplayName='AGDNS DoH Outbound Allow';Group='AGDNS';Direction='Outbound';Action='Allow';Enabled='True';Program='Any';Protocol='TCP';RemotePort='443';Profile='Any'})
+$restFw=Invoke-Restore
+Check (((@($script:FakeFwRules | Where-Object {$_.Name -eq 'AGDNS-Compat-App-HTTPS'}).Count -eq 1)) -and ($restFw.FirewallCompatSuspectsRetained -contains 'AGDNS-Compat-App-HTTPS')) 'O1-04: Invoke-Restore without conflict-backup.json preserves AGDNS-Compat firewall rule and reports it as suspect'
 
 # 30. Deep Technical Hardening Audit 1.2.2 (Waves 1-5)
 Reset-All
@@ -705,6 +722,23 @@ try{
  Set-Item -Path function:Get-SystemAnswers -Value $origSysDiag2
 }
 $null=Invoke-RollbackConflicts
+
+# 30.3b (O2-03) ALT address age: exact block with aged UpdatedUtc is Stale (never verified);
+# inside the term it is ActiveExact again; explicit Restore removes it and Enable transitions to managed DoH.
+Reset-All
+$script:AltHosts=$true;$null=Invoke-ResolveConflicts;$script:AltHosts=$false
+$stFresh=Get-Status
+Check ($stFresh.AltHostsActive -and $stFresh.AltHostsState -eq 'ActiveExact') 'O2-03 setup: freshly applied ALT block is ActiveExact'
+$cbAge=Read-ConflictBackup;$cbAge.AltHosts.UpdatedUtc=([DateTime]::UtcNow.AddDays(-30).ToString('o'));Save-ConflictBackup $cbAge
+$stStale=Get-Status
+Check (!$stStale.AltHostsActive -and $stStale.AltHostsState -eq 'Stale') 'O2-03: aged ALT addresses are Stale and never AltHostsActive'
+$cbAge2=Read-ConflictBackup;$cbAge2.AltHosts.UpdatedUtc=([DateTime]::UtcNow.AddDays(-1).ToString('o'));Save-ConflictBackup $cbAge2
+$stFreshAgain=Get-Status
+Check ($stFreshAgain.AltHostsActive -and $stFreshAgain.AltHostsState -eq 'ActiveExact') 'O2-03: ALT block inside the 7-day term is ActiveExact again'
+$cbAge3=Read-ConflictBackup;$cbAge3.AltHosts.UpdatedUtc=([DateTime]::UtcNow.AddDays(-30).ToString('o'));Save-ConflictBackup $cbAge3
+$null=Invoke-Restore
+$dohSt=Enable-State $true $false
+Check (([IO.File]::ReadAllText($script:HostsFixture,[Text.UTF8Encoding]::new($false)) -notmatch '# AGDNS_ALT_HOSTS_BEGIN') -and $dohSt.Active) 'O2-03: explicit Restore removes aged ALT block (backup-confirmed) and Enable transitions to managed DoH'
 
 # 30.5 ResolveFirewall refuses foreign rule colliding with AGDNS-Compat-App-HTTPS name without overwriting
 Reset-All

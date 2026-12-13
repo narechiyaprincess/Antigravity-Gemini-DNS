@@ -4,7 +4,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public sealed partial class MainForm {
   void InitHealth(){
    var options=healthOptions=new HealthOptions{Targets=Program.Hosts};
@@ -189,15 +189,16 @@ namespace AntigravityGeminiDns {
    offer=null;Title(FindingProviderTitle);
    Log("Профиль «"+failed.Name+"» не дал рабочих адресов ("+reason+"). Проверяю остальные профили каталога: только чтение, мост не меняется.");
    SwitchOutcome res;
-   var preferred=ProviderPool.Usable(settings.Pool,DateTime.UtcNow,failed.Name);
+   string poolContext=BenchmarkContext();
+   var preferred=ProviderPool.Usable(settings.Pool,DateTime.UtcNow,failed.Name,poolContext);
    try{using(var live=new LiveTransport())res=await Task.Run(()=>ProviderSwitch.FindAsync(ProviderSwitch.Pool(ProfileCatalog.BuiltIn,settings.SavedAddrs,DateTime.UtcNow),failed.Name,live,new BenchOptions(),ct,preferred));}
    catch(OperationCanceledException){return;}
    catch(Exception e){Log("Другого провайдера найти не удалось: "+e.Message);return;}
    if(res.Kind==SwitchKind.Cancelled||IsDisposed||capturedSerial!=opSerial||assisted!=null&&(assisted.ManualOff||assisted.RecoveryPending))return;
    if(res.Kind==SwitchKind.Offer&&profiles.Any(x=>x.Name==res.Offer.ProfileId)){
-    res.Offer.Reason=reason;offer=res.Offer;
+    res.Offer.Reason=reason;res.Offer.ContextStale=ProviderPool.IsContextStale(settings.Pool,res.Offer.ProfileId,poolContext);offer=res.Offer;
     var info=CodeTable.Lookup("PROVIDER_SWITCH_OFFERED");lastCode=info.Code;
-    SwitchOfferStatus(failed.Name,res.Offer.ProfileId);subLabel.Text=CompactStatusDetail;
+    SwitchOfferStatus(failed.Name,res.Offer.ProfileId,res.Offer.ContextStale);subLabel.Text=CompactStatusDetail;
     Log(info.Title+": «"+res.Offer.ProfileId+"» (проверено профилей: "+res.Checked+"). "+info.Action);
     history.Append("switch-offer",info.Code,true,res.Offer.ProfileId);
    }else{

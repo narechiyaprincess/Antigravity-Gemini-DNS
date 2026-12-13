@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
@@ -6,7 +6,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class OfflineTests {
   sealed class AssistedFixture:IAssistedBackend {
    public AssistedSnapshot State=new("network-a","state-a","baseline-a","Absent",false,false,"{}");
@@ -65,12 +65,30 @@ namespace AntigravityGeminiDns {
     Check(r.Outcome==AssistedOutcome.NoChange&&f.Directs==0&&f.Applies==0,"assisted active policy never labelled Direct");
    }
    {
+    // O2-01: ALT policy is explicit snapshot state, never inferred through ForeignConflict.
+    var f=new AssistedFixture{DirectPass=true,State=new("network-a","state-a","baseline-a","Restored",false,false,"{}"){AltActive=true}};
+    var r=new AssistedCoordinator(f,()=>f.Now).Run(AssistedRequestFixture(AssistedMode.Direct),AcceptAssisted).GetAwaiter().GetResult();
+    Check(r.Outcome==AssistedOutcome.NoChange&&r.Code=="ALT_HOSTS_ACTIVE"&&f.Directs==0&&f.Applies==0&&!r.Changed,"assisted ALT policy never labelled Direct and writes nothing");
+    var f2=new AssistedFixture{DirectPass=true,State=new("network-a","state-a","baseline-a","Restored",false,false,"{}"){AltActive=true}};
+    var r2=new AssistedCoordinator(f2,()=>f2.Now).Run(AssistedRequestFixture(AssistedMode.Auto),AcceptAssisted).GetAwaiter().GetResult();
+    Check(r2.Outcome==AssistedOutcome.Suspended&&r2.Code=="ALT_HOSTS_ACTIVE"&&f2.Directs==0&&f2.Prepares==0&&f2.Applies==0,"assisted Auto suspends on ALT policy without probing or writing");
+    var f3=new AssistedFixture{DirectPass=true,State=new("network-a","state-a","baseline-a","Active",false,false,"{}")};
+    var r3=new AssistedCoordinator(f3,()=>f3.Now).Run(AssistedRequestFixture(AssistedMode.Direct),AcceptAssisted).GetAwaiter().GetResult();
+    Check(r3.Outcome==AssistedOutcome.NoChange&&r3.Code=="ACTIVE_POLICY_IS_NOT_DIRECT"&&f3.Directs==0&&f3.Applies==0,"assisted partial native policy never labelled Direct");
+   }
+   {
     var f=new AssistedFixture{Portal=true};var r=new AssistedCoordinator(f,()=>f.Now).Run(AssistedRequestFixture(AssistedMode.Auto),AcceptAssisted).GetAwaiter().GetResult();
     Check(r.Outcome==AssistedOutcome.Suspended&&f.Prepares==0&&f.Applies==0,"assisted uncertain portal suspends without repair");
    }
    {
     var f=new AssistedFixture();var r=new AssistedCoordinator(f,()=>f.Now).Run(AssistedRequestFixture(),(p,t)=>Task.FromResult(false)).GetAwaiter().GetResult();
     Check(r.Outcome==AssistedOutcome.Refused&&f.Applies==0&&f.State.Revision=="state-a","assisted explicit trust refusal preserves baseline");
+     {
+      var fExp=new AssistedFixture();var rExp=new AssistedCoordinator(fExp,()=>fExp.Now).Run(AssistedRequestFixture(),(p,t)=>{fExp.Now=fExp.Now.AddMinutes(10);return Task.FromResult(true);}).GetAwaiter().GetResult();
+      Check(rExp.Outcome==AssistedOutcome.StalePreview&&fExp.Applies==0&&!rExp.Changed,"assisted expired preview refused before apply with zero writes");
+      var fSwap=new AssistedFixture();var rSwap=new AssistedCoordinator(fSwap,()=>fSwap.Now).Run(AssistedRequestFixture(),(p,t)=>{fSwap.State=fSwap.State with{Revision="swapped-after-plan"};return Task.FromResult(true);}).GetAwaiter().GetResult();
+      Check(rSwap.Outcome==AssistedOutcome.StalePreview&&fSwap.Applies==0&&!rSwap.Changed,"assisted provider/context swap between plan and apply refused before apply with zero writes");
+     }
    }
    {
     var f=new AssistedFixture();var c=new AssistedCoordinator(f,()=>f.Now);var r=c.Run(AssistedRequestFixture(),AcceptAssisted).GetAwaiter().GetResult();
@@ -328,7 +346,28 @@ namespace AntigravityGeminiDns {
     foreach(var changed in new[]{provider with{EndpointIdentity=provider.EndpointIdentity+"?changed"},provider with{Bootstrap=ImmutableArray.Create("8.8.8.8")},provider with{ClaimedCapabilities=ImmutableArray.Create("changed")}})
      Check(original!=ConnectionTrust.PreparedKey(prepared with{Compile=prepared.Compile with{Providers=ImmutableArray.Create(changed)}}),"connect changed provider identity cannot inherit grant");
     Check(ConnectionTrust.RequestKey(selected)!=ConnectionTrust.RequestKey(selected with{Targets=ImmutableArray.Create("different.example")}),"connect changed scope cannot inherit grant");
-   }
+    }
+    {
+     // O2-06: one local vertical without any AGDNS service: clean Direct -> agreed managed DoH
+     // -> external failure observed with zero writes -> local restore. The fixture backend is
+     // fully in-memory, so zero unexpected outbound is structural; counters pin every stage.
+     var trace=new List<string>();
+     var f=new AssistedFixture{DirectPass=true};
+     var direct=new AssistedCoordinator(f,()=>f.Now).Run(AssistedRequestFixture(AssistedMode.Auto),(p,t)=>Task.FromResult(true)).GetAwaiter().GetResult();
+     trace.Add(direct.Outcome.ToString());
+     Check(direct.Outcome==AssistedOutcome.DirectVerified&&f.Directs==1&&f.Prepares==0&&f.Applies==0&&!direct.Changed,"O2-06 stage1 clean Direct verified with zero writes");
+     var managed=new AssistedCoordinator(f,()=>f.Now).Run(AssistedRequestFixture(AssistedMode.Native),AcceptAssisted).GetAwaiter().GetResult();
+     trace.Add(managed.Outcome.ToString());
+     Check(managed.Outcome==AssistedOutcome.NativeVerified&&f.Applies==1&&f.State.Active,"O2-06 stage2 agreed managed DoH applied and verified");
+     var fFail=new AssistedFixture{Portal=true};
+     var failed=new AssistedCoordinator(fFail,()=>fFail.Now).Run(AssistedRequestFixture(AssistedMode.Auto),AcceptAssisted).GetAwaiter().GetResult();
+     trace.Add(failed.Outcome.ToString());
+     Check(failed.Outcome==AssistedOutcome.Suspended&&fFail.Directs==1&&fFail.Prepares==0&&fFail.Applies==0&&!failed.Changed,"O2-06 stage3 external failure (portal) observed locally with zero writes");
+     var restored=new AssistedCoordinator(f,()=>f.Now).Run(AssistedRequestFixture(AssistedMode.Disable),AcceptAssisted).GetAwaiter().GetResult();
+     trace.Add(restored.Outcome.ToString());
+     Check(restored.Outcome==AssistedOutcome.DisabledVerified&&f.Disables==1&&f.State.Phase=="Restored"&&!f.State.Active,"O2-06 stage4 local restore returns to the clean baseline");
+     Check(trace.SequenceEqual(new[]{"DirectVerified","NativeVerified","Suspended","DisabledVerified"})&&f.Directs==1&&f.Prepares==1&&f.Applies==1&&f.Disables==1,"O2-06 vertical trace is exact: one probe, one apply, one disable, no other backend work");
+    }
   }
   static void RunAssistedContracts() {
    Task.Run(RunAssistedContractsCore).GetAwaiter().GetResult();

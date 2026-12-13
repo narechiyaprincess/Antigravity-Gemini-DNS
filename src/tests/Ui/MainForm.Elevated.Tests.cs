@@ -1,6 +1,6 @@
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public sealed partial class MainForm {
   internal IElevatedStartupBackend ElevatedBackend;
   partial void InitializeElevatedBackendForTests()=>ElevatedBackend=elevatedBackend;

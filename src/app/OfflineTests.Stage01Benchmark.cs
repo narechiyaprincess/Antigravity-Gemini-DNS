@@ -8,7 +8,7 @@ using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class OfflineTests {
   sealed class BenchmarkClock:TimeProvider {
    readonly List<DeadlineTimer> timers=new List<DeadlineTimer>();

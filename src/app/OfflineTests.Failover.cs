@@ -3,13 +3,16 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // v1.3 Autonomy: the Top-3 pool, the bogus-answer classes and the failover guard. Clock passed in; the health probe is the test fake of RunHealthTests.
  public static partial class OfflineTests {
 
   static BenchRun RunOf(params ProfileResult[] results)=>new BenchRun{Id="t",Results=results,StartedUtc=DateTime.UtcNow.ToString("o")};
 
   static void RunAutonomyTests() {
+   RunForwarderPrototypeTests();
+   RunAutoReservePolicyTests();
+   RunSoakTests();
    var now=new DateTime(2026,10,15,12,0,0,DateTimeKind.Utc);
 
    var transport=new PinQueueTransport();transport.Good.Add("1.1.1.1");
@@ -36,6 +39,22 @@ namespace AntigravityGeminiDns {
    Check(ProviderPool.Usable(stored,now,"a").SequenceEqual(new[]{"b"}),"autonomy: the profile that just failed is never taken from the pool");
    Check(ProviderPool.Usable(new List<PoolEntry>(),now,null).Length==0&&ProviderPool.Usable(null,now,null).Length==0,"autonomy: an empty or missing pool gives no candidates");
    Check(ProviderPool.Usable(new List<PoolEntry>{new PoolEntry{Id="z",Utc=now.AddDays(-7).ToString("o")}},now,null).SequenceEqual(new[]{"z"}),"autonomy: an entry exactly 7 days old is still usable");
+    // O7-01 context ranking: same-context proof first, legacy untagged next, other-network proof last.
+    var ctxPool=new List<PoolEntry>{
+     new PoolEntry{Id="othernet",Utc=now.AddDays(-1).ToString("o"),Context="net-b|t"},
+     new PoolEntry{Id="legacy",Utc=now.AddDays(-1).ToString("o")},
+     new PoolEntry{Id="samenet",Utc=now.AddDays(-2).ToString("o"),Context="net-a|t"},
+     new PoolEntry{Id="samenet2",Utc=now.AddDays(-3).ToString("o"),Context="net-a|t"}};
+    Check(ProviderPool.Usable(ctxPool,now,null,"net-a|t").SequenceEqual(new[]{"samenet","samenet2","legacy","othernet"}),"O7-01: pool proof from the current context ranks before legacy and other-network proof");
+    Check(ProviderPool.Usable(ctxPool,now,null).SequenceEqual(new[]{"othernet","legacy","samenet","samenet2"}),"O7-01: without a current context the saved order is kept");
+    Check(ProviderPool.IsContextStale(ctxPool,"othernet","net-a|t")&&!ProviderPool.IsContextStale(ctxPool,"samenet","net-a|t")&&!ProviderPool.IsContextStale(ctxPool,"legacy","net-a|t")&&!ProviderPool.IsContextStale(ctxPool,"missing","net-a|t"),"O7-01: stale proof is exactly the other-context entry");
+    var ctxMade=ProviderPool.From(RunOf(Res("a",1)),now,"net-a|t");
+    Check(ctxMade.Count==1&&ctxMade[0].Context=="net-a|t","O7-01: pool entries carry the measurement context");
+    var dupPool=new List<PoolEntry>{
+     new PoolEntry{Id="x",Utc=now.AddDays(-1).ToString("o"),Context="net-b|t"},
+     new PoolEntry{Id="legacy",Utc=now.AddDays(-1).ToString("o")},
+     new PoolEntry{Id="x",Utc=now.AddDays(-2).ToString("o"),Context="net-a|t"}};
+    Check(ProviderPool.Usable(dupPool,now,null,"net-a|t").SequenceEqual(new[]{"x","legacy"}),"OX-05: duplicate pool id upgrades to its best (same-context) tier");
 
    // the check order: the pool first in pool order, then the rest of the catalog in its order
    var cat=new[]{"A","B","C","D"}.Select(x=>new ProfileSpec{Id=x}).ToList();

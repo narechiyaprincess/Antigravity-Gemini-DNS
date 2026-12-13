@@ -8,7 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public sealed partial class MainForm {
   Panel logsPanel;
   Label logsTitle;
@@ -312,7 +312,8 @@ namespace AntigravityGeminiDns {
    catch(Exception e){if(!IsDisposed){LogEvent(L.T("Не удалось подготовить отчёт для поддержки"),"Support report error: "+e.GetType().Name+": "+e.Message,"ERR");if(windowSession.Interactive)CompactDialog.Alert(this,Text,L.En?"Could not prepare the report. See Logs and retry.":"Не удалось подготовить отчёт. См. Логи и повторите.",danger:true);}}
    finally{
     reportMaskRegenerator=null;reportCts=null;reportRunning=false;
-    if(!IsDisposed)UpdateSupportReportUi();
+    // Refresh reads a fresh snapshot (UpdateButtons); its failure must not fault the report task or mask the handled error.
+    if(!IsDisposed){try{UpdateSupportReportUi();}catch{}}
    }
   }
   internal ReportInput CollectReportInput(){
@@ -347,7 +348,7 @@ namespace AntigravityGeminiDns {
    using(var dlg=new ReportPreviewForm(text,reportMaskRegenerator)){
     if(dlg.ShowDialog(this)==DialogResult.OK){
      string finalReport=dlg.ReportText;
-     using(var sfd=new SaveFileDialog{Title=L.T("Сохранить отчёт для поддержки"),Filter=L.T("Текстовый файл (*.txt)|*.txt"),FileName="AntigravityGeminiDns-report-"+DateTime.Now.ToString("yyyyMMdd-HHmm")+".txt",OverwritePrompt=true}){
+     using(var sfd=new SaveFileDialog{Title=L.T("Сохранить отчёт для поддержки"),Filter=L.T("Текстовый файл (*.txt)|*.txt"),FileName="AGDNS-report-"+DateTime.Now.ToString("yyyyMMdd-HHmm")+".txt",OverwritePrompt=true}){
       if(sfd.ShowDialog(this)==DialogResult.OK){
        try{File.WriteAllText(sfd.FileName,finalReport,new System.Text.UTF8Encoding(true));Log(CodeTable.Lookup("REPORT_SAVED").Title+": "+sfd.FileName);history.Append("report","REPORT_SAVED",true,"");CompactDialog.Alert(this,Text,CodeTable.Lookup("REPORT_SAVED").Text+"\n"+CodeTable.Lookup("REPORT_SAVED").Action);}
        catch(Exception e){Log("Отчёт не сохранён: "+e.Message);CompactDialog.Alert(this,Text,CodeTable.Lookup("REPORT_SAVE_FAILED").Text+"\n"+CodeTable.Lookup("REPORT_SAVE_FAILED").Action,danger:true);}

@@ -5,7 +5,7 @@ using System.Drawing.Drawing2D;
 using System.Linq;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
 
  // The drop-down of the profile: the chosen name, and at its right a short detail with a coloured dot (the ping); every row of the list carries its own detail
  // («—» while it is not known). The detail comes from Detail(i) and can change while the list is open (RefreshDetails).

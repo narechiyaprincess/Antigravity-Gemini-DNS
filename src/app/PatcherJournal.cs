@@ -12,7 +12,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Win32.SafeHandles;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public sealed class PatcherException : IOException {
   public string Code { get; }
   public PatcherException(string code, string message, Exception inner = null)

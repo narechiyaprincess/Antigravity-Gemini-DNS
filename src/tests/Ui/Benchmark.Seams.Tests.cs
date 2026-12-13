@@ -12,7 +12,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class Benchmark {
   internal static void RankForTest(ProfileResult[] results)=>Rank(results);
  }

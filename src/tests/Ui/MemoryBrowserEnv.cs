@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // Test and smoke source: values set in code, nothing read from the computer.
  public sealed class MemoryBrowserEnv:IBrowserEnv {
   readonly Dictionary<string,object> reg=new Dictionary<string,object>(StringComparer.OrdinalIgnoreCase);

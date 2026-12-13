@@ -2,7 +2,7 @@ using System;
 using System.Drawing;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  internal sealed partial class ProviderConsentForm:CompactDialog {
   internal readonly TextBox Details=new();
   internal readonly PillButton Allow=new(),CancelChoice=new();
@@ -21,7 +21,7 @@ namespace AntigravityGeminiDns {
    var sbGap=new Panel{Dock=DockStyle.Right,Width=4,BackColor=Theme.Card};
    card.Controls.Add(Details);card.Controls.Add(sbGap);card.Controls.Add(detailsScroll);Details.BringToFront();
    var scopeCard=new RoundPanel{Dock=DockStyle.Top,Height=42,Padding=new Padding(10,5,10,5),Fill=Theme.Card,Border=Theme.Divider,Radius=Theme.RadiusCtrl};
-   var scopeLbl=new Label{Dock=DockStyle.Fill,Text=L.En?"1. Scope: only selected Google/Antigravity domains use this DoH resolver.":"1. Область: через выбранный DoH-резолвер идут только выбранные домены.",ForeColor=Theme.TextSub,Font=Theme.FontMeta(),UseMnemonic=false};
+   var scopeLbl=new Label{Dock=DockStyle.Fill,Text=L.En?"1. Scope: only selected Google/Antigravity domains use the selected resolver.":"1. Область: через выбранный резолвер идут только выбранные домены.",ForeColor=Theme.TextSub,Font=Theme.FontMeta(),UseMnemonic=false};
    scopeCard.Controls.Add(scopeLbl);
    var spacer1=new Panel{Dock=DockStyle.Top,Height=6,BackColor=Theme.Bg};
    var trustCard=new RoundPanel{Dock=DockStyle.Top,Height=42,Padding=new Padding(10,5,10,5),Fill=Theme.StatusInfoBg,Border=Theme.Divider,Radius=Theme.RadiusCtrl};
@@ -47,7 +47,7 @@ namespace AntigravityGeminiDns {
    SizeChanged+=(_,__)=>fitHeadline();
    DpiChangedAfterParent+=(_,__)=>fitHeadline();
    var actions=new TableLayoutPanel{Dock=DockStyle.Bottom,Height=58,Padding=new Padding(10,10,10,14),ColumnCount=2,RowCount=1,BackColor=Theme.Bg};
-   actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,50));actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,50));actions.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+   actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,36));actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,64));actions.RowStyles.Add(new RowStyle(SizeType.Percent,100));
    CancelChoice.Text=L.En?"Cancel":"Отмена";CancelChoice.Font=Theme.F(9.5f,true);CancelChoice.SetFill(Theme.Raised);CancelChoice.ForeColor=Theme.Text;CancelChoice.Dock=DockStyle.Fill;CancelChoice.Margin=new Padding(4,0,4,0);CancelChoice.TabIndex=0;CancelChoice.AccessibleRole=AccessibleRole.PushButton;
    Allow.Text=L.En?"Allow & connect":"Разрешить и подключить";Allow.Font=Theme.F(9.5f,true);Allow.SetFill(Theme.Accent);Allow.ForeColor=Theme.ActionOn;Allow.Dock=DockStyle.Fill;Allow.Margin=new Padding(4,0,4,0);Allow.TabIndex=1;Allow.AccessibleRole=AccessibleRole.PushButton;
    CancelChoice.Click+=(_,__)=>Finish(false);Allow.Click+=(_,__)=>Finish(true);

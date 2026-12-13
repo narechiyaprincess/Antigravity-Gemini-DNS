@@ -8,7 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class OfflineTests {
   sealed class ReadUiScope:IDisposable {
    readonly Action closed;internal ReadUiScope(Action closed){this.closed=closed;}

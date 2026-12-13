@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class OfflineTests {
   sealed class CloseoutRecoveryFixture:IAssistedBackend,IAssistedRecoveryBackend {
    internal readonly AssistedFixture Inner=new(){Child=new(1460,"NO_MATCHING_OPERATION_RECEIPT",false,true)};

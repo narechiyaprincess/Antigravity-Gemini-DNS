@@ -17,7 +17,7 @@ using System.Threading.Tasks;
 using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public enum ConflictLayer {
   Nrpt,
   Hosts,
@@ -1467,7 +1467,7 @@ namespace AntigravityGeminiDns {
     ZapretWalFaultHook?.Invoke("after-wal-prepare");
 #endif
 
-    int applied=0;
+    int applied=0;ZapretTxnResult txnResult;
     try{
      foreach(var item in planned){
       var ftxn=item.Txn;
@@ -1513,10 +1513,10 @@ namespace AntigravityGeminiDns {
 #endif
      store.SetTxn(null);
      store.Persist();
-     return new ZapretTxnResult{Ok=true,Code="CONFLICT_RESOLVED",AppliedCount=applied};
+     txnResult=new ZapretTxnResult{Ok=true,Code="CONFLICT_RESOLVED",AppliedCount=applied};
     }catch(Exception ex){
      bool compOk=CompensateFailedApply(txn,store,preSnapshot,ex.Message);
-     return new ZapretTxnResult{
+     txnResult=new ZapretTxnResult{
       Ok=false,
       Code=compOk?"ZAPRET_EXCLUSION_FAILED":"ZAPRET_PARTIAL_RECOVERY_REQUIRED",
       Detail=ex.Message,
@@ -1524,6 +1524,12 @@ namespace AntigravityGeminiDns {
       RecoverablePartial=!compOk
      };
     }
+#if TESTS
+    // O1-05 terminal seam: fired after the durable commit/compensate outcome is persisted and
+    // outside the compensation catch, so a simulated crash here cannot be compensated away.
+    ZapretWalFaultHook?.Invoke(txnResult.Ok?"after-journal-commit":"after-compensation");
+#endif
+    return txnResult;
    }catch(Exception ex){
     return new ZapretTxnResult{Ok=false,Code="ZAPRET_EXCLUSION_FAILED",Detail=ex.Message};
    }

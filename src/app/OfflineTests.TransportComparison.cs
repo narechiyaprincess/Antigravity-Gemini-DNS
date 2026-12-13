@@ -7,7 +7,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  public static partial class OfflineTests {
   // Explicit fixture entry point. The server/trust fixture is confined to the disposable guest.
   internal static async Task<int> RunTransportComparison(string url) {

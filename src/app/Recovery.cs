@@ -9,7 +9,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  // Windows kernel boot identifier (SystemBootEnvironmentInformation = 90): immutable per OS boot,
  // immune to NTP / manual wall-clock jumps, accessible without admin privileges.
  internal static class BootIdentity {

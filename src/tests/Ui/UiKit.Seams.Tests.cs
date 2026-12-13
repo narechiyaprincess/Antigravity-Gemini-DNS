@@ -10,9 +10,10 @@ using System.Linq;
 using System.Text.Json;
 using System.Windows.Forms;
 
-namespace AntigravityGeminiDns {
+namespace AGDNS {
  internal sealed partial class LogoBox {
   internal bool AmbientRunning=>false;
+  internal float RingPulseValueForTest=>ringPulse.Value;
  }
  internal sealed partial class PillButton {
   internal void PaintForSnapshot(Graphics g)=>OnPaint(new PaintEventArgs(g,new Rectangle(0,0,Width,Height)));

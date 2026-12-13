@@ -11,7 +11,7 @@ function Open-VerifiedRegistryStand {
   $marker='DNS bridge for Antigravity, Gemini and Google services on Windows (test build)'
   if([Diagnostics.FileVersionInfo]::GetVersionInfo($exe.Path).Comments -cne $marker){throw 'TEST_STAND_BUILD_FLAVOR_REQUIRED'}
   # Folder builds bind a separate main assembly; published single-file stands have none beside them.
-  $dllPath=Join-Path (Split-Path -Parent $exe.Path) 'AntigravityGeminiDns.dll'
+  $dllPath=Join-Path (Split-Path -Parent $exe.Path) 'AGDNS.dll'
   if(Test-Path -LiteralPath $dllPath){
    if($ExpectedDllSha256 -notmatch '^[a-fA-F0-9]{64}$' -or $ExpectedDllBytes -le 0){throw 'TEST_STAND_ASSEMBLY_IDENTITY_REQUIRED'}
    $dll=Open-GateArtifactLease -Path $dllPath;$leases.Add($dll)
