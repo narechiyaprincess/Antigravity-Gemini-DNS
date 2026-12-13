@@ -56,6 +56,6 @@ try{
  }
  Write-Output ('PACKAGE_CONTRACT_PASS '+$zipPath)
 }catch{
- Write-Error $_.Exception.Message
+ [Console]::Error.WriteLine($_.Exception.Message)
  exit 1
 }

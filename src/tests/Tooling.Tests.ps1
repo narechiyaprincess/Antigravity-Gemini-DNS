@@ -113,7 +113,8 @@ $tamperDir=Join-Path $scratch 'tamper';[IO.Directory]::CreateDirectory($tamperDi
 Copy-Item -LiteralPath $zipPath -Destination (Join-Path $tamperDir ([IO.Path]::GetFileName($zipPath)))
 $tamperSums=Join-Path $tamperDir 'SHA256SUMS.txt'
 $sumText=Get-Content -Raw -LiteralPath (Join-Path $packOut 'SHA256SUMS.txt')
-[IO.File]::WriteAllText($tamperSums,('0'+$sumText.Substring(1)))
+$flipped=if($sumText[0] -eq '0'){'1'}else{'0'}
+[IO.File]::WriteAllText($tamperSums,($flipped+$sumText.Substring(1)))
 $r=Invoke-BoundedProcess -FilePath $shell -Arguments ('-NoProfile -File "'+$validator+'" -ZipPath "'+(Join-Path $tamperDir ([IO.Path]::GetFileName($zipPath)))+'"') -WindowsPowerShell
 Check ($r.ExitCode -ne 0 -and ($r.Stdout+$r.Stderr+$r.Error) -match 'SUMS_ZIP_HASH_MISMATCH') 'O6-02 validator rejects tampered SHA256SUMS'
 $partial=Join-Path $scratch 'partial package'
