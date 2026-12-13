@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/brand/readme-hero-1.2.2.jpg" alt="Antigravity-Gemini DNS 1.2.2 — выборочный DNS/DoH-мост и встроенный патчер для Windows 10/11 x64" width="100%">
+  <img src="assets/brand/readme-hero-1.2.2.jpg" alt="AGDNS 1.2.3 — выборочный DNS/DoH-мост и встроенный патчер для Windows 10/11 x64" width="100%">
 </p>
 
 <p align="center">
@@ -9,7 +9,7 @@
 
 <p align="center">
   <b>Windows 10 (1809+) / 11 x64 · Portable EXE (.NET включён) · Open Source (MIT)</b><br>
-  <sub>Документация подготовлена к выпуску <b>1.2.2</b> (публикация на GitHub Releases выполняется отдельно; последняя опубликованная версия — <a href="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.1">v1.2.1</a>).</sub>
+  <sub>Текущая опубликованная версия — <a href="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.3">v1.2.3</a>.</sub>
 </p>
 
 <p align="center">
@@ -70,7 +70,7 @@
 - <img src="assets/icons/globe.svg" width="16" height="16" alt=""> **Точечный DNS/DoH-мост (Windows 10 1809+ и Windows 11).** На Windows 11 применяются правила NRPT и системный DoH (`AllowFallbackToUdp=false`). На Windows 10 без нативного DoH используется Plain DNS через NRPT с автоматическим каскадом в запасной режим `hosts` (`DoH + TLS`, с проверкой через системный резолвер и сохранением пользовательских строк `hosts` при откате).
 - <img src="assets/icons/gauge.svg" width="16" height="16" alt=""> **Каталог из 17 проверенных профилей, свои DoH-профили и замер.** Актуальный каталог `2026.12.08.1` включает **7 основных** и **10 резервных** профилей. В **Настройках** и CLI можно добавлять собственные HTTPS DoH-профили с проверкой L1–L4, импортом и экспортом. Замер проверяет DoH, TLS и HTTP-ответы (с сетевым бюджетом 10 с, `MaxParallel = 4`), понижает в рейтинге профили с Google `/sorry` и `HTTP 429` и поддерживает трёхступенчатый failover (**Top-3 → Основной пул → Резервный пул**).
 - <img src="assets/icons/check.svg" width="16" height="16" alt=""> **Устранение сетевых конфликтов и частичный мост.** Выявляет мешающие правила NRPT (включая остатки AG Unlocker), записи `hosts`, DoH-конфликты, неработающие прокси, правила Windows Firewall (`DefaultOutboundAction=Block`), Zapret / Zapret 2 (с WAL-транзакциями и поддержкой защищённых каталогов через UAC) и строгий VPN kill switch. Диалог **«Устранить…»** делает резервные копии и откатывает их при отключении моста; при частичном перекрытии доменов доступен режим `PARTIAL_BRIDGE_ACTIVE`.
-- <img src="assets/icons/power.svg" width="16" height="16" alt=""> **Встроенный патчер клиентов (вкладка «Патч»).** Локальное сканирование, предпросмотр **«Анализ»** (`Dry-Run`), применение и откат для **Antigravity**, **Antigravity IDE** и **CLI (`agy`)** (включая `agy 1.5.25+` и синхронизацию парных копий `~/.gemini/bin/agy.exe` и `%LOCALAPPDATA%\agy\bin\agy.exe`), потоковый расчёт SHA-256 и изолированное хранилище бэкапов.
+- <img src="assets/icons/power.svg" width="16" height="16" alt=""> **Встроенный патчер клиентов (вкладка «Патч»).** Локальное сканирование, предпросмотр **«Анализ»** (`Dry-Run`), применение и откат для **Antigravity** (`2.40+`), **Antigravity IDE** и **CLI (`agy`)** (`1.5.25+` / `1.5.30+` с синхронизацией парных копий `~/.gemini/bin/agy.exe` и `%LOCALAPPDATA%\agy\bin\agy.exe`), устойчивые fail-closed сигнатуры, потоковый расчёт SHA-256 и изолированное хранилище бэкапов.
 - <img src="assets/icons/info.svg" width="16" height="16" alt=""> **Послойная диагностика L1–L5 и 10-слойный Doctor.** Чёткое разделение DoH/DNS (L1), системной политики Windows (L2), TLS SNI (L3) и HTTP-ответов (L4) с выявлением антибот-редиректов `/sorry`, `HTTP 429` и рассогласования `IP A ≠ IP B`. Оверлей **«Логи»** скрывает секреты и формирует редактируемый отчёт для поддержки без блокировки окна.
 - <img src="assets/icons/gear.svg" width="16" height="16" alt=""> **Интерфейс, трей и автоматизация.** Полная локализация RU/EN (96–200% DPI), отключаемые **«Анимации интерфейса»** (`0%` CPU в простое и трее, снижение нагрузки CPU в активном окне на `43%`), офлайн-история изменений и встроенная проверка обновлений во вкладке **«Инфо»**, значок в трее, обычный и повышенный автозапуск, перенос настроек (`--config-export` / `--config-import`) и CLI.
 
@@ -125,9 +125,9 @@ flowchart TD
 DNS-мост открывает сетевой маршрут, но клиенты Antigravity дополнительно выполняют локальную проверку региона. Вкладка **«Патч»** (и команды `--patcher-*`) решает эту задачу отдельно от сетевого слоя:
 
 - **Три независимые цели:**
-  - **Antigravity** (`resources\bin\language_server.exe`, правило `antigravity-ls-region-x64`);
+  - **Antigravity** (`resources\bin\language_server.exe`, правила `antigravity-ls-region-x64` и `antigravity-ls-region-240-x64` для `2.40+`);
   - **Antigravity IDE** (`resources\app\out\main.js`, правило `antigravity-ide-region-js`, определение версии по `product.json` (`ideVersion`) и очистка Electron JS-кэшей);
-  - **CLI (`agy`)** (`agy.exe`, правила `agy-cli-eligibility-x64` и `agy-cli-eligibility-1525-x64` для `1.5.25+`, с автоматической синхронизацией парных копий `~/.gemini/bin/agy.exe` и `%LOCALAPPDATA%\agy\bin\agy.exe` для корректной работы **Antigravity IDE** и диагностикой занявшего файл процесса при `TARGET_IN_USE`).
+  - **CLI (`agy`)** (`agy.exe`, правила `agy-cli-eligibility-x64`, `agy-cli-eligibility-1525-x64` и `agy-cli-eligibility-1530-x64` для `1.5.30+`, с автоматической синхронизацией парных копий `~/.gemini/bin/agy.exe` и `%LOCALAPPDATA%\agy\bin\agy.exe` для корректной работы **Antigravity IDE** и диагностикой занявшего файл процесса при `TARGET_IN_USE`).
 - **Изоляция и безопасность:** патчер не меняет NRPT, DoH или `hosts`. Его данные хранятся в `%ProgramData%\AntigravityDnsUnlocker\patcher\` (`patcher-journal.json` с CAS, `patcher.lock`, резервные копии оригиналов по SHA-256). Перед записью доступен **«Анализ»** (`Dry-Run`) с предпросмотром изменений и контрольных сумм; симлинки и reparse points отклоняются; правила обхода авторизации программно запрещены; расчёт SHA-256 выполняется потоково без загрузки всего `agy.exe` (268+ МиБ) в память; неизвестные сборки отклоняются без записи (`NoVerifiedRuleForBuild`).
 - **Ограничения патчера:**
   - Модификация подписанных бинарных файлов (`agy.exe`, `language_server.exe`) снимает их цифровую подпись Authenticode (в деталях отображается нейтральный статус *«снята патчем AGDNS (Google LLC)»*); при откате оригинала подпись полностью восстанавливается.
@@ -188,22 +188,22 @@ DNS-мост открывает сетевой маршрут, но клиент
 
 ## Установка и начало работы
 
-Готовые сборки опубликованных выпусков доступны на странице [GitHub Releases](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases). Версия `1.2.2` подготовлена к выпуску (портативный архив `AntigravityGeminiDns-1.2.2-win-x64.zip`, архив исходников `AntigravityGeminiDns-1.2.2-src.zip` и `SHA256SUMS.txt`); до публикации `v1.2.2` последним доступным релизом остаётся [`v1.2.1`](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.1) (одиночный EXE).
+Версия [`v1.2.3`](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.3) доступна как портативный `AGDNS-1.2.3-win-x64.exe` (и архив `AGDNS-1.2.3-win-x64.zip`).
 
 ### Первый запуск
 
-1. Скачайте релиз со страницы [GitHub Releases](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases) и сверьте контрольную сумму SHA-256 (по `SHA256SUMS.txt` для комплекта `1.2.2` или `digest` на странице релиза `1.2.1`):
+1. Скачайте EXE со страницы релиза и сверьте SHA-256 с `0A95D903736931639A695D7F1F830D97C3557770B9DA8C9CA37E0EDFDD569504`:
    ```powershell
-   Get-FileHash .\AntigravityGeminiDns-1.2.2-win-x64.zip -Algorithm SHA256
+   Get-FileHash .\AGDNS-1.2.3-win-x64.exe -Algorithm SHA256
    ```
-2. Поместите `AntigravityGeminiDns.exe` (распакованный из архива или собранный из исходного кода) в постоянную папку, доступную вашей учётной записи для записи (например, `D:\Tools\AGDNS\`, не в `Temp` и не в `Program Files`).
+2. Поместите скачанный EXE в постоянную папку, доступную вашей учётной записи для записи, например `D:\Tools\AGDNS\`.
 3. На вкладке **«Замер»** запустите проверку профилей (7 основных; при необходимости раскройте **«Резервный пул (10)»** или добавьте свой профиль в **Настройках → Свои DNS-профили**).
 4. На вкладке **«Мост»** выберите провайдера и нужные сервисы (`Antigravity`, `Antigravity IDE`, `CLI (agy)`, `Gemini Desktop`, `Браузер`), нажмите **«Подключить мост»** и подтвердите согласие провайдеру и UAC.
 5. Дождитесь статуса **«Мост подключён»** и проверьте работу сервиса. Если клиентам Antigravity требуется снятие локальной проверки региона, откройте вкладку **«Патч»**, выполните **«Анализ»** (`Dry-Run`) и примените патч при подтверждённой сигнатуре.
 
 ### Обновление с предыдущих версий
 
-- **С `1.2.0` / `1.2.1`:** откройте вкладку **«Инфо»**, проверьте наличие обновления и подтвердите установку (проверка выполняется также автоматически при запуске и раз в 12 часов; поддерживаются проверка SHA-256, `PE32+ x64`, `--version`, защита от downgrade и откат при сбое), либо закройте приложение через трей и замените EXE вручную. Настройки (`settings.json`), журнал моста (`state.json`) и хранилище патчера сохраняются.
+- **Переход с `1.2.0` / `1.2.1` / `1.2.2` на `1.2.3`:** скачайте и проверьте `AGDNS-1.2.3-win-x64.exe` (или обновитесь через вкладку **«Инфо»**, если в релизе приложены `AGDNS-1.2.3-win-x64.zip` и `SHA256SUMS.txt`). При ручной замене отключите активный мост в старой версии, дождитесь восстановления, выйдите через трей и замените EXE. Настройки, журнал и хранилище патчера хранятся отдельно от EXE.
 - **С `1.1.0`:** автоматическое обновление не поддерживается — отключите активный мост в `1.1.0`, дождитесь восстановления, выйдите через меню трея и замените EXE вручную.
 
 ### Корректное отключение и удаление
@@ -217,7 +217,7 @@ DNS-мост открывает сетевой маршрут, но клиент
 
 ## Известные ограничения
 
-- **Цифровая подпись Authenticode (`NotSigned`):** `AntigravityGeminiDns.exe` не подписан платным сертификатом Authenticode, поэтому Windows SmartScreen может показать предупреждение при первом запуске. Для проверки подлинности используйте `SHA256SUMS.txt` и/или воспроизводимую сборку из исходников (подробнее — [`docs/RELEASE_SIGNING_GUIDE.md`](docs/RELEASE_SIGNING_GUIDE.md)).
+- **Цифровая подпись Authenticode (`NotSigned`):** `AGDNS.exe` не подписан платным сертификатом Authenticode, поэтому Windows SmartScreen может показать предупреждение при первом запуске. Для проверки подлинности используйте `SHA256SUMS.txt` и/или воспроизводимую сборку из исходников (подробнее — [`docs/RELEASE_SIGNING_GUIDE.md`](docs/RELEASE_SIGNING_GUIDE.md)).
 - **Публичные SmartDNS-провайдеры:** доступность сторонних бесплатных DoH-серверов и антибот-проверки Google (`/sorry`) зависят от сети и оператора. При деградации публичных узлов используйте собственный DoH-профиль в **Настройках → Свои DNS-профили**.
 - **Платформа (Windows 10 / ARM64):** целевые ОС — Windows 11 x64 и Windows 10 x64 (`1809+`); ARM64 не поддерживается. Ветки Windows 10 (Plain DNS NRPT и `ALT_HOSTS_ACTIVE`) покрыты автоматическими офлайн-тестами, однако отдельный нативный прогон на ВМ Windows 10 в цикле `1.2.2` не выполнялся; без нативного DoH конфиденциальность Plain DNS зависит от сети.
 - **Патчер клиентов:** зависит от конкретной сборки стороннего клиента (`NoVerifiedRuleForBuild` при несовпадении) и снимает цифровую подпись Authenticode модифицируемых бинарников до момента отката.
@@ -235,11 +235,11 @@ DNS-мост открывает сетевой маршрут, но клиент
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\app\Build.ps1
 
 # Проверка версии и целостности встроенных скриптов
-.\src\.work\build\AntigravityGeminiDns.exe --version | Out-Host
-.\src\.work\build\AntigravityGeminiDns.exe --verify-scripts | Out-Host
+.\src\.work\build\AGDNS.exe --version | Out-Host
+.\src\.work\build\AGDNS.exe --verify-scripts | Out-Host
 ```
 
-Результат сборки записывается в `src\.work\build\AntigravityGeminiDns.exe`. Для `1.2.2` сборка детерминирована (`Deterministic=true`, `PathMap`) и использует `PublishTrimmed=true`, `TrimMode=full` (с сохранением корневой сборки приложения), `SatelliteResourceLanguages=en;ru`, сжатие single-file и селективный ReadyToRun (`PublishReadyToRun=true`, `PublishReadyToRunComposite=false` для горячих сборок запуска).
+Результат сборки записывается в `src\.work\build\AGDNS.exe`. Для `1.2.3` сборка детерминирована (`Deterministic=true`, `PathMap`) и использует `PublishTrimmed=true`, `TrimMode=full` (с сохранением корневой сборки приложения), `SatelliteResourceLanguages=en;ru`, сжатие single-file и селективный ReadyToRun (`PublishReadyToRun=true`, `PublishReadyToRunComposite=false` для горячих сборок запуска).
 
 ### Офлайн-тестирование и диагностика через CLI
 
@@ -249,11 +249,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\tools\test.ps1 -Mo
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\tools\test.ps1 -Mode STANDARD
 
 # Диагностика и просмотр состояния через CLI (только чтение)
-.\src\.work\build\AntigravityGeminiDns.exe --profiles-list | Out-Host
-.\src\.work\build\AntigravityGeminiDns.exe --custom-profile-list | Out-Host
-.\src\.work\build\AntigravityGeminiDns.exe --doctor | Out-Host
-.\src\.work\build\AntigravityGeminiDns.exe --benchmark --no-history | Out-Host
-.\src\.work\build\AntigravityGeminiDns.exe --patcher-scan | Out-Host
+.\src\.work\build\AGDNS.exe --profiles-list | Out-Host
+.\src\.work\build\AGDNS.exe --custom-profile-list | Out-Host
+.\src\.work\build\AGDNS.exe --doctor | Out-Host
+.\src\.work\build\AGDNS.exe --benchmark --no-history | Out-Host
+.\src\.work\build\AGDNS.exe --patcher-scan | Out-Host
 ```
 
 Подробнее о сборке, воспроизводимости, упаковке ZIP и проверках — в [`docs/BUILD.md`](docs/BUILD.md) и [`docs/TESTING.md`](docs/TESTING.md).

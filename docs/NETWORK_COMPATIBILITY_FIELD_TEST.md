@@ -11,7 +11,7 @@
 ```powershell
 New-Item -ItemType Directory -Path .\snapshots -Force | Out-Null
 $audit = @{
-    ExePath = '.\AntigravityGeminiDns.exe'
+    ExePath = '.\AGDNS.exe'
     ExpectedSha256 = '<SHA-256 из передачи сборки>'
     OutputDirectory = '.\snapshots'
     Services = @('Antigravity')

@@ -9,7 +9,7 @@ Following the strict priority order (**1. Correctness -> 2. Security -> 3. Stabi
 - Simply enabling `PublishTrimmed=true` + `TrimMode=full` shrinks the EXE to **`15,373,860 B` (`14.66 MiB`)**, **but** ILLink strips Microsoft's pre-existing ReadyToRun (R2R) native code from `System.Private.CoreLib.dll` and framework assemblies, causing **`+40%`..`+112%` startup regressions** (`--version` `348 -> 576 ms` host, `413 -> 876 ms` Sandbox; GUI `WaitForInputIdle` `337 -> 471 ms` host, `481 -> 701 ms` cold Sandbox).
 - Conversely, compiling *all* 74 trimmed assemblies with `PublishReadyToRunComposite=true` (`M7_FullR2R`) pushes the EXE back up to `27,593,836 B` (`26.32 MiB`).
 - **Adopted Solution — Selective Hot-Path ReadyToRun + `TrimMode=full` (`M10c_R2R_Hot4`):**
-  By setting `PublishReadyToRun=true`, `PublishReadyToRunComposite=false`, and filtering `PublishReadyToRunExclude` in MSBuild (`_SelectHotReadyToRunAssemblies`) so CrossGen2 precompiles **only the 4 startup-critical assemblies** (`System.Private.CoreLib`, `AntigravityGeminiDns`, `System.Text.Json`, `System.Console`), the build achieves **both** a **`-61.5%` EXE reduction (`50.15 MB -> 19.29 MB` / `18.40 MiB`)** and **`-19%`..`-36%` faster startup + `-40%`..`-45%` lower GUI RAM than the `50.15 MB` baseline**!
+  By setting `PublishReadyToRun=true`, `PublishReadyToRunComposite=false`, and filtering `PublishReadyToRunExclude` in MSBuild (`_SelectHotReadyToRunAssemblies`) so CrossGen2 precompiles **only the 4 startup-critical assemblies** (`System.Private.CoreLib`, `AGDNS`, `System.Text.Json`, `System.Console`), the build achieves **both** a **`-61.5%` EXE reduction (`50.15 MB -> 19.29 MB` / `18.40 MiB`)** and **`-19%`..`-36%` faster startup + `-40%`..`-45%` lower GUI RAM than the `50.15 MB` baseline**!
 
 ---
 
@@ -22,15 +22,15 @@ Following the strict priority order (**1. Correctness -> 2. Security -> 3. Stabi
    - Replaced `XDocument`/`XElement` parsing and generation with `XmlWriter` (`Encoding.Unicode`) and hardened `XmlDocument`/`XmlReader` (`DtdProcessing.Prohibit`, `XmlResolver = null`), removing `System.Private.Xml.Linq.dll` (`-184,111 B`) + `System.Xml.Linq.dll`.
 3. **Direct Typed Access Instead of Private Reflection (`src/app/CompactDialog.cs`, `src/app/MainForm.Settings.cs`):**
    - Exposed `CompactDialog.BuildDialogChrome()` as `protected internal` and replaced `MethodInfo.Invoke` in `MainForm.Settings.cs`.
-4. **Test-Build Parity (`src/tests/AntigravityGeminiDns.Tests.csproj`, `src/tests/Build-Tests.ps1`, `src/tests/t5_release_1_3.ps1`):**
-   - Synchronized test host build and release gate `T5_E02` (`< 25 MB`, `PublishTrimmed=true`, `TrimMode=full`, `TrimmerRootAssembly=AntigravityGeminiDns`, `PublishReadyToRun=true`, `PublishReadyToRunComposite=false`).
+4. **Test-Build Parity (`src/tests/AGDNS.Tests.csproj`, `src/tests/Build-Tests.ps1`, `src/tests/t5_release_1_3.ps1`):**
+   - Synchronized test host build and release gate `T5_E02` (`< 25 MB`, `PublishTrimmed=true`, `TrimMode=full`, `TrimmerRootAssembly=AGDNS`, `PublishReadyToRun=true`, `PublishReadyToRunComposite=false`).
 
-### B. Compiler, Linker, Trimmer & ReadyToRun Configuration (`src/app/AntigravityGeminiDns.csproj`)
+### B. Compiler, Linker, Trimmer & ReadyToRun Configuration (`src/app/AGDNS.csproj`)
 - `SelfContained=true`, `PublishSingleFile=true`, `EnableCompressionInSingleFile=true`, `RuntimeIdentifier=win-x64`, `SatelliteResourceLanguages=en;ru`.
-- `PublishTrimmed=true`, `TrimMode=full`, `<_SuppressWinFormsTrimError>true</_SuppressWinFormsTrimError>`, `<TrimmerRootAssembly Include="AntigravityGeminiDns" />` (retains all product IL/metadata required by `UiSeamBoundary`/`UiSessionBoundary` and POCO `System.Text.Json` schema parity at only `~63 KiB` delta vs disabling STJ reflection).
+- `PublishTrimmed=true`, `TrimMode=full`, `<_SuppressWinFormsTrimError>true</_SuppressWinFormsTrimError>`, `<TrimmerRootAssembly Include="AGDNS" />` (retains all product IL/metadata required by `UiSeamBoundary`/`UiSessionBoundary` and POCO `System.Text.Json` schema parity at only `~63 KiB` delta vs disabling STJ reflection).
 - Safe MSBuild runtime feature switches (`Http3Support=false`, `EventSourceSupport=false`, `MetricsSupport=false`, `DebuggerSupport=false`, `XmlResolverIsNetworkingEnabledByDefault=false`, `EnableUnsafeBinaryFormatterSerialization=false`, `MetadataUpdaterSupport=false`, `UseSizeOptimizedLinq=true`), **strictly preserving** `StackTraceSupport` (not disabled), `BuiltInComInteropSupport=true`, `JsonSerializerIsReflectionEnabledByDefault=true`, `TieredPGO=true`, and ASLR/DEP/CFG (`DllCharacteristics=0xc160`).
 - **Orphaned Satellite Resource Pruning (`PruneOrphanedBundleSatellites`):** removes `.resources.dll` files whose parent assembly was trimmed out (`4` Russian satellites -> `2`, removing orphaned `Design.resources.dll` and `VisualBasic.Forms.resources.dll`, saving `~83 KiB`).
-- **Selective ReadyToRun (`_SelectHotReadyToRunAssemblies`):** runs `AfterTargets="_ComputeAssembliesToPostprocessOnPublish"` and `BeforeTargets="_PrepareForReadyToRunCompilation"`, excluding all trimmed assemblies from CrossGen2 except the 4 startup-critical ones: `System.Private.CoreLib.dll`, `AntigravityGeminiDns.dll`, `System.Text.Json.dll`, `System.Console.dll`.
+- **Selective ReadyToRun (`_SelectHotReadyToRunAssemblies`):** runs `AfterTargets="_ComputeAssembliesToPostprocessOnPublish"` and `BeforeTargets="_PrepareForReadyToRunCompilation"`, excluding all trimmed assemblies from CrossGen2 except the 4 startup-critical ones: `System.Private.CoreLib.dll`, `AGDNS.dll`, `System.Text.Json.dll`, `System.Console.dll`.
 - `Build.ps1` clears transient MSBuild/publish artifacts (`temp` build dir) cleanly; `Package.ps1` produces deterministic ZIP without temp build pollution.
 
 ---
@@ -47,13 +47,13 @@ Following the strict priority order (**1. Correctness -> 2. Security -> 3. Stabi
 | `M3_PartialWarn` | `TrimMode=partial`, `SuppressTrimAnalysisWarnings=false` | `25,663,089` | `24.47` | `20,175,849` | `19.24` | `107` | `602 / 622` | **Rejected** — +79% slower startup & leaves trimmed framework unpruned |
 | `M4_PartialFeat` | `M3` + feature switches | `25,245,613` | `24.08` | `19,758,184` | `18.84` | `107` | `592 / 597` | **Rejected** — still `25.2 MB` and slow (`R2R=false`) |
 | `M5_RootWinForms` | `TrimMode=partial` + rooted WinForms (`RootAllApplicationAssemblies=false`) | `18,098,152` | `17.26` | `12,690,969` | `12.10` | `90` | `578 / 585` | **Rejected** — slow startup (`585 ms`), incomplete framework trim |
-| `M6_FullRootApp0` | `TrimMode=full`, `RootAllApplicationAssemblies=false`, `TrimmerRootAssembly=AntigravityGeminiDns`, `R2R=false` | `15,819,629` | `15.09` | `10,433,048` | `9.95` | `80` | `555 / 572` | Baseline before code cleanups |
+| `M6_FullRootApp0` | `TrimMode=full`, `RootAllApplicationAssemblies=false`, `TrimmerRootAssembly=AGDNS`, `R2R=false` | `15,819,629` | `15.09` | `10,433,048` | `9.95` | `80` | `555 / 572` | Baseline before code cleanups |
 | `E_copyused` | `TrimMode=full` without `TrimmerRootAssembly` (`CopyUsed`) | `23,909,526` | `22.80` | `18,471,208` | `17.62` | `77` | Crash (`0xE0434352`) | **Rejected** — runtime crash on WinForms/reflection |
 | `E_full_feat` | `M6` + `StackTraceSupport=false` (aggressive switches) | `15,745,533` | `15.02` | `10,363,062` | `9.88` | `74` | Crash (`0xE0434352`) | **Rejected** — `StackTraceSupport=false` crashes CLR at startup |
 | `E_aot2` | Experimental `PublishAot=true` | `28,231,168` | `26.92` | — | — | N/A | Crash (`ProfileCatalog..cctor`) | **Rejected** — larger (`28.2 MB`), strips UI metadata & breaks WinForms/COM |
 | `M_FinalOpt` | Code cleanups + `TrimMode=full` + orphaned sat. prune + **`R2R=false`** | **`15,373,860`** | **`14.66`** | `9,988,242` (`10,005,753` pkg) | `9.53` (`9.54`) | `74` | `589 / 576` (`471 ms` GUI) | **Rejected by Priority 5 > 6** — smallest EXE, but `+40%..+112%` startup slowdown vs baseline |
 | `M10b_R2R_CoreOnly` | `M_FinalOpt` + Selective R2R (`CoreLib` only) | `17,552,704` | `16.74` | `12,158,467` | `11.60` | `74` | `409 / 435` | **Rejected** — still slower than baseline (`348 ms`) |
-| **`M10c_FinalR2R`** | **Code cleanups + `TrimMode=full` + Selective R2R (`CoreLib`, `AntigravityGeminiDns`, `Text.Json`, `Console`)** | **`19,291,028`** | **`18.40`** | **`13,901,134` (`Package.ps1`)** | **`13.26`** | **`74`** | **`306 / 282`** (**`216 ms` GUI!**) | **ADOPTED OPTIMUM** — `-61.5%` EXE, `-68.8%` ZIP, faster than baseline everywhere! |
+| **`M10c_FinalR2R`** | **Code cleanups + `TrimMode=full` + Selective R2R (`CoreLib`, `AGDNS`, `Text.Json`, `Console`)** | **`19,291,028`** | **`18.40`** | **`13,901,134` (`Package.ps1`)** | **`13.26`** | **`74`** | **`306 / 282`** (**`216 ms` GUI!**) | **ADOPTED OPTIMUM** — `-61.5%` EXE, `-68.8%` ZIP, faster than baseline everywhere! |
 | `M11b_R2R_HotUI` | `M10c` + R2R on `Windows.Forms` + `Windows.Forms.Primitives` | `20,643,814` | `19.69` | `15,224,072` | `14.52` | `74` | `298 / 293` (`206 ms` GUI) | **Rejected** — `+1.29 MiB` EXE & `+7.53 MB` priv RAM for `-10 ms` GUI & slightly slower CLI (`293` vs `282 ms`) |
 | `M8_R2R_Core_Sep` | `M_FinalOpt` + R2R on *all* `74` assemblies (separate images) | `23,352,263` | `22.27` | `17,928,325` | `17.10` | `74` | `252 / 260` | **Rejected** — `+4.06 MB` for tiny `-22 ms` CLI delta |
 | `M8b_R2R_Core_Comp` | `M_FinalOpt` + Composite R2R (`PublishReadyToRunComposite=true`) | `25,342,516` | `24.17` | `19,887,305` | `18.97` | `75` | `241 / 254` | **Rejected** — `+6.05 MB`, creates extra composite `.dll` |
@@ -83,7 +83,7 @@ Following the strict priority order (**1. Correctness -> 2. Security -> 3. Stabi
   - Eliminated completely: `System.Windows.Forms.Design.dll` (`-1,872,006 B`), `System.Data.Common.dll` (`-1,274,281 B`), `System.Linq.Expressions.dll` (`-1,212,380 B`), `System.Private.DataContractSerialization.dll` (`-890,920 B`), `Microsoft.VisualBasic.Core.dll` (`-569,484 B`), `System.Configuration.ConfigurationManager.dll` (`-477,441 B`), `Microsoft.CSharp.dll` (`-475,649 B`), `System.Linq.AsyncEnumerable.dll` (`-464,210 B`), `System.DirectoryServices.dll` (`-453,636 B`), and `123` additional unreferenced/replaced DLLs & satellites.
 - **Exact Selective R2R cost vs `M_FinalOpt` (`+3,917,168 B` across only 4 assemblies):**
   - `System.Private.CoreLib.dll`: `1,020,986 -> 3,199,830 B` (`+2,178,844 B`)
-  - `AntigravityGeminiDns.dll`: `758,950 -> 2,205,147 B` (`+1,446,197 B`)
+  - `AGDNS.dll`: `758,950 -> 2,205,147 B` (`+1,446,197 B`)
   - `System.Text.Json.dll`: `160,397 -> 434,260 B` (`+273,863 B`)
   - `System.Console.dll`: `13,515 -> 31,779 B` (`+18,264 B`)
 

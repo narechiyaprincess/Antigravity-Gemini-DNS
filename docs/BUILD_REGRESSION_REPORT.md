@@ -14,7 +14,7 @@ Executed inside an isolated Windows Sandbox (`Microsoft Windows NT 10.0.28000.0`
 
 | Check | Command / Action | Result |
 |---|---|---|
-| Standalone runtime independence | `AntigravityGeminiDns.exe --version` | `ec=0`, output `1.2.1`, **0 temp files extracted** (`BUNDLE_EXTRACT_COUNT=0`) |
+| Standalone runtime independence | `AGDNS.exe --version` | `ec=0`, output `1.2.1`, **0 temp files extracted** (`BUNDLE_EXTRACT_COUNT=0`) |
 | Embedded PowerShell scripts integrity | `--verify-scripts` | `ec=0`, `"Verified": true` (`Engine.ps1`, `Integration.ps1`, `EmergencyRestore.ps1`) |
 | DNS profile catalog & services | `--profiles-list` | `ec=0`, `22` profiles (`10` primary + `12` backup), `2` targets |
 | Status / Codes / Preflight / Diagnose / Patcher | `--codes-list`, `--status`, `--preflight`, `--diagnose`, `--patcher-scan` | All `ec=0`, valid UTF-8 JSON output |
@@ -27,7 +27,7 @@ Executed inside an isolated Windows Sandbox (`Microsoft Windows NT 10.0.28000.0`
 
 ## 3. UI Contracts, Stress & Visual Fidelity Verification
 
-Executed on the matching Selective-R2R test build (`src/tests/AntigravityGeminiDns.Tests.csproj`) validating the extracted Release `AntigravityGeminiDns.dll`:
+Executed on the matching Selective-R2R test build (`src/tests/AGDNS.Tests.csproj`) validating the extracted Release `AGDNS.dll`:
 
 - **`--all-contract-tests <ReleaseDLL>` (`CONTRACTS_EC=0`):** **`ALL_CONTRACTS_PASS 860`**
   - `UI_SEAM_BOUNDARY_PASS 64`: confirms Release assembly retains zero test hooks while preserving exact UI geometry, `WindowWorkArea` / `FixWindowSize` bounds (`640x480`, `3840x2160`, `100%..300%` DPI), and compact window chrome (`MIN`, restore, close).
@@ -40,23 +40,23 @@ Executed on the matching Selective-R2R test build (`src/tests/AntigravityGeminiD
 
 ## 4. Security, Symbol Scrubbing & Binary Integrity Audit
 
-- **PE32+ Security Mitigations (`AntigravityGeminiDns.exe`):** `Magic=0x020b` (x64), `DllCharacteristics=0xc160` -> `HIGH_ENTROPY_VA=True`, `DYNAMIC_BASE=True` (ASLR), `NX_COMPAT=True` (DEP), `GUARD_CF=True` (Control Flow Guard).
+- **PE32+ Security Mitigations (`AGDNS.exe`):** `Magic=0x020b` (x64), `DllCharacteristics=0xc160` -> `HIGH_ENTROPY_VA=True`, `DYNAMIC_BASE=True` (ASLR), `NX_COMPAT=True` (DEP), `GUARD_CF=True` (Control Flow Guard).
 - **Zero Debug PDB / Donor / Test-Stand Leakage:**
   - `RSDS` CodeView records across all 74 extracted bundle entries: `0`.
-  - UTF-8 and UTF-16LE scan of Release `AntigravityGeminiDns.dll` and `.exe`: `OfflineTests=False`, `UiSurfaceCheck=False`, `BrokerHost=False`, `donors/=False`, `dns-switcher=False`, `dnsChanger=False`, `Microsoft.CSharp.dll=False`, `System.Xml.Linq.dll=False`, `Newtonsoft.Json=False`; `TEST_STAND_NOT_IN_RELEASE=True`, `BROKER_NOT_IN_RELEASE=True`.
+  - UTF-8 and UTF-16LE scan of Release `AGDNS.dll` and `.exe`: `OfflineTests=False`, `UiSurfaceCheck=False`, `BrokerHost=False`, `donors/=False`, `dns-switcher=False`, `dnsChanger=False`, `Microsoft.CSharp.dll=False`, `System.Xml.Linq.dll=False`, `Newtonsoft.Json=False`; `TEST_STAND_NOT_IN_RELEASE=True`, `BROKER_NOT_IN_RELEASE=True`.
 - **Host Safety & Functional Invariants:** Zero host NRPT/DoH/`hosts`/Run-key mutations performed; `JC-1` state journal format, ACL/reparse validation, CAS semantics, 5 UI tabs, and 22 DNS profiles preserved identically.
 
 ---
 
 ## 5. Deterministic & Clean-Source Reproducibility Verification
 
-Verified by packaging the source archive with `src/tools/package-source.ps1` (`297` tracked source, resource, test, and doc files, `~1.32 MiB`), extracting to an isolated clean directory outside the Git tree, building via `src/app/Build.ps1`, and comparing against both the working-copy build and the executable extracted from `AntigravityGeminiDns-1.2.1-win-x64.zip`:
+Verified by packaging the source archive with `src/tools/package-source.ps1` (`297` tracked source, resource, test, and doc files, `~1.32 MiB`), extracting to an isolated clean directory outside the Git tree, building via `src/app/Build.ps1`, and comparing against both the working-copy build and the executable extracted from `AGDNS-1.2.1-win-x64.zip`:
 
 | Artifact / Build Path | Exact Size (Bytes) | SHA-256 | Match |
 |---|---:|---|---|
 | Working-copy `src/app/Build.ps1` EXE | `19,291,028` | `78FFD22850CA3ACDCC0DD3793C3DB14B231FB45D54B25115542614A9A2B84B4E` | Reference |
 | Clean `src.zip` extract `Build.ps1` EXE | `19,291,028` | `78FFD22850CA3ACDCC0DD3793C3DB14B231FB45D54B25115542614A9A2B84B4E` | **Byte-identical (`True`)** |
-| Extracted EXE from `AntigravityGeminiDns-1.2.1-win-x64.zip` (`13,901,134 B`) | `19,291,028` | `78FFD22850CA3ACDCC0DD3793C3DB14B231FB45D54B25115542614A9A2B84B4E` | **Byte-identical (`True`)** |
+| Extracted EXE from `AGDNS-1.2.1-win-x64.zip` (`13,901,134 B`) | `19,291,028` | `78FFD22850CA3ACDCC0DD3793C3DB14B231FB45D54B25115542614A9A2B84B4E` | **Byte-identical (`True`)** |
 
 ---
 

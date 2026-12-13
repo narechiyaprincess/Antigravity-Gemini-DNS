@@ -24,12 +24,12 @@ FAST/STANDARD сохраняют EXE в `src\.work\logs\<Tag>\tests\` и (для
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\src\tools\test.ps1 -Mode FAST
 powershell -NoProfile -ExecutionPolicy Bypass -File .\src\tools\test.ps1 -Mode STANDARD
-.\.work\build-tests\AntigravityGeminiDns.exe --self-test
-.\.work\build-tests\AntigravityGeminiDns.exe --all-contract-tests
-.\.work\build-tests\AntigravityGeminiDns.exe --ui-surfaces
-.\.work\build-tests\AntigravityGeminiDns.exe --ui-smoke out.png --states
-.\src\.work\build\AntigravityGeminiDns.exe --verify-scripts
-.\src\.work\build\AntigravityGeminiDns.exe --self-test               # ожидается отказ, код 3
+.\.work\build-tests\AGDNS.exe --self-test
+.\.work\build-tests\AGDNS.exe --all-contract-tests
+.\.work\build-tests\AGDNS.exe --ui-surfaces
+.\.work\build-tests\AGDNS.exe --ui-smoke out.png --states
+.\src\.work\build\AGDNS.exe --verify-scripts
+.\src\.work\build\AGDNS.exe --self-test               # ожидается отказ, код 3
 .\src\tests\run_engine_ps_tests.ps1 -ScratchRoot <новый-каталог>
 ```
 

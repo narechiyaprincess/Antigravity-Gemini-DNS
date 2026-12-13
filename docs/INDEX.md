@@ -1,7 +1,7 @@
-# Индекс документации Antigravity-Gemini DNS (AGDNS)
+# Индекс документации AGDNS
 
 Единая точка навигации и реестр владельцев документации репозитория (SSOT).  
-Текущий публичный релиз **1.2.1**. Консолидированный Release Candidate **1.2.2** (включая ранее планировавшиеся задачи 1.2.3; отдельная ветка 1.2.3 отменена) прошёл финальную полировку и предрелизный аудит готовности — см. [FINAL_RELEASE_AUDIT_1.2.2.md](v1.2.2/FINAL_RELEASE_AUDIT_1.2.2.md) и [RELEASE_NOTES_1.2.2.md](v1.2.2/RELEASE_NOTES_1.2.2.md).
+Текущий публичный релиз — **1.2.3** (хотфикс-ветка `1.2.x`; история изменений — в [CHANGELOG.md](../CHANGELOG.md), исторический аудит `1.2.2` — в [FINAL_RELEASE_AUDIT_1.2.2.md](v1.2.2/FINAL_RELEASE_AUDIT_1.2.2.md)).
 
 > [!IMPORTANT]
 > Принцип единого источника истины (SSOT): каждая сущность (`QG-xx`, `F-xxx`, `R-xxx`, `EDD-xx`, `ADR-xxx`, `DEC-xxx`, `OVR-xx`, `IMP-xx`, `VS-xx`, `RB-xx`) имеет **одну каноническую запись**. Остальные документы ссылаются на неё по ID и относительной ссылке. Исторические отчёты явно помечены и не выдаются за текущее состояние.
@@ -14,8 +14,8 @@
 
 | Документ | Назначение | Владелец информации | Статус актуальности |
 |---|---|---|---|
-| [README.md](../README.md) / [README.en.md](../README.en.md) / [docs/EN/README.md](EN/README.md) | Публичный обзор, баннеры, установка, диагностика, патчер, CLI (RU / EN) | Продукт / Релиз | Публичная витрина GitHub и локализации актуализированы под `1.2.2` (главный баннер `assets/brand/readme-hero-1.2.2.jpg`, остальные ассеты сохранены без изменений; публикация `v1.2.2` выполняется отдельно) |
-| [CHANGELOG.md](../CHANGELOG.md) | Публичная история изменений (`1.0.0`–`1.2.2`) | Релиз | Актуально для финального RC 1.2.2 |
+| [README.md](../README.md) / [README.en.md](../README.en.md) / [docs/EN/README.md](EN/README.md) | Публичный обзор, баннеры, установка, диагностика, патчер, CLI (RU / EN) | Продукт / Релиз | Публичная витрина GitHub и локализации актуализированы под `1.2.3` |
+| [CHANGELOG.md](../CHANGELOG.md) | Публичная история изменений (`1.0.0`–`1.2.3`) | Релиз | Актуально для релиза `1.2.3` |
 | [LICENSE](../LICENSE) | Лицензия проекта — **MIT License** | Юридический / Владелец | Актуально, побайтово совпадает с GitHub `v1.2.1` |
 | [SECURITY.md](../SECURITY.md) | Политика безопасности и раскрытия уязвимостей | Безопасность | Актуально (в GitHub `main` существует расширенная версия 5.8 КБ — учитывать при синхронизации Git) |
 | [AGENTS.md](../AGENTS.md) | Инварианты и правила работы для AI-агентов и разработчиков | Инженерия | Санировано в Phase 0.1 (подключены `INDEX.md`, `PRODUCT_QUALITY_GUIDELINES.md`, Visual Design Freeze) |
@@ -24,7 +24,7 @@
 | [OWNERSHIP.md](../src/OWNERSHIP.md) | Контракт владения DNS-политикой (`INV-01`..`INV-12`) и таблица 129 кодов | Движок / Безопасность | Актуально (`OWNERSHIP_DOC_PASS 6`) |
 | [INTERFACES.md](INTERFACES.md) | CLI-флаги, переменные окружения, пути, доступы | Интерфейсы | Санировано в Phase 0.1 (дополнены флаги `--resolve-*`/`--alt-hosts`/`--permanent-cleanup`, снята протухшая цифра `3467`, отмечен `F-020`) |
 | [COMPATIBILITY-IDENTIFIERS.md](COMPATIBILITY-IDENTIFIERS.md) | Идентификаторы совместимости (`AntigravityDnsUnlocker`, NRPT, Task, Mutex) | Совместимость | Актуально (включая IPC v2 `Local\AntigravityDnsUnlocker-UI/Show-v2-<sidHash>`) |
-| [BUILD.md](BUILD.md) | Сборка, упаковка, воспроизводимость | Build / Release | Актуально для `1.2.2` |
+| [BUILD.md](BUILD.md) | Сборка, упаковка, воспроизводимость | Build / Release | Актуально для `1.2.3` |
 | [RELEASE_SIGNING_GUIDE.md](RELEASE_SIGNING_GUIDE.md) | Подтверждение авторства, SSH/GPG-подпись Git, `SHA256SUMS.txt`, Artifact Attestations и статус Authenticode | Release / Безопасность | Актуально (включено в `src.zip`) |
 | [TESTING.md](TESTING.md) | Уровни доказательств L1–L6, `test.ps1` (`FAST`/`STANDARD`/`RELEASE`), tripwire | QA / Верификация | Актуально |
 | [NETWORK_COMPATIBILITY_FIELD_TEST.md](NETWORK_COMPATIBILITY_FIELD_TEST.md) | Регламент ручной нативной проверки с UAC и сетевым снимком | Полевая верификация | Актуально |
@@ -65,8 +65,8 @@
 
 ## 3. Текущий статус и вход в дальнейшую разработку
 
-Реализация и финальный hardening кандидата **1.2.2** завершены (`STANDARD` 29/29, `--ui-stress`, 3-кратная побайтовая воспроизводимость); подробности — в [FINAL_RELEASE_AUDIT_1.2.2.md](v1.2.2/FINAL_RELEASE_AUDIT_1.2.2.md) и [RELEASE_NOTES_1.2.2.md](v1.2.2/RELEASE_NOTES_1.2.2.md).
+Релиз **1.2.3** собран и прошёл полную офлайн-верификацию (`STANDARD` 29/29, `--patcher-self-test`, `UI_SCALE` 96–192 DPI RU/EN, read-only проверку на реальных бинарниках `2.40.0` / `2.10.0` / `1.5.30` и изолированный цикл `--patcher-test-root`); подробности — в [CHANGELOG.md](../CHANGELOG.md).
 
-1. Перед правками ознакомьтесь с [AGENTS.md](../AGENTS.md), [ARCHITECTURE.md](ARCHITECTURE.md), [src/OWNERSHIP.md](../src/OWNERSHIP.md) и [PRODUCT_QUALITY_GUIDELINES.md](PRODUCT_QUALITY_GUIDELINES.md).
+1. Перед правками ознакомьтесь с [ARCHITECTURE.md](ARCHITECTURE.md), [src/OWNERSHIP.md](../src/OWNERSHIP.md) и [PRODUCT_QUALITY_GUIDELINES.md](PRODUCT_QUALITY_GUIDELINES.md).
 2. Для быстрой проверки используйте `src\tools\test.ps1 -Mode FAST`, для полной — `-Mode STANDARD`; сборка Release EXE выполняется через `src\app\Build.ps1`.
-3. Новые функции и архитектурные изменения планируются отдельно для ветки `1.3.0` после публикации тега `v1.2.2`.
+3. Новые функции и архитектурные изменения планируются отдельно для ветки `1.3.0`.

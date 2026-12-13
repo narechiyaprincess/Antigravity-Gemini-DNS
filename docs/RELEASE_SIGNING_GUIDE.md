@@ -1,6 +1,6 @@
 # Руководство по подписи, целостности и доверию релизов AGDNS
 
-Документ описывает модель доверия, подтверждение авторства в Git, проверку целостности релизных артефактов и статус цифровой подписи Windows Authenticode для **Antigravity-Gemini DNS (AGDNS)**.
+Документ описывает модель доверия, подтверждение авторства в Git, проверку целостности релизных артефактов и статус цифровой подписи Windows Authenticode для **AGDNS (AGDNS)**.
 
 ---
 
@@ -13,7 +13,7 @@
 | **1. Целостность файла** | `SHA256SUMS.txt` (SHA-256) | Бинарная целостность скачанного архива относительно опубликованной контрольной суммы (защита от обрыва загрузки и случайных искажений). | **Не подтверждает авторство**, если злоумышленник скомпрометировал сам хост и подменил одновременно и архив, и `SHA256SUMS.txt`. | **Активно** (2-строчный канонический `SHA256SUMS.txt` + автопроверка в `UpdateChecker`). |
 | **2. Авторство исходного кода** | Подписанные коммиты и аннотированные теги Git (SSH / GPG, статус `Verified` на GitHub) | Что конкретный коммит и тег `v1.2.2` созданы владельцем ключа подписи. | Само по себе не доказывает, что загруженный бинарник собран именно из этого тега без модификаций. | **Готово к включению владельцем** (рекомендуется SSH signing, §2). |
 | **3. Происхождение сборки (Provenance)** | GitHub Artifact Attestations (`actions/attest-build-provenance`, SLSA / Sigstore OIDC) | Криптографически связывает релизные ZIP и `SHA256SUMS.txt` с точным коммитом, тегом и workflow `.github/workflows/build.yml` на GitHub Actions. | Не снимает предупреждение Windows SmartScreen при первом запуске EXE. | **Подготовлено в `.github/workflows/build.yml`** (активируется автоматически при пуше тега `v*` на GitHub). |
-| **4. Воспроизводимость** | Детерминированная сборка (`Deterministic=true`, `PathMap`, `global.json`) | Любой пользователь может собрать EXE из `AntigravityGeminiDns-1.2.2-src.zip` и получить побайтово идентичный SHA-256 EXE при той же полосе .NET SDK. | Не заменяет доверие Windows к издателю. | **Подтверждено** (2× чистая сборка: дерево исходников и распакованный `src.zip`). |
+| **4. Воспроизводимость** | Детерминированная сборка (`Deterministic=true`, `PathMap`, `global.json`) | Любой пользователь может собрать EXE из `AGDNS-1.2.2-src.zip` и получить побайтово идентичный SHA-256 EXE при той же полосе .NET SDK. | Не заменяет доверие Windows к издателю. | **Подтверждено** (2× чистая сборка: дерево исходников и распакованный `src.zip`). |
 | **5. Издатель Windows** | Authenticode Code Signing (`signtool` + доверенный сертификат ЦС) | Подтверждает личность издателя на уровне ОС Windows и репутацию SmartScreen. | — | **Отсутствует (`NotSigned`)** — явно задокументированное ограничение `1.2.2` (§5). |
 
 ---
@@ -81,21 +81,21 @@
 powershell -NoProfile -ExecutionPolicy Bypass -File .\src\app\Build.ps1 -OutputDirectory .\dist\build
 
 # 2. Чистый архив исходников (без .work, donors, _local, бинарников и секретов)
-powershell -NoProfile -ExecutionPolicy Bypass -File .\src\tools\package-source.ps1 -OutputPath .\dist\AntigravityGeminiDns-1.2.2-src.zip
+powershell -NoProfile -ExecutionPolicy Bypass -File .\src\tools\package-source.ps1 -OutputPath .\dist\AGDNS-1.2.2-src.zip
 
 # 3. Портативный ZIP (EXE + README.md + MIT LICENSE + 4 .NET notices) и канонический 2-строчный SHA256SUMS.txt
 powershell -NoProfile -ExecutionPolicy Bypass -File .\src\app\Package.ps1 `
-  -ExePath .\dist\build\AntigravityGeminiDns.exe `
+  -ExePath .\dist\build\AGDNS.exe `
   -OutputDirectory .\dist `
   -ReadmePath .\README.md `
-  -SourceZipPath .\dist\AntigravityGeminiDns-1.2.2-src.zip
+  -SourceZipPath .\dist\AGDNS-1.2.2-src.zip
 ```
 
-`Package.ps1` дополнительно перепроверяет `--version` EXE против `<Version>` в `src/app/AntigravityGeminiDns.csproj` и независимо сверяет SHA-256 бинарника внутри созданного ZIP-архива.
+`Package.ps1` дополнительно перепроверяет `--version` EXE против `<Version>` в `src/app/AGDNS.csproj` и независимо сверяет SHA-256 бинарника внутри созданного ZIP-архива.
 
 ### 3.2. Проверка файлов пользователем (Windows PowerShell)
 
-Скачайте `AntigravityGeminiDns-1.2.2-win-x64.zip` (и при необходимости `AntigravityGeminiDns-1.2.2-src.zip`) и `SHA256SUMS.txt` в одну папку, затем выполните:
+Скачайте `AGDNS-1.2.2-win-x64.zip` (и при необходимости `AGDNS-1.2.2-src.zip`) и `SHA256SUMS.txt` в одну папку, затем выполните:
 
 ```powershell
 Get-Content .\SHA256SUMS.txt | Where-Object { $_.Trim() } | ForEach-Object {
@@ -117,33 +117,33 @@ Get-Content .\SHA256SUMS.txt | Where-Object { $_.Trim() } | ForEach-Object {
 После публикации тегового релиза через GitHub Actions любой пользователь с установленным [GitHub CLI (`gh`)](https://cli.github.com/) может проверить криптографическое происхождение артефакта:
 
 ```powershell
-gh attestation verify .\AntigravityGeminiDns-1.2.2-win-x64.zip --owner narechiyaprincess
+gh attestation verify .\AGDNS-1.2.2-win-x64.zip --owner narechiyaprincess
 gh attestation verify .\SHA256SUMS.txt --owner narechiyaprincess
 ```
 
 ---
 
-## 4. Метаданные PE исполняемого файла (`AntigravityGeminiDns.exe`)
+## 4. Метаданные PE исполняемого файла (`AGDNS.exe`)
 
-В `src/app/AntigravityGeminiDns.csproj` для версии `1.2.2` закреплены согласованные метаданные версии и авторства:
+В `src/app/AGDNS.csproj` для версии `1.2.2` закреплены согласованные метаданные версии и авторства:
 
 | Поле PE VersionInfo | Значение в `1.2.2` |
 |---|---|
-| `ProductName` | `Antigravity-Gemini DNS` |
-| `FileDescription` | `Antigravity-Gemini DNS` |
+| `ProductName` | `AGDNS` |
+| `FileDescription` | `AGDNS` |
 | `ProductVersion` | `1.2.2` (`IncludeSourceRevisionInInformationalVersion=false` для побайтовой воспроизводимости) |
 | `FileVersion` | `1.2.2.0` |
 | `CompanyName` | `narechiyaprincess` |
 | `LegalCopyright` | `Copyright (c) 2026 narechiyaprincess (MIT License)` |
-| `OriginalFilename` / `InternalName` | `AntigravityGeminiDns.dll` *(стандартное поведение .NET self-contained single-file apphost, копирующего ресурсы версии из корневой управляемой сборки)* |
+| `OriginalFilename` / `InternalName` | `AGDNS.dll` *(стандартное поведение .NET self-contained single-file apphost, копирующего ресурсы версии из корневой управляемой сборки)* |
 | Application Icon | Встроенная многоразмерная иконка `src/app/app.ico` (16–256 px) |
 
 Команда быстрой проверки метаданных и подписи EXE:
 
 ```powershell
-[Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path .\AntigravityGeminiDns.exe).Path) |
+[Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path .\AGDNS.exe).Path) |
   Select-Object ProductName, FileDescription, ProductVersion, FileVersion, CompanyName, LegalCopyright, OriginalFilename
-Get-AuthenticodeSignature .\AntigravityGeminiDns.exe | Select-Object Status, StatusMessage
+Get-AuthenticodeSignature .\AGDNS.exe | Select-Object Status, StatusMessage
 ```
 
 ---
@@ -152,7 +152,7 @@ Get-AuthenticodeSignature .\AntigravityGeminiDns.exe | Select-Object Status, Sta
 
 ### Текущий статус в `1.2.2`
 
-Исполняемый файл `AntigravityGeminiDns.exe` в релизе `1.2.2` **не имеет подписи Authenticode (`Status: NotSigned`)**.  
+Исполняемый файл `AGDNS.exe` в релизе `1.2.2` **не имеет подписи Authenticode (`Status: NotSigned`)**.  
 При первом запуске на новой системе Windows SmartScreen может показать предупреждение о неизвестном издателе — это ожидаемое поведение неподписанного open-source бинарника, а не ошибка сборки.
 
 > [!WARNING]
@@ -179,6 +179,6 @@ Get-AuthenticodeSignature .\AntigravityGeminiDns.exe | Select-Object Status, Sta
 
 ## 6. Правила защиты секретов
 
-- В репозитории и в `AntigravityGeminiDns-1.2.2-src.zip` запрещено хранить `.pfx`, `.p12`, `.key`, `.pem`, `.env*`, токены GitHub, локальные пути пользователей и приватные конфиги.
+- В репозитории и в `AGDNS-1.2.2-src.zip` запрещено хранить `.pfx`, `.p12`, `.key`, `.pem`, `.env*`, токены GitHub, локальные пути пользователей и приватные конфиги.
 - Скрипт `src/tools/package-source.ps1` автоматически блокирует упаковку при обнаружении секретосодержащих расширений или бинарных файлов.
 - Автоматическое обновление (`UpdateChecker.cs`) сохраняет строгий fail-closed контур: HTTPS allowlist (`api.github.com`, `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`), проверку отзыва TLS-сертификатов (`CertRevocation.Callback`), SHA-256 (`SHA256SUMS.txt` + API `digest`), PE32+ x64, `--version`, защиту от reparse points и защиту от downgrade.

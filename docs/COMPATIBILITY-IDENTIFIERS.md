@@ -1,10 +1,12 @@
 # Compatibility identifiers
 
-The product is **Antigravity-Gemini DNS**. Earlier builds were published as *Antigravity DNS Unlocker* / *Antigravity DNS*
-(ProductName `AntigravityDnsUnlocker`; public 1.0.0 and later local internal iterations). The display name, executable, assembly, project file,
-namespace, scripts and documentation use the new name. The identifiers below deliberately keep the old values. They are
+The product is **AGDNS**. Earlier builds were published as *Antigravity-Gemini DNS* (1.2.x, ProductName
+`Antigravity-Gemini DNS`) and before that as *Antigravity DNS Unlocker* / *Antigravity DNS* (ProductName
+`AntigravityDnsUnlocker`; public 1.0.0 and later local internal iterations). The display name, executable, assembly, project file,
+namespace, scripts and documentation use the current name. The identifiers below deliberately keep the old values. They are
 shared with copies that are already installed and with system state those copies wrote; changing them would make this
-version blind to that state.
+version blind to that state. The same rule applied to the Antigravity-Gemini DNS → AGDNS rename: code, assembly and package
+names changed, but nothing in the table below did, and `AppIdentity.ProductNames` accepts all three released ProductNames.
 
 | Identifier | Value | Why it stays |
 |---|---|---|
@@ -17,7 +19,7 @@ version blind to that state.
 | Config export schema | `agdns-config` | files exported by older versions keep importing. |
 | Window mutex / show event | `Local\AntigravityDnsUnlocker-UI-v2-<sidHash>`, `…-Show-v2-<sidHash>` (legacy: `Local\AntigravityDnsUnlockerUI-…`) | 1.2.2 (`IMP-09` / `F-012`) enforces one GUI per user/session across copies with explicit DACL (`SY`/`BA`/UserSID) and Medium `NO_WRITE_UP` MIC. |
 | Optional broker (experimental) | service `AntigravityDnsBrokerV1`, pipe `AntigravityDnsUnlocker.Broker.v1`, `%ProgramData%\AntigravityDnsUnlocker\broker-v1` | an installed broker service must remain addressable for removal. |
-| Previous-copy check | ProductName `AntigravityDnsUnlocker` is accepted next to `Antigravity-Gemini DNS` | "Delete previous copy" keeps working for copies of the old builds. |
+| Previous-copy check | `AGDNS`, `Antigravity-Gemini DNS` and `AntigravityDnsUnlocker` are all accepted ProductNames | "Delete previous copy" keeps working for copies of every released build. |
 | Test-only names | `HKCU\Software\AgDnsTest`, `AGDNS_*` environment variables | developer tooling; `AgDns` / `AGDNS` reads as **A**ntigravity-**G**emini **DNS**. |
 
 In code these values live in `AppIdentity` (`src/app/Program.cs`); the PowerShell engine (`src/app/Engine.ps1`) repeats

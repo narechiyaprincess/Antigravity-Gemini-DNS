@@ -8,7 +8,7 @@
 ## Слои
 
 ```
-┌──────────────────────────── AntigravityGeminiDns.exe (net10.0-windows, WinForms) ────────────────────────────┐
+┌──────────────────────────── AGDNS.exe (net10.0-windows, WinForms) ────────────────────────────┐
 │ Program.cs          CLI-диспетчер, scope-флаги, Engine()/Elevate(), AppIdentity, пути, JsonOptions          │
 │ MainForm*.cs        окно (5 вкладок: мост, замер + оверлей «Логи», патч, настройки, инфо; 5 профилей служб)  │
 │ AssistedNative.cs   prepare → preview → UAC → enable → verify; согласие провайдера, revision-окно            │
@@ -128,9 +128,9 @@ restore после изменения очищает DNS-кэш и возвра�
 | --- | --- |
 | `%ProgramData%\AntigravityDnsUnlocker\` | `state.json`, `state.previous.json`, `conflict-backup.json`, `operation.lock`, `bin\<hash16>\`, `receipts`, `operation-<id>.json`, защищённые startup receipts в `startup\` и изолированный vault патчера `patcher\` (`patcher-journal.json`, `patcher.lock`, `backups\`, `receipts\`) |
 | `%LocalAppData%\AntigravityDnsUnlocker\` | `settings.json`, `custom-profiles.json`, `conflict-user-backup.json`, `pending-<id>.json`, `last-operation.json`, `bin\<hash16>\`, admission в `startup\` и latch патчера `patcher-pending\` |
-| `%ProgramFiles%\Antigravity-Gemini DNS\` | защищённая копия EXE для повышенного автозапуска и `startup.lock` |
+| `%ProgramFiles%\AGDNS\` | защищённая копия EXE для повышенного автозапуска и `startup.lock` |
 | `HKCU\Software\AgDnsTest` | фикстуры тестов (самотест создаёт и удаляет) |
 | `HKCU\…\Run` | автозапуск (`AntigravityDnsUnlocker`) |
-| Планировщик | задача `Antigravity-Gemini DNS Elevated Logon` (по желанию, highest run level) |
+| Планировщик | задача `AGDNS Elevated Logon` (по желанию, highest run level) |
 
 Подробности и все флаги — [INTERFACES.md](INTERFACES.md). Полная навигация по документации — [INDEX.md](INDEX.md).

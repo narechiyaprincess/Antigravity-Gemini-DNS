@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="../../assets/brand/app-icon.png" width="96" alt="Antigravity-Gemini DNS icon">
+  <img src="../../assets/brand/app-icon.png" width="96" alt="AGDNS icon">
 </p>
 
-<h1 align="center">Antigravity-Gemini DNS (AGDNS)</h1>
+<h1 align="center">AGDNS</h1>
 
 <p align="center">
   A portable open-source Windows 10/11 x64 utility that benchmarks DNS/DoH profiles and applies selective name resolution <b>only</b> to Antigravity, Gemini, and chosen Google services.<br>
@@ -11,7 +11,7 @@
 
 <p align="center">
   <b>Windows 10 (1809+) / 11 x64 · Portable EXE (.NET bundled) · Open Source (MIT)</b><br>
-  <sub>Documentation prepared for <b>1.2.2</b> (GitHub Release publication is handled separately; latest published release: <a href="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.1">v1.2.1</a>).</sub>
+  <sub>Current published release: <a href="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.3">v1.2.3</a>.</sub>
 </p>
 
 <p align="center">
@@ -76,7 +76,7 @@ All five toggles on the **Bridge** tab are independent (at least one must be sel
 - <img src="../../assets/icons/globe.svg" width="16" height="16" alt=""> **Scoped DNS/DoH Bridge (Windows 10 1809+ and Windows 11).** Uses Windows NRPT + native DoH (`AllowFallbackToUdp=false`) on Windows 11. On Windows 10 without native DoH, uses Plain DNS via NRPT and cascades to scoped `hosts` (`DoH + TLS`) with hosts-aware verification and preservation of user `hosts` lines on restore.
 - <img src="../../assets/icons/gauge.svg" width="16" height="16" alt=""> **17-Profile Audited Catalog, Custom DoH Profiles, and Benchmarking.** Built-in catalog `2026.12.08.1` includes **7 primary** and **10 reserve** profiles. Add your own HTTPS DoH profiles in **Settings** or CLI (`custom-profiles.json`) with L1–L4 checks, import, and export. Benchmarking tests DoH, TLS, and HTTP responses (10 s budget, `MaxParallel = 4`), demotes profiles hitting Google `/sorry` or `HTTP 429`, and supports 3-tier failover (**Top-3 → Primary → Reserve**).
 - <img src="../../assets/icons/check.svg" width="16" height="16" alt=""> **Active Conflict Resolution and Partial Bridge.** Detects foreign NRPT rules (including AG Unlocker remnants), `hosts` overlaps, DoH conflicts, dead local proxies, Windows Firewall `DefaultOutboundAction=Block`, Zapret / Zapret 2 (with WAL transactions and elevated UAC handling for protected directories), and strict VPN kill switches. **Resolve…** saves backups and rolls them back on disconnect; partial domain overlap supports `PARTIAL_BRIDGE_ACTIVE`.
-- <img src="../../assets/icons/power.svg" width="16" height="16" alt=""> **Built-in Client Patcher (Patch tab).** Local scanning, **Dry-Run** preview, application, and rollback for **Antigravity**, **Antigravity IDE**, and **CLI (`agy`)** (including `agy 1.5.25+` and paired `~/.gemini/bin/agy.exe` + `%LOCALAPPDATA%\agy\bin\agy.exe` sync), streaming SHA-256 hashing, and an isolated backup vault.
+- <img src="../../assets/icons/power.svg" width="16" height="16" alt=""> **Built-in Client Patcher (Patch tab).** Local scanning, **Dry-Run** preview, application, and rollback for **Antigravity** (`2.40+`), **Antigravity IDE**, and **CLI (`agy`)** (`1.5.25+` / `1.5.30+` with paired `~/.gemini/bin/agy.exe` + `%LOCALAPPDATA%\agy\bin\agy.exe` sync), resilient fail-closed signatures, streaming SHA-256 hashing, and an isolated backup vault.
 - <img src="../../assets/icons/info.svg" width="16" height="16" alt=""> **L1–L5 Layered Diagnostics and 10-Layer Doctor.** Separates DoH/DNS (L1), Windows policy (L2), TLS SNI (L3), and HTTP responses (L4) with Google `/sorry` anti-bot, `HTTP 429`, and `IP A ≠ IP B` mismatch detection. The **Logs** overlay redacts secrets and builds a non-blocking, editable support report.
 - <img src="../../assets/icons/gear.svg" width="16" height="16" alt=""> **UI, Tray, and Automation.** Full RU/EN UI (96–200% DPI), toggleable **Interface animations** (`0%` CPU when idle or in the tray, and `43%` lower CPU usage in the active window), offline changelog and built-in update check on the **Info** tab, status-colored tray icon, standard and elevated autostart, config export/import (`--config-export` / `--config-import`), and CLI.
 
@@ -131,9 +131,9 @@ When public SmartDNS nodes degrade or trigger Google `/sorry` anti-bot challenge
 While the DNS bridge opens the network path, Antigravity clients also enforce a local client-side region check. The **Patch** tab (and `--patcher-*` CLI) handles this independently of the DNS bridge:
 
 - **Three independent targets:**
-  - **Antigravity** (`resources\bin\language_server.exe`, rule `antigravity-ls-region-x64`);
+  - **Antigravity** (`resources\bin\language_server.exe`, rules `antigravity-ls-region-x64` and `antigravity-ls-region-240-x64` for `2.40+`);
   - **Antigravity IDE** (`resources\app\out\main.js`, rule `antigravity-ide-region-js`, version detection via `product.json` `ideVersion` and Electron JS cache cleanup);
-  - **CLI (`agy`)** (`agy.exe`, rules `agy-cli-eligibility-x64` and `agy-cli-eligibility-1525-x64` for `1.5.25+`, automatic sync of paired copies `~/.gemini/bin/agy.exe` and `%LOCALAPPDATA%\agy\bin\agy.exe` used by **Antigravity IDE**, plus locking-process diagnostics on `TARGET_IN_USE`).
+  - **CLI (`agy`)** (`agy.exe`, rules `agy-cli-eligibility-x64`, `agy-cli-eligibility-1525-x64`, and `agy-cli-eligibility-1530-x64` for `1.5.30+`, automatic sync of paired copies `~/.gemini/bin/agy.exe` and `%LOCALAPPDATA%\agy\bin\agy.exe` used by **Antigravity IDE**, plus locking-process diagnostics on `TARGET_IN_USE`).
 - **Isolation and safety:** never touches NRPT, DoH, or `hosts`. Stores data in `%ProgramData%\AntigravityDnsUnlocker\patcher\` (`patcher-journal.json` with CAS, `patcher.lock`, SHA-256 original backups). Supports **Dry-Run** preview of hunks and checksums before writing, rejects symlinks/reparse points, forbids auth-bypass rules, uses streaming SHA-256 (avoiding loading the full 268+ MiB `agy.exe` into memory), and fails closed on unknown builds (`NoVerifiedRuleForBuild`).
 - **Caveats:**
   - Patching signed third-party binaries (`agy.exe`, `language_server.exe`) removes their Authenticode signature (displayed neutrally as *“removed by AGDNS patch (Google LLC)”*); restoring the original backup restores the signature completely.
@@ -196,22 +196,22 @@ Core invariants are defined in [`src/OWNERSHIP.md`](../../src/OWNERSHIP.md) (`IN
 
 ## Installation and Getting Started
 
-Prebuilt releases are published on [GitHub Releases](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases). Version `1.2.2` is prepared for release (`AntigravityGeminiDns-1.2.2-win-x64.zip`, `AntigravityGeminiDns-1.2.2-src.zip`, and `SHA256SUMS.txt`); until `v1.2.2` is published, the latest available release is [`v1.2.1`](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.1) (standalone EXE).
+Release [`v1.2.3`](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.3) is available as the portable `AGDNS-1.2.3-win-x64.exe` (and `AGDNS-1.2.3-win-x64.zip`).
 
 ### Quick Start
 
-1. Download the release from [GitHub Releases](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases) and verify its SHA-256 checksum (`SHA256SUMS.txt` for `1.2.2` or the release `digest` for `1.2.1`):
+1. Download the EXE from the release page and compare its SHA-256 with `0A95D903736931639A695D7F1F830D97C3557770B9DA8C9CA37E0EDFDD569504`:
    ```powershell
-   Get-FileHash .\AntigravityGeminiDns-1.2.2-win-x64.zip -Algorithm SHA256
+   Get-FileHash .\AGDNS-1.2.3-win-x64.exe -Algorithm SHA256
    ```
-2. Place `AntigravityGeminiDns.exe` (extracted from the archive or built from source) in a permanent user-writable folder (for example, `D:\Tools\AGDNS\`, not `Temp` or `Program Files`).
+2. Place the downloaded EXE in a permanent user-writable folder such as `D:\Tools\AGDNS\`.
 3. On the **Test** tab, run a benchmark (7 primary profiles; expand **Reserve pool (10)** or add your own profile in **Settings → Custom DNS profiles** if needed).
 4. On the **Bridge** tab, select a provider and target services (`Antigravity`, `Antigravity IDE`, `CLI (agy)`, `Gemini Desktop`, `Browser`), click **Connect bridge**, and approve provider consent and UAC.
 5. Wait for **Bridge connected** and test your service. If Antigravity clients need a local region patch, open **Patch**, run **Dry-Run**, and apply if the build signature matches.
 
 ### Upgrading from Previous Versions
 
-- **From `1.2.0` / `1.2.1`:** open the **Info** tab, check for updates, and confirm installation (automatic checks also run on launch and every 12 hours, verifying SHA-256, `PE32+ x64`, `--version`, downgrade protection, and rollback on failure), or exit via the tray and replace the EXE manually. Settings (`settings.json`), machine journal (`state.json`), and patcher vault are preserved.
+- **Upgrading from `1.2.0` / `1.2.1` / `1.2.2` to `1.2.3`:** download and verify `AGDNS-1.2.3-win-x64.exe` (or update in-place from **Info** when `AGDNS-1.2.3-win-x64.zip` and `SHA256SUMS.txt` are attached to the release). When replacing manually, disconnect any active bridge in the old version, wait for restore, exit from the tray, and replace the EXE. Settings, the machine journal, and the patcher vault are stored separately from the EXE.
 - **From `1.1.0`:** automatic self-update is not supported — disconnect the active bridge in `1.1.0`, wait for restore confirmation, exit via the tray, and replace the EXE manually.
 
 ### Disconnecting and Removing Cleanly
@@ -225,7 +225,7 @@ Prebuilt releases are published on [GitHub Releases](https://github.com/narechiy
 
 ## Known Limitations
 
-- **Unsigned EXE (`NotSigned`):** `AntigravityGeminiDns.exe` is not signed with a paid Authenticode certificate, so Windows SmartScreen may warn on first launch. Verify `SHA256SUMS.txt` or build reproducibly from source (see [`docs/RELEASE_SIGNING_GUIDE.md`](../RELEASE_SIGNING_GUIDE.md)).
+- **Unsigned EXE (`NotSigned`):** `AGDNS.exe` is not signed with a paid Authenticode certificate, so Windows SmartScreen may warn on first launch. Verify `SHA256SUMS.txt` or build reproducibly from source (see [`docs/RELEASE_SIGNING_GUIDE.md`](../RELEASE_SIGNING_GUIDE.md)).
 - **Public SmartDNS providers:** free DoH availability and Google `/sorry` anti-bot challenges depend on the network and operator. Use **Settings → Custom DNS profiles** if public nodes degrade.
 - **Platform scope (Windows 10 / ARM64):** targets Windows 11 x64 and Windows 10 x64 (`1809+`); ARM64 is unsupported. Windows 10 Plain DNS and `ALT_HOSTS_ACTIVE` paths are verified by offline automated tests, while native field testing on a separate Windows 10 VM was not run in the `1.2.2` cycle; without native DoH, Plain DNS confidentiality depends on the local network.
 - **Patcher:** tied to verified client build signatures (`NoVerifiedRuleForBuild` on mismatch) and removes Authenticode signatures on modified binaries until rollback.
@@ -243,11 +243,11 @@ Requires **Windows 10/11 x64**, **Windows PowerShell 5.1**, and **.NET SDK 10.0.
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\app\Build.ps1
 
 # Verify version and embedded script integrity
-.\src\.work\build\AntigravityGeminiDns.exe --version | Out-Host
-.\src\.work\build\AntigravityGeminiDns.exe --verify-scripts | Out-Host
+.\src\.work\build\AGDNS.exe --version | Out-Host
+.\src\.work\build\AGDNS.exe --verify-scripts | Out-Host
 ```
 
-Output is written to `src\.work\build\AntigravityGeminiDns.exe`. Release builds for `1.2.2` are deterministic (`Deterministic=true`, `PathMap`) and use `PublishTrimmed=true`, `TrimMode=full` (application assembly rooted), `SatelliteResourceLanguages=en;ru`, single-file compression, and selective ReadyToRun (`PublishReadyToRun=true`, `PublishReadyToRunComposite=false` for hot startup assemblies).
+Output is written to `src\.work\build\AGDNS.exe`. Release builds for `1.2.3` are deterministic (`Deterministic=true`, `PathMap`) and use `PublishTrimmed=true`, `TrimMode=full` (application assembly rooted), `SatelliteResourceLanguages=en;ru`, single-file compression, and selective ReadyToRun (`PublishReadyToRun=true`, `PublishReadyToRunComposite=false` for hot startup assemblies).
 
 ```powershell
 # Offline verification suites (non-admin safe)
@@ -255,11 +255,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\tools\test.ps1 -Mo
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\tools\test.ps1 -Mode STANDARD
 
 # Read-only CLI diagnostics
-.\src\.work\build\AntigravityGeminiDns.exe --profiles-list | Out-Host
-.\src\.work\build\AntigravityGeminiDns.exe --custom-profile-list | Out-Host
-.\src\.work\build\AntigravityGeminiDns.exe --doctor | Out-Host
-.\src\.work\build\AntigravityGeminiDns.exe --benchmark --no-history | Out-Host
-.\src\.work\build\AntigravityGeminiDns.exe --patcher-scan | Out-Host
+.\src\.work\build\AGDNS.exe --profiles-list | Out-Host
+.\src\.work\build\AGDNS.exe --custom-profile-list | Out-Host
+.\src\.work\build\AGDNS.exe --doctor | Out-Host
+.\src\.work\build\AGDNS.exe --benchmark --no-history | Out-Host
+.\src\.work\build\AGDNS.exe --patcher-scan | Out-Host
 ```
 
 See [`docs/BUILD.md`](../BUILD.md) and [`docs/TESTING.md`](../TESTING.md) for packaging, reproducibility, and test gates.
@@ -271,10 +271,11 @@ See [`docs/BUILD.md`](../BUILD.md) and [`docs/TESTING.md`](../TESTING.md) for pa
 | Version | Date | Highlights |
 | --- | --- | --- |
 | **1.0.0** | 2026-10-15 | Initial public release: scoped NRPT/DoH bridge, provider benchmarks, tray, autostart, RU/EN, basic restore ([v1.0.0](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.0.0)). |
-| **1.1.0** | 2026-10-26 | Renamed to Antigravity-Gemini DNS, independent service scopes, direct-first, Doctor, Schema 2 journal, elevated autostart, 10 s benchmark budget, config export/import ([v1.1.0](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.1.0)). |
+| **1.1.0** | 2026-10-26 | Renamed to AGDNS, independent service scopes, direct-first, Doctor, Schema 2 journal, elevated autostart, 10 s benchmark budget, config export/import ([v1.1.0](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.1.0)). |
 | **1.2.0** | 2026-12-02 | Built-in Patcher (Antigravity / IDE / CLI), expanded catalog & 3-tier failover, active conflict resolution & scoped `hosts` fallback, partial bridge, Windows 10 (1809+) support, verified GitHub updater, hardened ACL/CAS, 5-tab UI ([v1.2.0](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.0)). |
 | **1.2.1** | 2026-12-04 | Hotfix release: unified `BridgeVerified` state & tray sync, Antigravity IDE 2.9+ (`ideVersion`) & 4-site `CLI (agy --hub)` patcher with dual-copy sync, NRPT/`hosts`/Firewall rollback fixes, `BootId` latches, Zapret 2 support, and trimmed + selective ReadyToRun build ([v1.2.1](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.1)). |
-| **1.2.2** | *Prepared* | Consolidated stabilization release: audited 17-profile catalog (7 primary + 10 reserve), custom DNS/DoH profiles in Settings & CLI, L1–L5 diagnostics with `/sorry` and `HTTP 429` detection, `CLI (agy)` `1.5.25+` patcher & streaming SHA-256, Zapret WAL + elevated support, redesigned Info tab with offline changelog, `0%` idle CPU & `43%` lower active CPU ([release notes](../v1.2.2/RELEASE_NOTES_1.2.2.md), [changelog](../../CHANGELOG.md)). |
+| **1.2.2** | 2026-12-09 | Consolidated stabilization release: audited 17-profile catalog (7 primary + 10 reserve), custom DNS/DoH profiles in Settings & CLI, L1–L5 diagnostics with `/sorry` and `HTTP 429` detection, `CLI (agy)` `1.5.25+` patcher & streaming SHA-256, Zapret WAL + elevated support, redesigned Info tab with offline changelog, `0%` idle CPU & `43%` lower active CPU ([v1.2.2](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.2), [release notes](../v1.2.2/RELEASE_NOTES_1.2.2.md)). |
+| **1.2.3** | 2026-12-13 | Hotfix release: Antigravity `2.40+` & CLI (`agy`) `1.5.30+` resilient fail-closed patcher signatures, instant post-mutation UI refresh & progressive 230–300 MB scanning, admin-mode `Google LLC` CLI support, cross-PC discovery & file/folder Browse, fixed GitHub update check (`Antigravity-Gemini-DNS` + `AGDNS` alias), `CompactDialog` DPI overlap fix, and Patch tab UI/UX polish ([v1.2.3](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.3), [changelog](../../CHANGELOG.md)). |
 
 ---
 

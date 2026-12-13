@@ -87,7 +87,7 @@
 | `%LocalAppData%\AntigravityDnsUnlocker\` | `settings.json`, `custom-profiles.json` (пользовательские DoH-профили, схема v1, до 32 записей), `conflict-user-backup.json`, `pending-<id>.json` (admission до UAC), `last-operation.json`, `bin\<hash16>\` (staging неэлевированного процесса), `updates\stage-<id>\` (временный staging скачанных обновлений GitHub Releases); отдельно `patcher-pending\patcher-pending-<32hex>.json` для UAC патчера |
 | `HKCU\Software\AgDnsTest` | только фикстуры тестов; самотест создаёт и удаляет, gate требует отсутствия перед стартом |
 | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\AntigravityDnsUnlocker` | автозапуск |
-| Задача планировщика `Antigravity-Gemini DNS Elevated Logon` | опциональный элевированный автозапуск (highest run level, интерактивная, не SYSTEM) |
+| Задача планировщика `AGDNS Elevated Logon` | опциональный элевированный автозапуск (highest run level, интерактивная, не SYSTEM) |
 | NRPT / DoH | NRPT ограничивает выбранные домены каталога; DoH-регистрации задаются системно для IP провайдера, без изменения DNS-серверов адаптеров. Владение и условия сохранения общих регистраций определяет журнал |
 
 ## Доступы
