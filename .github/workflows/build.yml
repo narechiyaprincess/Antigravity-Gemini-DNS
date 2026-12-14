@@ -72,6 +72,19 @@ jobs:
           & powershell -NoProfile -ExecutionPolicy Bypass -File src/tools/Invoke-NonElevated.ps1 -FilePath $ps5 -ArgumentString '-NoProfile -ExecutionPolicy Bypass -File src/tools/test.ps1 -Mode STANDARD -Tag ci'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Print failing gate log tail
+        if: failure()
+        shell: pwsh
+        run: |
+          if (Test-Path 'src/.work/logs/ci') {
+            Get-ChildItem -LiteralPath 'src/.work/logs/ci' -Filter '*.txt' | Sort-Object LastWriteTime -Descending | Select-Object -First 3 | ForEach-Object {
+              Write-Host "=== $($_.Name) (FAIL lines + tail 80) ==="
+              Select-String -LiteralPath $_.FullName -Pattern 'FAIL|Exception|Error:' | Select-Object -Last 20 | ForEach-Object { Write-Host $_.Line }
+              Write-Host "--- tail 80 ---"
+              Get-Content -LiteralPath $_.FullName -Tail 80
+            }
+          }
+
       - name: Package (portable zip, source zip, SHA256SUMS.txt) and verify allowlist
         shell: powershell
         env:
