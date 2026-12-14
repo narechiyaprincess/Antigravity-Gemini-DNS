@@ -56,9 +56,10 @@ try{
   $ws=New-Object -ComObject WScript.Shell
   $tempLink=Join-Path $backup 'candidate-shortcut.lnk'
   $shortcut=$ws.CreateShortcut($tempLink);$shortcut.TargetPath=$dst;$shortcut.WorkingDirectory=[IO.Path]::GetDirectoryName($dst);$shortcut.IconLocation=$dst+',0';$shortcut.Description='AGDNS';$shortcut.Save()
+  if($ws.CreateShortcut($tempLink).TargetPath -ine $dst){throw 'Shortcut target mismatch'}
   [void](Assert-Scope $lnk);$mutated+=,$lnk
   [IO.File]::Copy($tempLink,$lnk,$true);$receipt.Actions+=@{Action='ReplaceExactFile';Path=$lnk}
-  if($ws.CreateShortcut($lnk).TargetPath -ine $dst){throw 'Shortcut target mismatch'}
+  if((Get-FileHash -LiteralPath $lnk -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $tempLink -Algorithm SHA256).Hash){throw 'Shortcut copy hash mismatch'}
   $receipt.Status='PASS';Write-Output ('PACKAGE_PASS '+$dst+' SHA256 '+$hash)
  }
 }catch{
