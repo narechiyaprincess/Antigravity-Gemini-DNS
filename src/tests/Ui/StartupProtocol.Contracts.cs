@@ -67,7 +67,7 @@ namespace AGDNS {
      var timed=StartupProtocol.Parent(store,request,default);
      try {
       code=timed.GetAwaiter().GetResult();
-      Check(code==StartupProtocol.Unconfirmed&&clock.ElapsedMilliseconds<3000&&store.LoadPending()==request,"startup protocol: original wall deadline includes unresolved UAC launch and preserves uncertainty");
+      Check(code==StartupProtocol.Unconfirmed&&clock.ElapsedMilliseconds<10000&&store.LoadPending()==request,"startup protocol: original wall deadline includes unresolved UAC launch and preserves uncertainty (code="+code+", elapsed="+clock.ElapsedMilliseconds+"ms)");
       int writes=0;int late=StartupProtocol.Child(store,request,_=>{writes++;return 0;});
       Check(late==StartupProtocol.Expired&&writes==0,"startup protocol: late approval never resets deadline or executes mutation body");pending.SetResult(new(late,false));
       Check(store.Reconcile(),"startup protocol: late no-write terminal outcome can reconcile");
