@@ -14,7 +14,10 @@
 | `--enable [--repair]` / `--restore` / `--resolve-conflicts [--resolve-nrpt] [--resolve-hosts] [--resolve-doh] [--resolve-firewall] [--resolve-stale] [--resolve-zapret] [--alt-hosts] [--permanent-cleanup]` / `--resolve-zapret` / `--rollback-conflicts` | поставить / снять мост; устранить / откатить сетевые конфликты (включая исключения Zapret) или включить запасной режим `hosts` | **UAC** |
 | `--network [--servers <csv>] [--template <url>] [--profile <имя>] [--plain]` | preflight провайдера (чтение) | нет |
 | `--preflight` | проверка CIM/WMI перед запросом UAC | нет |
-| `--doctor` | самодиагностика по слоям (JSON; 0/1/2) | нет |
+| `--doctor` | самодиагностика по слоям (JSON; 0/1/2), включая состояние `BrowserInject`, встроенные VPN браузеров и резолв `ai.google.dev` / `antigravity-unleash.goog` | нет |
+| `--browser-detect` | диагностика установленных браузеров (16 продуктов, `CityHash64` для нескольких Firefox, `UserChoice` default, DoH/TRR/VPN, JSON) | нет |
+| `--browser-inject <ids\|all> [--browser-quic-compat] [--firefox-direct]` | обратимо применить политики DNS браузеров (HKLM Chromium, Firefox Smart Split `excluded-domains` или Direct Disable `Enabled=0`/`Locked=1`, атомарный патч закрытой Opera `Local State`, включая запуск из повышенной консоли) с бэкапом и защитой чужих GPO | **UAC** (кроме Opera) |
+| `--browser-inject-rollback [--browser-id <id>]` | drift-safe откат политик Browser Inject (всех или выбранного браузера); также выполняется автоматически при `--restore` | **UAC** (если есть машинный бэкап) |
 | `--port53` | список обнаруженных локальных TCP/UDP listeners на 53 (JSON), IPv4/IPv6, exit 1 при наличии | нет |
 | `--profiles-list` / `--codes-list` | каталог профилей (встроенные + пользовательские) / таблица сообщений | нет |
 | `--custom-profile-list` / `--custom-profile-add --name <имя> --template <url> [--servers <csv>] [--note <текст>] [--id <id>]` / `--custom-profile-remove <id>` / `--custom-profile-test <id\|имя>` / `--custom-profile-export <file>` / `--custom-profile-import <file> [--replace]` / `--custom-profile-reset` | управление пользовательскими DNS/DoH-профилями (`custom-profiles.json`), read-only проверка L1–L4, экспорт/импорт и сброс | нет |
@@ -83,8 +86,8 @@
 
 | Объект | Значение |
 | --- | --- |
-| `%ProgramData%\AntigravityDnsUnlocker\` | `state.json`, `state.previous.json`, `conflict-backup.json`, `operation.lock`, `bin\<sha16>\`, `receipts\`, `operation-<id>.json`; ACL: SYSTEM + Administrators full, owner Administrators. Изолированный каталог патчера `patcher\`: `patcher-journal.json` (CAS), `patcher.lock`, `backups\<ORIG_SHA256>.bin`, `receipts\patcher-receipt-<32hex>.json` |
-| `%LocalAppData%\AntigravityDnsUnlocker\` | `settings.json`, `custom-profiles.json` (пользовательские DoH-профили, схема v1, до 32 записей), `conflict-user-backup.json`, `pending-<id>.json` (admission до UAC), `last-operation.json`, `bin\<hash16>\` (staging неэлевированного процесса), `updates\stage-<id>\` (временный staging скачанных обновлений GitHub Releases); отдельно `patcher-pending\patcher-pending-<32hex>.json` для UAC патчера |
+| `%ProgramData%\AntigravityDnsUnlocker\` | `state.json`, `state.previous.json`, `conflict-backup.json`, `browser-policy-backup.json` (pre-image HKLM политик и `policies.json` Browser Inject), `operation.lock`, `bin\<sha16>\`, `receipts\`, `operation-<id>.json`; ACL: SYSTEM + Administrators full, owner Administrators. Изолированный каталог патчера `patcher\`: `patcher-journal.json` (CAS), `patcher.lock`, `backups\<ORIG_SHA256>.bin`, `receipts\patcher-receipt-<32hex>.json` |
+| `%LocalAppData%\AntigravityDnsUnlocker\` | `settings.json`, `custom-profiles.json` (пользовательские DoH-профили, схема v1, до 32 записей), `conflict-user-backup.json`, `browser-user-backup.json` (SHA-256 pre-image Opera `Local State`), `pending-<id>.json` (admission до UAC), `last-operation.json`, `bin\<hash16>\` (staging неэлевированного процесса), `updates\stage-<id>\` (временный staging скачанных обновлений GitHub Releases); отдельно `patcher-pending\patcher-pending-<32hex>.json` для UAC патчера |
 | `HKCU\Software\AgDnsTest` | только фикстуры тестов; самотест создаёт и удаляет, gate требует отсутствия перед стартом |
 | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\AntigravityDnsUnlocker` | автозапуск |
 | Задача планировщика `AGDNS Elevated Logon` | опциональный элевированный автозапуск (highest run level, интерактивная, не SYSTEM) |
