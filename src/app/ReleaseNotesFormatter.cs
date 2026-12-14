@@ -303,7 +303,7 @@ namespace AGDNS {
         using var subFont = Theme.F(basePt, true);
         using var bodyFont = Theme.F(basePt, false);
         using var bulletFont = Theme.F(basePt, false);
-        using var quoteFont = new Font(Theme.Family(basePt, false), basePt, FontStyle.Italic);
+        using var quoteFont = Theme.FItalic(basePt);
 
         void AppendStyled(string text, Font font, Color color) {
           box.SelectionStart = box.TextLength;
@@ -379,27 +379,37 @@ namespace AGDNS {
     }
   }
 
-  // Embedded factual offline changelog for AGDNS (1.2.3 and uniformly formatted previous 1.2.x releases, no GitHub access required).
+  // Embedded factual offline changelog for AGDNS (1.2.4 and uniformly formatted previous 1.2.x releases, no GitHub access required).
   internal static class AppChangelog {
-    public const string ReleaseDateRu = "13.12.2026";
-    public const string ReleaseDateEn = "2026-12-13";
+    public const string ReleaseDateRu = "14.12.2026";
+    public const string ReleaseDateEn = "2026-12-14";
 
     public static string ReleaseDate => L.En ? ReleaseDateEn : ReleaseDateRu;
 
     public static string CurrentSummary() {
       if (L.En) {
-        return "• Patcher: Antigravity 2.40+ & CLI 1.5.30+\n" +
-               "• Faster scan, admin mode & Patcher UX\n" +
-               "• Fixed GitHub updater & DPI dialogs";
+        return "• Reversible Browser Inject for 6+ Windows browsers\n" +
+               "• 14 Google/AI NRPT zones & honest Browser checkmark\n" +
+               "• Embedded AGDNS Sans font & 96–192 DPI UI polish";
       }
-      return "• Патчер: Antigravity 2.40+ и CLI 1.5.30+\n" +
-             "• Быстрый скан, режим админа и UX патчера\n" +
-             "• Исправлены обновления GitHub и диалоги";
+      return "• Обратимый Browser Inject для Chrome, Edge, Firefox и др.\n" +
+             "• 14 зон Google/AI в каталоге и честная галочка «Браузер»\n" +
+             "• Шрифт AGDNS Sans и полировка интерфейса (96–192 DPI)";
     }
 
     public static IReadOnlyList<ReleaseNoteBlock> CurrentBlocks() {
       if (L.En) {
         return new[] {
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Heading, "Version 1.2.4 — 2026-12-14"),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Browser DNS & Reversible Inject"),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Reversible Browser Policy Inject (no MITM/Root CA): dynamic HKLM policies for Chrome, Edge, Brave, Yandex, Vivaldi, Chromium, Thorium; Smart Split excluded-domains for Firefox & Gecko forks; closed-process atomic Local State patch for Opera / Opera GX with automatic rollback on disconnect."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Fixed BuiltInDnsClientEnabled=0 false Follows, added CityHash64 multi-install Firefox profile matching, Opera custom_servers/VPN, Edge Secure Network, Yandex DNSCrypt, and UserChoice default browser ordering."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Expanded Google/AI catalog from 5 to 14 NRPT suffixes (.google.dev, .goog, .withgoogle.com, .deepmind.com, .ai.studio, .ai.dev, .gvt1.com, .ggpht.com, .recaptcha.net) with honest green Verified checkmark on the Browser tile."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Typography & UI Polish"),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Embedded custom AGDNS Sans typeface family (Regular, Medium, SemiBold, Italic) built from official SIL OFL 1.1 Google Sans with full Cyrillic/Latin coverage, tuned Windows GDI/ClearType vertical metrics, and native geometric UI glyphs."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Fixed typographic baseline alignment for latency units (ms) across Benchmark table and Bridge telemetry cards at 96–192 DPI."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Polished Details and Browser overlays to align cleanly with the Bridge hero edge, refined titlebar spacing, Settings language pill proportions, and dark-mode placeholder rendering and single-frame list styling in Custom DNS Profiles."),
+
           new ReleaseNoteBlock(ReleaseNoteBlockKind.Heading, "Version 1.2.3 — 2026-12-13"),
           new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Patcher Engine & Compatibility"),
           new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Added Antigravity 2.40+ and CLI (agy) 1.5.30+ support with generalized structural masks, per-site variants, and no artificial MaxVersion caps."),
@@ -445,6 +455,16 @@ namespace AGDNS {
         };
       }
       return new[] {
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Heading, "Версия 1.2.4 — 14.12.2026"),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "DNS браузеров и Browser Inject"),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Обратимый Browser Inject (без MITM/Root CA): динамические политики HKLM для Chrome, Edge, Brave, Yandex, Vivaldi, Chromium, Thorium; Smart Split для Firefox и Gecko-форков; атомарный патч Local State для закрытой Opera / GX с автооткатом."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Исправлен баг BuiltInDnsClientEnabled=0, добавлен CityHash64 для нескольких Firefox, детекция Opera custom_servers/VPN, Edge Secure Network, Yandex DNSCrypt и браузера по умолчанию (UserChoice)."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Каталог Google/AI расширен с 5 до 14 NRPT-суффиксов (.google.dev, .goog, .withgoogle.com, .deepmind.com, .ai.studio, .ai.dev, .gvt1.com, .ggpht.com, .recaptcha.net); честная зелёная галочка на плитке «Браузер»."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Типографика и полировка UI"),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Встроен собственный шрифт AGDNS Sans (Regular, Medium, SemiBold, Italic) на базе официального SIL OFL 1.1 Google Sans: полная кириллица и латиница, выверенные метрики Windows GDI/ClearType и нативные геометрические UI-глифы."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Исправлено выравнивание базовой линии единиц измерения («мс» / «ms») в таблице «Замер» и карточке телеметрии на 96–192 DPI."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Улучшена компоновка оверлеев «Подробнее» и выбора браузера, интервал версии в заголовке, пропорции переключателя языка в Настройках, отображение подсказок ввода и единая рамка списка в «Свои DNS-профили»."),
+
         new ReleaseNoteBlock(ReleaseNoteBlockKind.Heading, "Версия 1.2.3 — 13.12.2026"),
         new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Патчер и совместимость"),
         new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Поддержка Antigravity 2.40+ и CLI (agy) 1.5.30+ с обобщёнными структурными масками, вариантами участков и без потолка MaxVersion."),

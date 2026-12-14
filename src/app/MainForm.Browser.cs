@@ -8,9 +8,9 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace AGDNS {
- // The browsers installed here, one per row: the program's own icon, the name and a radio mark. The last row is always "Другой / не знаю".
+ // The browsers installed here, one per row: the program's own icon, the name, optional default tag, and a radio mark. The last row is always "Другой / не знаю".
  internal sealed partial class BrowserList:Surface {
-  public sealed class Item{public string Id,Name;public Bitmap Icon;}
+  public sealed class Item{public string Id,Name;public Bitmap Icon;public bool IsDefault;}
   public readonly List<Item> Items=new List<Item>();int sel=-1,hot=-1;
   readonly List<Anim> hoverAnims=new List<Anim>();
   void EnsureHoverAnims(){while(hoverAnims.Count<Items.Count)hoverAnims.Add(new Anim(this,0f,Theme.HoverMs));}
@@ -55,6 +55,9 @@ namespace AGDNS {
   protected override void OnPaint(PaintEventArgs e){
    var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;float k=K,rh=RowH;
    EnsureHoverAnims();
+   using var tagFont=Theme.F(7.5f);
+   string defTag=L.En?"Default":"Основной";
+   int tagReserve=(int)Math.Ceiling(TextRenderer.MeasureText(g,defTag,tagFont,new Size(200,30),TextFormatFlags.NoPadding|TextFormatFlags.SingleLine).Width+12*k);
    for(int i=0;i<Items.Count;i++){
     var row=new RectangleF(0,i*rh+1,Width-1,rh-2);bool on=i==sel;
     float hv=i<hoverAnims.Count?hoverAnims[i].Value:(i==hot?1f:0f);
@@ -67,7 +70,12 @@ namespace AGDNS {
     var it=Items[i];
     if(it.Icon!=null){g.InterpolationMode=InterpolationMode.HighQualityBicubic;g.DrawImage(it.Icon,new RectangleF(ix,iy,icon,icon));}
     else using(var p=Theme.Round(new RectangleF(ix-4*k,iy-4*k,icon+8*k,icon+8*k),Theme.RadiusSm*k))using(var b=new SolidBrush(Theme.Raised)){g.FillPath(b,p);Icons.Draw(g,IconKind.Globe,new RectangleF(ix,iy,icon,icon),Theme.TextSub);}
-    TextRenderer.DrawText(g,it.Name,Font,new Rectangle((int)(44*k),(int)row.Y,(int)(Width-44*k-40*k),(int)row.Height),Enabled?Theme.Text:Theme.Muted,TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.NoPadding|TextFormatFlags.EndEllipsis);
+    int rightPad=(int)(40*k)+(it.IsDefault?tagReserve:0);
+    TextRenderer.DrawText(g,it.Name,Font,new Rectangle((int)(44*k),(int)row.Y,Math.Max(1,Width-(int)(44*k)-rightPad),(int)row.Height),Enabled?Theme.Text:Theme.Muted,TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.NoPadding|TextFormatFlags.EndEllipsis);
+    if(it.IsDefault){
+     var tagRect=new Rectangle(Width-(int)(36*k)-tagReserve,(int)row.Y,tagReserve,(int)row.Height);
+     TextRenderer.DrawText(g,defTag,tagFont,tagRect,Theme.Muted,TextFormatFlags.VerticalCenter|TextFormatFlags.Right|TextFormatFlags.SingleLine|TextFormatFlags.NoPadding);
+    }
     float rr=8*k,rx=Width-22*k,ry=row.Y+row.Height/2;
     using(var pen=new Pen(on?Theme.AccentHover:Theme.Muted,1.5f*k))g.DrawEllipse(pen,rx-rr,ry-rr,rr*2,rr*2);
     if(on)using(var b=new SolidBrush(Theme.AccentHover))g.FillEllipse(b,rx-rr/2f,ry-rr/2f,rr,rr);
@@ -93,59 +101,153 @@ namespace AGDNS {
 
  public sealed partial class MainForm {
   RoundPanel browserPanel;Label browserTitle,browserNote;BrowserList browserList;VerdictLine verdictLine;Func<string> verdictFn;
-  readonly PillButton browserOpen=new PillButton(),browserRecheck=new PillButton(),browserBack=new PillButton(),browserContinue=new PillButton();
-  List<BrowserInfo> browsers=new List<BrowserInfo>();BrowserInfo browserInfo;
-  System.Threading.Tasks.TaskCompletionSource<bool> browserTcs;bool browserForScope,browserWarned,browserBypasses;int browserSerial;Task browserWork=Task.CompletedTask;
+  readonly PillButton browserInject=new PillButton(),browserInjectAll=new PillButton(),browserRollback=new PillButton(),browserOpen=new PillButton(),browserRecheck=new PillButton(),browserBack=new PillButton(),browserContinue=new PillButton();
+  List<BrowserInfo> browsers=new List<BrowserInfo>();BrowserInfo browserInfo;BrowserVerdict browserVerdict;BrowserInjectStatus browserInjectStatus=new BrowserInjectStatus();
+  System.Threading.Tasks.TaskCompletionSource<bool> browserTcs;bool browserForScope,browserWarned,browserBypasses,browserBuiltInVpnActive,browserPendingRestart,browserInjectBusy;int browserSerial;Task browserWork=Task.CompletedTask;
+  BypassStatus? browserEvaluatedStatus;
+  string browserInjectFeedback;
+  bool browserInjectFeedbackError;
   readonly IBrowserUiServices browserUi;
-  const int BrowserRowH=32,BrowserMaxShown=5;
+  const int BrowserRowH=29,BrowserMaxShown=12;
 
-  // Top to bottom: «Назад», the question, the verdict (one sentence), the list, the button to the browser's own settings (only when it bypasses the bridge),
-  // the note about the reconnect (only in the «+ Браузер» question with a working bridge), and at the bottom «Проверить снова» and «Продолжить» / «Готово».
-  const int BackY=12,BackH=28,TitleY=52,VerdictY=80,VerdictH=36,ListY=126,BottomH=34;
+  // Top to bottom: «Назад», the question, the verdict (one sentence), the list, action buttons (auto-configure / rollback / open settings),
+  // the contextual note, and at the bottom «Проверить снова» and «Продолжить» / «Готово».
+  const int BackY=10,BackH=26,TitleY=40,BottomH=34;
   void BuildBrowserPanel(){
    int pw=W-28,iw=pw-36;
    browserPanel=new RoundPanel{Visible=false,Fill=Theme.Card,Border=Theme.Divider,Radius=Theme.SurfaceRadius};browserPanel.Bounds=new Rectangle(14,10,pw,PageBottom-20);Controls.Add(browserPanel);
+   browserPanel.VisibleChanged+=(_,__)=>SyncOverlayBackdrop();
    browserPanel.HandleCreated+=(_,__)=>{try{SetWindowTheme(browserPanel.Handle,"DarkMode_Explorer",null);}catch{}};
    browserBack.Icon=IconKind.Back;browserBack.Font=Theme.F(8.5f,true);
-   Btn(browserPanel,browserBack,L.T("Назад"),new Rectangle(pw-18-88,BackY,88,BackH),Theme.Raised,()=>CloseBrowserPanel(false));
-   browserTitle=MakeLabel(L.T("Какой браузер для Gemini и Google?"),Theme.Text,Theme.F(11.5f,true),new Rectangle(18,TitleY,iw,22));browserPanel.Controls.Add(browserTitle);
-   verdictLine=new VerdictLine{Bounds=new Rectangle(18,VerdictY,iw,VerdictH)};browserPanel.Controls.Add(verdictLine);
-   browserList=new BrowserList{Bounds=new Rectangle(18,ListY,iw,BrowserRowH*2)};browserPanel.Controls.Add(browserList);
-   browserList.SelectedChanged+=(_,__)=>{browserWork=EvaluateBrowserAsync();};
-   Btn(browserPanel,browserOpen,L.T("Открыть настройку браузера"),new Rectangle(18,ListY+BrowserRowH*2+8,iw,26),Theme.Raised,OpenBrowserSettings);
-   browserNote=MakeLabel("",Theme.Amber,Theme.F(8f),new Rectangle(18,ListY+BrowserRowH*2+8,iw,0));browserNote.BackColor=Theme.StatusWarnBg;browserNote.Padding=new Padding(8,4,8,4);browserNote.Visible=false;browserNote.UseMnemonic=false;browserPanel.Controls.Add(browserNote);
-   int by=PageBottom-20-BottomH-6,gap=8,wRe=152;
+   Btn(browserPanel,browserBack,L.T("Назад"),new Rectangle(pw-18-96,BackY,96,BackH),Theme.Raised,()=>CloseBrowserPanel(false));
+   browserTitle=MakeLabel(L.T("Какой браузер для Gemini и Google?"),Theme.Text,Theme.F(9.4f,true),new Rectangle(18,TitleY,iw,20));browserTitle.UseMnemonic=false;browserPanel.Controls.Add(browserTitle);
+   verdictLine=new VerdictLine{Bounds=new Rectangle(18,TitleY+22,iw,30)};browserPanel.Controls.Add(verdictLine);
+   browserList=new BrowserList{Bounds=new Rectangle(18,TitleY+56,iw,BrowserRowH*2)};browserPanel.Controls.Add(browserList);
+   browserList.SelectedChanged+=(_,__)=>{browserInjectFeedback=null;browserInjectFeedbackError=false;browserWork=EvaluateBrowserAsync();};
+   BtnAsync(browserPanel,browserInject,L.T("Автонастройка"),new Rectangle(18,TitleY+120,iw,26),Theme.Accent,()=>ApplyBrowserInjectAsync(allDetected:false));
+   BtnAsync(browserPanel,browserInjectAll,L.T("Все браузеры"),new Rectangle(18,TitleY+120,iw,26),Theme.Raised,()=>ApplyBrowserInjectAsync(allDetected:true));
+   BtnAsync(browserPanel,browserRollback,L.T("Откатить политику"),new Rectangle(18,TitleY+124,iw,26),Theme.Raised,RollbackBrowserInjectAsync);
+   Btn(browserPanel,browserOpen,L.T("Открыть настройку браузера"),new Rectangle(18,TitleY+124,iw,26),Theme.Raised,OpenBrowserSettings);
+   browserNote=MakeLabel("",Theme.Amber,Theme.F(7.8f),new Rectangle(18,TitleY+124,iw,0));browserNote.BackColor=Theme.StatusWarnBg;browserNote.Padding=new Padding(8,4,8,4);browserNote.Visible=false;browserNote.UseMnemonic=false;browserPanel.Controls.Add(browserNote);
+   int by=PageBottom-20-BottomH-8,gap=8,wRe=152;
    browserRecheck.Icon=IconKind.Refresh;
-   Btn(browserPanel,browserRecheck,L.T("Проверить снова"),new Rectangle(18,by,wRe,BottomH),Theme.Raised,()=>{browserWork=LoadBrowsersAsync();});
+   Btn(browserPanel,browserRecheck,L.T("Проверить снова"),new Rectangle(18,by,wRe,BottomH),Theme.Raised,()=>{browserInjectFeedback=null;browserInjectFeedbackError=false;browserWork=LoadBrowsersAsync();});
    Btn(browserPanel,browserContinue,L.T("Продолжить"),new Rectangle(18+wRe+gap,by,iw-wRe-gap,BottomH),Theme.Accent,()=>{if(browserList.SelectedIndex>=0)CloseBrowserPanel(true);});
-   browserOpen.Font=Theme.F(9f,true);browserRecheck.Font=browserContinue.Font=Theme.F(9f,true);
-   browserOpen.Visible=false;
+   browserInject.Font=browserInjectAll.Font=browserRollback.Font=browserOpen.Font=Theme.F(8.5f,true);browserRecheck.Font=browserContinue.Font=Theme.F(8.8f,true);
+   browserInject.Visible=browserInjectAll.Visible=browserRollback.Visible=browserOpen.Visible=false;
   }
-  // The list's height depends on how many browsers there are: the settings button and the note follow it.
+  // The list's height depends on how many browsers there are; action buttons and note follow cleanly.
+  // Two-pass layout ensures AutoScrollMinSize never leaves children wider than ClientSize (zero horizontal scrollbar).
   void LayoutBrowserPanel(){
+   if(browserPanel==null||browserList==null)return;
    float s=LayoutScale;int R(int v)=>(int)Math.Round(v*s);
-   var scroll=browserPanel.AutoScrollPosition;
-   int contentWidth=Math.Max(1,browserPanel.ClientSize.Width-R(36));
-   int backW=R(88);
-   browserBack.Bounds=new Rectangle(R(18)+contentWidth-backW+scroll.X,R(BackY)+scroll.Y,backW,R(BackH));
-   browserTitle.Bounds=new Rectangle(R(18)+scroll.X,R(TitleY)+scroll.Y,contentWidth,R(22));
-   verdictLine.Bounds=new Rectangle(R(18)+scroll.X,R(VerdictY)+scroll.Y,contentWidth,R(VerdictH));
-   browserList.Bounds=new Rectangle(R(18)+scroll.X,R(ListY)+scroll.Y,contentWidth,(int)Math.Round(browserList.Items.Count*BrowserRowH*s));
-   browserOpen.Bounds=new Rectangle(R(18)+scroll.X,browserList.Bottom+R(8),contentWidth,R(26));
-   int afterOpen=browserOpen.Visible?browserOpen.Bottom:browserList.Bottom;
-   bool hasNote=!string.IsNullOrEmpty(browserNote.Text);
-   browserNote.Visible=hasNote;
-   if(hasNote){
-    int noteH=Math.Max(browserNote.Font.Height,browserNote.GetPreferredSize(new Size(contentWidth,0)).Height);
-    browserNote.Bounds=new Rectangle(R(18)+scroll.X,afterOpen+R(8),contentWidth,noteH);
-   }else{
-    browserNote.Bounds=new Rectangle(R(18)+scroll.X,afterOpen,contentWidth,0);
+   int LayoutOnce(){
+    var scroll=browserPanel.AutoScrollPosition;
+    int padX=R(16);
+    int contentWidth=Math.Max(1,browserPanel.ClientSize.Width-2*padX);
+    int left=padX+scroll.X;
+    int backW=Math.Min(contentWidth,Math.Max(R(96),browserBack.CompactWidth()));
+    browserBack.Bounds=new Rectangle(left+contentWidth-backW,R(BackY)+scroll.Y,backW,R(BackH));
+    int titleH=Math.Max(R(20),browserTitle.GetPreferredSize(new Size(contentWidth,0)).Height);
+    browserTitle.Bounds=new Rectangle(left,R(TitleY)+scroll.Y,contentWidth,titleH);
+    int verdictTop=browserTitle.Bottom+R(4);
+    int verdictTextW=Math.Max(20,contentWidth-R(16));
+    int verdictMeasured=TextRenderer.MeasureText(verdictLine.Headline??"Ag",verdictLine.Font,new Size(verdictTextW,int.MaxValue/4),TextFormatFlags.WordBreak|TextFormatFlags.NoPadding).Height;
+    int verdictH=Math.Clamp(verdictMeasured+R(2),R(18),R(36));
+    verdictLine.Bounds=new Rectangle(left,verdictTop,contentWidth,verdictH);
+    int listTop=verdictLine.Bottom+R(6);
+    browserList.Bounds=new Rectangle(left,listTop,contentWidth,(int)Math.Round(browserList.Items.Count*BrowserRowH*s));
+    int y=browserList.Bottom;
+    int btnH=R(26),gap=R(6),topGap=R(8);
+    // Primary auto-configure CTA + secondary "Configure all" side-by-side when both are visible.
+    if(browserInject.Visible&&browserInjectAll.Visible){
+     int rowTop=y+topGap;
+     int avail=Math.Max(2,contentWidth-gap);
+     int needPri=Math.Max(R(116),browserInject.CompactWidth());
+     int needAll=Math.Max(R(84),browserInjectAll.CompactWidth());
+     int sum=needPri+needAll;
+     int wPri=sum<=avail?needPri+(avail-sum)*3/5:Math.Max(1,avail*needPri/sum);
+     int wAll=Math.Max(1,avail-wPri);
+     browserInject.Bounds=new Rectangle(left,rowTop,wPri,btnH);
+     browserInjectAll.Bounds=new Rectangle(left+wPri+gap,rowTop,wAll,btnH);
+     y=browserInject.Bottom;
+    }else if(browserInject.Visible){
+     browserInject.Bounds=new Rectangle(left,y+topGap,contentWidth,btnH);
+     browserInjectAll.Bounds=new Rectangle(left,y,contentWidth,0);
+     y=browserInject.Bottom;
+    }else if(browserInjectAll.Visible){
+     browserInject.Bounds=new Rectangle(left,y,contentWidth,0);
+     browserInjectAll.Bounds=new Rectangle(left,y+topGap,contentWidth,btnH);
+     y=browserInjectAll.Bottom;
+    }else{
+     browserInject.Bounds=new Rectangle(left,y,contentWidth,0);
+     browserInjectAll.Bounds=new Rectangle(left,y,contentWidth,0);
+    }
+    if(browserRollback.Visible){
+     browserRollback.Bounds=new Rectangle(left,y+(y==browserList.Bottom?topGap:gap),contentWidth,btnH);
+     y=browserRollback.Bottom;
+    }else browserRollback.Bounds=new Rectangle(left,y,contentWidth,0);
+    if(browserOpen.Visible){
+     browserOpen.Bounds=new Rectangle(left,y+(y==browserList.Bottom?topGap:gap),contentWidth,btnH);
+     y=browserOpen.Bottom;
+    }else browserOpen.Bounds=new Rectangle(left,y,contentWidth,0);
+    bool hasNote=!string.IsNullOrEmpty(browserNote.Text);
+    browserNote.Visible=hasNote;
+    if(hasNote){
+     int noteH=Math.Max(browserNote.Font.Height+R(8),browserNote.GetPreferredSize(new Size(contentWidth,0)).Height);
+     browserNote.Bounds=new Rectangle(left,y+R(7),contentWidth,noteH);
+     y=browserNote.Bottom;
+    }else{
+     browserNote.Bounds=new Rectangle(left,y,contentWidth,0);
+    }
+    int minFooterTop=Math.Max(0,browserPanel.ClientSize.Height-R(BottomH+10))+scroll.Y;
+    int footer=Math.Max(minFooterTop,y+R(10));
+    int footAvail=Math.Max(2,contentWidth-R(8));
+    int needRe=Math.Max(R(112),browserRecheck.CompactWidth());
+    int needCont=Math.Max(R(96),browserContinue.CompactWidth());
+    int footSum=needRe+needCont;
+    int wRe=footSum<=footAvail?needRe+(footAvail-footSum)/2:Math.Max(1,footAvail*needRe/footSum);
+    int wCont=Math.Max(1,footAvail-wRe);
+    browserRecheck.Bounds=new Rectangle(left,footer,wRe,R(BottomH));
+    browserContinue.Bounds=new Rectangle(left+wRe+R(8),footer,wCont,R(BottomH));
+    return footer-scroll.Y+R(BottomH+10);
    }
-   int footer=Math.Max(R(PageBottom-20-BottomH-6)+scroll.Y,(hasNote?browserNote.Bottom:afterOpen)+R(10));
-   browserRecheck.Top=browserContinue.Top=footer;
-   browserRecheck.Width=Math.Min(Math.Max(R(132),browserRecheck.PreferredWidth()),Math.Max(R(132),contentWidth-R(88)));
-   browserPanel.AutoScrollMinSize=new Size(0,footer-scroll.Y+R(BottomH+12));
-   browserContinue.Left=browserRecheck.Right+R(8);browserContinue.Width=Math.Max(R(80),contentWidth-browserRecheck.Width-R(8));
+   int prevW=browserPanel.ClientSize.Width;
+   int needH=LayoutOnce();
+   Size wantMin=needH>browserPanel.ClientSize.Height?new Size(0,needH):Size.Empty;
+   if(browserPanel.AutoScrollMinSize!=wantMin)browserPanel.AutoScrollMinSize=wantMin;
+   if(browserPanel.ClientSize.Width!=prevW){
+    needH=LayoutOnce();
+    Size wantMin2=needH>browserPanel.ClientSize.Height?new Size(0,needH):Size.Empty;
+    if(browserPanel.AutoScrollMinSize!=wantMin2)browserPanel.AutoScrollMinSize=wantMin2;
+   }
+  }
+
+  // Background check of the saved browser so the main "Браузер" tile reflects honest Verified / Pending / Configured state.
+  async Task RefreshSavedBrowserStatusAsync(){
+   if(IsDisposed)return;
+   string chosen=settings.Browser;var env=browserUi.Environment;
+   if(string.IsNullOrEmpty(chosen)||chosen==BrowserCatalog.OtherId){
+    browserEvaluatedStatus=null;browserPendingRestart=false;browserBuiltInVpnActive=false;
+    try{browserInjectStatus=browserUi.InspectInjectStatus();}catch{browserInjectStatus=new BrowserInjectStatus();}
+    UpdateScopeTiles();
+    return;
+   }
+   try{
+    var res=await OffUi(()=>{
+     var found=BrowserCatalog.Detect(env);
+     var saved=found.FirstOrDefault(b=>string.Equals(b.Id,chosen,StringComparison.OrdinalIgnoreCase));
+     var inj=browserUi.InspectInjectStatus();
+     if(saved==null)return (Verdict:(BrowserVerdict)null,Inject:inj);
+     return (Verdict:BrowserCatalog.Evaluate(saved,env),Inject:inj);
+    });
+    if(IsDisposed||settings.Browser!=chosen)return;
+    browserInjectStatus=res.Inject??new BrowserInjectStatus();
+    browserEvaluatedStatus=res.Verdict?.Status;
+    browserBuiltInVpnActive=res.Verdict?.BuiltInVpnActive==true;
+    browserPendingRestart=browserInjectStatus.PendingRestartBrowserIds.Contains(chosen,StringComparer.OrdinalIgnoreCase);
+    UpdateScopeTiles();
+   }catch{}
   }
 
   // «+ Браузер»: ask which browser first. true = continue with the scope, false = the user backed out.
@@ -154,14 +256,22 @@ namespace AGDNS {
    try{
    int tabAtStart=nav.Selected;
    string chosen=settings.Browser;var env=browserUi.Environment;
-   if(chosen==BrowserCatalog.OtherId)return true; // the user already chose the explicit unknown-browser option
+   if(chosen==BrowserCatalog.OtherId){browserEvaluatedStatus=null;browserPendingRestart=false;browserBuiltInVpnActive=false;return true;}
    if(!string.IsNullOrEmpty(chosen)){
-    bool follows=await OffUi(()=>{
-     var saved=BrowserCatalog.Detect(env).FirstOrDefault(b=>b.Id==chosen);
-     return saved!=null&&BrowserCatalog.Evaluate(saved,env).Status==BypassStatus.Follows;
+    var check=await OffUi(()=>{
+     var saved=BrowserCatalog.Detect(env).FirstOrDefault(b=>string.Equals(b.Id,chosen,StringComparison.OrdinalIgnoreCase));
+     var inj=browserUi.InspectInjectStatus();
+     if(saved==null)return (Follows:false,Verdict:(BrowserVerdict)null,PendingRestart:false,Inject:inj);
+     var v=BrowserCatalog.Evaluate(saved,env);
+     bool pr=inj.PendingRestartBrowserIds.Contains(saved.Id,StringComparer.OrdinalIgnoreCase);
+     return (Follows:v.Status==BypassStatus.Follows&&!v.BuiltInVpnActive&&!pr,Verdict:v,PendingRestart:pr,Inject:inj);
     });
     if(IsDisposed||exiting||nav.Selected!=tabAtStart)return false;
-    if(follows&&settings.Browser==chosen)return true;
+    browserInjectStatus=check.Inject??new BrowserInjectStatus();
+    browserEvaluatedStatus=check.Verdict?.Status;
+    browserBuiltInVpnActive=check.Verdict?.BuiltInVpnActive==true;
+    browserPendingRestart=check.PendingRestart;
+    if(check.Follows&&settings.Browser==chosen){UpdateScopeTiles();return true;}
    }
    // Missing/unconfirmed/bypassing browsers need a useful decision; simply viewing
    // Settings never gets here. An unchanged verified choice does not open a picker.
@@ -172,30 +282,61 @@ namespace AGDNS {
   }
   static string BrowserText(string ru,string en)=>L.Has(ru)?L.T(ru):(L.En?en:ru);
   void UpdateBrowserNote(){
-   if(browserBypasses){
-    string warn=browserForScope
-     ?BrowserText("Внимание: при включённом «Безопасном DNS» браузер обходит правила Windows (NRPT) — профиль «Браузер» не сработает, пока он не отключён или не переключён на DNS системы. Нажимая «Продолжить», вы сохраняете текущий обход.","Warning: while Secure DNS is active, the browser bypasses Windows NRPT rules — the Browser profile will not take effect until it is disabled or switched to OS DNS. Clicking Continue keeps this bypass as-is.")
-     :BrowserText("Внимание: при включённом «Безопасном DNS» браузер обходит правила Windows (NRPT). Отключите его или выберите DNS системы в настройках браузера.","Warning: while Secure DNS is active, the browser bypasses Windows NRPT rules. Disable it or switch to OS DNS in browser settings.");
+   string mechHint=null;
+   if(browserInfo!=null&&BrowserPolicyInjector.CanInject(browserInfo)&&browserVerdict!=null&&browserVerdict.Status!=BypassStatus.Follows&&!browserBuiltInVpnActive){
+    var m=BrowserPolicyInjector.MechanismFor(browserInfo);
+    if(m==BrowserInjectMechanism.ChromiumRegistry)
+     mechHint=BrowserText("Автонастройка применится без перезапуска (временная политика AGDNS, снимется при отключении моста).","Auto-configure applies without restart (temporary AGDNS policy, removed on bridge disconnect).");
+    else if(m==BrowserInjectMechanism.FirefoxRegistry||m==BrowserInjectMechanism.GeckoPoliciesJson)
+     mechHint=BrowserText("Автонастройка исключит только домены Google из DoH Firefox (потребуется перезапуск браузера).","Auto-configure excludes only Google domains from Firefox DoH (browser restart required).");
+    else if(m==BrowserInjectMechanism.OperaLocalState)
+     mechHint=BrowserText("Закройте Opera для автоматической настройки Local State, либо отключите DoH в opera://settings/?search=dns.","Close Opera to auto-configure Local State, or disable DoH in opera://settings/?search=dns.");
+   }
+   if(browserBuiltInVpnActive){
+    string vpnName=browserVerdict?.BuiltInVpnName??(L.En?"Built-in VPN":"Встроенный VPN");
+    browserNote.ForeColor=Theme.Amber;
+    browserNote.BackColor=Theme.StatusWarnBg;
+    browserNote.Text=BrowserText("Внимание: включён встроенный VPN браузера ("+vpnName+"). Он полностью обходит DNS-мост — отключите его в настройках браузера.","Warning: built-in browser VPN ("+vpnName+") is active. It bypasses the DNS bridge completely — disable it in browser settings.");
+   }else if(!string.IsNullOrEmpty(browserInjectFeedback)){
+    bool warnTone=browserInjectFeedbackError||browserPendingRestart;
+    browserNote.ForeColor=warnTone?Theme.Amber:Theme.Green;
+    browserNote.BackColor=warnTone?Theme.StatusWarnBg:Color.Transparent;
+    browserNote.Text=browserInjectFeedback;
+   }else if(browserPendingRestart){
+    browserNote.ForeColor=Theme.Amber;
+    browserNote.BackColor=Theme.StatusWarnBg;
+    browserNote.Text=BrowserText("Политика DNS применена. Перезапустите браузер, чтобы настройки вступили в силу.","DNS policy applied. Restart the browser for settings to take effect.");
+   }else if(browserBypasses){
+    string warn=!string.IsNullOrEmpty(mechHint)
+     ?BrowserText("«Безопасный DNS» обходит мост Windows (NRPT). "+mechHint,"Secure DNS bypasses Windows NRPT. "+mechHint)
+     :(browserForScope
+      ?BrowserText("Внимание: при включённом «Безопасном DNS» браузер обходит правила Windows (NRPT) — профиль «Браузер» не сработает, пока он не отключён или не переключён на DNS системы.","Warning: while Secure DNS is active, the browser bypasses Windows NRPT rules — the Browser profile will not take effect until it is disabled or switched to OS DNS.")
+      :BrowserText("Внимание: при включённом «Безопасном DNS» браузер обходит правила Windows (NRPT). Отключите его или выберите DNS системы в настройках браузера.","Warning: while Secure DNS is active, the browser bypasses Windows NRPT rules. Disable it or switch to OS DNS in browser settings."));
     browserNote.ForeColor=Theme.Amber;
     browserNote.BackColor=Theme.StatusWarnBg;
     browserNote.Text=browserWarned?warn+" "+L.T("Мост подключится заново: один запрос Windows. Если не получится, прежний мост останется."):warn;
    }else{
     browserNote.ForeColor=Theme.Muted;
     browserNote.BackColor=Color.Transparent;
-    browserNote.Text=browserWarned?L.T("Мост подключится заново: один запрос Windows. Если не получится, прежний мост останется."):"";
+    string parts=browserWarned?L.T("Мост подключится заново: один запрос Windows. Если не получится, прежний мост останется."):"";
+    if(!string.IsNullOrEmpty(mechHint)&&browserForScope)parts=string.IsNullOrEmpty(parts)?mechHint:parts+" "+mechHint;
+    browserNote.Text=parts;
    }
    browserNote.Visible=!string.IsNullOrEmpty(browserNote.Text);
   }
   void ShowBrowserPanel(bool forScope){
    if(detailsPanel!=null)detailsPanel.Visible=false;
-   browserForScope=forScope;browserWarned=forScope&&needsRestore&&isActive;browserBypasses=false;
+   browserForScope=forScope;browserWarned=forScope&&needsRestore&&isActive;browserBypasses=false;browserInjectFeedback=null;browserInjectFeedbackError=false;
    UpdateBrowserNote();
    browserOpen.SetFill(Theme.Soft);browserContinue.SetFill(Theme.Accent);
    browserContinue.Text=forScope?L.T("Продолжить"):L.T("Готово");
    float sc=LayoutScale;
    browserPanel.Bounds=new Rectangle((int)Math.Round(14*sc),(int)Math.Round(10*sc),(int)Math.Round((W-28)*sc),(int)Math.Round((PageBottom-20)*sc));
    LayoutBrowserPanel();
-   if(!browserOpen.IsHandleCreated)_=browserOpen.Handle;   // the settings button appears later: its window is created here, on this thread, while nothing else is going on
+   if(!browserOpen.IsHandleCreated)_=browserOpen.Handle;
+   if(!browserInject.IsHandleCreated)_=browserInject.Handle;
+   if(!browserInjectAll.IsHandleCreated)_=browserInjectAll.Handle;
+   if(!browserRollback.IsHandleCreated)_=browserRollback.Handle;
    browserPanel.AutoScrollPosition=Point.Empty;browserPanel.Visible=true;browserPanel.BringToFront();FitServiceViewport();EnterOverlayFocus(browserBack);
    browserWork=LoadBrowsersAsync();
   }
@@ -203,12 +344,16 @@ namespace AGDNS {
    if(browserPanel==null||!browserPanel.Visible&&browserTcs==null)return;
    if(ok&&browserForScope&&browserList.SelectedId!=null&&settings.Browser!=browserList.SelectedId){settings.Browser=browserList.SelectedId;if(windowSession.Interactive)SaveSettings();UpdateBrowserRow();}
    browserPanel.Visible=false;browserSerial++;LeaveOverlayFocus();
+   UpdateScopeTiles();
    var t=browserTcs;browserTcs=null;t?.TrySetResult(ok);
   }
-  // The language changed while the panel is open: its own texts are written again (the buttons and the title are exchanged with the other phrases).
+  // The language changed while the panel is open: its own texts are written again.
   void RelabelBrowserPanel(){
    if(verdictFn!=null)verdictLine.Show(verdictLine.Tone,verdictFn());
    if(browserList.Items.Count>0&&browserList.Items[browserList.Items.Count-1].Id==BrowserCatalog.OtherId){browserList.Items[browserList.Items.Count-1].Name=L.T("Другой / не знаю");browserList.Invalidate();}
+   browserInject.Text=L.T("Автонастройка");
+   browserInjectAll.Text=L.T("Все браузеры");
+   browserRollback.Text=L.T("Откатить политику");
    UpdateBrowserNote();
    LayoutBrowserPanel();
   }
@@ -226,19 +371,24 @@ namespace AGDNS {
   // Finds the installed browsers (a read of the registry), fills the list, selects the remembered one and checks it.
   async Task LoadBrowsersAsync(){
    int serial=++browserSerial;var env=browserUi.Environment;
-   browserList.Enabled=false;browserBypasses=false;UpdateBrowserNote();browserOpen.SetFill(Theme.Soft);browserContinue.SetFill(Theme.Accent);Verdict(Theme.Muted,()=>L.T("Ищу браузеры…"));browserOpen.Visible=false;UpdateBrowserButtons();
-   List<BrowserInfo> found;List<Bitmap> icons;
+   browserList.Enabled=false;browserBypasses=false;browserBuiltInVpnActive=false;browserPendingRestart=false;browserVerdict=null;
+   UpdateBrowserNote();browserOpen.SetFill(Theme.Soft);browserContinue.SetFill(Theme.Accent);Verdict(Theme.Muted,()=>L.T("Ищу браузеры…"));
+   browserInject.Visible=browserInjectAll.Visible=browserRollback.Visible=browserOpen.Visible=false;UpdateBrowserButtons();
+   List<BrowserInfo> found;List<Bitmap> icons;BrowserInjectStatus injSt;
    try{
-    var r=await OffUi(()=>{var f=BrowserCatalog.Detect(env);var shown=f.Take(BrowserMaxShown).ToList();
-     string keep=settings.Browser;if(!string.IsNullOrEmpty(keep)&&shown.All(b=>b.Id!=keep)){var s=f.FirstOrDefault(b=>b.Id==keep);if(s!=null)shown[shown.Count-1]=s;}
-     return (shown,shown.Select(b=>browserUi.LoadIcon(b.Exe)).ToList());});
-    found=r.shown;icons=r.Item2;
-   }catch{found=new List<BrowserInfo>();icons=new List<Bitmap>();}
+    var r=await OffUi(()=>{
+     var f=BrowserCatalog.Detect(env);var shown=f.Take(BrowserMaxShown).ToList();
+     string keep=settings.Browser;if(!string.IsNullOrEmpty(keep)&&shown.All(b=>b.Id!=keep)){var s=f.FirstOrDefault(b=>b.Id==keep);if(s!=null&&shown.Count>0)shown[shown.Count-1]=s;}
+     var st=browserUi.InspectInjectStatus();
+     return (shown,shown.Select(b=>browserUi.LoadIcon(b.Exe)).ToList(),st);
+    });
+    found=r.shown;icons=r.Item2;injSt=r.st??new BrowserInjectStatus();
+   }catch{found=new List<BrowserInfo>();icons=new List<Bitmap>();injSt=new BrowserInjectStatus();}
    if(serial!=browserSerial||IsDisposed){foreach(var ic in icons)ic?.Dispose();return;}
-   browsers=found;browserList.Enabled=true;
+   browsers=found;browserInjectStatus=injSt;browserList.Enabled=true;
    foreach(var old in browserList.Items)old.Icon?.Dispose();
    browserList.Items.Clear();
-   for(int i=0;i<found.Count;i++)browserList.Items.Add(new BrowserList.Item{Id=found[i].Id,Name=found[i].Name,Icon=icons[i]});
+   for(int i=0;i<found.Count;i++)browserList.Items.Add(new BrowserList.Item{Id=found[i].Id,Name=found[i].Name,Icon=icons[i],IsDefault=found[i].IsDefault});
    browserList.Items.Add(new BrowserList.Item{Id=BrowserCatalog.OtherId,Name=L.T("Другой / не знаю")});
    browserList.SelectedIndex=browserList.Items.FindIndex(i=>i.Id==settings.Browser);LayoutBrowserPanel();
    browserList.Invalidate();
@@ -246,30 +396,65 @@ namespace AGDNS {
   }
   async Task EvaluateBrowserAsync(){
    int serial=++browserSerial;int i=browserList.SelectedIndex;
-   if(i<0){browserInfo=null;browserBypasses=false;UpdateBrowserNote();browserOpen.SetFill(Theme.Soft);browserContinue.SetFill(Theme.Accent);Verdict(Theme.Muted,()=>L.T("Выберите браузер — проверю, обходит ли он мост"));browserOpen.Visible=false;LayoutBrowserPanel();UpdateBrowserButtons();return;}
+   if(i<0){
+    browserInfo=null;browserVerdict=null;browserBypasses=false;browserBuiltInVpnActive=false;browserPendingRestart=false;
+    UpdateBrowserNote();browserOpen.SetFill(Theme.Soft);browserContinue.SetFill(Theme.Accent);
+    Verdict(Theme.Muted,()=>L.T("Выберите браузер — проверю, обходит ли он мост"));
+    browserInject.Visible=browserInjectAll.Visible=browserRollback.Visible=browserOpen.Visible=false;
+    LayoutBrowserPanel();UpdateBrowserButtons();return;
+   }
    var item=browserList.Items[i];var info=browsers.FirstOrDefault(b=>b.Id==item.Id);var env=browserUi.Environment;
-   if(!browserForScope&&settings.Browser!=item.Id){settings.Browser=item.Id;if(windowSession.Interactive)SaveSettings();UpdateBrowserRow();}   // in the «+ Браузер» question the choice is kept when the user continues
-   var v=info==null?new BrowserVerdict{Status=BypassStatus.Unknown,Code="OTHER"}:await OffUi(()=>BrowserCatalog.Evaluate(info,env));
+   if(!browserForScope&&settings.Browser!=item.Id){settings.Browser=item.Id;if(windowSession.Interactive)SaveSettings();UpdateBrowserRow();}
+   var eval=await OffUi(()=>{
+    var v=info==null?new BrowserVerdict{Status=BypassStatus.Unknown,Code="OTHER"}:BrowserCatalog.Evaluate(info,env);
+    var st=browserUi.InspectInjectStatus();
+    return (Verdict:v,Inject:st);
+   });
    if(serial!=browserSerial||IsDisposed||!browserPanel.Visible)return;
-   browserInfo=info;
-   string bState=v.Status==BypassStatus.Bypasses?L.T("обходит DNS Windows"):v.Status==BypassStatus.Follows?L.T("использует DNS Windows"):L.T("не проверен");
-   LogEvent(L.T("Браузер: ")+item.Name+" — "+bState,"Браузер для Google: "+item.Name+" — "+v.Status+" ("+v.Code+")");
-   if(v.Status==BypassStatus.Bypasses)Log("ВНИМАНИЕ: "+item.Name+" использует свой «Безопасный DNS» и обходит правила Windows (NRPT).");
-   ShowBrowserVerdict(info,v);UpdateBrowserButtons();
+   browserInfo=info;browserVerdict=eval.Verdict;browserInjectStatus=eval.Inject??new BrowserInjectStatus();
+   browserEvaluatedStatus=info==null?(BypassStatus?)null:eval.Verdict.Status;
+   browserBuiltInVpnActive=eval.Verdict.BuiltInVpnActive;
+   browserPendingRestart=info!=null&&browserInjectStatus.PendingRestartBrowserIds.Contains(info.Id,StringComparer.OrdinalIgnoreCase);
+   string bState=eval.Verdict.BuiltInVpnActive?L.T("включён встроенный VPN"):eval.Verdict.Status==BypassStatus.Bypasses?L.T("обходит DNS Windows"):eval.Verdict.Status==BypassStatus.Follows?L.T("использует DNS Windows"):L.T("не проверен");
+   LogEvent(L.T("Браузер: ")+item.Name+" — "+bState,"Браузер для Google: "+item.Name+" — "+eval.Verdict.Status+" ("+eval.Verdict.Code+")");
+   if(eval.Verdict.Status==BypassStatus.Bypasses)Log("ВНИМАНИЕ: "+item.Name+" обходит правила Windows (NRPT) ("+eval.Verdict.Code+").");
+   ShowBrowserVerdict(info,eval.Verdict);UpdateBrowserButtons();UpdateScopeTiles();
   }
   void Verdict(Color tone,Func<string> text){verdictFn=text;verdictLine.Show(tone,text());}
   // One sentence: what the browser does with the bridge, and when that is not clear, why.
   void ShowBrowserVerdict(BrowserInfo info,BrowserVerdict v) {
    browserBypasses=v.Status==BypassStatus.Bypasses;
-   switch(v.Status){
-    case BypassStatus.Follows:Verdict(Theme.Green,()=>L.T("Google в браузере пойдёт через мост"));break;
-    case BypassStatus.Bypasses:{bool pol=v.ByPolicy;Verdict(Theme.Amber,()=>pol?L.T("«Безопасный DNS» задан политикой и обходит мост"):L.T("Свой «Безопасный DNS» браузера обходит мост"));break;}
-    default:{string code=v.Code;Verdict(Theme.Muted,()=>UnknownLine(code));break;}
+   if(v.BuiltInVpnActive){
+    string vpnName=v.BuiltInVpnName??"VPN";
+    Verdict(Theme.Amber,()=>L.F("Встроенный VPN ({0}) обходит мост",vpnName));
+   }else if(browserPendingRestart){
+    Verdict(Theme.Amber,()=>L.T("Политика записана — перезапустите браузер"));
+   }else{
+    switch(v.Status){
+     case BypassStatus.Follows:{
+      bool split=v.ExcludedDomainsCoverGoogle;
+      Verdict(Theme.Green,()=>split?L.T("Google в браузере пойдёт через мост (DoH сохранён для прочих сайтов)"):L.T("Google в браузере пойдёт через мост"));
+      break;
+     }
+     case BypassStatus.Bypasses:{
+      bool pol=v.ByPolicy;
+      Verdict(Theme.Amber,()=>pol?L.T("«Безопасный DNS» задан политикой и обходит мост"):L.T("Свой «Безопасный DNS» браузера обходит мост"));
+      break;
+     }
+     default:{string code=v.Code;Verdict(Theme.Muted,()=>UnknownLine(code));break;}
+    }
    }
-   UpdateBrowserNote();
+   bool canInjectThis=info!=null&&BrowserPolicyInjector.CanInject(info)&&!v.BuiltInVpnActive&&v.Status!=BypassStatus.Follows&&!v.ByPolicy;
+   bool appliedThis=info!=null&&browserInjectStatus.AppliedBrowserIds.Contains(info.Id,StringComparer.OrdinalIgnoreCase);
+   int injectableCount=browsers.Count(BrowserPolicyInjector.CanInject);
+   browserInject.Visible=canInjectThis;
+   browserInjectAll.Visible=canInjectThis&&injectableCount>1;
+   browserRollback.Visible=appliedThis||browserInjectStatus.AnyActive;
    browserOpen.Visible=v.Status!=BypassStatus.Follows&&BrowserCatalog.CanOpenSettings(info,browserUi.Environment);
-   browserOpen.SetFill(browserBypasses&&browserOpen.Visible?Theme.Accent:Theme.Raised);
+   browserInject.SetFill(Theme.Accent);
+   browserOpen.SetFill(browserBypasses&&!browserInject.Visible&&browserOpen.Visible?Theme.Accent:Theme.Raised);
    browserContinue.SetFill(browserBypasses&&browserForScope?Theme.Raised:Theme.Accent);
+   UpdateBrowserNote();
    LayoutBrowserPanel();
   }
   static string UnknownLine(string code){
@@ -282,7 +467,79 @@ namespace AGDNS {
     default:return L.T("Не удалось определить: браузер не проверяется");
    }
   }
-  void UpdateBrowserButtons(){browserContinue.Enabled=browserList.SelectedIndex>=0;browserRecheck.Enabled=true;}
+  void UpdateBrowserButtons(){
+   bool idle=!browserInjectBusy;
+   browserList.Enabled=idle;
+   browserBack.Enabled=idle;
+   browserContinue.Enabled=idle&&browserList.SelectedIndex>=0;
+   browserRecheck.Enabled=idle;
+   browserInject.Enabled=idle;
+   browserInjectAll.Enabled=idle;
+   browserRollback.Enabled=idle;
+   browserOpen.Enabled=idle;
+  }
+
+  async Task ApplyBrowserInjectAsync(bool allDetected){
+   if(browserInjectBusy||IsDisposed)return;
+   var targets=allDetected?browsers.Where(BrowserPolicyInjector.CanInject).Select(b=>b.Id).ToArray()
+    :(browserInfo!=null&&BrowserPolicyInjector.CanInject(browserInfo)?new[]{browserInfo.Id}:Array.Empty<string>());
+   if(targets.Length==0)return;
+   browserInjectBusy=true;browserInjectFeedback=null;browserInjectFeedbackError=false;UpdateBrowserButtons();
+   try{
+    var res=await browserUi.InjectAsync(targets,quicCompat:false,firefoxDirect:false,lifeCts.Token);
+    if(IsDisposed)return;
+    string code=res?.Code??"ENGINE_ERROR";
+    LogEvent(L.T("Настройка браузера: ")+CodeTable.Lookup(code).Title,"BrowserInject("+string.Join(",",targets)+"): "+code+" "+(res?.Detail??""),res?.Ok==true?"OK":"ERR");
+    if(res!=null&&res.Ok){
+     browserInjectFeedbackError=false;
+     if(res.RequiresRestart){
+      browserPendingRestart=true;
+      browserInjectFeedback=BrowserText("Политика применена. Перезапустите браузер, чтобы Google пошёл через мост.","Policy applied. Restart the browser so Google routes through the bridge.");
+     }else{
+      browserInjectFeedback=BrowserText("Политика применена без перезапуска. Если вкладка Gemini уже была открыта, обновите её через Ctrl+F5.","Policy applied without restart. If a Gemini tab was already open, refresh it with Ctrl+F5.");
+     }
+    }else if(code=="BROWSER_INJECT_CLOSE_REQUIRED"){
+     browserInjectFeedbackError=true;
+     browserInjectFeedback=BrowserText("Закройте Opera и нажмите «Автонастройка» снова, либо отключите DoH в opera://settings/?search=dns.","Close Opera and click Auto-configure again, or disable DoH in opera://settings/?search=dns.");
+    }else if(code=="BROWSER_POLICY_FOREIGN_CONFLICT"){
+     browserInjectFeedbackError=true;
+     browserInjectFeedback=BrowserText("Обнаружена чужая корпоративная политика браузера — AGDNS не перезаписывает её.","Foreign browser enterprise policy detected — AGDNS left it untouched.");
+    }else if(code=="UAC_CANCELLED"){
+     browserInjectFeedbackError=true;
+     browserInjectFeedback=L.T("Запрос Windows отклонён, изменений нет.");
+    }else{
+     browserInjectFeedbackError=true;
+     browserInjectFeedback=CodeTable.Lookup(code).Text;
+    }
+   }catch(OperationCanceledException){}
+   catch(Exception ex){if(!IsDisposed){Log("BrowserInject error: "+ex.Message);browserInjectFeedbackError=true;browserInjectFeedback=ex.Message;}}
+   finally{
+    browserInjectBusy=false;
+    if(!IsDisposed){UpdateBrowserButtons();await EvaluateBrowserAsync();}
+   }
+  }
+
+  async Task RollbackBrowserInjectAsync(){
+   if(browserInjectBusy||IsDisposed)return;
+   browserInjectBusy=true;browserInjectFeedback=null;browserInjectFeedbackError=false;UpdateBrowserButtons();
+   try{
+    var res=await browserUi.RollbackAsync(null,lifeCts.Token);
+    if(IsDisposed)return;
+    string code=res?.Code??"ENGINE_ERROR";
+    LogEvent(L.T("Откат браузера: ")+CodeTable.Lookup(code).Title,"BrowserRollback: "+code+" "+(res?.Detail??""),res?.Ok==true?"OK":"ERR");
+    browserPendingRestart=false;
+    browserInjectFeedbackError=res?.Ok!=true;
+    browserInjectFeedback=res?.Ok==true
+     ?BrowserText("Временные политики AGDNS удалены; настройки браузера возвращены к исходным.","Temporary AGDNS policies removed; browser settings restored.")
+     :CodeTable.Lookup(code).Text;
+   }catch(OperationCanceledException){}
+   catch(Exception ex){if(!IsDisposed){Log("BrowserRollback error: "+ex.Message);browserInjectFeedbackError=true;browserInjectFeedback=ex.Message;}}
+   finally{
+    browserInjectBusy=false;
+    if(!IsDisposed){UpdateBrowserButtons();await EvaluateBrowserAsync();}
+   }
+  }
+
   string serviceBrowserIdentity;
   Bitmap serviceBrowserIcon;
   void UpdateBrowserRow(){
@@ -315,7 +572,5 @@ namespace AGDNS {
     Flash(browserOpen,L.T("Адрес скопирован: вставьте его в адресную строку"),3500);
    }
   }
-
-
  }
 }

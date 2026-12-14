@@ -1069,13 +1069,13 @@ namespace AGDNS {
       // Dedicated internal full offline changelog screen: opens cleanly, translates RU/EN without duplication, scrolls smoothly, closes on Esc/Back/Tab switch
       mfPolish.OpenChangelogForTest();
       Application.DoEvents();
-      Check(mfPolish.ChangelogScreenVisibleForTest && mfPolish.ChangelogTextForTest.Contains("1.2.3") && mfPolish.ChangelogTextForTest.Contains("1.2.2") && mfPolish.ChangelogTextForTest.Contains("1.2.1") && mfPolish.ChangelogTextForTest.Contains("1.2.0") && mfPolish.ChangelogTextForTest.Contains("L1–L5"),
-       "122-POLISH: Dedicated offline Changelog screen renders 1.2.3 + 1.2.2 + previous versions cleanly (RU)");
+      Check(mfPolish.ChangelogScreenVisibleForTest && mfPolish.ChangelogTextForTest.Contains("1.2.4") && mfPolish.ChangelogTextForTest.Contains("1.2.3") && mfPolish.ChangelogTextForTest.Contains("1.2.2") && mfPolish.ChangelogTextForTest.Contains("1.2.1") && mfPolish.ChangelogTextForTest.Contains("1.2.0") && mfPolish.ChangelogTextForTest.Contains("L1–L5"),
+       "122-POLISH: Dedicated offline Changelog screen renders 1.2.4 + 1.2.3 + 1.2.2 + previous versions cleanly (RU)");
       var chScreenProbs = mfPolish.ChangelogScreenLayoutProblems();
       Check(chScreenProbs.Count == 0, "122-ABOUT: Changelog screen has zero layout/overlap issues" + (chScreenProbs.Count == 0 ? "" : " — " + string.Join("; ", chScreenProbs)));
       mfPolish.ApplyLanguage(true);
       Application.DoEvents();
-      Check(mfPolish.ChangelogScreenVisibleForTest && mfPolish.ChangelogTextForTest.Contains("Version 1.2.3") && mfPolish.ChangelogTextForTest.Contains("Version 1.2.2") && mfPolish.ChangelogTextForTest.Contains("L1–L5") && !Cyr.IsMatch(mfPolish.ChangelogTextForTest) && !Cyr.IsMatch(mfPolish.ChangelogSummaryTextForTest),
+      Check(mfPolish.ChangelogScreenVisibleForTest && mfPolish.ChangelogTextForTest.Contains("Version 1.2.4") && mfPolish.ChangelogTextForTest.Contains("Version 1.2.3") && mfPolish.ChangelogTextForTest.Contains("Version 1.2.2") && mfPolish.ChangelogTextForTest.Contains("L1–L5") && !Cyr.IsMatch(mfPolish.ChangelogTextForTest) && !Cyr.IsMatch(mfPolish.ChangelogSummaryTextForTest),
        "122-POLISH: Dedicated offline Changelog and summary translate cleanly to EN without Cyrillic");
       mfPolish.ApplyLanguage(false);
       Application.DoEvents();

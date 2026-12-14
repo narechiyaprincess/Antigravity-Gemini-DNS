@@ -15,14 +15,15 @@ namespace AGDNS {
   string ProviderHealthIdentity()=>Current.SelectionId+"|"+Current.Template+"|"+string.Join(",",Current.Servers??Array.Empty<string>())+"|"+string.Join(",",Program.Targets);
   static readonly TimeSpan ProviderEvidenceFreshness=TimeSpan.FromMinutes(15);
   // The caption above the service selector: concise label without duplicating hero verification state.
-  string ScopeNote=>HasPendingScopeChange
+  string ScopeNote=>busy
+   ?(busyAction=="restore"||busyAction=="rollback"?L.T("Отключение DNS-моста…"):L.T("Обновление DNS-моста…"))
+   :HasPendingScopeChange
    ?L.T("Изменения применятся после нажатия на мост")
    :(ServiceHasWarnings||partialBridge)
    ?L.T("Сервисы через мост (есть ограничения)")
    :isActive&&!busy&&!Checking&&!recoveryNeeded&&statusDetail==null
    ?L.T("Сервисы через мост")
-   :busy?L.T("Обновление DNS-моста…")
-   :(recoveryNeeded||statusDetail!=null)&&needsRestore?L.T("DNS-мост настроен не полностью")
+   :(recoveryNeeded||RequiresRestoreAction||statusDetail!=null)&&needsRestore?L.T("DNS-мост настроен не полностью")
    :L.T("Выберите сервисы для подключения");
   void BuildPrecisionProfile(){
    scopeSel.AccessibleDescription=ScopeNote;

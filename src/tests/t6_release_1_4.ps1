@@ -397,7 +397,7 @@ if ($haveExe) {
         try { $entries = @($zf.Entries | ForEach-Object { $_.FullName }) } finally { $zf.Dispose() }
         $sumsText = Get-Content -LiteralPath (Join-Path $distDir 'SHA256SUMS.txt') -Raw
         $zipHash2 = (Get-FileHash -LiteralPath $expectedZip -Algorithm SHA256).Hash.ToLowerInvariant()
-        $required = @('AGDNS.exe', 'LICENSE', 'docs/licenses/DOTNET-LICENSE.txt', 'docs/licenses/DOTNET-THIRD-PARTY-NOTICES.txt', 'docs/licenses/WINDOWS-DESKTOP-LICENSE.txt', 'docs/licenses/WINDOWS-DESKTOP-THIRD-PARTY-NOTICES.txt')
+        $required = @('AGDNS.exe', 'LICENSE', 'docs/licenses/AGDNS-SANS-OFL.txt', 'docs/licenses/DOTNET-LICENSE.txt', 'docs/licenses/DOTNET-THIRD-PARTY-NOTICES.txt', 'docs/licenses/WINDOWS-DESKTOP-LICENSE.txt', 'docs/licenses/WINDOWS-DESKTOP-THIRD-PARTY-NOTICES.txt')
         Assert-Condition ($entries.Count -eq $required.Count -and -not (Compare-Object $entries $required) -and $sumsText.ToLowerInvariant().Contains($zipHash2 + '  ' + (Split-Path $expectedZip -Leaf).ToLowerInvariant())) 'T6_P02' 'The archive contains exactly the product and license notices and its listed SHA-256 matches' 'R14-6'
     }
 }

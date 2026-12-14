@@ -239,9 +239,31 @@ namespace AGDNS {
     detailsLink.SetBounds(R(14),linkTop,Math.Max(1,available-R(28)),linkH);
    }
   }
+  Panel overlayBackdrop;
+  void EnsureOverlayBackdrop(){
+   if(overlayBackdrop!=null||IsDisposed)return;
+   overlayBackdrop=new Panel{BackColor=Theme.Bg,Visible=false};
+   Controls.Add(overlayBackdrop);
+  }
+  void SyncOverlayBackdrop(){
+   if(IsDisposed)return;
+   Control active=browserPanel?.Visible==true?(Control)browserPanel:detailsPanel?.Visible==true?(Control)detailsPanel:null;
+   if(active!=null){
+    EnsureOverlayBackdrop();
+    int top=(int)Math.Round(ChromeH*LayoutScale);
+    int w=nav!=null&&nav.Width>0?nav.Width:ClientSize.Width;
+    int bot=nav!=null&&nav.Top>top?nav.Top:ClientSize.Height;
+    overlayBackdrop.SetBounds(0,top,Math.Max(1,w),Math.Max(1,bot-top));
+    overlayBackdrop.Visible=true;
+    overlayBackdrop.BringToFront();
+    active.BringToFront();
+   }else if(overlayBackdrop!=null){
+    overlayBackdrop.Visible=false;
+   }
+  }
   HeroTone ResolveHeroTone(){
    if(busy||Checking)return HeroTone.Busy;
-   if(recoveryNeeded||ServiceHasFailure||altHostsDrifted||(!isActive&&(!altHostsActive||health?.Kind==HealthKind.Drift||lastCode=="RECOVERY_REQUIRED"||lastCode=="HOSTS_CONFLICT"||lastCode=="ALT_HOSTS_MISMATCH")&&statusDetail!=null))return HeroTone.Error;
+   if(recoveryNeeded||RequiresRestoreAction||ServiceHasFailure||altHostsDrifted||(health?.Kind==HealthKind.Drift&&needsRestore)||(!isActive&&(!altHostsActive||health?.Kind==HealthKind.Drift||lastCode=="RECOVERY_REQUIRED"||lastCode=="HOSTS_CONFLICT"||lastCode=="ALT_HOSTS_MISMATCH")&&statusDetail!=null))return HeroTone.Error;
    if(BridgeVerified)return HeroTone.Verified;
    if(partialBridge||ServiceHasWarnings||trustRevokedWhileActive||evidenceUncertain||altHostsActive||(needsRestore&&!isActive))return HeroTone.Warning;
    if(isActive)return HeroTone.Applied;
@@ -299,7 +321,7 @@ namespace AGDNS {
     if(!l.AutoEllipsis&&scale>0&&scale<1.9f){
      float wu=w/scale;
      foreach(float dpi in new[]{96f,120f,144f,192f}){
-      using var f=new Font(l.Font.FontFamily.Name,l.Font.SizeInPoints*dpi/72f,GraphicsUnit.Pixel);
+      using var f=Theme.CreatePixelFont(l.Font,l.Font.SizeInPoints*dpi/72f);
       int mh=TextRenderer.MeasureText(text,f,new Size(Math.Max(1,(int)(wu*dpi/96f)),int.MaxValue/4),TextFormatFlags.WordBreak).Height;
       h=Math.Max(h,(int)Math.Ceiling(mh*96f/dpi*scale));
      }
@@ -359,18 +381,19 @@ namespace AGDNS {
    }
    int overlayW=Math.Max(1,Math.Min(rect.Right,contentWidth)-R(28));
    foreach(var overlay in new[]{detailsPanel,browserPanel})if(overlay!=null&&(allTabs||overlay.Visible)){
-    overlay.Left=left+R(14);overlay.Top=R(ChromeH+10);overlay.Width=overlayW;
+    overlay.Left=left+R(14);overlay.Top=R(ChromeH+6);overlay.Width=overlayW;
     if(overlay!=detailsPanel){
      overlay.AutoScroll=true;
-     overlay.AutoScrollMinSize=new Size(0,R(PageBottom-20));
-     overlay.Height=Math.Max(R(220),bottom-R(ChromeH+20));
+     overlay.Height=Math.Max(R(220),bottom-R(ChromeH+14));
+     if(overlay==browserPanel)LayoutBrowserPanel();
     }
    }
+   SyncOverlayBackdrop();
    if(allTabs||diagnosticPanel?.Visible==true)FitDiagnostic();
    if(allTabs||logsPanel?.Visible==true)FitLogs();
    if(allTabs||changelogPanel?.Visible==true)FitChangelogScreen();
    if(detailsPanel!=null&&detailsBox!=null&&(allTabs||detailsPanel.Visible)){
-    detailsPanel.Height=Math.Max(R(220),bottom-R(ChromeH+20));
+    detailsPanel.Height=Math.Max(R(220),bottom-R(ChromeH+14));
     detailsClose.Bounds=new Rectangle(Math.Max(R(18),detailsPanel.Width-R(18)-R(92)),R(12),R(92),R(28));
     detailsTitle.Bounds=new Rectangle(R(18),R(12),Math.Max(1,detailsClose.Left-R(26)),R(26));
     detailsCopy.Bounds=new Rectangle(R(18),detailsPanel.Height-R(46),Math.Max(1,detailsPanel.Width-R(36)),R(34));

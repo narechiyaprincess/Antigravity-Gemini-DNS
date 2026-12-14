@@ -61,8 +61,8 @@ namespace AGDNS {
    body.AutoScroll = true;
    body.HandleCreated += (_, __) => { try { SetWindowTheme(body.Handle, "DarkMode_Explorer", null); } catch { } };
 
-   // Saved profiles list
-   var listCard = new RoundPanel { Dock = DockStyle.Top, Height = 104, Padding = new Padding(6, 6, 6, 6), Fill = Theme.Card, Border = Theme.Divider, Radius = Theme.RadiusCtrl };
+   // Saved profiles list (DarkListBox renders its own clean rounded surface)
+   var listCard = new Panel { Dock = DockStyle.Top, Height = 104, Padding = Padding.Empty, BackColor = Theme.Bg };
    listBox.Dock = DockStyle.Fill;
    listBox.ItemHeight = 24;
    listBox.Font = Theme.F(8.5f);

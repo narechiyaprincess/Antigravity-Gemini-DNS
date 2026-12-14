@@ -26,7 +26,7 @@ Assert-Condition ($offenders.Count -eq 0) 'T12_N01' 'No string of the program sa
 $csproj = Get-Src 'AGDNS.csproj'
 $mf = Get-Src 'MainForm.cs'
 $programIdentity = Get-Src 'Program.cs'
-Assert-Condition ($csproj -match '<AssemblyName>AGDNS</AssemblyName>' -and $csproj -match '<Version>1\.2\.3</Version>' -and $programIdentity -match 'StorageName="AntigravityDnsUnlocker"' -and $programIdentity -match 'ValueName=AppIdentity\.StorageName' -and $programIdentity -match 'SingleInstanceIpc\.TryAcquire' -and $programIdentity -match 'BuildInstanceName\("UI"' -and $programIdentity -match 'BuildInstanceName\("Show"' -and $programIdentity -match '@"Local\\"\+AppIdentity\.StorageName\+"-"\+kind\+"-v2-"' -and $programIdentity -match 'SHA256\.HashData') 'T12_N02' 'The assembly name, version 1.2.3 and the compatibility registry/mutex identity are preserved' 'R-UIV3'
+Assert-Condition ($csproj -match '<AssemblyName>AGDNS</AssemblyName>' -and $csproj -match '<Version>1\.2\.4</Version>' -and $programIdentity -match 'StorageName="AntigravityDnsUnlocker"' -and $programIdentity -match 'ValueName=AppIdentity\.StorageName' -and $programIdentity -match 'SingleInstanceIpc\.TryAcquire' -and $programIdentity -match 'BuildInstanceName\("UI"' -and $programIdentity -match 'BuildInstanceName\("Show"' -and $programIdentity -match '@"Local\\"\+AppIdentity\.StorageName\+"-"\+kind\+"-v2-"' -and $programIdentity -match 'SHA256\.HashData') 'T12_N02' 'The assembly name, version 1.2.4 and the compatibility registry/mutex identity are preserved' 'R-UIV3'
 
 # N03: "DNS is not proxied": no text says so; the one place that names a proxy says what it is (the provider's intermediary server)
 $lang = Get-Src 'Lang.cs'

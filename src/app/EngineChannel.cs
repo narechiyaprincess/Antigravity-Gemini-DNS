@@ -22,6 +22,7 @@ namespace AGDNS {
    // sequential per Attached instance, but Dispatch itself must never run two zapret mutations
    // concurrently (two channels / two callers in one process, or a future concurrent pump).
    static readonly SemaphoreSlim ZapretWriterGate=new(1,1);
+   static readonly SemaphoreSlim BrowserWriterGate=new(1,1);
   const string RequestPrefix="{\"Svc\":";
 
   internal sealed class Attached:IDisposable {
@@ -29,10 +30,12 @@ namespace AGDNS {
    readonly Process process; readonly Task pump; readonly StringBuilder errors=new StringBuilder(); readonly object writeGate=new object();
    readonly CancellationTokenSource channelCts;
    readonly bool allowZapretMutation;
+   readonly bool allowBrowserMutation;
    IDisposable session; bool closed,errorsTruncated; int disposed,activeMutations;
-   internal Attached(Process process,CancellationToken ct=default,bool allowZapretMutation=false) {
+   internal Attached(Process process,CancellationToken ct=default,bool allowZapretMutation=false,bool allowBrowserMutation=false) {
     this.process=process;
     this.allowZapretMutation=allowZapretMutation;
+    this.allowBrowserMutation=allowBrowserMutation;
     channelCts=CancellationTokenSource.CreateLinkedTokenSource(ct);
     pump=Task.Run(PumpAsync);
    }
@@ -89,9 +92,9 @@ namespace AGDNS {
      if(root.TryGetProperty("Id",out var idElement)&&idElement.ValueKind==JsonValueKind.Number)id=idElement.GetInt32();
      string operation=root.TryGetProperty("Op",out var opElement)&&opElement.ValueKind==JsonValueKind.String?opElement.GetString():null;
      if(operation=="system"||operation=="system-batch"||operation=="system-hosts"||operation=="system-hosts-batch"||operation=="network")EnsureSession(root);
-     bool isMut=operation=="zapret-apply"||operation=="zapret-rollback";
+     bool isMut=operation=="zapret-apply"||operation=="zapret-rollback"||operation=="browser-inject"||operation=="browser-rollback";
      if(isMut)Interlocked.Increment(ref activeMutations);
-     try{result=Dispatch(operation,root,channelCts.Token,allowZapretMutation);ok=true;}
+     try{result=Dispatch(operation,root,channelCts.Token,allowZapretMutation,allowBrowserMutation);ok=true;}
      finally{if(isMut)Interlocked.Decrement(ref activeMutations);}
     }catch(Exception ex){error=Describe(ex);}
     Write(new{Id=id,Ok=ok,Svc=Version,Result=result,Error=ok?null:error});
@@ -212,9 +215,25 @@ namespace AGDNS {
 #endif
     }finally{ZapretWriterGate.Release();}
    }
+   static object DispatchBrowserMutation(string operation,JsonElement root,bool allowBrowserMutation) {
+    if(!allowBrowserMutation)throw new UnauthorizedAccessException("ENGINE_BROWSER_NOT_ADMITTED");
+    if(!BrowserWriterGate.Wait(0))throw new InvalidOperationException("ENGINE_BROWSER_MUTATION_IN_PROGRESS");
+    try {
+     string machineRoot=ValidateMachineRoot(Text(root,"MachineRoot"));
+     if(operation=="browser-inject") {
+      string[] browserIds=root.TryGetProperty("BrowserIds",out var bi)&&bi.ValueKind==JsonValueKind.Array
+       ?bi.EnumerateArray().Where(x=>x.ValueKind==JsonValueKind.String).Select(x=>x.GetString()).ToArray():Array.Empty<string>();
+      bool quicCompat=root.TryGetProperty("QuicCompat",out var qc)&&qc.ValueKind==JsonValueKind.True;
+      bool firefoxSplit=!root.TryGetProperty("FirefoxSplitMode",out var fs)||fs.ValueKind!=JsonValueKind.False;
+      return BrowserPolicyInjector.ExecuteElevatedInject(browserIds,quicCompat,firefoxSplit,machineRoot);
+     }
+     string onlyId=root.TryGetProperty("OnlyBrowserId",out var oid)&&oid.ValueKind==JsonValueKind.String?oid.GetString():null;
+     return BrowserPolicyInjector.ExecuteElevatedRollback(machineRoot,onlyId);
+    }finally{BrowserWriterGate.Release();}
+   }
    // One channel operation. Every answer is produced by vetted C# code; read-only queries work for all callers,
-  // while privileged Zapret file/backup operations require explicit admission from the elevated caller.
-  internal static object Dispatch(string operation,JsonElement root,CancellationToken ct=default,bool allowZapretMutation=false) {
+   // while privileged Zapret and browser policy operations require explicit admission from the elevated caller.
+   internal static object Dispatch(string operation,JsonElement root,CancellationToken ct=default,bool allowZapretMutation=false,bool allowBrowserMutation=false) {
    ct.ThrowIfCancellationRequested();
    switch(operation) {
     case "system": {
@@ -257,6 +276,8 @@ namespace AGDNS {
     case "route":return new{RouteContext=EvidenceContext.RouteContext(Texts(root,"Servers"))};
     case "zapret-apply":
      case "zapret-rollback":return DispatchZapretMutation(operation,root,allowZapretMutation);
+    case "browser-inject":
+     case "browser-rollback":return DispatchBrowserMutation(operation,root,allowBrowserMutation);
     default:throw new ArgumentException("Unknown operation");
    }
   }

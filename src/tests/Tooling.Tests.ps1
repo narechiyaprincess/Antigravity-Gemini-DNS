@@ -99,7 +99,7 @@ function New-FixtureZip([string]$dest,[string[]]$entryNames){
   }
  }finally{$z.Dispose()}
 }
-$requiredEntries=@('AGDNS.exe','LICENSE','docs/licenses/DOTNET-LICENSE.txt','docs/licenses/DOTNET-THIRD-PARTY-NOTICES.txt','docs/licenses/WINDOWS-DESKTOP-LICENSE.txt','docs/licenses/WINDOWS-DESKTOP-THIRD-PARTY-NOTICES.txt')
+$requiredEntries=@('AGDNS.exe','LICENSE','docs/licenses/AGDNS-SANS-OFL.txt','docs/licenses/DOTNET-LICENSE.txt','docs/licenses/DOTNET-THIRD-PARTY-NOTICES.txt','docs/licenses/WINDOWS-DESKTOP-LICENSE.txt','docs/licenses/WINDOWS-DESKTOP-THIRD-PARTY-NOTICES.txt')
 $extraZip=Join-Path $scratch 'extra.zip';New-FixtureZip $extraZip ($requiredEntries+@('evil.txt'))
 $r=Invoke-BoundedProcess -FilePath $shell -Arguments ('-NoProfile -File "'+$validator+'" -ZipPath "'+$extraZip+'"') -WindowsPowerShell
 Check ($r.ExitCode -ne 0 -and ($r.Stdout+$r.Stderr+$r.Error) -match 'EXTRA_ENTRY') 'O6-02 validator rejects extra entry'

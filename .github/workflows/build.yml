@@ -95,7 +95,7 @@ jobs:
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $z = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $portZip).Path)
           try {
-            $req = @('AGDNS.exe','README.md','LICENSE','docs/licenses/DOTNET-LICENSE.txt','docs/licenses/DOTNET-THIRD-PARTY-NOTICES.txt','docs/licenses/WINDOWS-DESKTOP-LICENSE.txt','docs/licenses/WINDOWS-DESKTOP-THIRD-PARTY-NOTICES.txt')
+            $req = @('AGDNS.exe','README.md','LICENSE','docs/licenses/AGDNS-SANS-OFL.txt','docs/licenses/DOTNET-LICENSE.txt','docs/licenses/DOTNET-THIRD-PARTY-NOTICES.txt','docs/licenses/WINDOWS-DESKTOP-LICENSE.txt','docs/licenses/WINDOWS-DESKTOP-THIRD-PARTY-NOTICES.txt')
             $actual = @($z.Entries | ForEach-Object { $_.FullName })
             if ($actual.Count -ne $req.Count -or (@($req | Where-Object { $_ -notin $actual }).Count -gt 0)) { throw 'Portable ZIP entry allowlist mismatch' }
           } finally { $z.Dispose() }

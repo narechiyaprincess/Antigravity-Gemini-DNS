@@ -119,6 +119,22 @@ namespace AGDNS {
   // the provider is still checked (DoH + TLS) on the exact hosts, so the safety rule is the same as for the narrower scopes.
   public string[] GoogleTargets{get;set;}=new string[0];
   public string[] TargetsForGoogle()=>TargetsFor(true).Concat(GoogleTargets??new string[0]).ToArray();
+  // Root domains (no leading dot) for Firefox network.trr.excluded-domains / DNSOverHTTPS ExcludedDomains.
+  public string[] FirefoxExcludedDomains(){
+   var list=new List<string>();
+   void Add(string d){
+    if(string.IsNullOrWhiteSpace(d))return;
+    string clean=d.Trim().TrimStart('.').ToLowerInvariant();
+    if(clean.Length>0&&!list.Contains(clean,StringComparer.OrdinalIgnoreCase))list.Add(clean);
+   }
+   foreach(string s in GoogleTargets??Array.Empty<string>())Add(s);
+   foreach(string h in (Targets??Array.Empty<string>()).Concat(GeminiTargets??Array.Empty<string>())){
+    string clean=(h??"").Trim().TrimStart('.').ToLowerInvariant();
+    if(clean.Length==0)continue;
+    if(!list.Any(root=>clean.Equals(root,StringComparison.OrdinalIgnoreCase)||clean.EndsWith("."+root,StringComparison.OrdinalIgnoreCase)))Add(clean);
+   }
+   return list.ToArray();
+  }
   public static bool IsSuffix(string t)=>t!=null&&t.StartsWith(".");
   public ProfileSpec DefaultProfile=>Find(Default);
   public ProfileSpec[] Profiles{get;set;}=new ProfileSpec[0];
@@ -139,7 +155,7 @@ namespace AGDNS {
    var every=(Targets??new string[0]).Concat(GeminiTargets??new string[0]).ToArray();
    if(Targets==null||Targets.Length<1||every.Length>8||every.Any(t=>string.IsNullOrWhiteSpace(t)||Uri.CheckHostName(t)!=UriHostNameType.Dns||t.Contains("*")||every.Count(x=>string.Equals(x,t,StringComparison.OrdinalIgnoreCase))>1))throw new FormatException("Catalog targets (with the Gemini set) must list 1..8 distinct DNS host names");
    var g=GoogleTargets??new string[0];
-   if(g.Length>8||g.Any(t=>!IsSuffix(t)||t.Length<3||t.Contains("*")||Uri.CheckHostName(t.Substring(1))!=UriHostNameType.Dns||g.Count(x=>string.Equals(x,t,StringComparison.OrdinalIgnoreCase))>1))throw new FormatException("Catalog googleTargets must be 0..8 distinct suffixes like .google.com");
+   if(g.Length>24||g.Any(t=>!IsSuffix(t)||t.Length<3||t.Contains("*")||Uri.CheckHostName(t.Substring(1))!=UriHostNameType.Dns||g.Count(x=>string.Equals(x,t,StringComparison.OrdinalIgnoreCase))>1))throw new FormatException("Catalog googleTargets must be 0..24 distinct suffixes like .google.com");
    var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
    foreach(var p in Profiles) {
     if(string.IsNullOrWhiteSpace(p.Id)||p.Id.Length>40)throw new FormatException("Profile id invalid");

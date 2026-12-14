@@ -114,6 +114,10 @@ namespace AGDNS {
   public string[] NetworkSignals=Array.Empty<string>();
   public string[] ProviderRoutes=Array.Empty<string>();
   public string[] BrowsersWithSecureDns=new string[0];
+  public string[] BrowsersWithBuiltInVpn=Array.Empty<string>();
+  public string[] BrowserInjectApplied=Array.Empty<string>();
+  public string[] BrowserInjectPendingRestart=Array.Empty<string>();
+  public string BrowserGoogleZonesDetail;
  }
 
  public interface IDoctorProbe {
@@ -240,10 +244,23 @@ namespace AGDNS {
      +(hasGeminiTarget&&!Program.HasGoogle(i.Targets)
       ?"\n"+L.T("При предупреждении Google о подозрительном трафике (разные IP на /sorry): gemini.google.com идёт через мост, а www.google.com — напрямую. Включите «Браузер» или смените DNS-профиль.")
       :"\n"+L.T("Если Google показывает проверку /sorry с двумя разными IP, общий IP-адрес посредника ограничен со стороны Google или www.google.com идёт напрямую — выберите другой DNS-профиль."))
-    :null;
-   string secureDnsDetail=i.BrowsersWithSecureDns.Length>0?string.Join(", ",i.BrowsersWithSecureDns)+(browserSkipDetail==null?"":"\n"+browserSkipDetail):null;
-   layers.Add(i.BrowsersWithSecureDns.Length>0?Layer(IdBrowser,DoctorLevel.Warning,L.T("Secure DNS включён в браузере: браузер может обходить мост"),secureDnsDetail)
-     :Skip(IdBrowser,L.T("Обход через Secure DNS не подтверждён; запрос браузера не проверен"),browserSkipDetail));
+     +(string.IsNullOrWhiteSpace(i.BrowserGoogleZonesDetail)?"":"\n"+i.BrowserGoogleZonesDetail)
+    :i.BrowserGoogleZonesDetail;
+   string JoinBrowserDetail(string head)=>string.IsNullOrWhiteSpace(head)?browserSkipDetail:(string.IsNullOrWhiteSpace(browserSkipDetail)?head:head+"\n"+browserSkipDetail);
+   var vpnBrowsers=i.BrowsersWithBuiltInVpn??Array.Empty<string>();
+   var injApplied=i.BrowserInjectApplied??Array.Empty<string>();
+   var injRestart=i.BrowserInjectPendingRestart??Array.Empty<string>();
+   if(vpnBrowsers.Length>0){
+    layers.Add(Layer(IdBrowser,DoctorLevel.Warning,L.T("Включён встроенный VPN браузера: трафик идёт в обход моста"),JoinBrowserDetail(string.Join(", ",vpnBrowsers))));
+   }else if(i.BrowsersWithSecureDns.Length>0){
+    layers.Add(Layer(IdBrowser,DoctorLevel.Warning,L.T("Secure DNS включён в браузере: браузер может обходить мост"),JoinBrowserDetail(string.Join(", ",i.BrowsersWithSecureDns))));
+   }else if(injRestart.Length>0){
+    layers.Add(Layer(IdBrowser,DoctorLevel.Warning,L.T("Политика браузера применена, но требуется перезапуск браузера"),JoinBrowserDetail(string.Join(", ",injRestart))));
+   }else if(injApplied.Length>0){
+    layers.Add(Layer(IdBrowser,DoctorLevel.Ok,L.T("Политика браузера AGDNS активна; обход Secure DNS не обнаружен"),JoinBrowserDetail(string.Join(", ",injApplied))));
+   }else{
+    layers.Add(Skip(IdBrowser,L.T("Обход через Secure DNS не подтверждён; запрос браузера не проверен"),browserSkipDetail));
+   }
 
    // patcher (O3-06): shallow inventory + vault-original availability, with the same InstallId
     // the CLI scan and support report print. Unmeasured is Skipped, never a bridge failure.
@@ -464,7 +481,9 @@ namespace AGDNS {
    try{
     var network=EvidenceContext.NetworkRevision();if(network==null)return null;
     var env=new LiveBrowserEnv();
-    var browser=string.Join("|",BrowserCatalog.Detect(env).Select(b=>b.Name+":"+BrowserCatalog.Evaluate(b,env).Status).OrderBy(x=>x,StringComparer.Ordinal));
+    var injRev=BrowserPolicyInjector.InspectStatus();
+    var browser=string.Join("|",BrowserCatalog.Detect(env).Select(b=>{var v=BrowserCatalog.Evaluate(b,env);return b.Name+":"+v.Status+":"+(v.BuiltInVpnActive?"vpn":"0");}).OrderBy(x=>x,StringComparer.Ordinal))
+     +"|inj:"+string.Join(",",injRev.AppliedBrowserIds)+"|pr:"+string.Join(",",injRev.PendingRestartBrowserIds);
     string journal=Recovery.ReadJournal();
     string cb=Recovery.ReadConflictBackup();
     string route="";
@@ -658,8 +677,34 @@ namespace AGDNS {
      Record(Doctor.IdVpn,"Windows network and settings","active adapters, tool/proxy signals, and OS route selection","local-host");
     }catch(Exception e){Record(Doctor.IdVpn,"Windows adapters","active tunnel/name/proxy observation","local-host",ObservationOutcome.Unknown,e.GetType().Name);}
     try{
-     var env=new LiveBrowserEnv();i.BrowsersWithSecureDns=BrowserCatalog.Detect(env).Where(b=>BrowserCatalog.Evaluate(b,env).Status==BypassStatus.Bypasses).Select(b=>b.Name).ToArray();
-     Record(Doctor.IdBrowser,"browser settings","installed-browser Secure DNS settings; no browser request proof","browser-settings");
+     var env=new LiveBrowserEnv();
+     var detectedBrowsers=BrowserCatalog.Detect(env);
+     var secureList=new List<string>();
+     var vpnList=new List<string>();
+     foreach(var b in detectedBrowsers){
+      var v=BrowserCatalog.Evaluate(b,env);
+      if(v.BuiltInVpnActive)vpnList.Add(b.Name+(string.IsNullOrEmpty(v.BuiltInVpnName)?"":" ("+v.BuiltInVpnName+")"));
+      else if(v.Status==BypassStatus.Bypasses)secureList.Add(b.Name);
+     }
+     i.BrowsersWithSecureDns=secureList.ToArray();
+     i.BrowsersWithBuiltInVpn=vpnList.ToArray();
+     var injSt=BrowserPolicyInjector.InspectStatus(null,detectedBrowsers);
+     i.BrowserInjectApplied=injSt.AppliedBrowserIds;
+     i.BrowserInjectPendingRestart=injSt.PendingRestartBrowserIds;
+     if(i.BridgeOn&&!i.AltHostsActive&&i.RulesOk&&Program.HasGoogle(i.Targets)){
+      var zoneNotes=new List<string>();
+      foreach(string probeHost in new[]{"ai.google.dev","antigravity-unleash.goog"}){
+       try{
+        using var zCts=CancellationTokenSource.CreateLinkedTokenSource(ct);
+        zCts.CancelAfter(TimeSpan.FromSeconds(2));
+        var addrs=await System.Net.Dns.GetHostAddressesAsync(probeHost,System.Net.Sockets.AddressFamily.InterNetwork,zCts.Token);
+        string ip=addrs.Length>0?addrs[0].ToString():"none";
+        zoneNotes.Add(probeHost+" -> "+ip);
+       }catch{zoneNotes.Add(probeHost+" -> timeout");}
+      }
+      if(zoneNotes.Count>0)i.BrowserGoogleZonesDetail="Google AI zones (OS resolver): "+string.Join(", ",zoneNotes);
+     }
+     Record(Doctor.IdBrowser,"browser settings","installed-browser Secure DNS, built-in VPN, and Browser Inject policy status","browser-settings");
     }catch(Exception e){Record(Doctor.IdBrowser,"browser settings","Secure DNS settings","browser-settings",ObservationOutcome.Unknown,e.GetType().Name);}
     ct.ThrowIfCancellationRequested();
     try{

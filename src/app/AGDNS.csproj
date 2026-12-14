@@ -6,7 +6,7 @@
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>disable</Nullable>
     <AssemblyName>AGDNS</AssemblyName>
-    <Version>1.2.3</Version>
+    <Version>1.2.4</Version>
     <Product>AGDNS</Product>
     <AssemblyTitle>AGDNS</AssemblyTitle>
     <Authors>narechiyaprincess</Authors>
@@ -62,6 +62,10 @@
     <EmbeddedResource Include="Assets/Antigravity.png" LogicalName="Service.Antigravity.png" />
     <EmbeddedResource Include="Assets/AntigravityIDE.png" LogicalName="Service.AntigravityIDE.png" />
     <EmbeddedResource Include="Assets/Gemini.png" LogicalName="Service.Gemini.png" />
+    <EmbeddedResource Include="Assets/Fonts/AGDNSSans-Regular.ttf" LogicalName="Font.AGDNSSans-Regular.ttf" />
+    <EmbeddedResource Include="Assets/Fonts/AGDNSSans-Medium.ttf" LogicalName="Font.AGDNSSans-Medium.ttf" />
+    <EmbeddedResource Include="Assets/Fonts/AGDNSSans-SemiBold.ttf" LogicalName="Font.AGDNSSans-SemiBold.ttf" />
+    <EmbeddedResource Include="Assets/Fonts/AGDNSSans-Italic.ttf" LogicalName="Font.AGDNSSans-Italic.ttf" />
   </ItemGroup>
   <ItemGroup>
     <!-- Exclude test stand and experimental broker from release binaries (compiled only by AGDNS.Tests.csproj with TESTS defined). -->

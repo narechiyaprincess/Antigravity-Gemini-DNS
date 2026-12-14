@@ -15,7 +15,7 @@ namespace AGDNS {
   static BrowserInfo Browser(string id){
    switch(id){
     case "chrome":return new BrowserInfo{Id="chrome",Name="Google Chrome",Exe=ChromeExe,Family=BrowserFamily.Chromium,SettingsUrl="chrome://settings/security"};
-    case "edge":return new BrowserInfo{Id="edge",Name="Microsoft Edge",Exe=EdgeExe,Family=BrowserFamily.Chromium,SettingsUrl="edge://settings/privacy"};
+    case "edge":return new BrowserInfo{Id="edge",Name="Microsoft Edge",Exe=EdgeExe,Family=BrowserFamily.Chromium,SettingsUrl="edge://settings/privacy/security"};
     case "firefox":return new BrowserInfo{Id="firefox",Name="Mozilla Firefox",Exe=FirefoxExe,Family=BrowserFamily.Firefox,SettingsUrl="about:preferences#privacy"};
     case "opera":return new BrowserInfo{Id="opera",Name="Opera",Exe=@"C:\Program Files\Opera\opera.exe",Family=BrowserFamily.Chromium};
     default:return new BrowserInfo{Id="exe:x.exe",Name="x",Exe=@"C:\x\x.exe",Family=BrowserFamily.Other};
@@ -59,14 +59,15 @@ namespace AGDNS {
    Verdict("Edge reads its own policy key",edge,e,BypassStatus.Bypasses,"POLICY_ON",true);
    e=new MemoryBrowserEnv().SetReg(true,ChromePolicyKey,"DnsOverHttpsMode","secure").SetReg(true,ChromePolicyKey,"DnsOverHttpsTemplates","https://dns.example/dns-query").SetText(new MemoryBrowserEnv().LocalAppData+@"\Microsoft\Edge\User Data\Local State","{}");
    Verdict("Edge ignores the Chrome policy key and reads its own Local State",edge,e,BypassStatus.Follows,"NO_CUSTOM_DNS");
-   // a browser whose settings are not verified: a found server is trusted, "nothing found" is not "fine"
+   // Opera (Full=true in 1.2.4) vs Vivaldi (Full=false: a found server is trusted, "nothing found" stays NOT_VERIFIED)
    var opera=Browser("opera");
    e=new MemoryBrowserEnv().SetText(new MemoryBrowserEnv().AppData+@"\Opera Software\Opera Stable\Local State","{\"dns_over_https\":{\"mode\":\"off\"}}");
-   Verdict("Opera: nothing found stays unknown",opera,e,BypassStatus.Unknown,"NOT_VERIFIED");
+   Verdict("Opera: mode=off follows OS DNS",opera,e,BypassStatus.Follows,"USER_OFF");
    e=new MemoryBrowserEnv().SetText(new MemoryBrowserEnv().AppData+@"\Opera Software\Opera Stable\Local State","{\"dns_over_https\":{\"mode\":\"secure\",\"templates\":\"https://x/dns-query\"}}");
    Verdict("Opera: a found secure DNS server is believed",opera,e,BypassStatus.Bypasses,"USER_ON");
-   e=new MemoryBrowserEnv().SetText(new MemoryBrowserEnv().AppData+@"\Opera Software\Opera Stable\Local State","{\"browser\":{}}");
-   Verdict("Opera: no DNS setting at all stays unknown too (its settings names are not verified)",opera,e,BypassStatus.Unknown,"NOT_VERIFIED");
+   var vivaldi=new BrowserInfo{Id="vivaldi",Name="Vivaldi",Exe=@"C:\Program Files\Vivaldi\vivaldi.exe",Family=BrowserFamily.Chromium};
+   e=new MemoryBrowserEnv().SetText(new MemoryBrowserEnv().LocalAppData+@"\Vivaldi\User Data\Local State","{\"browser\":{}}");
+   Verdict("Vivaldi: no DNS setting at all stays unknown (Full=false)",vivaldi,e,BypassStatus.Unknown,"NOT_VERIFIED");
    Verdict("a browser that is not on the list is unknown",Browser("other"),new MemoryBrowserEnv(),BypassStatus.Unknown,"OTHER");
 
    // Firefox
@@ -110,7 +111,7 @@ namespace AGDNS {
    yd.SetReg(false,@"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\browser.exe",null,@"C:\Users\u\AppData\Local\Yandex\YandexBrowser\Application\browser.exe");
    var yfound=BrowserCatalog.Detect(yd);
    Check(yfound.Count==2&&yfound.Any(b=>b.Id=="yandex"&&b.Exe.Contains("Yandex"))&&yfound.Any(b=>b.Id=="exe:browser.exe"&&b.Family==BrowserFamily.Other),"browser: a browser.exe outside a Yandex folder is not taken for the Yandex browser");
-   Check(!BrowserCatalog.CanOpenSettings(new BrowserInfo{Id="yandex",Name="Yandex Browser",Exe=@"C:\Users\u\AppData\Local\Yandex\YandexBrowser\Application\browser.exe",Family=BrowserFamily.Chromium},yd),"browser: a browser without a verified settings address gets no «Открыть настройку браузера» button (the text says where to look)");
+   Check(BrowserCatalog.CanOpenSettings(yfound.First(b=>b.Id=="yandex"),yd)&&!BrowserCatalog.CanOpenSettings(new BrowserInfo{Id="yandex",Name="Yandex Browser",Exe=@"C:\Users\u\AppData\Local\Yandex\YandexBrowser\Application\browser.exe",Family=BrowserFamily.Chromium},yd),"browser: a browser without a SettingsUrl gets no «Открыть настройку браузера» button, while detected Yandex carries browser://settings/security");
    // finding the installed browsers
    Check(BrowserCatalog.ExeOfCommand("\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" --flag \"%1\"")==ChromeExe&&BrowserCatalog.ExeOfCommand(@"C:\Program Files\Mozilla Firefox\firefox.exe")==FirefoxExe&&BrowserCatalog.ExeOfCommand(@"C:\Program Files\Mozilla Firefox\firefox.exe -osint -url ""%1""")==FirefoxExe&&BrowserCatalog.ExeOfCommand("")==null&&BrowserCatalog.ExeOfCommand("not a program")==null,"browser: the program is taken out of a registry command line (quotes, spaces, arguments)");
    var d=new MemoryBrowserEnv();
@@ -127,7 +128,7 @@ namespace AGDNS {
    d.SetReg(true,@"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe",null,ChromeExe);   // the same Chrome again
    var found=BrowserCatalog.Detect(d);
    Check(found.Select(b=>b.Id).SequenceEqual(new[]{"chrome","edge","firefox","waterfox","exe:oddbrowser.exe"}),"browser: installed browsers found once each, known ones first; Internet Explorer and a registered-but-missing program left out"+" — "+string.Join(",",found.Select(b=>b.Id)));
-   Check(found.First(b=>b.Id=="exe:oddbrowser.exe").Family==BrowserFamily.Other&&found.First(b=>b.Id=="exe:oddbrowser.exe").Name=="Odd Browser"&&found[3].Family==BrowserFamily.Firefox&&found[0].SettingsUrl=="chrome://settings/security"&&found[1].SettingsUrl=="edge://settings/privacy"&&found[2].SettingsUrl=="about:preferences#privacy","browser: an unknown browser is listed under its registered name and judged unknown; Waterfox is a Firefox build; the known ones carry their settings addresses");
+   Check(found.First(b=>b.Id=="exe:oddbrowser.exe").Family==BrowserFamily.Other&&found.First(b=>b.Id=="exe:oddbrowser.exe").Name=="Odd Browser"&&found[3].Family==BrowserFamily.Firefox&&found[0].SettingsUrl=="chrome://settings/security"&&found[1].SettingsUrl=="edge://settings/privacy/security"&&found[2].SettingsUrl=="about:preferences#privacy","browser: an unknown browser is listed under its registered name and judged unknown; Waterfox is a Firefox build; the known ones carry their settings addresses");
    Check(BrowserCatalog.Detect(new MemoryBrowserEnv()).Count==0,"browser: no registered browsers -> an empty list (the window still offers «Другой / не знаю»)");
    using(var ic=BrowserCatalog.IconOf(Environment.SystemDirectory+@"\cmd.exe"))Check(ic!=null&&ic.Width>=16,"browser: a program's own icon is read for the list");
    Check(BrowserCatalog.IconOf(@"C:\no\such\program.exe")==null,"browser: a missing program gives no icon (the list draws a plain mark)");
@@ -141,7 +142,7 @@ namespace AGDNS {
      form.ClickBrowserRowForTest();
      Check(form.BrowserPanelVisible&&form.BrowserBackVisible&&!form.BrowserForScope&&form.BrowserBackText=="Назад","browser window: clicking browser row opens the picker with Back");
      Pump(form.BrowserWork);
-     Check(form.BrowserNames.SequenceEqual(new[]{"Google Chrome","Microsoft Edge","Brave","Mozilla Firefox","Другой / не знаю"}),"browser window: the list shows the installed browsers and «Другой / не знаю» last");
+     Check(form.BrowserNames.SequenceEqual(new[]{"Google Chrome","Microsoft Edge","Mozilla Firefox","Brave","Другой / не знаю"}),"browser window: the list shows the installed browsers and «Другой / не знаю» last");
      Check(!form.BrowserContinueEnabled&&form.BrowserHeadline.StartsWith("Выберите браузер")&&!form.BrowserOpenVisible,"browser window: nothing chosen -> a hint, nothing to open");
      form.SelectBrowserForTest("chrome");Pump(form.BrowserWork);
      Check(form.BrowserTone==Theme.Amber&&form.BrowserHeadline=="Свой «Безопасный DNS» браузера обходит мост"&&form.BrowserOpenVisible&&form.BrowserContinueEnabled&&form.SettingsBrowser=="chrome","browser window: own secure DNS -> amber sentence, the button to open the browser settings, the choice is remembered");
@@ -218,7 +219,7 @@ namespace AGDNS {
      foreach(var pair in new[]{("chrome.exe",ChromeExe),("msedge.exe",EdgeExe),("brave.exe",@"C:\b\brave.exe"),("browser.exe",@"C:\y\browser.exe"),("vivaldi.exe",@"C:\v\vivaldi.exe"),("opera.exe",@"C:\o\opera.exe"),("firefox.exe",FirefoxExe)})six.AddFile(pair.Item2).SetReg(true,@"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\"+pair.Item1,null,pair.Item2);
      form.BrowserEnv=six;form.ShowBrowserPanelForTest(true);Pump(form.BrowserWork);
      var lay=form.BrowserLayout();
-     Check(form.BrowserNames.Length==6&&lay[5].Bottom<=lay[6].Top&&lay[6].Bottom<=lay[1].Top&&lay[1].Bottom<=lay[0].Top&&lay[0].Bottom<=lay[2].Top&&(!form.BrowserOpenVisible||lay[2].Bottom<=lay[7].Top)&&lay[7].Bottom<=lay[3].Top&&lay[0].Bottom<=lay[3].Top&&lay[3].Bottom<=form.BrowserContentHeight&&lay[4].Bottom<=form.BrowserContentHeight&&form.BrowserFooterReachableForTest()&&lay[3].Right<=lay[4].Left,"browser window: with many browsers (five shown + «Другой») «Назад», the question, the sentence, the list, the settings button, the note and the buttons keep apart");
+     Check(form.BrowserNames.Length==8&&lay[5].Bottom<=lay[6].Top&&lay[6].Bottom<=lay[1].Top&&lay[1].Bottom<=lay[0].Top&&lay[0].Bottom<=lay[2].Top&&(!form.BrowserOpenVisible||lay[2].Bottom<=lay[7].Top)&&lay[7].Bottom<=lay[3].Top&&lay[0].Bottom<=lay[3].Top&&lay[3].Bottom<=form.BrowserContentHeight&&lay[4].Bottom<=form.BrowserContentHeight&&form.BrowserFooterReachableForTest()&&lay[3].Right<=lay[4].Left,"browser window: with many browsers (all 7 shown + «Другой») «Назад», the question, the sentence, the list, the settings button, the note and the buttons keep apart");
      form.BrowserCancelForTest();
     } finally { Program.Gemini=g0;Program.Google=g1;form.Close(); }
    }

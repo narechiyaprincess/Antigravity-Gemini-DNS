@@ -4,12 +4,74 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Text;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace AGDNS {
+
+ // Loads embedded AGDNS Sans static TrueType faces directly from assembly resources into both Win32 GDI
+ // (AddFontMemResourceEx, used by TextRenderer/Label/TextBox/RichTextBox with hardware ClearType) and GDI+
+ // (PrivateFontCollection, used by System.Drawing.Font). Never writes temp files; falls back to Segoe UI on failure.
+ internal static class EmbeddedFonts {
+  public const string RegularFamilyName="AGDNS Sans";
+  public const string MediumFamilyName="AGDNS Sans Medium";
+  public const string SemiBoldFamilyName="AGDNS Sans SemiBold";
+
+  [DllImport("gdi32.dll")]static extern IntPtr AddFontMemResourceEx(IntPtr pbFont,uint cbFont,IntPtr pdv,[In] ref uint pcFonts);
+
+  static readonly PrivateFontCollection collection=new PrivateFontCollection();
+  static readonly List<IntPtr> gdiHandles=new List<IntPtr>();
+  static readonly List<IntPtr> pinnedBuffers=new List<IntPtr>();
+  static readonly Dictionary<string,FontFamily> byName=new Dictionary<string,FontFamily>(StringComparer.OrdinalIgnoreCase);
+
+  public static bool Loaded{get;private set;}
+
+  static EmbeddedFonts(){
+   string[] resources={
+    "Font.AGDNSSans-Regular.ttf",
+    "Font.AGDNSSans-Medium.ttf",
+    "Font.AGDNSSans-SemiBold.ttf",
+    "Font.AGDNSSans-Italic.ttf"
+   };
+   try{
+    var asm=typeof(EmbeddedFonts).Assembly;
+    foreach(string res in resources){
+     using var stream=asm.GetManifestResourceStream(res);
+     if(stream==null)continue;
+     var bytes=new byte[stream.Length];
+     int read=0;
+     while(read<bytes.Length){
+      int n=stream.Read(bytes,read,bytes.Length-read);
+      if(n<=0)break;
+      read+=n;
+     }
+     if(read<=0)continue;
+     IntPtr ptr=Marshal.AllocCoTaskMem(read);
+     Marshal.Copy(bytes,0,ptr,read);
+     pinnedBuffers.Add(ptr);
+     uint pcFonts=0;
+     IntPtr h=AddFontMemResourceEx(ptr,(uint)read,IntPtr.Zero,ref pcFonts);
+     if(h!=IntPtr.Zero)gdiHandles.Add(h);
+     collection.AddMemoryFont(ptr,read);
+    }
+    foreach(var ff in collection.Families){
+     byName[ff.Name]=ff;
+    }
+    Loaded=byName.ContainsKey(RegularFamilyName)&&byName.ContainsKey(MediumFamilyName)&&byName.ContainsKey(SemiBoldFamilyName);
+   }catch{
+    Loaded=false;
+   }
+  }
+
+  public static bool Has(string family)=>!string.IsNullOrEmpty(family)&&byName.ContainsKey(family);
+  public static bool TryGetFamily(string family,out FontFamily ff){
+   if(!string.IsNullOrEmpty(family)&&byName.TryGetValue(family,out ff))return true;
+   ff=null;return false;
+  }
+ }
 
  // A paint that fails does not stop the program: the control stays as it was and the failure is written down (a short file next to the settings), so the cause can be read later.
  internal static class UiDiag {
@@ -139,19 +201,41 @@ namespace AGDNS {
   }
   static readonly HashSet<string> installed=LoadFamilies();
   static HashSet<string> LoadFamilies(){try{using(var c=new System.Drawing.Text.InstalledFontCollection())return new HashSet<string>(c.Families.Select(f=>f.Name),StringComparer.OrdinalIgnoreCase);}catch{return new HashSet<string>();}}
-  public static bool Has(string family)=>installed.Contains(family);
-  // Clean, consistent native Windows typography scale (Segoe UI across all weights and sizes).
-  public static string Family(float pt,bool bold)=>bold?"Segoe UI Semibold":"Segoe UI";
-  public static Font F(float pt,bool bold=false)=>new Font(Family(pt,bold),pt);
+  public static bool Has(string family)=>EmbeddedFonts.Has(family)||installed.Contains(family);
+  // Embedded AGDNS Sans typography (based on SIL OFL 1.1 Google Sans):
+  // Regular (400, opsz 17) for body/support copy, Medium (500, opsz 17.3) for controls/buttons/metrics,
+  // SemiBold (600, opsz 18) for hero headlines and page titles; falls back cleanly to Segoe UI if absent.
+  public static string Family(float pt,bool bold){
+   if(EmbeddedFonts.Loaded){
+    if(!bold)return EmbeddedFonts.RegularFamilyName;
+    return pt>=11.25f?EmbeddedFonts.SemiBoldFamilyName:EmbeddedFonts.MediumFamilyName;
+   }
+   return bold?"Segoe UI Semibold":"Segoe UI";
+  }
+  public static bool IsBoldWeight(Font f)=>f!=null&&(f.Bold||f.FontFamily.Name.EndsWith("Medium",StringComparison.OrdinalIgnoreCase)||f.FontFamily.Name.EndsWith("SemiBold",StringComparison.OrdinalIgnoreCase));
+  public static Font CreateFont(string family,float size,FontStyle style=FontStyle.Regular,GraphicsUnit unit=GraphicsUnit.Point){
+   if(EmbeddedFonts.TryGetFamily(family,out var ff)){
+    FontStyle eff=style;
+    if(!ff.IsStyleAvailable(eff))eff=FontStyle.Regular;
+    return new Font(ff,size,eff,unit);
+   }
+   return new Font(family,size,style,unit);
+  }
+  public static Font CreatePixelFont(Font source,float px){
+   if(source==null)return CreateFont(Family(9f,false),px,FontStyle.Regular,GraphicsUnit.Pixel);
+   return new Font(source.FontFamily,px,source.Style,GraphicsUnit.Pixel);
+  }
+  public static Font F(float pt,bool bold=false)=>CreateFont(Family(pt,bold),pt);
+  public static Font FItalic(float pt)=>CreateFont(Family(pt,false),pt,FontStyle.Italic);
   // Owner-drawn text uses the same target DPI as its geometry, independent of the paint HDC.
-  public static Font PaintFont(float pt,float scale,bool bold=false)=>new Font(Family(pt,bold),pt*scale*96f/72f,GraphicsUnit.Pixel);
+  public static Font PaintFont(float pt,float scale,bool bold=false)=>CreateFont(Family(pt,bold),pt*scale*96f/72f,FontStyle.Regular,GraphicsUnit.Pixel);
   public static Font PaintMonoFont(float pt,float scale)=>new Font(MonoFont,pt*scale*96f/72f,GraphicsUnit.Pixel);
   static readonly ConcurrentDictionary<(string family,float px),Font> fontCache=new ConcurrentDictionary<(string,float),Font>();
   // Thread-safe cached fonts for paint paths; callers must not dispose the returned Font.
   public static Font CachedPaintFont(float pt,float scale,bool bold=false){
    string fam=Family(pt,bold);
    float px=(float)Math.Round(pt*scale*96f/72f,2);
-   return fontCache.GetOrAdd((fam,px),k=>new Font(k.family,k.px,GraphicsUnit.Pixel));
+   return fontCache.GetOrAdd((fam,px),k=>CreateFont(k.family,k.px,FontStyle.Regular,GraphicsUnit.Pixel));
   }
   public static Font CachedMonoFont(float pt,float scale){
    float px=(float)Math.Round(pt*scale*96f/72f,2);
@@ -386,7 +470,9 @@ namespace AGDNS {
     int uh=TextRenderer.MeasureText(g,"0",unitFont,Size.Empty,Single).Height;
     int uw=MeasureWidth(g,unit,unitFont);
     int room=Math.Max(1,maxWidth-nw-(int)(2*k));
-    TextRenderer.DrawText(g,unit,unitFont,new Rectangle((int)end,(int)(topY+numHeight-uh-numHeight*.1f),room,uh),unitInk,Single);
+    // Align typographic baselines using the font's ascent/em ratio (~0.78 for AGDNS Sans / Segoe UI).
+    int uy=(int)Math.Round(topY+0.78f*(numHeight-uh));
+    TextRenderer.DrawText(g,unit,unitFont,new Rectangle((int)end,uy,room,uh),unitInk,Single);
     end+=uw;
    }
    return end;
@@ -410,13 +496,12 @@ namespace AGDNS {
    }
    TextRenderer.DrawText(g,num,numFont,new Rectangle(nx,(int)cell.Y,nw+1,(int)cell.Height),ink,f);
    if(unit.Length>0){
-    int fh=TextRenderer.MeasureText(g,num,numFont,Size.Empty,TextFormatFlags.VerticalCenter|Single).Height;
-    int uh=TextRenderer.MeasureText(g,unit,unitFont,Size.Empty,TextFormatFlags.VerticalCenter|Single).Height;
-    float bottom=cell.Y+(cell.Height+fh)/2f-(fh-uh)*.22f;
-    TextFormatFlags uf=TextFormatFlags.Bottom|Single|(preserveClip?TextFormatFlags.PreserveGraphicsClipping:TextFormatFlags.NoClipping);
-    int uy=(int)Math.Floor(bottom-uh-2*k);
-    int uRectH=Math.Max(uh+2,(int)Math.Round(bottom-uy));
-    TextRenderer.DrawText(g,unit,unitFont,new Rectangle(right-uw,preserveClip?uy:(int)cell.Y,uw+2,preserveClip?uRectH:(int)Math.Round(bottom-cell.Y)),unitInk,uf);
+    int fh=TextRenderer.MeasureText(g,num,numFont,Size.Empty,Single).Height;
+    int uh=TextRenderer.MeasureText(g,unit,unitFont,Size.Empty,Single).Height;
+    // Align unit baseline cleanly with vertically centred numeric figure (ascent ratio ~0.78).
+    int uy=(int)Math.Round(cell.Y+(cell.Height-uh)/2f+0.28f*(fh-uh));
+    TextFormatFlags uf=TextFormatFlags.Top|Single|(preserveClip?TextFormatFlags.PreserveGraphicsClipping:TextFormatFlags.NoClipping);
+    TextRenderer.DrawText(g,unit,unitFont,new Rectangle(right-uw,uy,uw+2,uh+1),unitInk,uf);
    }
   }
  }

@@ -32,7 +32,7 @@ namespace AGDNS {
    };
    b.Controls.Add(MakeLabel(L.T("ПРОГРАММА"),Theme.Muted,Theme.FontSection(),new Rectangle(inPad,10,iw,16)));
    langRow.Icon=IconKind.Globe;langRow.ShowIconTile=false;langRow.Text=L.T("Язык");langRow.Subtitle="";langRow.Font=Theme.FontBody();langRow.Cursor=Cursors.Default;langRow.AccessibleRole=AccessibleRole.StaticText;langRow.Bounds=new Rectangle(inPad,28,iw-150,31);langRow.ShowChevron=false;langRow.Divider=false;langRow.TabStop=false;b.Controls.Add(langRow);
-   langSel.Items=new[]{"Русский","English"};langSel.Font=Theme.FontBody();langSel.Bounds=new Rectangle(inPad+iw-142,31,142,26);b.Controls.Add(langSel);langSel.BringToFront();
+   langSel.Items=new[]{"Русский","English"};langSel.Font=Theme.F(8.25f,true);langSel.Bounds=new Rectangle(inPad+iw-142,30,142,26);b.Controls.Add(langSel);langSel.BringToFront();
    tgAnimations.Icon=IconKind.Spark;tgAnimations.ShowIconTile=false;tgAnimations.Text=L.T("Анимации интерфейса");tgAnimations.Subtitle="";tgAnimations.Font=Theme.FontBody();tgAnimations.Divider=true;tgAnimations.Bounds=new Rectangle(inPad,59,iw,31);b.Controls.Add(tgAnimations);
    settingsTip.SetToolTip(tgAnimations,L.T("Плавные переходы окон, меню, вкладок и статусов"));
    tgAnimations.Checked=settings.AnimationsEnabled;tgAnimations.CheckedChanged+=(_,__)=>{settings.AnimationsEnabled=tgAnimations.Checked;Motion.SetUserEnabled(settings.AnimationsEnabled);SaveSettings();};
@@ -281,9 +281,9 @@ namespace AGDNS {
    yB+=R(17);
    int langW=Math.Min(R(142),Math.Max(R(110),iwPx/2));
    int langRowW=Math.Max(1,iwPx-langW-R(8));
-   int hLang=Math.Max(R(29),RowH(langRow,langRow.Text,langRow.Subtitle,langRowW-R(26)));
+   int hLang=Math.Max(R(30),RowH(langRow,langRow.Text,langRow.Subtitle,langRowW-R(26)));
    langRow.Bounds=new Rectangle(inPad,yB,langRowW,hLang);
-   langSel.Bounds=new Rectangle(inPad+iwPx-langW,yB+(hLang-R(24))/2,langW,R(24));
+   langSel.Bounds=new Rectangle(inPad+iwPx-langW,yB+(hLang-R(26))/2,langW,R(26));
    yB+=hLang;
    int hAnim=RowH(tgAnimations,tgAnimations.Text,tgAnimations.Subtitle,togTextW);
    tgAnimations.Bounds=new Rectangle(inPad,yB,iwPx,hAnim);yB+=hAnim;

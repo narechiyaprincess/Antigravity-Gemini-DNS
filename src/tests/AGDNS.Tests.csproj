@@ -9,7 +9,7 @@
   <Nullable>disable</Nullable>
   <AssemblyName>AGDNS</AssemblyName>
   <RootNamespace>AGDNS</RootNamespace>
-  <Version>1.2.3</Version>
+  <Version>1.2.4</Version>
   <Product>AGDNS</Product>
   <AssemblyTitle>AGDNS</AssemblyTitle>
   <Description>DNS bridge for Antigravity, Gemini and Google services on Windows (test build)</Description>
@@ -66,6 +66,10 @@
   <EmbeddedResource Include="..\app\Assets\Antigravity.png" LogicalName="Service.Antigravity.png" />
   <EmbeddedResource Include="..\app\Assets\AntigravityIDE.png" LogicalName="Service.AntigravityIDE.png" />
   <EmbeddedResource Include="..\app\Assets\Gemini.png" LogicalName="Service.Gemini.png" />
+  <EmbeddedResource Include="..\app\Assets\Fonts\AGDNSSans-Regular.ttf" LogicalName="Font.AGDNSSans-Regular.ttf" />
+  <EmbeddedResource Include="..\app\Assets\Fonts\AGDNSSans-Medium.ttf" LogicalName="Font.AGDNSSans-Medium.ttf" />
+  <EmbeddedResource Include="..\app\Assets\Fonts\AGDNSSans-SemiBold.ttf" LogicalName="Font.AGDNSSans-SemiBold.ttf" />
+  <EmbeddedResource Include="..\app\Assets\Fonts\AGDNSSans-Italic.ttf" LogicalName="Font.AGDNSSans-Italic.ttf" />
  </ItemGroup>
  <Target Name="_SelectHotReadyToRunAssemblies" AfterTargets="_ComputeAssembliesToPostprocessOnPublish" BeforeTargets="_PrepareForReadyToRunCompilation" Condition="'$(PublishReadyToRun)' == 'true'">
   <ItemGroup>

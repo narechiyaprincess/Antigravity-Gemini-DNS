@@ -45,10 +45,18 @@ namespace AGDNS {
   BridgePresentation ResolveBridgePresentation(bool showFix,bool showAlt){
    string title=BridgeTitle;
    var proj=CurrentStatusProjection();bool checkedReady=BridgeVerified&&proj.TransportVerified;
-   bool hasError=recoveryNeeded||showFix||ServiceHasFailure||altHostsDrifted||(needsRestore&&!isActive&&!Checking&&!busy)||(!isActive&&(!altHostsActive||health?.Kind==HealthKind.Drift||lastCode=="RECOVERY_REQUIRED"||lastCode=="HOSTS_CONFLICT"||lastCode=="ALT_HOSTS_MISMATCH")&&statusDetail!=null);
+   bool hasError=recoveryNeeded||RequiresRestoreAction||showFix||ServiceHasFailure||altHostsDrifted||(needsRestore&&!isActive&&!Checking&&!busy)||(!isActive&&(!altHostsActive||health?.Kind==HealthKind.Drift||lastCode=="RECOVERY_REQUIRED"||lastCode=="HOSTS_CONFLICT"||lastCode=="ALT_HOSTS_MISMATCH")&&statusDetail!=null);
    bool hasWarning=trustRevokedWhileActive||partialBridge||ServiceHasWarnings||(altHostsActive&&!isActive&&!hasError)||evidenceUncertain;
    string subtitle;
-   if(busy)subtitle=needsRestore?L.T("Восстановление системных правил DNS…"):L.T("Применение системных правил DNS…");
+   if(busy){
+    bool isRestoring=busyAction=="restore"||busyAction=="rollback"||(busyAction==null&&needsRestore);
+    subtitle=isRestoring?L.T("Восстановление системных правил DNS…")
+     :busyAction=="repair"?L.T("Автоисправление и переподключение моста…")
+     :busyAction=="resolve"?L.T("Устранение конфликтов DNS…")
+     :busyAction=="browser-inject"?L.T("Настройка DNS браузера…")
+     :needsRestore?L.T("Обновление системных правил DNS…")
+     :L.T("Применение системных правил DNS…");
+   }
    else if(Checking)subtitle=L.T("Читаем системные правила и журнал…");
    else if(ServiceHasFailure)subtitle=L.T("Диагностика обнаружила сбой. Нажмите для подробностей.");
    else if(trustRevokedWhileActive)subtitle=L.T("Проверки после UAC отозваны; проверьте снова");
@@ -99,7 +107,7 @@ namespace AGDNS {
     :L.T("не подключён"));
    return new BridgePresentation(title,subtitle,ink,trayState,ClampTrayTooltip(trayTip),trayStat,checkedReady);
   }
-  string BridgeTitle=>recoveryNeeded||ServiceHasFailure||altHostsDrifted||health?.Kind==HealthKind.Drift||needsRestore&&!isActive||!known?(L.En?"Bridge needs repair":"Мост требует исправления"):trustRevokedWhileActive?L.T("Мост требует перепроверки"):(ServiceHasWarnings||partialBridge)?L.T("Мост подключён частично"):altHostsActive&&!needsRestore?L.T("Запасной режим активен"):isActive?L.T("Мост подключён"):L.T("Мост отключён");
+  string BridgeTitle=>recoveryNeeded||RequiresRestoreAction||ServiceHasFailure||altHostsDrifted||health?.Kind==HealthKind.Drift||needsRestore&&!isActive||!known?(L.En?"Bridge needs repair":"Мост требует исправления"):trustRevokedWhileActive?L.T("Мост требует перепроверки"):(ServiceHasWarnings||partialBridge)?L.T("Мост подключён частично"):altHostsActive&&!needsRestore?L.T("Запасной режим активен"):isActive?L.T("Мост подключён"):L.T("Мост отключён");
   string BridgeContextSummary()=>ResolveBridgePresentation(health!=null&&health.Kind==HealthKind.Drift&&health.CanFix&&!recoveryNeeded&&needsRestore&&offer==null,offer!=null&&!recoveryNeeded).Subtitle;
   static string ConflictTargetDetail(string targets)=>string.IsNullOrWhiteSpace(targets)?"":"\n"+(L.En?"Affected namespaces — ":"Затронутые домены — ")+targets;
   static string ConflictSourceDetail(bool agUnlocker)=>agUnlocker?"\n"+Doctor.AgUnlockerMarkerText:"";
@@ -145,6 +153,7 @@ namespace AGDNS {
   void BuildDetails(){
    detailsPanel=new RoundPanel{Visible=false,Fill=Theme.Card,Radius=Theme.SurfaceRadius};
    detailsPanel.Bounds=new Rectangle(14,10,W-28,PageBottom-20);Controls.Add(detailsPanel);
+   detailsPanel.VisibleChanged+=(_,__)=>SyncOverlayBackdrop();
    int pw=W-28;
    detailsTitle=MakeLabel(L.T("Подробнее"),Theme.Text,Theme.FontPageTitle(),new Rectangle(18,12,pw-130,26));detailsPanel.Controls.Add(detailsTitle);
    Btn(detailsPanel,detailsClose,L.T("Закрыть"),new Rectangle(pw-18-92,12,92,28),Theme.Raised,()=>{detailsPanel.Visible=false;LeaveOverlayFocus();});
@@ -249,7 +258,7 @@ namespace AGDNS {
   }
   async Task OpenConflictResolverAsync(){
    if(busy||IsDisposed)return;
-   SetBusy(true);
+   SetBusy(true,"resolve");
    ConflictScanReport report=null;
    try{
     var p=Current;
@@ -266,7 +275,7 @@ namespace AGDNS {
    if(IsDisposed||busy)return;
    if(detailsPanel!=null)detailsPanel.Visible=false;
    currentCts?.Cancel();currentCts?.Dispose();currentCts=CancellationTokenSource.CreateLinkedTokenSource(lifeCts.Token);
-   SetBusy(true);
+   SetBusy(true,"resolve");
    ConflictResolutionOutcome outcome=null;
    try{
     var p=Current;
@@ -297,7 +306,7 @@ namespace AGDNS {
    if(busy||IsDisposed)return;
    if(detailsPanel!=null)detailsPanel.Visible=false;
    currentCts?.Cancel();currentCts?.Dispose();currentCts=CancellationTokenSource.CreateLinkedTokenSource(lifeCts.Token);
-   SetBusy(true);
+   SetBusy(true,"rollback");
    ConflictResolutionOutcome res=null;
    try{
     var p=Current;
@@ -396,6 +405,7 @@ namespace AGDNS {
     if(IsDisposed)return;
     for(int i=0;i<scopeInstalled.Length&&i<detected.Length;i++)scopeInstalled[i]=detected[i];
     UpdateScopeTiles();
+    _=RefreshSavedBrowserStatusAsync();
    }catch{}
   }
   static string[] ScopeTips()=>new[]{
@@ -415,14 +425,22 @@ namespace AGDNS {
    };
    var tips=new string[ServicePicker.Count];
    for(int i=0;i<ServicePicker.Count;i++){
-    string st=states[i] switch{
-     ServiceTileState.Verified=>L.T(" · правило активно, DNS/TLS проверены"),
-     ServiceTileState.Configured=>L.T(" · правило активно, доступ не проверен"),
-     ServiceTileState.Pending=>L.T(" · применится после нажатия кнопки"),
-     ServiceTileState.SelectedIdle=>L.T(" · выбран (включится с мостом)"),
-     ServiceTileState.Unavailable=>(scopeInstalled[i]==false?L.T(" · приложение не найдено"):L.T(" · недоступен"))+(scopeSel.IsOn(i)?L.T(" (выбран)"):""),
-     _=>L.T(" · выключен")
-    };
+    string st;
+    if(i==4&&states[i]==ServiceTileState.Pending&&isActive&&activeBridgeScope.HasFlag(BridgeScope.Google)){
+     if(browserBuiltInVpnActive)st=L.T(" · включён встроенный VPN браузера");
+     else if(browserPendingRestart)st=L.T(" · перезапустите браузер для применения политики");
+     else if(browserEvaluatedStatus==BypassStatus.Bypasses)st=L.T(" · браузер обходит мост через Secure DNS");
+     else st=L.T(" · применится после нажатия кнопки");
+    }else{
+     st=states[i] switch{
+      ServiceTileState.Verified=>L.T(" · правило активно, DNS/TLS проверены"),
+      ServiceTileState.Configured=>L.T(" · правило активно, доступ не проверен"),
+      ServiceTileState.Pending=>L.T(" · применится после нажатия кнопки"),
+      ServiceTileState.SelectedIdle=>L.T(" · выбран (включится с мостом)"),
+      ServiceTileState.Unavailable=>(scopeInstalled[i]==false?L.T(" · приложение не найдено"):L.T(" · недоступен"))+(scopeSel.IsOn(i)?L.T(" (выбран)"):""),
+      _=>L.T(" · выключен")
+     };
+    }
     tips[i]=bases[i]+st;
    }
    return tips;
@@ -447,9 +465,15 @@ namespace AGDNS {
      4=>activeSc.HasFlag(BridgeScope.Google),
      _=>false
     };
-    if(ruleActive!=on)states[i]=ServiceTileState.Pending;
+    if(ruleActive!=on||(i==4&&on&&HasLegacyGoogleUpgrade))states[i]=ServiceTileState.Pending;
     else if(!on)states[i]=!inst?ServiceTileState.Unavailable:ServiceTileState.Off;
-    else states[i]=!inst?ServiceTileState.Unavailable:(i!=4&&BridgeVerified)?ServiceTileState.Verified:ServiceTileState.Configured;
+    else if(i==4){
+     if(!inst)states[i]=ServiceTileState.Unavailable;
+     else if(browserEvaluatedStatus==BypassStatus.Bypasses||browserPendingRestart||browserBuiltInVpnActive)states[i]=ServiceTileState.Pending;
+     else if(BridgeVerified&&browserEvaluatedStatus==BypassStatus.Follows&&!browserPendingRestart&&!browserBuiltInVpnActive)states[i]=ServiceTileState.Verified;
+     else states[i]=ServiceTileState.Configured;
+    }
+    else states[i]=!inst?ServiceTileState.Unavailable:BridgeVerified?ServiceTileState.Verified:ServiceTileState.Configured;
    }
    scopeSel.SetStates(states,scopeInstalled);
    scopeSel.Tips=BuildScopeTips(states);
@@ -471,7 +495,10 @@ namespace AGDNS {
   void SetGemini(bool value)=>SetScope(value?BridgeScope.CoreGemini:BridgeScope.Core);
   BridgeScope activeBridgeScope;
   bool scopePendingApply;
-  bool HasPendingScopeChange=>isActive&&needsRestore&&!recoveryNeeded&&activeBridgeScope!=BridgeScope.None&&!SameEffectiveTargets(ScopeNow,activeBridgeScope);
+  string busyAction;
+  bool RequiresRestoreAction=>recoveryNeeded||(needsRestore&&(lastCode=="JOURNAL_FROM_NEWER_VERSION"||lastCode=="RESTORE_BEFORE_SCOPE_UPGRADE"||lastCode=="UNFINISHED_NATIVE_JOURNAL"));
+  bool HasLegacyGoogleUpgrade=>isActive&&needsRestore&&!RequiresRestoreAction&&ScopeNow.HasFlag(BridgeScope.Google)&&Program.HasLegacyGoogleScope(activeTargets);
+  bool HasPendingScopeChange=>isActive&&needsRestore&&!RequiresRestoreAction&&activeBridgeScope!=BridgeScope.None&&(!SameEffectiveTargets(ScopeNow,activeBridgeScope)||HasLegacyGoogleUpgrade);
   BridgeScope PickerScope=>(scopeSel.IsOn(0)?BridgeScope.Core:0)|(scopeSel.IsOn(1)?BridgeScope.Ide:0)|(scopeSel.IsOn(2)?BridgeScope.Cli:0)|(scopeSel.IsOn(3)?BridgeScope.Gemini:0)|(scopeSel.IsOn(4)?BridgeScope.Google:0);
   async void OnScopeSelected(){
    if(scopeUpdating||scopeApplying||IsDisposed||Disposing)return;
@@ -541,12 +568,14 @@ namespace AGDNS {
    // One main button: "Починить" / "Подключить через …" take the big top slot and push the plain connect/disconnect button to the small bottom slot as a secondary one.
    bool other=showFix||showAlt;
    bool pendingScope=HasPendingScopeChange&&!other&&!busy;
-   string bridgeActionText=recoveryNeeded?L.T("Восстановить"):needsRestore?L.T("Отключить мост"):L.T("Подключить мост");
+   bool needRestoreAction=RequiresRestoreAction;
+   string bridgeActionText=needRestoreAction?L.T("Восстановить"):needsRestore?L.T("Отключить мост"):L.T("Подключить мост");
    bool bridgeActionEnabled=!busy&&known;
    detailsLink.Visible=false;
    subLabel.Cursor=DetailsWorthShowing(other)?Cursors.Hand:Cursors.Default;
    FitServiceViewport(allTabs:false);UpdateSummary();UpdateServiceStatus();
-   bridge.Text=pendingScope?L.T("Применить к мосту"):bridgeActionText;bridge.AccessibleName=bridge.Text;bridge.Icon=recoveryNeeded?IconKind.Wrench:IconKind.Power;bridge.Glyph=null;
+   string busyButtonText=busy&&busyAction!=null?(busyAction=="restore"||busyAction=="rollback"?L.T("Отключение…"):busyAction=="repair"?L.T("Исправление…"):busyAction=="resolve"?L.T("Устранение…"):busyAction=="browser-inject"?L.T("Настройка браузера…"):(needsRestore?L.T("Обновление моста…"):L.T("Подключение…"))):null;
+   bridge.Text=busyButtonText??(pendingScope?L.T("Применить к мосту"):bridgeActionText);bridge.AccessibleName=bridge.Text;bridge.Icon=needRestoreAction?IconKind.Wrench:IconKind.Power;bridge.Glyph=null;
    if(altHostsActive&&!needsRestore&&!other&&!busy&&!Checking){bridge.Text=L.T("Отключить запасной режим");bridge.AccessibleName=bridge.Text;bridge.Icon=IconKind.Power;}
    else if(!needsRestore&&!other&&statusDetail!=null&&!busy&&!Checking){bridge.Text=L.T(HasBlockingPolicyConflict?"Проверить конфликт":"Повторить попытку");bridge.AccessibleName=bridge.Text;bridge.Icon=HasBlockingPolicyConflict?IconKind.Search:IconKind.Refresh;}
    detailsLink.Text=(statusDetail!=null&&!isActive&&IsConflictCode(lastCode))?L.T("Подробнее о конфликте"):L.T("Подробнее");
@@ -554,8 +583,8 @@ namespace AGDNS {
    bridge.Visible=!other;
    checkDnsBtn.Visible=false;switchProfileBtn.Visible=false;
    bridge.Enabled=bridgeActionEnabled&&!(HasBlockingPolicyConflict&&refreshing);
-   Color bridgeFill=pendingScope?Theme.Accent:(altHostsActive&&!needsRestore?Theme.Red:(!needsRestore&&!other&&statusDetail!=null&&!busy&&!Checking?Theme.Accent:BridgeFillFor(other,recoveryNeeded,needsRestore)));
-   bool bridgeSubtle=!pendingScope&&!other&&!recoveryNeeded&&needsRestore&&statusDetail==null&&!busy&&!Checking;
+   Color bridgeFill=pendingScope?Theme.Accent:(altHostsActive&&!needsRestore?Theme.Red:(!needsRestore&&!other&&statusDetail!=null&&!busy&&!Checking?Theme.Accent:BridgeFillFor(other,needRestoreAction,needsRestore)));
+   bool bridgeSubtle=!pendingScope&&!other&&!needRestoreAction&&needsRestore&&statusDetail==null&&!busy&&!Checking;
    bridge.SetFill(bridgeFill);
    bridge.Subtle=bridgeSubtle;
    bridge.ForeColor=bridgeSubtle?Theme.Text:(bridgeFill==Theme.Accent||bridgeFill==Theme.Danger?Theme.ActionOn:Theme.Text);
@@ -612,7 +641,8 @@ namespace AGDNS {
    try{using(var doc=JsonDocument.Parse(json)){var r=doc.RootElement;string code=r.TryGetProperty("Code",out var c)&&c.ValueKind==JsonValueKind.String?c.GetString():"";string ins=r.TryGetProperty("Instruction",out var i)&&i.ValueKind==JsonValueKind.String?i.GetString():null;string det=r.TryGetProperty("Detail",out var d)&&d.ValueKind==JsonValueKind.String?d.GetString():null;if(!string.IsNullOrWhiteSpace(det))LogRawOnly("Подробности ошибки: "+det);ShowFailure(code,ins,gemini);}}
    catch{ShowFailure("ENGINE_ERROR");}
   }
-  void SetBusy(bool value){busy=value;if(value){connectionOutcomeFn=null;opSerial++;checking=false;Title(()=>L.T("Выполняю…"));Detail(null);}UpdateDetailsText();UpdateButtons();}
+  void SetBusy(bool value)=>SetBusy(value,null);
+  void SetBusy(bool value,string action){busy=value;busyAction=value?action:null;if(value){connectionOutcomeFn=null;opSerial++;checking=false;Title(()=>action=="restore"||action=="rollback"?L.T("Отключение…"):action=="repair"?L.T("Исправление моста…"):L.T("Выполняю…"));Detail(null);}UpdateDetailsText();UpdateButtons();}
   void Present(string output){
    ResetEvidenceContextCache();
    last=output;bool wasActive=isActive;altHostsDrifted=false;

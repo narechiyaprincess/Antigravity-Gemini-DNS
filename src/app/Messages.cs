@@ -158,6 +158,14 @@ namespace AGDNS {
     I("HOSTS_READBACK_MISMATCH","Файл hosts не подтверждён","Содержимое файла hosts после записи не совпало с ожидаемым.","Нажмите «Восстановить» или проверьте файл hosts.",ActionKind.Restore),
     I("NRPT_READBACK_FAILED","Правила NRPT не подтверждены","После изменения правила Windows NRPT не подтвердились при обратной проверке.","Откройте «Подробнее» и нажмите «Диагностика».",ActionKind.Details),
     I("CUSTOM_PROFILE_NOT_FOUND","Профиль не найден","Свой DNS-профиль с таким именем или идентификатором не найден.","Проверьте список своих профилей в настройках.",ActionKind.None),
+    // browser policy inject (1.2.4)
+    I("BROWSER_INJECT_APPLIED","Браузер настроен","Временная политика DNS применена; браузер использует мост Windows NRPT и откатится при отключении.","Если вкладка уже была открыта, обновите её через Ctrl+F5.",ActionKind.None),
+    I("BROWSER_INJECT_RESTART_REQUIRED","Нужен перезапуск браузера","Политика DNS записана, но вступит в силу после перезапуска браузера.","Закройте и откройте браузер заново.",ActionKind.None),
+    I("BROWSER_INJECT_CLOSE_REQUIRED","Закройте Opera","Opera сейчас запущена; закройте её для безопасной правки Local State или отключите DoH в настройках.","Закройте Opera и повторите, либо откройте opera://settings/?search=dns.",ActionKind.Retry),
+    I("BROWSER_INJECT_ROLLED_BACK","Настройки браузера возвращены","Временные политики AGDNS удалены; исходные настройки браузера восстановлены.","Действий не требуется.",ActionKind.None),
+    I("BROWSER_POLICY_FOREIGN_CONFLICT","Чужая политика браузера","Обнаружена сторонняя корпоративная политика DNS браузера; AGDNS не перезаписывает её.","Проверьте политику в chrome://policy или about:policies.",ActionKind.Details),
+    I("BROWSER_BUILTIN_VPN_ACTIVE","Включён встроенный VPN браузера","Встроенный VPN браузера перенаправляет весь трафик в обход DNS-моста Windows.","Отключите встроенный VPN в браузере (Opera VPN / Edge Secure Network / Brave VPN).",ActionKind.Details),
+    I("NO_BROWSERS_TO_INJECT","Поддерживаемые браузеры не найдены","Для указанного выбора не найдено установленных браузеров с поддержкой автонастройки.","Проверьте список установленных браузеров через --browser-detect или настройте DNS вручную.",ActionKind.Details),
    };
    var d=new Dictionary<string,CodeInfo>(StringComparer.Ordinal);foreach(var i in l)d[i.Code]=i;return d;
   }

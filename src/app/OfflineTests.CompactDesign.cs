@@ -31,7 +31,10 @@ namespace AGDNS {
     ("Focus/Bg",Theme.Focus,Theme.Bg,3.0),("White/AmberSolidBadge",Color.White,Theme.AmberSolid,3.0)});
    Check(badNonText.Length==0,"O4-01 tokens: focus ring and badge glyph keep >=3:1 "+badNonText);
    var tokenFonts=new[]{Theme.FontStatus(),Theme.FontPageTitle(),Theme.FontSection(),Theme.FontBody(),Theme.FontBody(true),Theme.FontSupport(),Theme.FontSecondary(),Theme.FontMeta()};
-   try{Check(tokenFonts.All(f=>f.FontFamily.Name.StartsWith("Segoe UI",StringComparison.OrdinalIgnoreCase)&&f.SizeInPoints>=8f),"O4-01 tokens: typography scale is Segoe UI at >=8pt");}finally{foreach(var f in tokenFonts)f.Dispose();}
+   try{
+    Check(EmbeddedFonts.Loaded,"O4-01 tokens: embedded AGDNS Sans font family (Regular/Medium/SemiBold/Italic) loads cleanly from resources");
+    Check(tokenFonts.All(f=>f.FontFamily.Name.StartsWith("AGDNS Sans",StringComparison.OrdinalIgnoreCase)&&f.SizeInPoints>=8f),"O4-01 tokens: typography scale uses embedded AGDNS Sans at >=8pt");
+   }finally{foreach(var f in tokenFonts)f.Dispose();}
    Check(Theme.FieldHeight>=36&&Theme.ContentInset>=12&&Theme.SectionGap>0&&Theme.RadiusCtrl>0,"O4-01 tokens: spacing scale keeps >=36 logical px action rows");
    using(var form=new MainForm(true)){
     form.Show();Application.DoEvents();

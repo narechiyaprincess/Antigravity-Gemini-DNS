@@ -796,4 +796,48 @@ Initialize-StateDirectory
 $stBadCb=Get-Status
 Check ($stBadCb.HasConflictBackup -and $stBadCb.HasDisconnectRollbackPending) 'Hardening122-FH: Corrupt conflict-backup.json fails closed with HasDisconnectRollbackPending=true'
 
+# 32. AGDNS 1.2.4: Legacy 5-suffix Google scope migration + Browser Inject & automatic rollback on Invoke-Restore
+Reset-All
+$legacy5=@('.google.com','.googleapis.com','.gstatic.com','.googleusercontent.com','.google')
+Check ((Test-KnownScope (@($script:CoreHosts)+$legacy5)) -and (Test-KnownScope (@($script:CoreHosts)+@($script:GoogleNamespaces))) -and !(Test-KnownScope (@($script:CoreHosts)+@('.google.com','.goog')))) '1.2.4 scope: Test-KnownScope accepts both legacy 5-suffix and current 14-suffix Google sets while refusing partial subsets'
+
+$origSvcFn=if(Test-Path function:Invoke-EngineService){${function:Invoke-EngineService}}else{$null}
+$origEngSvc=$script:EngineService
+try{
+ $script:EngineService=$true
+ $script:LastBrowserSvcOp=$null;$script:LastBrowserSvcPayload=$null;$script:BrowserSvcFail=$false
+ function Invoke-EngineService([string]$Op,$Payload){
+  $script:LastBrowserSvcOp=$Op;$script:LastBrowserSvcPayload=$Payload
+  if($Op -eq 'browser-inject'){
+   if($script:BrowserSvcFail){return [pscustomobject]@{Ok=$false;Code='BROWSER_POLICY_FOREIGN_CONFLICT';Detail='HKLM\SOFTWARE\Policies\Google\Chrome\DnsOverHttpsMode'}}
+   return [pscustomobject]@{Ok=$true;Code='BROWSER_INJECT_APPLIED';Detail='applied';RequiresRestart=$false;AppliedBrowserIds=@($Payload.BrowserIds);RestartRequiredBrowserIds=@()}
+  }
+  if($Op -eq 'browser-rollback'){
+   if(Test-Path -LiteralPath (Get-BrowserPolicyBackupPath)){Remove-Item -LiteralPath (Get-BrowserPolicyBackupPath) -Force}
+   return [pscustomobject]@{Ok=$true;Code='BROWSER_INJECT_ROLLED_BACK';Detail='rolled back';RolledBackBrowserIds=@('chrome');DriftedKeysRetained=@()}
+  }
+  if($origSvcFn){return (& $origSvcFn $Op $Payload)}
+  return $null
+ }
+ $BrowserIds=@('chrome','edge');$BrowserQuicCompat=$false;$FirefoxDirect=$false
+ $injOut=Invoke-BrowserInject
+ Check ($injOut.Code -eq 'BROWSER_INJECT_APPLIED' -and $script:LastBrowserSvcOp -eq 'browser-inject' -and $script:LastBrowserSvcPayload.FirefoxSplitMode -eq $true -and $script:LastBrowserSvcPayload.MachineRoot -eq $script:Root) '1.2.4 engine: Invoke-BrowserInject forwards payload over EngineService and returns BROWSER_INJECT_APPLIED'
+
+ $script:BrowserSvcFail=$true;$foreignErr=''
+ try{$null=Invoke-BrowserInject}catch{$foreignErr=$_.Exception.Message}
+ $script:BrowserSvcFail=$false
+ Check ($foreignErr -match 'BROWSER_POLICY_FOREIGN_CONFLICT') '1.2.4 engine: Invoke-BrowserInject fails closed on BROWSER_POLICY_FOREIGN_CONFLICT'
+
+ # Automatic browser policy rollback inside Invoke-Restore when browser-policy-backup.json exists
+ Reset-All;Initialize-StateDirectory
+ Enable-State $true $false | Out-Null
+ [IO.File]::WriteAllText((Get-BrowserPolicyBackupPath),'{"Schema":1,"AppliedBrowsers":[{"BrowserId":"chrome"}]}',[Text.UTF8Encoding]::new($false))
+ $script:LastBrowserSvcOp=$null
+ $restBr=Invoke-Restore
+ Check ($restBr.Code -eq 'ROLLED_BACK' -and $script:LastBrowserSvcOp -eq 'browser-rollback' -and $restBr.BrowserRollback.Code -eq 'BROWSER_INJECT_ROLLED_BACK' -and !(Test-Path -LiteralPath (Get-BrowserPolicyBackupPath))) '1.2.4 engine: Invoke-Restore automatically rolls back browser-policy-backup.json while keeping state.json clean'
+}finally{
+ $script:EngineService=$origEngSvc
+ if($origSvcFn){Set-Item -Path function:Invoke-EngineService -Value $origSvcFn}
+}
+
 Write-Output ('CONFLICT_RESOLUTION_PASS '+$script:Pass)

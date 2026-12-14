@@ -65,7 +65,7 @@ namespace AGDNS {
    int titleY=Math.Max(0,(barH-1-titleH)/2);
    windowTitle.AutoSize=false;
    windowTitle.SetBounds(titleX,titleY,titleW,titleH);
-   int verX=windowTitle.Right,verAvail=Math.Max(0,maxRight-verX);
+   int verX=windowTitle.Right+R(4),verAvail=Math.Max(0,maxRight-verX);
    var verPref=windowVersion.GetPreferredSize(Size.Empty);
    var verGdi=TextRenderer.MeasureText(windowVersion.Text??"",windowVersion.Font,Size.Empty,measFlags);
    int verW=Math.Max(verPref.Width,verGdi.Width);

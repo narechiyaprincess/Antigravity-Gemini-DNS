@@ -3,9 +3,9 @@
   "default": "dns.malw.link",
   "targets": ["daily-cloudcode-pa.googleapis.com", "generativelanguage.googleapis.com"],
   "geminiTargets": ["gemini.google.com", "geminiweb-pa.clients6.google.com"],
-  "googleTargets": [".google.com", ".googleapis.com", ".gstatic.com", ".googleusercontent.com", ".google"],
-  "version": "2026.12.08.1",
-  "updated": "2026-12-08",
+  "googleTargets": [".google.com", ".googleapis.com", ".gstatic.com", ".googleusercontent.com", ".google", ".goog", ".google.dev", ".withgoogle.com", ".deepmind.com", ".ai.studio", ".ai.dev", ".gvt1.com", ".ggpht.com", ".recaptcha.net"],
+  "version": "2026.12.14.1",
+  "updated": "2026-12-14",
   "policy": "A server IP is pinned only after: (1) the host name resolved identically by the system resolver and public DoH cross-checks, (2) TLS on the provider NAME validated with the default certificate chain, (3) an RFC 8484 DoH query was answered. Tier A profiles and selected stable Tier B endpoints form the primary pool (Tier B remains experimental with explicit user choice only and no automatic failover); remaining Tier B mirrors/variants stay in the reserve pool; Tier C (quarantine) and Tier X (excluded, including DNS-AI) are removed from active selection with historical P-IDs reserved in retired.",
   "profiles": [
     {

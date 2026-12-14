@@ -434,7 +434,7 @@ namespace AGDNS {
     try {
      form.BrowserEnv=env;form.SelectTab(3);form.ShowBrowserPanelForTest(false);Pump(form.BrowserWork);
      var names=form.BrowserNames;
-     Check(names.Length==6&&names[0]=="Google Chrome"&&names[1]=="Microsoft Edge"&&names.Last()=="Другой / не знаю","browser window: the list reads Chrome, Edge, the others found, «Другой / не знаю» last");
+     Check(names.Length==7&&names[0]=="Google Chrome"&&names[1]=="Microsoft Edge"&&names.Last()=="Другой / не знаю","browser window: the list reads Chrome, Edge, the others found, «Другой / не знаю» last");
      Check(!form.BrowserPanelControls.Any(c=>c.GetType().Name=="VerdictBox"),"browser window: there is no card for the verdict any more");
      // the verdict is one line in the sub-title position: right under the question, above the list, with its dot
      var lay=form.BrowserLayout();

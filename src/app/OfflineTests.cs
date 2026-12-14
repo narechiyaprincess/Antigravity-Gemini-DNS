@@ -392,10 +392,10 @@ namespace AGDNS {
 
   // text fits its place in the window: measured with pixel fonts at 96/120/144/192 dpi, so the check does not depend on the screen of the machine
   static int TextHeight(string text,string family,float pt,float dpi,int widthUnits){
-   using(var f=new Font(family,pt*dpi/72f,GraphicsUnit.Pixel))return TextRenderer.MeasureText(text,f,new Size((int)Math.Round(widthUnits*dpi/96f),int.MaxValue/4),TextFormatFlags.WordBreak|TextFormatFlags.NoPadding).Height;
+   using(var f=Theme.CreateFont(family,pt*dpi/72f,FontStyle.Regular,GraphicsUnit.Pixel))return TextRenderer.MeasureText(text,f,new Size((int)Math.Round(widthUnits*dpi/96f),int.MaxValue/4),TextFormatFlags.WordBreak|TextFormatFlags.NoPadding).Height;
   }
   static int TextWidth(string text,string family,float pt,float dpi){
-   using(var f=new Font(family,pt*dpi/72f,GraphicsUnit.Pixel))return TextRenderer.MeasureText(text,f,new Size(int.MaxValue/4,int.MaxValue/4),TextFormatFlags.NoPadding|TextFormatFlags.SingleLine).Width;
+   using(var f=Theme.CreateFont(family,pt*dpi/72f,FontStyle.Regular,GraphicsUnit.Pixel))return TextRenderer.MeasureText(text,f,new Size(int.MaxValue/4,int.MaxValue/4),TextFormatFlags.NoPadding|TextFormatFlags.SingleLine).Width;
   }
   static void RunTextFitTests() {
    var bad=new List<string>();
@@ -565,7 +565,7 @@ namespace AGDNS {
   // A label fits when its text, measured the way a Label draws it (with GDI padding), fits its box at the given scale: one line for short labels, wrapped otherwise.
   static bool LabelFits(Label l,float layoutScale,float dpi){
    float wu=l.Width/layoutScale,hu=l.Height/layoutScale;
-   using(var f=new Font(l.Font.FontFamily.Name,l.Font.SizeInPoints*dpi/72f,GraphicsUnit.Pixel)){
+   using(var f=Theme.CreatePixelFont(l.Font,l.Font.SizeInPoints*dpi/72f)){
     if(hu<=20)return TextRenderer.MeasureText(l.Text,f,new Size(int.MaxValue/4,int.MaxValue/4),TextFormatFlags.SingleLine).Width<=wu*dpi/96f;
     return TextRenderer.MeasureText(l.Text,f,new Size((int)(wu*dpi/96f),int.MaxValue/4),TextFormatFlags.WordBreak).Height<=hu*dpi/96f+0.5f;
    }
@@ -716,8 +716,8 @@ namespace AGDNS {
      var bad=new List<string>();
      foreach(int tab in new[]{2,3,4})foreach(var l in form.LabelsOf(tab))foreach(float dpi in new[]{96f,120f,144f,192f})if(l.Text.Length>0&&!l.AutoEllipsis&&!LabelFits(l,sc,dpi))bad.Add("tab"+tab+" «"+(l.Text.Length>30?l.Text.Substring(0,30)+"…":l.Text)+"»@"+dpi);
      foreach(float dpi in new[]{96f,120f,144f,192f})if(!LabelFits(form.InfoLabel,sc,dpi))bad.Add("info text@"+dpi);
-     // a switch row: icon tile 40, switch 58; title 10 pt and the second line 7.5 pt on one line each
-     foreach(var t in form.Toggles)foreach(float dpi in new[]{96f,120f,144f,192f}){if(TextWidth(t.Text,Theme.Family(10,false),10,dpi)>(316-98)*dpi/96f)bad.Add("toggle «"+t.Text+"»@"+dpi);if(TextWidth(t.Subtitle,Theme.Family(7.5f,false),7.5f,dpi)>(316-98)*dpi/96f)bad.Add("toggle sub «"+t.Subtitle+"»@"+dpi);}
+     // a switch row: icon 26, switch 50 inside 324 units (248 available); verify title at actual control font size and second line at 7.5 pt
+     foreach(var t in form.Toggles)foreach(float dpi in new[]{96f,120f,144f,192f}){float pt=t.Font!=null?t.Font.SizeInPoints:9f;if(TextWidth(t.Text,Theme.Family(pt,false),pt,dpi)>(324-76)*dpi/96f)bad.Add("toggle «"+t.Text+"»@"+dpi);if(TextWidth(t.Subtitle,Theme.Family(7.5f,false),7.5f,dpi)>(324-76)*dpi/96f)bad.Add("toggle sub «"+t.Subtitle+"»@"+dpi);}
      foreach(var ir in form.InfoRows)foreach(float dpi in new[]{96f,120f,144f,192f}){if(TextWidth(ir.Text,Theme.Family(9.5f,true),9.5f,dpi)>(316-66)*dpi/96f)bad.Add("row «"+ir.Text+"»@"+dpi);if(TextWidth(ir.Subtitle,Theme.Family(7.5f,false),7.5f,dpi)>(316-66)*dpi/96f)bad.Add("row sub «"+ir.Subtitle+"»@"+dpi);}
      // the two chips side by side, with the longest ping text, and the longest main button
      foreach(float dpi in new[]{96f,120f,144f,192f}){
@@ -744,7 +744,7 @@ namespace AGDNS {
    Check(ProfileCatalog.Parse(withS("\".example.test\"")).GoogleTargets.Length==1,"google: a suffix entry parses");
    Reject(()=>ProfileCatalog.Parse(withS("\"*.example.test\"")),"google: a wildcard suffix is refused");
    Reject(()=>ProfileCatalog.Parse(withS("\"example.test\"")),"google: an entry without the leading dot is refused (suffixes only)");
-   Reject(()=>ProfileCatalog.Parse(withS(string.Join(",",Enumerable.Range(0,9).Select(i=>"\".s"+i+".test\"")))),"google: more than eight suffixes are refused");
+   Reject(()=>ProfileCatalog.Parse(withS(string.Join(",",Enumerable.Range(0,25).Select(i=>"\".s"+i+".test\"")))),"google: more than twenty-four suffixes are refused");
    bool g0=Program.Gemini,g1=Program.Google;
    try {
     Program.Gemini=true;Program.Google=true;
@@ -1836,7 +1836,7 @@ namespace AGDNS {
    RunAddressContracts();RunWireBoundsContracts();RunSignedCatalogContracts();RunAssistedContracts();RunScenarioContracts();RunReliabilityTests();RunCatalogTests();RunCatalogEvidenceCore();System.Threading.Tasks.Task.Run(RunBenchmarkCoverageCore).GetAwaiter().GetResult();RunContractTests();RunScriptStoreTests();RunInstallTests();RunBenchmarkTests();RunBenchmarkBudgetTests();RunBestChoiceTests();RunSwitchTests();RunConnectTests();RunResilientBootstrapTests();RunSavedAddressTests();RunRecoveryTests();RunReviewTests();RunHealthTests();RunLightHealthTests();RunReportTests();RunMessageTests();RunTextFitTests();RunGeminiTests();RunUxTests();RunFinalUiTests();RunScopeLangTests();RunBrowserTests();RunUiV3Tests();RunUiV4Tests();RunPortTests();RunDoctorTests();RunAutonomyTests();RunReleaseTests();RunConflictResolutionTests();RunPatcherTests();RunEngineChannelTests();
 
    RunCloseoutUiTests();
-   RunStage01TrustTests();RunStage01SystemTests();RunStage01BenchmarkTests();RunStage01UiTests();RunStage06Tests();RunStage07Tests();RunElevatedStartupTests();RunConsolidation122Tests();
+   RunStage01TrustTests();RunStage01SystemTests();RunStage01BenchmarkTests();RunStage01UiTests();RunStage06Tests();RunStage07Tests();RunElevatedStartupTests();RunConsolidation122Tests();RunBrowserInjectTests();
    Console.WriteLine("OFFLINE_WIRE_PASS "+passed);return 0;
   }catch(Exception e){Console.WriteLine(e.Message);return 1;}}
   public static int RunConflictResolutionOnly() {

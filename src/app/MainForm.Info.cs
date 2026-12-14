@@ -247,7 +247,7 @@ namespace AGDNS {
    int availW=Math.Max(1,changelogPanel.ClientSize.Width);
    int availH=Math.Max(1,changelogPanel.ClientSize.Height);
    int padX=R(18),topPad=R(12);
-   int backW=R(88),backH=R(28);
+   int backW=Math.Min(Math.Max(1,availW-2*padX),Math.Max(R(96),changelogBackBtn.CompactWidth())),backH=R(28);
    int titleW=Math.Max(1,availW-2*padX-backW-R(10));
    int titleH=Math.Max(R(22),changelogScreenTitle.GetPreferredSize(Size.Empty).Height);
    int metaH=Math.Max(R(15),changelogScreenMeta.GetPreferredSize(Size.Empty).Height);

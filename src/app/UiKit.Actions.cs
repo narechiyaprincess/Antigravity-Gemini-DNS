@@ -68,6 +68,12 @@ namespace AGDNS {
    else if(!string.IsNullOrEmpty(Glyph))using(var gf=GlyphFont())w+=TextRenderer.MeasureText(Glyph,gf,Size.Empty,One).Width+(int)(9*K);
    return w+(int)(52*K);
   }
+  internal int CompactWidth(){
+   int w=TextRenderer.MeasureText(Text??"",Font,Size.Empty,One).Width;
+   if(icon!=IconKind.None)w+=(int)Math.Ceiling(IconBoxSize())+(Text.Length>0?(int)(6*K):0);
+   else if(!string.IsNullOrEmpty(Glyph))using(var gf=GlyphFont())w+=TextRenderer.MeasureText(Glyph,gf,Size.Empty,One).Width+(int)(7*K);
+   return w+(int)Math.Ceiling(22*K);
+  }
 
   protected override void OnPaint(PaintEventArgs e){
    var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;float k=K;
@@ -167,14 +173,16 @@ namespace AGDNS {
      Icons.Draw(g,icon,new RectangleF((Width-sz)/2f,(Height-sz)/2f,sz,sz),ink);
      return;
     }
-    int tw=TextRenderer.MeasureText(g,Text,Font,Size.Empty,One).Width,iw=(int)Math.Ceiling(sz),gap=(int)(8*k);
-    int total=iw+gap+tw,x0=Math.Max((int)(12*k),(Width-total)/2);
+    int tw=TextRenderer.MeasureText(g,Text,Font,Size.Empty,One).Width,iw=(int)Math.Ceiling(sz),gap=(int)(8*k),pad=(int)(12*k);
+    if(iw+gap+tw>Width-2*pad){gap=(int)Math.Max(4*k,5*k);pad=(int)Math.Max(6*k,7*k);}
+    int total=iw+gap+tw,x0=Math.Max(pad,(Width-total)/2);
     Icons.Draw(g,icon,new RectangleF(x0,(Height-sz)/2f,sz,sz),ink);
-    TextRenderer.DrawText(g,Text,Font,new Rectangle(x0+iw+gap,0,Math.Max(0,Width-(x0+iw+gap)-(int)(12*k)),Height),ink,flags|TextFormatFlags.EndEllipsis);
+    TextRenderer.DrawText(g,Text,Font,new Rectangle(x0+iw+gap,0,Math.Max(0,Width-(x0+iw+gap)-pad),Height),ink,flags|TextFormatFlags.EndEllipsis);
     return;
    }
    if(string.IsNullOrEmpty(Glyph)){
-    int padX=(int)Math.Round(10*k);
+    int tw=TextRenderer.MeasureText(g,Text??"",Font,Size.Empty,One).Width;
+    int padX=tw>Width-2*(int)Math.Round(10*k)?(int)Math.Round(6*k):(int)Math.Round(10*k);
     TextRenderer.DrawText(g,Text,Font,new Rectangle(padX,0,Math.Max(0,Width-2*padX),Height),ink,flags|TextFormatFlags.HorizontalCenter|TextFormatFlags.EndEllipsis);
     return;
    }
@@ -469,7 +477,7 @@ namespace AGDNS {
    Font fitTitle=null;
    try{
     if(!string.IsNullOrEmpty(title)&&TextRenderer.MeasureText(g,title,font,Size.Empty,m).Width>r.Width)
-     fitTitle=Theme.Fit(g,title,font.SizeInPoints,7.5f,r.Width,font.Bold,scale:k);
+     fitTitle=Theme.Fit(g,title,font.SizeInPoints,7.5f,r.Width,Theme.IsBoldWeight(font),scale:k);
     var tf=fitTitle??font;
     if(string.IsNullOrEmpty(sub)){TextRenderer.DrawText(g,title,tf,r,ink,f|TextFormatFlags.VerticalCenter);return;}
     Font fitSub=null;
@@ -918,17 +926,27 @@ namespace AGDNS {
 
  internal sealed class DarkTextField:RoundPanel{
   public readonly TextBox Box=new TextBox{BorderStyle=BorderStyle.None,BackColor=Theme.Field,ForeColor=Theme.Text};
+  readonly CuePainter cuePainter;
+  string placeholder="";
+  bool hovered;
   public DarkTextField(){
    Fill=Theme.Field;Border=Theme.Line;Radius=Theme.RadiusMd;Height=Theme.FieldHeight;
    Box.Font=Theme.F(9f);
-   Box.GotFocus+=(_,__)=>{Border=Theme.Accent;Invalidate();};
-   Box.LostFocus+=(_,__)=>{Border=Theme.Line;Invalidate();};
+   cuePainter=new CuePainter(this,Box);
+   Box.FontChanged+=(_,__)=>LayoutBox();
+   Box.GotFocus+=(_,__)=>{Border=Theme.Accent;Box.Invalidate();Invalidate();};
+   Box.LostFocus+=(_,__)=>{Border=hovered?Theme.BorderStrong:Theme.Line;Box.Invalidate();Invalidate();};
+   Box.TextChanged+=(_,__)=>Box.Invalidate();
+   Box.MouseEnter+=(_,__)=>{hovered=true;if(!Box.Focused){Border=Theme.BorderStrong;Invalidate();}};
+   Box.MouseLeave+=(_,__)=>{hovered=false;if(!Box.Focused){Border=Theme.Line;Invalidate();}};
+   MouseDown+=(_,__)=>Box.Focus();
    Box.HandleCreated+=(_,__)=>Theme.AttachDarkEditMenu(Box,Box.ReadOnly);
    Controls.Add(Box);
    LayoutBox();
   }
-  [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public override string Text{get=>Box.Text;set=>Box.Text=value??"";}
-  [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public string Placeholder{get=>Box.PlaceholderText;set=>Box.PlaceholderText=value??"";}
+  protected override void Dispose(bool disposing){if(disposing)cuePainter.Detach();base.Dispose(disposing);}
+  [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public override string Text{get=>Box.Text;set{Box.Text=value??"";Box.Invalidate();}}
+  [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public string Placeholder{get=>placeholder;set{placeholder=value??"";Box.PlaceholderText=placeholder;Box.Invalidate();}}
   [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public bool ReadOnly{get=>Box.ReadOnly;set{Box.ReadOnly=value;if(Box.IsHandleCreated)Theme.AttachDarkEditMenu(Box,value);}}
   protected override void OnSizeChanged(EventArgs e){base.OnSizeChanged(e);LayoutBox();}
   void LayoutBox(){
@@ -937,6 +955,37 @@ namespace AGDNS {
    int padX=(int)Math.Round(10*k);
    int h=Box.PreferredHeight;
    Box.SetBounds(padX,Math.Max(1,(Height-h)/2),Math.Max(1,Width-2*padX),h);
+  }
+  sealed class CuePainter:NativeWindow{
+   const int WM_PAINT=0x000F,WM_PRINTCLIENT=0x0318;
+   readonly DarkTextField owner;readonly TextBox box;bool detached;
+   public CuePainter(DarkTextField owner,TextBox box){
+    this.owner=owner;this.box=box;
+    if(box.IsHandleCreated)AssignHandle(box.Handle);
+    box.HandleCreated+=OnCreated;box.HandleDestroyed+=OnDestroyed;
+   }
+   public void Detach(){
+    if(detached)return;detached=true;
+    box.HandleCreated-=OnCreated;box.HandleDestroyed-=OnDestroyed;
+    ReleaseHandle();
+   }
+   void OnCreated(object s,EventArgs e){if(!detached&&!box.IsDisposed)AssignHandle(box.Handle);}
+   void OnDestroyed(object s,EventArgs e){ReleaseHandle();}
+   protected override void WndProc(ref Message m){
+    base.WndProc(ref m);
+    if(detached||box.IsDisposed)return;
+    if((m.Msg==WM_PAINT||m.Msg==WM_PRINTCLIENT)&&string.IsNullOrEmpty(box.Text)&&!box.Focused&&!string.IsNullOrEmpty(owner.placeholder)){
+     try{
+      if(m.Msg==WM_PRINTCLIENT&&m.WParam!=IntPtr.Zero){
+       using var g=Graphics.FromHdc(m.WParam);
+       TextRenderer.DrawText(g,owner.placeholder,box.Font,box.ClientRectangle,Theme.MutedDim,TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.NoPadding|TextFormatFlags.EndEllipsis);
+      }else{
+       using var g=Graphics.FromHwnd(box.Handle);
+       TextRenderer.DrawText(g,owner.placeholder,box.Font,box.ClientRectangle,Theme.MutedDim,TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.NoPadding|TextFormatFlags.EndEllipsis);
+      }
+     }catch{}
+    }
+   }
   }
  }
 

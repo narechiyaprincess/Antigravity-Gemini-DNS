@@ -178,6 +178,12 @@ namespace AGDNS {
  public sealed class ConflictActionOptions {
   public bool Stale,Nrpt,Hosts,Doh,Firewall,AltHosts,Zapret,PermanentCleanup;
  }
+ public sealed class BrowserActionOptions {
+  public string[] BrowserIds;
+  public bool QuicCompat;
+  public bool FirefoxDirect;
+  public string OnlyBrowserId;
+ }
  public static partial class Program {
   // Short deadline of the unelevated CIM pre-check that runs before any UAC prompt.
   public static readonly TimeSpan GuardDeadline=TimeSpan.FromSeconds(10);
@@ -223,18 +229,30 @@ namespace AGDNS {
    }
    return hosts.ToArray();
   }
+  // Legacy 5-suffix Google Browser scope from AGDNS 1.2.2/1.2.3 (recognized for seamless scope upgrade on reconnect).
+  internal static readonly string[] LegacyGoogleTargets={".google.com",".googleapis.com",".gstatic.com",".googleusercontent.com",".google"};
   public static bool HasCore(IEnumerable<string> targets)=>targets!=null&&ProfileCatalog.BuiltIn.Targets.Length>0&&ProfileCatalog.BuiltIn.Targets.All(g=>targets.Contains(g,StringComparer.OrdinalIgnoreCase));
-  // A scope the engine and the native policy accept: a non-empty union of the three catalog groups.
+  // A scope the engine and the native policy accept: a non-empty union of the three catalog groups
+  // (plus the exact legacy 5-suffix Google group from 1.2.2/1.2.3 so existing bridges upgrade cleanly).
   public static bool IsKnownScope(IEnumerable<string> targets){
    if(targets==null)return false;var list=targets.ToArray();if(list.Length==0||list.Distinct(StringComparer.OrdinalIgnoreCase).Count()!=list.Length)return false;
    var catalog=ProfileCatalog.BuiltIn;var all=new List<string>();
-   foreach(var group in new[]{catalog.Targets,catalog.GeminiTargets??new string[0],catalog.GoogleTargets??new string[0]}){
+   foreach(var group in new[]{catalog.Targets,catalog.GeminiTargets??new string[0]}){
     if(group.Length==0)continue;int present=group.Count(x=>list.Contains(x,StringComparer.OrdinalIgnoreCase));
     if(present!=0&&present!=group.Length)return false;all.AddRange(group);
    }
+   var currentGoogle=catalog.GoogleTargets??Array.Empty<string>();
+   if(currentGoogle.Length>0){
+    int presentCurrent=currentGoogle.Count(x=>list.Contains(x,StringComparer.OrdinalIgnoreCase));
+    bool exactLegacy=presentCurrent==LegacyGoogleTargets.Length&&LegacyGoogleTargets.All(x=>list.Contains(x,StringComparer.OrdinalIgnoreCase));
+    if(presentCurrent!=0&&presentCurrent!=currentGoogle.Length&&!exactLegacy)return false;
+    all.AddRange(currentGoogle);
+   }
    return list.All(t=>all.Contains(t,StringComparer.OrdinalIgnoreCase));
   }
-  public static bool HasGoogle(IEnumerable<string> targets)=>targets!=null&&ProfileCatalog.BuiltIn.GoogleTargets.Length>0&&ProfileCatalog.BuiltIn.GoogleTargets.All(g=>targets.Contains(g,StringComparer.OrdinalIgnoreCase));
+  public static bool HasCurrentGoogle(IEnumerable<string> targets)=>targets!=null&&ProfileCatalog.BuiltIn.GoogleTargets.Length>0&&ProfileCatalog.BuiltIn.GoogleTargets.All(g=>targets.Contains(g,StringComparer.OrdinalIgnoreCase));
+  public static bool HasLegacyGoogleScope(IEnumerable<string> targets)=>targets!=null&&!HasCurrentGoogle(targets)&&LegacyGoogleTargets.All(g=>targets.Contains(g,StringComparer.OrdinalIgnoreCase));
+  public static bool HasGoogle(IEnumerable<string> targets)=>HasCurrentGoogle(targets)||HasLegacyGoogleScope(targets);
   public static bool HasGemini(IEnumerable<string> targets)=>targets!=null&&ProfileCatalog.BuiltIn.GeminiTargets.Length>0&&ProfileCatalog.BuiltIn.GeminiTargets.All(g=>targets.Contains(g,StringComparer.OrdinalIgnoreCase));
   internal static (bool Core,bool Gemini,bool Google) ScopeFlagsCovering(IEnumerable<string> targets){
    if(targets==null)return (false,false,false);
@@ -600,8 +618,8 @@ namespace AGDNS {
    if(!string.IsNullOrWhiteSpace(profileName)){info.ArgumentList.Add("-ProfileName");info.ArgumentList.Add(profileName);}
    return(info,()=>ScriptStore.Verify(staged));
   }
-  public static async Task<(int Code,string Output)> Engine(string action,bool trust=false,bool plain=false,string[] servers=null,string template=null,string profileName=null,CancellationToken cancellationToken=default,TimeSpan? deadline=null,bool repair=false,string expectedRevision=null,string[] targetScope=null,long? expectedUntilMs=null,long? notAfterMs=null,string expectedRouteContext=null,string[] expectedRouteDestinations=null,ConflictActionOptions conflictOptions=null) {
-   bool mutating=action=="enable"||action=="restore"||action=="resolve-conflicts"||action=="rollback-conflicts";
+  public static async Task<(int Code,string Output)> Engine(string action,bool trust=false,bool plain=false,string[] servers=null,string template=null,string profileName=null,CancellationToken cancellationToken=default,TimeSpan? deadline=null,bool repair=false,string expectedRevision=null,string[] targetScope=null,long? expectedUntilMs=null,long? notAfterMs=null,string expectedRouteContext=null,string[] expectedRouteDestinations=null,ConflictActionOptions conflictOptions=null,BrowserActionOptions browserOptions=null) {
+   bool mutating=action=="enable"||action=="restore"||action=="resolve-conflicts"||action=="rollback-conflicts"||action=="browser-inject"||action=="browser-rollback";
    if(mutating&&!ReceiptHold.Admitted)return(1,"{\"Code\":\"DURABLE_ADMISSION_FAILED\"}");
    TimeSpan limit=deadline??Deadline(action);
    cancellationToken.ThrowIfCancellationRequested();
@@ -624,6 +642,12 @@ namespace AGDNS {
     if(conflictOptions.Zapret)info.ArgumentList.Add("-ResolveZapret");
     if(conflictOptions.PermanentCleanup)info.ArgumentList.Add("-PermanentCleanup");
    }
+   if(browserOptions!=null&&(action=="browser-inject"||action=="browser-rollback")){
+    if(action=="browser-inject"&&browserOptions.BrowserIds!=null&&browserOptions.BrowserIds.Length>0){info.ArgumentList.Add("-BrowserIds");info.ArgumentList.Add(string.Join(",",browserOptions.BrowserIds));}
+    if(action=="browser-inject"&&browserOptions.QuicCompat)info.ArgumentList.Add("-BrowserQuicCompat");
+    if(action=="browser-inject"&&browserOptions.FirefoxDirect)info.ArgumentList.Add("-FirefoxDirect");
+    if(action=="browser-rollback"&&!string.IsNullOrWhiteSpace(browserOptions.OnlyBrowserId)){info.ArgumentList.Add("-OnlyBrowserId");info.ArgumentList.Add(browserOptions.OnlyBrowserId);}
+   }
    // Targets and the default profile are handed to the engine from the one catalog; the engine holds no copy of its own.
    if(targetScope!=null&&!IsKnownScope(targetScope))throw new ArgumentException("Unsupported native scope");
    info.ArgumentList.Add("-Targets");info.ArgumentList.Add(string.Join(",",targetScope??Targets));
@@ -645,7 +669,8 @@ namespace AGDNS {
      var stdout=p.StandardOutput.ReadToEndAsync(cts.Token);
      // Started before the first answer can be asked for: the channel drains stderr from here on.
      bool allowZapretMutation=IsAdmin()&&ReceiptHold.Admitted&&((action=="resolve-conflicts"&&conflictOptions?.Zapret==true)||action=="rollback-conflicts"||action=="restore");
-     using var channel=new EngineChannel.Attached(p,cts.Token,allowZapretMutation);
+     bool allowBrowserMutation=IsAdmin()&&ReceiptHold.Admitted&&(action=="browser-inject"||action=="browser-rollback"||action=="restore");
+     using var channel=new EngineChannel.Attached(p,cts.Token,allowZapretMutation,allowBrowserMutation);
      try{
       await p.WaitForExitAsync(cts.Token);
       string output=await stdout;string err=channel.Errors;
@@ -741,7 +766,7 @@ namespace AGDNS {
    sb.Append('"');
    return sb.ToString();
   }
-  internal static string ElevatedArguments(string action,bool trust,bool plain,string[] servers,string template,string profileName,bool repair,string expectedRevision,long? expectedUntilMs,string operationId,DateTimeOffset notAfter,string expectedRouteContext=null,string[] expectedRouteDestinations=null,ConflictActionOptions conflictOptions=null) {
+  internal static string ElevatedArguments(string action,bool trust,bool plain,string[] servers,string template,string profileName,bool repair,string expectedRevision,long? expectedUntilMs,string operationId,DateTimeOffset notAfter,string expectedRouteContext=null,string[] expectedRouteDestinations=null,ConflictActionOptions conflictOptions=null,BrowserActionOptions browserOptions=null) {
    if(servers!=null&&servers.Any(s=>string.IsNullOrEmpty(s)||s.Contains('"')||s.Any(char.IsControl)||s.Any(char.IsWhiteSpace)))throw new ArgumentException("Invalid server argument");
    if(template!=null&&(template.Contains('"')||template.Any(char.IsControl)))throw new ArgumentException("Invalid template argument");
    if(profileName!=null&&(profileName.Contains('"')||profileName.Any(char.IsControl)))throw new ArgumentException("Invalid profile argument");
@@ -752,18 +777,28 @@ namespace AGDNS {
    string conflictArgs=conflictOptions==null?"":
     (conflictOptions.Stale?" --resolve-stale":"")+(conflictOptions.Nrpt?" --resolve-nrpt":"")+(conflictOptions.Hosts?" --resolve-hosts":"")+
     (conflictOptions.Doh?" --resolve-doh":"")+(conflictOptions.Firewall?" --resolve-firewall":"")+(conflictOptions.AltHosts?" --alt-hosts":"")+(conflictOptions.Zapret?" --resolve-zapret":"")+(conflictOptions.PermanentCleanup?" --permanent-cleanup":"");
-   return "--"+action+(trust?" --trust-proxy":"")+(plain?" --plain":"")+(repair&&action=="enable"?" --repair":"")+conflictArgs+(Gemini?" --gemini":"")+(Google?" --browser":"")+(EffectiveCore?"":" --no-core")+srvArg+tmplArg+profArg+
+   string browserArgs="";
+   if(browserOptions!=null){
+    if(action=="browser-inject"){
+     string ids=browserOptions.BrowserIds!=null&&browserOptions.BrowserIds.Length>0?string.Join(",",browserOptions.BrowserIds):"all";
+     browserArgs=" "+QuoteWin32Arg(ids)+(browserOptions.QuicCompat?" --browser-quic-compat":"")+(browserOptions.FirefoxDirect?" --firefox-direct":"");
+    }else if(action=="browser-rollback"&&!string.IsNullOrWhiteSpace(browserOptions.OnlyBrowserId)){
+     browserArgs=" --browser-id "+QuoteWin32Arg(browserOptions.OnlyBrowserId);
+    }
+   }
+   string actionFlag=action=="browser-rollback"?"--browser-inject-rollback":"--"+action;
+   return actionFlag+browserArgs+(trust?" --trust-proxy":"")+(plain?" --plain":"")+(repair&&action=="enable"?" --repair":"")+conflictArgs+(Gemini?" --gemini":"")+(Google?" --browser":"")+(EffectiveCore?"":" --no-core")+srvArg+tmplArg+profArg+
     (expectedRevision!=null?" --prepared-revision "+expectedRevision+" --prepared-until-ms "+expectedUntilMs.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)+(expectedRouteContext!=null?" --route-expected "+expectedRouteContext:""):"")+" --operation-id "+operationId+
     " --not-after-ms "+notAfter.ToUnixTimeMilliseconds().ToString(System.Globalization.CultureInfo.InvariantCulture)+
     (expectedRouteDestinations==null?"":" --route-destinations "+PreparedRouteArgument(expectedRevision,expectedRouteContext,expectedRouteDestinations));
   }
   static partial void BeforeElevationSpawnForTests();
   internal static string EnableAdmission(string action,string inheritedId=null,long? inheritedNotAfterMs=null) {
-   if(action!="enable"&&action!="resolve-conflicts"&&action!="rollback-conflicts")return null;
+   if(action!="enable"&&action!="resolve-conflicts"&&action!="rollback-conflicts"&&action!="browser-inject"&&action!="browser-rollback")return null;
    var pending=PendingElevation.InspectPrior(inheritedId,action,inheritedNotAfterMs);
    return pending==PendingElevation.State.Busy?"OPERATION_IN_PROGRESS":pending==PendingElevation.State.Unresolved?"PREVIOUS_CHILD_OR_RECOVERY_UNCONFIRMED":null;
   }
-  public static async Task<(int Code,string Output)> Elevate(string action,bool trust=false,bool plain=false,string[] servers=null,string template=null,string profileName=null,CancellationToken cancellationToken=default,bool repair=false,Action started=null,string expectedRevision=null,long? expectedUntilMs=null,long? requestedNotAfterMs=null,string expectedRouteContext=null,string[] expectedRouteDestinations=null,ConflictActionOptions conflictOptions=null) {
+  public static async Task<(int Code,string Output)> Elevate(string action,bool trust=false,bool plain=false,string[] servers=null,string template=null,string profileName=null,CancellationToken cancellationToken=default,bool repair=false,Action started=null,string expectedRevision=null,long? expectedUntilMs=null,long? requestedNotAfterMs=null,string expectedRouteContext=null,string[] expectedRouteDestinations=null,ConflictActionOptions conflictOptions=null,BrowserActionOptions browserOptions=null) {
    cancellationToken.ThrowIfCancellationRequested();
    string admission=EnableAdmission(action);
    if(admission!=null)return(1,JsonSerializer.Serialize(new{State="Not changed",Code=admission},JsonOptions));
@@ -772,7 +807,7 @@ namespace AGDNS {
    if(requestedNotAfterMs!=null&&requestedNotAfterMs.Value<notAfter.ToUnixTimeMilliseconds())notAfter=DateTimeOffset.FromUnixTimeMilliseconds(requestedNotAfterMs.Value);
    if(DateTimeOffset.UtcNow>=notAfter)return(1,"{\"Code\":\"ELEVATION_EXPIRED\"}");
    var info=new ProcessStartInfo(Environment.ProcessPath){UseShellExecute=true,Verb="runas",WindowStyle=ProcessWindowStyle.Hidden,
-    Arguments=ElevatedArguments(action,trust,plain,servers,template,profileName,repair,expectedRevision,expectedUntilMs,id,notAfter,expectedRouteContext,expectedRouteDestinations,conflictOptions)};
+    Arguments=ElevatedArguments(action,trust,plain,servers,template,profileName,repair,expectedRevision,expectedUntilMs,id,notAfter,expectedRouteContext,expectedRouteDestinations,conflictOptions,browserOptions)};
    try {
     cancellationToken.ThrowIfCancellationRequested();
     // Marked before the UAC prompt, cleared only when the outcome is known: a restart of this window still knows about an unfinished child.
@@ -806,7 +841,7 @@ namespace AGDNS {
      int childExit=p.ExitCode;
      // This code is emitted only by this executable before it can launch an engine.
      // The parent has just observed its exact child exit, even if the receipt store was unavailable.
-     if(childExit==MutationAdmissionRejectedExit&&(action=="enable"||action=="restore"||action=="resolve-conflicts"||action=="rollback-conflicts")){
+     if(childExit==MutationAdmissionRejectedExit&&(action=="enable"||action=="restore"||action=="resolve-conflicts"||action=="rollback-conflicts"||action=="browser-inject"||action=="browser-rollback")){
       PendingElevation.Clear(id);
       return(1,JsonSerializer.Serialize(new{State="Not changed",Code="DURABLE_ADMISSION_FAILED",OperationId=id},JsonOptions));
      }
@@ -844,7 +879,7 @@ namespace AGDNS {
    // retain terminal metadata rather than turn an unacknowledged operation into a missing-receipt latch.
    return text;
   }
-  internal static async Task<(int Code,string Output)> RunAdmittedAdminMutationAsync(string action,bool trustProxy,bool plain,string[] servers,string template,string profileName,CancellationToken cancellationToken,bool repair=false,ConflictActionOptions conflictOptions=null,string expectedRevision=null,long? expectedUntilMs=null) {
+  internal static async Task<(int Code,string Output)> RunAdmittedAdminMutationAsync(string action,bool trustProxy,bool plain,string[] servers,string template,string profileName,CancellationToken cancellationToken,bool repair=false,ConflictActionOptions conflictOptions=null,string expectedRevision=null,long? expectedUntilMs=null,BrowserActionOptions browserOptions=null) {
    string id=Guid.NewGuid().ToString("N");
    DateTimeOffset deadline=DateTimeOffset.UtcNow.Add(ElevationWait(action));
    string admission=EnableAdmission(action,id,deadline.ToUnixTimeMilliseconds());
@@ -859,7 +894,7 @@ namespace AGDNS {
    try{createdMainMarker=PendingElevation.EnsureMarked(id,action,deadline);ReceiptHold.Begin(id,action);}
    catch(Exception ex){ReceiptHold.ReleaseUncertain(id);if(createdMainMarker&&!File.Exists(MutationReceipt(id)))PendingElevation.Clear(id);return(MutationAdmissionRejectedExit,JsonSerializer.Serialize(new{State="Not changed",Code="DURABLE_ADMISSION_FAILED",Detail=ex.Message},JsonOptions));}
    try {
-    var result=await Engine(action,trustProxy,plain,servers,template,profileName,cancellationToken,null,repair,expectedRevision,expectedUntilMs:expectedUntilMs,notAfterMs:deadline.ToUnixTimeMilliseconds(),conflictOptions:conflictOptions).ConfigureAwait(false);
+    var result=await Engine(action,trustProxy,plain,servers,template,profileName,cancellationToken,null,repair,expectedRevision,expectedUntilMs:expectedUntilMs,notAfterMs:deadline.ToUnixTimeMilliseconds(),conflictOptions:conflictOptions,browserOptions:browserOptions).ConfigureAwait(false);
     if(action=="restore"&&result.Code==1460)result=(1,Recovery.UnconfirmedJson("ENGINE_TIMEOUT",Recovery.ReadJournal()));
     if(result.Code==MutationAdmissionRejectedExit)result=(1,result.Output);
     string output=SaveMutation(result.Output,id,result.Code);
@@ -973,6 +1008,7 @@ namespace AGDNS {
    var knownFlags=new HashSet<string>(StringComparer.OrdinalIgnoreCase){
     "--network","--route-context","--plain","--trust-proxy","--integration","--port53","--doctor","--policy-legacy-preview","--policy-direct-preview",
     "--diagnose","--export-report","--enable","--restore","--resolve-conflicts","--rollback-conflicts","--resolve-stale","--resolve-nrpt","--resolve-hosts","--resolve-doh","--resolve-firewall","--alt-hosts","--resolve-zapret","--permanent-cleanup","--status",
+    "--browser-detect","--browser-inject-rollback","--browser-quic-compat","--firefox-direct",
     "--autostart-status","--autostart-enable","--autostart-disable","--en",
     "--benchmark","--no-history","--profiles-list","--verify-scripts","--version","--preflight","--codes-list","--repair","--minimized","--antigravity","--ide","--cli","--gemini-desktop","--gemini","--google","--browser","--no-core"
 #if TESTS
@@ -982,7 +1018,7 @@ namespace AGDNS {
    if(args.Length==4&&args[0]=="--tls-probe")return;
    var knownValuedFlags=new HashSet<string>(StringComparer.OrdinalIgnoreCase){
     "--servers","--template","--profile","--probe-domain","--export-icon","--bootstrap","--policy-dry-run","--prepared-revision","--prepared-until-ms","--not-after-ms","--route-expected","--route-destinations",
-    "--attempts","--budget","--only","--bootstrap-resolvers","--export-scripts","--config-export","--config-import","--recovery-instructions","--post-update-cleanup","--update-ready-ack","--update-op-id","--update-recover"
+    "--attempts","--budget","--only","--bootstrap-resolvers","--export-scripts","--config-export","--config-import","--recovery-instructions","--post-update-cleanup","--update-ready-ack","--update-op-id","--update-recover","--browser-inject","--browser-id"
 #if TESTS
     ,"--ui-smoke","--dpi","--benchmark-synthetic","--connect-synthetic","--bootstrap-synthetic","--alternative-synthetic","--health-synthetic"
 #endif
@@ -1176,7 +1212,7 @@ namespace AGDNS {
     if(args.Length>0&&(args.Contains("--help")||args.Contains("-h")||args.Contains("/?"))){
      bool helpEn=args.Any(a=>string.Equals(a,"--en",StringComparison.OrdinalIgnoreCase));
      if(helpEn){
-      Console.WriteLine("AGDNS: command line (no arguments opens the window)\n  [--en]   English CLI output / help\n\nBridge (--enable, --restore, and conflict resolution prompt UAC):\n  --status | --diagnose | --enable [--repair] | --restore\n      --repair: re-apply a bridge that stopped passing verification\n  --resolve-conflicts [--resolve-nrpt] [--resolve-hosts] [--resolve-doh] [--resolve-firewall] [--resolve-stale] [--resolve-zapret] [--alt-hosts] [--permanent-cleanup]\n  --resolve-zapret   shortcut for scoped Zapret exclusions\n  --rollback-conflicts   roll back backed-up conflict edits and hosts fallback\n  --network [--servers <csv>] [--template <url>] [--profile <name>] [--plain]   provider probe (read-only)\n\nStartup:\n  --autostart-status | --autostart-enable | --autostart-disable\n\nProfiles (read-only):\n  --profiles-list\n  --benchmark [--attempts N] [--budget SECONDS] [--only <profiles>] [--no-history]   catalog benchmark\n  --bootstrap <host|https-url>   discover addresses and check name TLS + DoH on all domains\n  --bootstrap-resolvers <host>   show resolvers and providers queried for host (no network)\n\nService scope:\n  --antigravity   core Antigravity domains (enabled by default)\n  --ide           Antigravity IDE (uses core domains)\n  --cli           CLI (agy) (uses core domains)\n  --gemini | --gemini-desktop   include Gemini domains from catalog\n  --browser       include Google suffixes from catalog (.google.com etc.)\n  --no-core       disable core Antigravity / IDE / CLI domains\n  --google        legacy alias: Gemini domains + Google suffixes together\n\nUtilities:\n  --version | --verify-scripts | --export-scripts <dir> | --codes-list | --port53 | --doctor\n  --preflight   check WMI before prompting UAC; exit 1 means WMI is not responding\n  --recovery-instructions <state.json|->   manual recovery steps from journal (- = current journal)\n  --config-export <file> | --config-import <file>\n\nPatcher (--patcher-apply and --patcher-restore prompt UAC when needed):\n  --patcher-scan [antigravity|ide|cli] [--patcher-rules <file>] [--patcher-vault <dir>] [--patcher-pending-root <dir>] [--en]\n  --patcher-dry-run <antigravity|ide|cli> [--rule <id>] [--en]\n  --patcher-apply <antigravity|ide|cli> --rule <id> [--expected-hash <sha256>] [--en]\n  --patcher-restore <antigravity|ide|cli> [--en]");
+      Console.WriteLine("AGDNS: command line (no arguments opens the window)\n  [--en]   English CLI output / help\n\nBridge (--enable, --restore, and conflict resolution prompt UAC):\n  --status | --diagnose | --enable [--repair] | --restore\n      --repair: re-apply a bridge that stopped passing verification\n  --resolve-conflicts [--resolve-nrpt] [--resolve-hosts] [--resolve-doh] [--resolve-firewall] [--resolve-stale] [--resolve-zapret] [--alt-hosts] [--permanent-cleanup]\n  --resolve-zapret   shortcut for scoped Zapret exclusions\n  --rollback-conflicts   roll back backed-up conflict edits and hosts fallback\n  --browser-detect   inspect installed browsers, Secure DNS / VPN bypass, and inject status (read-only)\n  --browser-inject <ids|all> [--browser-quic-compat] [--firefox-direct]   apply reversible DNS policy for browser(s)\n  --browser-inject-rollback [--browser-id <id>]   roll back AGDNS browser policies cleanly\n  --network [--servers <csv>] [--template <url>] [--profile <name>] [--plain]   provider probe (read-only)\n\nStartup:\n  --autostart-status | --autostart-enable | --autostart-disable\n\nProfiles (read-only):\n  --profiles-list\n  --benchmark [--attempts N] [--budget SECONDS] [--only <profiles>] [--no-history]   catalog benchmark\n  --bootstrap <host|https-url>   discover addresses and check name TLS + DoH on all domains\n  --bootstrap-resolvers <host>   show resolvers and providers queried for host (no network)\n\nService scope:\n  --antigravity   core Antigravity domains (enabled by default)\n  --ide           Antigravity IDE (uses core domains)\n  --cli           CLI (agy) (uses core domains)\n  --gemini | --gemini-desktop   include Gemini domains from catalog\n  --browser       include Google suffixes from catalog (.google.com etc.)\n  --no-core       disable core Antigravity / IDE / CLI domains\n  --google        legacy alias: Gemini domains + Google suffixes together\n\nUtilities:\n  --version | --verify-scripts | --export-scripts <dir> | --codes-list | --port53 | --doctor\n  --preflight   check WMI before prompting UAC; exit 1 means WMI is not responding\n  --recovery-instructions <state.json|->   manual recovery steps from journal (- = current journal)\n  --config-export <file> | --config-import <file>\n\nPatcher (--patcher-apply and --patcher-restore prompt UAC when needed):\n  --patcher-scan [antigravity|ide|cli] [--patcher-rules <file>] [--patcher-vault <dir>] [--patcher-pending-root <dir>] [--en]\n  --patcher-dry-run <antigravity|ide|cli> [--rule <id>] [--en]\n  --patcher-apply <antigravity|ide|cli> --rule <id> [--expected-hash <sha256>] [--en]\n  --patcher-restore <antigravity|ide|cli> [--en]");
       Console.WriteLine("\nCustom DNS profiles (local JSON store; never mutates Windows DNS):\n  --custom-profile-list\n  --custom-profile-add --template <https-url> [--name <name>] [--servers <csv>] [--note <text>] [--id <custom.id>]\n  --custom-profile-remove <id> | --custom-profile-test <id> | --custom-profile-reset\n  --custom-profile-export <file> | --custom-profile-import <file> [--replace]");
       Console.WriteLine("\nS02 policy preview (no system writes or network requests):\n  --policy-legacy-preview [--gemini | --browser | --google]   catalog compatibility; trust/capabilities unverified\n  --policy-direct-preview [--gemini | --browser | --google]   Direct without changes; scenario readiness unchecked\n  --policy-dry-run <request.json>   bounded JSON contract simulation only");
       Console.WriteLine("\nLocal test signed catalog (no native policy or TrustGrant changes):\n  --catalog-local-ui <dir> <roots.json>   window with local verified scenarios\n  --catalog-local-status <dir> <roots.json>\n  --catalog-local-import <dir> <roots.json> <signed.json>\n  --catalog-local-rollback <dir> <roots.json>");
@@ -1184,7 +1220,7 @@ namespace AGDNS {
       Console.WriteLine("\nTest stand (Test build only):\n  --self-test | --all-contract-tests [assembly] | --conflict-resolution-test | --patcher-self-test | --policy-contract-test | --catalog-contract-test\n  --assisted-contract-test | --scenario-contract-test | --foundation-test\n  --ui-smoke <output.png> [--bench] [--states] [--en] [--dpi N]   window snapshots (--states: offline fixtures, --bench: live benchmark)\n  --ui-surfaces | --ui-stress   dialog, tray and clipboard checks\n  --patcher-test-root <dir>   isolated test root for patcher");
 #endif
      }else{
-      Console.WriteLine("AGDNS: командная строка (без аргументов открывается окно)\n  [--en]   английский вывод CLI и справки\n\nМост (--enable, --restore и устранение конфликтов просят права администратора):\n  --status | --diagnose | --enable [--repair] | --restore\n      --repair: заново применить мост, который перестал проходить проверку\n  --resolve-conflicts [--resolve-nrpt] [--resolve-hosts] [--resolve-doh] [--resolve-firewall] [--resolve-stale] [--resolve-zapret] [--alt-hosts] [--permanent-cleanup]\n  --resolve-zapret   сокращение для точечных исключений Zapret\n  --rollback-conflicts   откатить сохранённые правки конфликтов и запасной режим hosts\n  --network [--servers <csv>] [--template <url>] [--profile <имя>] [--plain]   проверка провайдера, только чтение\n\nАвтозапуск:\n  --autostart-status | --autostart-enable | --autostart-disable\n\nПрофили (только чтение):\n  --profiles-list\n  --benchmark [--attempts N] [--budget СЕКУНДЫ] [--only <профили>] [--no-history]   замер каталога\n  --bootstrap <хост|https-ссылка>   найти адреса и проверить: TLS по имени, DoH для всех доменов\n  --bootstrap-resolvers <хост>   какие резолверы и провайдеры опросят для хоста (без сети)\n\nОбласть служб:\n  --antigravity   базовые домены Antigravity (включено по умолчанию)\n  --ide           Antigravity IDE (использует базовые домены)\n  --cli           CLI (agy) (использует базовые домены)\n  --gemini | --gemini-desktop   добавить к команде домены Gemini из каталога\n  --browser       добавить суффиксы Google из каталога (.google.com и др.)\n  --no-core       отключить базовые домены Antigravity / IDE / CLI\n  --google        устаревший алиас: домены Gemini и суффиксы Google вместе\n\nСлужебное:\n  --version | --verify-scripts | --export-scripts <папка> | --codes-list | --port53 | --doctor\n  --preflight   проверка WMI перед запросом UAC; код 1 значит, что WMI не отвечает\n  --recovery-instructions <state.json|->   шаги ручного восстановления по журналу (- = текущий журнал)\n  --config-export <файл> | --config-import <файл>\n\nPatcher (--patcher-apply и --patcher-restore при необходимости запрашивают UAC):\n  --patcher-scan [antigravity|ide|cli] [--patcher-rules <файл>] [--patcher-vault <папка>] [--patcher-pending-root <папка>] [--en]\n  --patcher-dry-run <antigravity|ide|cli> [--rule <id>] [--en]\n  --patcher-apply <antigravity|ide|cli> --rule <id> [--expected-hash <sha256>] [--en]\n  --patcher-restore <antigravity|ide|cli> [--en]");
+      Console.WriteLine("AGDNS: командная строка (без аргументов открывается окно)\n  [--en]   английский вывод CLI и справки\n\nМост (--enable, --restore и устранение конфликтов просят права администратора):\n  --status | --diagnose | --enable [--repair] | --restore\n      --repair: заново применить мост, который перестал проходить проверку\n  --resolve-conflicts [--resolve-nrpt] [--resolve-hosts] [--resolve-doh] [--resolve-firewall] [--resolve-stale] [--resolve-zapret] [--alt-hosts] [--permanent-cleanup]\n  --resolve-zapret   сокращение для точечных исключений Zapret\n  --rollback-conflicts   откатить сохранённые правки конфликтов и запасной режим hosts\n  --browser-detect   диагностика установленных браузеров, Secure DNS / VPN и статуса Inject (только чтение)\n  --browser-inject <ids|all> [--browser-quic-compat] [--firefox-direct]   применить обратимую политику DNS для браузеров\n  --browser-inject-rollback [--browser-id <id>]   откатить политики AGDNS для браузеров\n  --network [--servers <csv>] [--template <url>] [--profile <имя>] [--plain]   проверка провайдера, только чтение\n\nАвтозапуск:\n  --autostart-status | --autostart-enable | --autostart-disable\n\nПрофили (только чтение):\n  --profiles-list\n  --benchmark [--attempts N] [--budget СЕКУНДЫ] [--only <профили>] [--no-history]   замер каталога\n  --bootstrap <хост|https-ссылка>   найти адреса и проверить: TLS по имени, DoH для всех доменов\n  --bootstrap-resolvers <хост>   какие резолверы и провайдеры опросят для хоста (без сети)\n\nОбласть служб:\n  --antigravity   базовые домены Antigravity (включено по умолчанию)\n  --ide           Antigravity IDE (использует базовые домены)\n  --cli           CLI (agy) (использует базовые домены)\n  --gemini | --gemini-desktop   добавить к команде домены Gemini из каталога\n  --browser       добавить суффиксы Google из каталога (.google.com и др.)\n  --no-core       отключить базовые домены Antigravity / IDE / CLI\n  --google        устаревший алиас: домены Gemini и суффиксы Google вместе\n\nСлужебное:\n  --version | --verify-scripts | --export-scripts <папка> | --codes-list | --port53 | --doctor\n  --preflight   проверка WMI перед запросом UAC; код 1 значит, что WMI не отвечает\n  --recovery-instructions <state.json|->   шаги ручного восстановления по журналу (- = текущий журнал)\n  --config-export <файл> | --config-import <файл>\n\nPatcher (--patcher-apply и --patcher-restore при необходимости запрашивают UAC):\n  --patcher-scan [antigravity|ide|cli] [--patcher-rules <файл>] [--patcher-vault <папка>] [--patcher-pending-root <папка>] [--en]\n  --patcher-dry-run <antigravity|ide|cli> [--rule <id>] [--en]\n  --patcher-apply <antigravity|ide|cli> --rule <id> [--expected-hash <sha256>] [--en]\n  --patcher-restore <antigravity|ide|cli> [--en]");
       Console.WriteLine("\nСвои DNS-профили (локальное хранилище JSON; без изменения DNS Windows):\n  --custom-profile-list\n  --custom-profile-add --template <https-ссылка> [--name <имя>] [--servers <csv>] [--note <заметка>] [--id <custom.id>]\n  --custom-profile-remove <id> | --custom-profile-test <id> | --custom-profile-reset\n  --custom-profile-export <файл> | --custom-profile-import <файл> [--replace]");
       Console.WriteLine("\nS02, только предварительный план (без применения и сетевых запросов):\n  --policy-legacy-preview [--gemini | --browser | --google]   совместимость каталога; trust/capabilities пока не подтверждены\n  --policy-direct-preview [--gemini | --browser | --google]   Direct без изменений; готовность сценария не проверяется\n  --policy-dry-run <request.json>   ограниченный контракт JSON, только моделирование");
       Console.WriteLine("\nЛокальный тестовый подписанный каталог (без изменения native policy и TrustGrant):\n  --catalog-local-ui <папка> <roots.json>   окно с локальными проверенными сценариями\n  --catalog-local-status <папка> <roots.json>\n  --catalog-local-import <папка> <roots.json> <signed.json>\n  --catalog-local-rollback <папка> <roots.json>");
@@ -1300,6 +1336,23 @@ if(args.Length==1&&args[0]=="--policy-contract-test")return OfflineTests.RunPoli
     if(args.Length==1&&args[0]=="--port53"){var holders=LocalPort53.Find();Console.WriteLine(JsonSerializer.Serialize(holders,JsonOptions));return holders.Length==0?0:1;}
     // Read-only, unelevated: Doctor's layers as JSON. Exit 0 = off or complete bounded network evidence; 1 = measured failure; 2 = incomplete/stale evidence.
     if(args.Length==1&&args[0]=="--doctor"){var rep=Doctor.RunAsync(new LiveDoctorProbe(),default).GetAwaiter().GetResult();Console.WriteLine(rep.ToJson());return rep.ExitCode;}
+    // Read-only, unelevated: installed browsers, Secure DNS / built-in VPN verdicts, and Browser Inject status.
+    if((args.Length==1||(args.Length==2&&args.Contains("--en")))&&args.Contains("--browser-detect")){
+     var benv=new LiveBrowserEnv();
+     var bstore=new LiveBrowserPolicyStore();
+     var detected=BrowserCatalog.Detect(benv);
+     var injSt=BrowserPolicyInjector.InspectStatus(bstore,detected);
+     var rows=detected.Select(b=>{
+      var v=BrowserCatalog.Evaluate(b,benv);
+      var mech=BrowserPolicyInjector.MechanismFor(b);
+      return new{b.Id,b.Name,b.Exe,Family=b.Family.ToString(),b.IsDefault,b.InstallHash,b.SettingsUrl,Mechanism=mech.ToString(),CanInject=mech!=BrowserInjectMechanism.None,
+       Status=v.Status.ToString(),v.Code,v.ByPolicy,v.BuiltInDnsClientEnabled,v.BuiltInVpnActive,v.BuiltInVpnName,v.ExcludedDomainsCoverGoogle,v.PolicySource,
+       InjectApplied=injSt.AppliedBrowserIds.Contains(b.Id,StringComparer.OrdinalIgnoreCase),
+       PendingRestart=injSt.PendingRestartBrowserIds.Contains(b.Id,StringComparer.OrdinalIgnoreCase)};
+     }).ToArray();
+     Console.WriteLine(JsonSerializer.Serialize(new{Version=AppInfo.Version,InjectStatus=injSt,Browsers=rows},JsonOptions));
+     return 0;
+    }
     // Preferences in one file (v1.4). Touches only settings.json: the bridge, autostart and the journal are not changed. A running window keeps its own copy until it saves.
     if(args.Length==2&&args[0]=="--config-export"){string full=Path.GetFullPath(args[1]);PatcherNativeIo.VerifyNoReparseInPath(full,allowMissingTail:true);File.WriteAllText(full,ConfigFile.Export(AppSettings.Load()),new UTF8Encoding(false));Console.WriteLine("CONFIG_EXPORTED "+args[1]);return 0;}
     if(args.Length==2&&args[0]=="--config-import"){string full=Path.GetFullPath(args[1]);PatcherNativeIo.VerifyNoReparseInPath(full);string text;using(var fs=new FileStream(full,FileMode.Open,FileAccess.Read,FileShare.Read)){if(fs.Length>512*1024)throw new FormatException("Config file exceeds 512 KiB");using(var sr=new StreamReader(fs,new UTF8Encoding(false,true)))text=sr.ReadToEnd();}var res=ConfigFile.ImportAndSave(text,AppSettings.Load(),s=>s.SaveChecked());Console.WriteLine(JsonSerializer.Serialize(new{res.Ok,res.Code,res.Text},JsonOptions));return res.Ok?0:1;}
@@ -1579,18 +1632,26 @@ if(args.Length==1&&args[0]=="--policy-contract-test")return OfflineTests.RunPoli
       }
      }
     }
-    string action=args.Contains("--diagnose")||args.Contains("--export-report")?"diagnose":args.Contains("--enable")?"enable":args.Contains("--restore")?"restore":args.Contains("--resolve-conflicts")||args.Contains("--resolve-zapret")?"resolve-conflicts":args.Contains("--rollback-conflicts")?"rollback-conflicts":args.Contains("--status")?"status":null;
+    string action=args.Contains("--diagnose")||args.Contains("--export-report")?"diagnose":args.Contains("--enable")?"enable":args.Contains("--restore")?"restore":args.Contains("--resolve-conflicts")||args.Contains("--resolve-zapret")?"resolve-conflicts":args.Contains("--rollback-conflicts")?"rollback-conflicts":args.Contains("--browser-inject")?"browser-inject":args.Contains("--browser-inject-rollback")?"browser-rollback":args.Contains("--status")?"status":null;
     if(action!=null) {
      var netArgs=ParseNetworkArgs(args);
      string rawProf=args.Contains("--profile")&&Array.IndexOf(args,"--profile")+1<args.Length?args[Array.IndexOf(args,"--profile")+1]:null;
      string trimmedProf=rawProf?.Trim().Trim('"','\'');
      string profName=!string.IsNullOrWhiteSpace(trimmedProf)&&KnownProfiles.ContainsKey(trimmedProf)?trimmedProf:null;
-     bool mutation=action=="enable"||action=="restore"||action=="resolve-conflicts"||action=="rollback-conflicts";
+     bool mutation=action=="enable"||action=="restore"||action=="resolve-conflicts"||action=="rollback-conflicts"||action=="browser-inject"||action=="browser-rollback";
      var conflictOpts=action=="resolve-conflicts"||action=="rollback-conflicts"?new ConflictActionOptions{
       Stale=args.Contains("--resolve-stale"),Nrpt=args.Contains("--resolve-nrpt"),Hosts=args.Contains("--resolve-hosts"),
       Doh=args.Contains("--resolve-doh"),Firewall=args.Contains("--resolve-firewall"),AltHosts=args.Contains("--alt-hosts"),
       Zapret=args.Contains("--resolve-zapret"),PermanentCleanup=args.Contains("--permanent-cleanup")
      }:null;
+     BrowserActionOptions browserOpts=null;
+     if(action=="browser-inject"||action=="browser-rollback"){
+      int biIdx=Array.IndexOf(args,"--browser-inject");
+      string[] bIds=biIdx>=0&&biIdx+1<args.Length?args[biIdx+1].Split(new[]{',',';'},StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries):Array.Empty<string>();
+      int bidIdx=Array.IndexOf(args,"--browser-id");
+      string onlyBid=bidIdx>=0&&bidIdx+1<args.Length?args[bidIdx+1].Trim():null;
+      browserOpts=new BrowserActionOptions{BrowserIds=bIds,QuicCompat=args.Contains("--browser-quic-compat"),FirefoxDirect=args.Contains("--firefox-direct"),OnlyBrowserId=onlyBid};
+     }
      string expectedNative=null;long? expectedUntil=null;int preparedAt=Array.IndexOf(args,"--prepared-revision");
      if(preparedAt>=0){expectedNative=args[preparedAt+1];expectedUntil=long.Parse(args[Array.IndexOf(args,"--prepared-until-ms")+1],System.Globalization.CultureInfo.InvariantCulture);if(!mutation)throw new ArgumentException("Prepared revision requires a canonical native mutation");}
      int routeAt=Array.IndexOf(args,"--route-expected");string routeExpected=routeAt>=0?args[routeAt+1]:null;
@@ -1617,6 +1678,16 @@ if(args.Length==1&&args[0]=="--policy-contract-test")return OfflineTests.RunPoli
       &&!string.IsNullOrWhiteSpace(netArgs.Template)
       &&!string.Equals(netArgs.Template,DefaultTemplate,StringComparison.OrdinalIgnoreCase)
       &&(netArgs.Servers==null||netArgs.Servers.Length==0);
+     if(action=="browser-inject"&&idIndex<0){
+      var biRes=BrowserPolicyInjector.ExecuteInjectAsync(browserOpts?.BrowserIds,browserOpts?.QuicCompat==true,browserOpts?.FirefoxDirect==true,default).GetAwaiter().GetResult();
+      Console.WriteLine(JsonSerializer.Serialize(biRes,JsonOptions));
+      return biRes.Ok?0:1;
+     }
+     if(action=="browser-rollback"&&idIndex<0){
+      var brRes=BrowserPolicyInjector.ExecuteRollbackAsync(browserOpts?.OnlyBrowserId,default).GetAwaiter().GetResult();
+      Console.WriteLine(JsonSerializer.Serialize(brRes,JsonOptions));
+      return brRes.Ok?0:1;
+     }
      if(mutation&&!IsAdmin()){
       // no UAC prompt and no mutation while CIM/WMI does not answer.
       var guard=Recovery.CheckCimAsync(netArgs.Servers,netArgs.Template,profName,default).GetAwaiter().GetResult();
@@ -1634,8 +1705,9 @@ if(args.Length==1&&args[0]=="--policy-contract-test")return OfflineTests.RunPoli
         return 1;
        }
       }
-      var elevated=Elevate(action,args.Contains("--trust-proxy"),args.Contains("--plain"),netArgs.Servers,netArgs.Template,profName,default,args.Contains("--repair"),null,expectedNative,expectedUntil,expectedRouteContext:routeExpected,requestedNotAfterMs:notAfter,expectedRouteDestinations:routeDestinations,conflictOptions:conflictOpts).GetAwaiter().GetResult();
+      var elevated=Elevate(action,args.Contains("--trust-proxy"),args.Contains("--plain"),netArgs.Servers,netArgs.Template,profName,default,args.Contains("--repair"),null,expectedNative,expectedUntil,expectedRouteContext:routeExpected,requestedNotAfterMs:notAfter,expectedRouteDestinations:routeDestinations,conflictOptions:conflictOpts,browserOptions:browserOpts).GetAwaiter().GetResult();
       if(action=="restore"&&elevated.Code==1460){Console.WriteLine(Recovery.UnconfirmedJson("ELEVATION_TIMEOUT",Recovery.ReadJournal()));return 1;}
+      if((action=="restore"||action=="browser-rollback")&&elevated.Code==0){try{BrowserPolicyInjector.RollbackOperaLocalState(onlyBrowserId:browserOpts?.OnlyBrowserId);}catch{}}
       Console.WriteLine(elevated.Output);return elevated.Code;
      }
      // A child started by a window (it has the window's operation id): its receipt exists as Started from here on and stays open while it runs.
@@ -1661,7 +1733,8 @@ if(args.Length==1&&args[0]=="--policy-contract-test")return OfflineTests.RunPoli
        Console.WriteLine(btErr);return 1;
       }
      }
-     var result=Engine(action,args.Contains("--trust-proxy"),args.Contains("--plain"),netArgs.Servers,netArgs.Template,profName,default,null,args.Contains("--repair"),expectedNative,expectedUntilMs:expectedUntil,notAfterMs:notAfter,expectedRouteContext:routeExpected,expectedRouteDestinations:routeDestinations,conflictOptions:conflictOpts).GetAwaiter().GetResult();
+     var result=Engine(action,args.Contains("--trust-proxy"),args.Contains("--plain"),netArgs.Servers,netArgs.Template,profName,default,null,args.Contains("--repair"),expectedNative,expectedUntilMs:expectedUntil,notAfterMs:notAfter,expectedRouteContext:routeExpected,expectedRouteDestinations:routeDestinations,conflictOptions:conflictOpts,browserOptions:browserOpts).GetAwaiter().GetResult();
+     if((action=="restore"||action=="browser-rollback")&&result.Code==0){try{BrowserPolicyInjector.RollbackOperaLocalState(onlyBrowserId:browserOpts?.OnlyBrowserId);}catch{}}
      // An engine restore that ran out of time did not finish: say so with the manual steps instead of a bare timeout.
      if(action=="restore"&&result.Code==1460)result=(1,Recovery.UnconfirmedJson("ENGINE_TIMEOUT",Recovery.ReadJournal()));
      // The engine exit code must never impersonate the wrapper's pre-engine refusal.

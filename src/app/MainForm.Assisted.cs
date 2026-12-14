@@ -54,8 +54,23 @@ namespace AGDNS {
    // These coordinator outcomes made no lasting writes; retain live state unless persisted child uncertainty wins.
    AdoptPending();Title(()=>BridgeTitle);Detail(null);UpdateDetailsText();UpdateButtons();
   }
+  internal static string ExtractRolledBackInnerCode(string output) {
+   if(string.IsNullOrWhiteSpace(output))return null;
+   string underlying=null;
+   try{
+    using var doc=JsonDocument.Parse(output);
+    var root=doc.RootElement;
+    if(root.ValueKind==JsonValueKind.Object&&root.TryGetProperty("Code",out var c)&&c.ValueKind==JsonValueKind.String)underlying=c.GetString();
+   }catch(JsonException){underlying=output;}
+   if(string.IsNullOrWhiteSpace(underlying))return null;
+   if(CodeTable.TokenOf(underlying)!="APPLY_FAILED_ROLLED_BACK")return null;
+   int colon=underlying.IndexOf(':');
+   if(colon<=0||colon+1>=underlying.Length)return null;
+   string inner=CodeTable.TokenOf(underlying.Substring(colon+1));
+   return inner is "VPN_DNS_BLOCKED" or "NRPT_NOT_EFFECTIVE" or "HOSTS_CONFLICT" or "NRPT_GPO_CONFLICT" or "NRPT_CONFLICT"?inner:null;
+  }
   internal static string AssistedDisplayCode(AssistedResult result) {
-   if(result.Outcome==AssistedOutcome.RecoveredVerified)return "ASSISTED_BASELINE_RESTORED";
+   if(result.Outcome==AssistedOutcome.RecoveredVerified)return ExtractRolledBackInnerCode(result.Output)??"ASSISTED_BASELINE_RESTORED";
    if(result.Outcome==AssistedOutcome.StalePreview)return "ASSISTED_CONTEXT_CHANGED";
    if(result.Outcome==AssistedOutcome.Suspended)return "ASSISTED_NETWORK_SUSPENDED";
    if(result.Code=="UNFINISHED_NATIVE_JOURNAL")return "RECOVERY_REQUIRED";
@@ -220,6 +235,82 @@ namespace AGDNS {
   internal static AssistedMode BridgeActionMode(string action)=>action=="restore"?AssistedMode.Disable:AssistedMode.Native;
   bool MutationAvailable{get{bool available=false;MutationOverrideAvailableForTests(ref available);return windowSession.Interactive||available;}}
   async Task Mutate(string action,bool repair=false)=>await MutateCore(action,repair,true);
+  internal static string DetectPreConnectAutoHealReason(string journalJson,string currentVersion=null) {
+   if(string.IsNullOrWhiteSpace(journalJson))return null;
+   try {
+    using var doc=JsonDocument.Parse(journalJson);
+    var root=doc.RootElement;
+    if(root.ValueKind!=JsonValueKind.Object)return null;
+    if(root.TryGetProperty("LeaseManaged",out var lm)&&lm.ValueKind==JsonValueKind.True)return null;
+    string phase=root.TryGetProperty("Phase",out var ph)&&ph.ValueKind==JsonValueKind.String?ph.GetString():null;
+    if(string.IsNullOrEmpty(phase)||phase=="Restored"||phase=="Absent")return null;
+    if(phase=="Applying"||phase=="Restoring"||phase=="Failed")return "UNFINISHED_NATIVE_JOURNAL";
+    if(phase=="Active") {
+     string writer=root.TryGetProperty("WriterVersion",out var wv)&&wv.ValueKind==JsonValueKind.String?wv.GetString():null;
+     string cur=string.IsNullOrWhiteSpace(currentVersion)?AppInfo.Version:currentVersion;
+     if(!string.IsNullOrWhiteSpace(writer)&&!string.IsNullOrWhiteSpace(cur)&&Version.TryParse(writer,out var wVer)&&Version.TryParse(cur,out var cVer)&&wVer>cVer)
+      return "JOURNAL_FROM_NEWER_VERSION";
+     if(root.TryGetProperty("Targets",out var tg)&&tg.ValueKind==JsonValueKind.Array) {
+      var targets=tg.EnumerateArray().Where(x=>x.ValueKind==JsonValueKind.String).Select(x=>x.GetString()).Where(x=>!string.IsNullOrEmpty(x)).ToArray();
+      if(targets.Length>0&&!Program.IsKnownScope(targets))return "RESTORE_BEFORE_SCOPE_UPGRADE";
+     }
+    }
+   }catch(JsonException){}
+   return null;
+  }
+  internal static bool IsAutoHealRestoreCode(string code) {
+   string tok=CodeTable.TokenOf(code);
+   return tok is "JOURNAL_FROM_NEWER_VERSION" or "RESTORE_BEFORE_SCOPE_UPGRADE" or "UNFINISHED_NATIVE_JOURNAL"
+    or "ASSISTED_PLAIN_POLICY_REQUIRES_RESTORE" or "ASSISTED_INCOMPLETE_OWNED_PREIMAGE" or "PREVIOUS_CHILD_OR_RECOVERY_UNCONFIRMED";
+  }
+  internal static bool IsTransientContextRetryCode(AssistedResult outcome) {
+   if(outcome==null||outcome.Changed)return false;
+   if(outcome.Outcome==AssistedOutcome.StalePreview)return true;
+   if(outcome.Outcome!=AssistedOutcome.Refused)return false;
+   string tok=CodeTable.TokenOf(AssistedCoordinator.FailureCode(outcome)??outcome.Code);
+   return tok is "ASSISTED_PREVIEW_STALE" or "ASSISTED_CONTEXT_CHANGED" or "ASSISTED_NETWORK_CHANGED"
+    or "ASSISTED_ROUTE_PREVIEW_STALE" or "ASSISTED_CATALOG_PREVIEW_STALE" or "ASSISTED_PROVIDER_CHANGED"
+    or "ASSISTED_PREVIEW_EXPIRED" or "STATE_CHANGED_CONCURRENTLY";
+  }
+  internal static async Task<AssistedResult> RunEnableWithSelfHealAsync(
+   string preConnectHealReason,
+   Func<CancellationToken,Task<AssistedResult>> runEnable,
+   Func<CancellationToken,Task<AssistedResult>> runRestore,
+   Func<int,CancellationToken,Task> delayAsync,
+   Action<string,string> onStage,
+   CancellationToken token) {
+   bool resetDone=false;
+   if(!string.IsNullOrWhiteSpace(preConnectHealReason)) {
+    resetDone=true;
+    onStage?.Invoke("heal-reset",preConnectHealReason);
+    var reset=await runRestore(token);
+    if(reset.Outcome!=AssistedOutcome.DisabledVerified)return reset;
+    onStage?.Invoke("heal-reconnect",preConnectHealReason);
+   }
+   AssistedResult outcome=null;
+   for(int transientAttempt=0;transientAttempt<3;transientAttempt++) {
+    outcome=await runEnable(token);
+    if(token.IsCancellationRequested||outcome.Outcome==AssistedOutcome.NativeVerified)return outcome;
+    if(outcome.Outcome==AssistedOutcome.CancelledNoChange)return resetDone?outcome with{Changed=true}:outcome;
+    string failCode=CodeTable.TokenOf(AssistedCoordinator.FailureCode(outcome)??outcome.Code);
+    if(!resetDone&&!outcome.Changed&&IsAutoHealRestoreCode(failCode)) {
+     resetDone=true;
+     onStage?.Invoke("heal-reset",failCode);
+     var reset=await runRestore(token);
+     if(reset.Outcome!=AssistedOutcome.DisabledVerified)return reset;
+     onStage?.Invoke("heal-reconnect",failCode);
+     transientAttempt=-1;
+     continue;
+    }
+    if(transientAttempt<2&&IsTransientContextRetryCode(outcome)) {
+     onStage?.Invoke("transient-retry",failCode);
+     if(delayAsync!=null)await delayAsync(900,token);
+     continue;
+    }
+    return resetDone?outcome with{Changed=true}:outcome;
+   }
+   return resetDone&&outcome!=null?outcome with{Changed=true}:outcome;
+  }
   async Task MutateCore(string action,bool repair,bool allowFallback) {
    bool handled=false;Task work=null;OverrideMutationForTests(action,repair,ref handled,ref work);
    if(handled){await work;return;}
@@ -239,7 +330,7 @@ namespace AGDNS {
      if(IsDisposed)return;
      LogRawOnly("Transition "+transitionPhase+" completed ms="+(elapsed-phaseStarted));
      transitionPhase=phase;phaseStarted=elapsed;
-     Title(()=>phase=="apply"?L.T("Подключение…"):phase=="disable"?L.T("Отключение…"):L.T("Проверка DNS…"));
+     Title(()=>phase=="apply"?L.T("Подключение…"):phase=="disable"?L.T("Отключение…"):phase=="recover"?L.T("Исправление моста…"):phase=="verify"?L.T("Проверка маршрута…"):L.T("Проверка DNS…"));
     }
     if(!OnUiThread){
      try{if(IsHandleCreated&&!IsDisposed)BeginInvoke(new Action(ApplyProgress));}catch(Exception ex) when(ex is InvalidOperationException||ex is ObjectDisposedException){}
@@ -250,8 +341,8 @@ namespace AGDNS {
    if(action=="enable"&&!needsRestore)InvalidateNetworkEvidence();
    // Capture evidenceAtStart after InvalidateNetworkEvidence so Settle preserves fresh connect verification.
    long evidenceAtStart=Volatile.Read(ref evidenceSerial);string networkAtStart=NetworkRevisionForEvidence();
-   SetBusy(true);offer=null;serviceReport=null;
-   Title(()=>action=="restore"?L.T("Отключение…"):L.T("Подключение…"));
+   SetBusy(true,action=="restore"?"restore":repair?"repair":"enable");offer=null;serviceReport=null;
+   Title(()=>action=="restore"?L.T("Отключение…"):repair?L.T("Исправление моста…"):L.T("Подключение…"));
    Log(action=="restore"?L.T("Отключение моста…"):repair?L.T("Починка моста: ")+p.Name:L.T("Подключение: ")+p.Name);
    if(action=="enable")LogRawOnly("Validating selected endpoint for current network (no full benchmark).");
    try {
@@ -267,11 +358,36 @@ namespace AGDNS {
      // Consent is asked before the run starts: time spent reading the dialog used to eat the 70 s candidate deadline and end a
      // consented switch in CONNECTION_SELECTION_TIMEOUT.
      if(!Permit())outcome=new AssistedResult(AssistedOutcome.Refused,"EXPLICIT_TRUST_DECLINED",false,"NONE",null);
-     else outcome=await assisted.RunCandidates(requests,(preview,ct)=>Task.FromResult(!ct.IsCancellationRequested&&Permit(preview)&&AssistedTrust(preview,ct)),
-      candidate=>Permit()&&ConnectionTrust.Covers(candidate),(candidate,index)=>{
-       appliedProfile=candidate.Profile;
-       if(index>0){LogEvent(L.F("Резервный профиль: {0}",candidate.Profile),"Fallback: "+candidate.Profile,"DNS");Title(()=>L.T("Профиль недоступен. Проверяю другой…"));}
-      },token);
+     else {
+      string preHeal=DetectPreConnectAutoHealReason(ReadRecoveryJournal(),AppInfo.Version);
+      outcome=await RunEnableWithSelfHealAsync(
+       preHeal,
+       opCt=>assisted.RunCandidates(requests,(preview,ct)=>Task.FromResult(!ct.IsCancellationRequested&&Permit(preview)&&AssistedTrust(preview,ct)),
+        candidate=>Permit()&&ConnectionTrust.Covers(candidate),(candidate,index)=>{
+         appliedProfile=candidate.Profile;
+         if(index>0){LogEvent(L.F("Резервный профиль: {0}",candidate.Profile),"Fallback: "+candidate.Profile,"DNS");Title(()=>L.T("Профиль недоступен. Проверяю другой…"));}
+        },opCt),
+       opCt=>assisted.Run(request with{Mode=AssistedMode.Disable},null,opCt),
+       (ms,ct)=>Task.Delay(ms,ct),
+       (stage,code)=>{
+        if(IsDisposed)return;
+        if(stage=="heal-reset"){
+         busyAction="repair";
+         LogEvent(L.T("Обнаружен конфликт прежнего состояния моста — сбрасываю и переподключаю…"),"Self-heal restore before enable: "+code,"DNS");
+         Title(()=>L.T("Сброс прежнего состояния…"));
+         UpdateDetailsText();UpdateButtons();
+        }else if(stage=="heal-reconnect"){
+         busyAction=repair?"repair":"enable";
+         LogEvent(L.T("Прежнее состояние очищено, подключаю мост заново…"),"Self-heal restore verified; reconnecting bridge.","OK");
+         Title(()=>L.T("Подключение…"));
+         UpdateDetailsText();UpdateButtons();
+        }else if(stage=="transient-retry"){
+         LogEvent(L.T("Условия сети обновились — повторяю проверку…"),"Transient context retry: "+code,"DNS");
+         Title(()=>L.T("Проверка DNS…"));
+         UpdateDetailsText();UpdateButtons();
+        }
+       },token);
+     }
      if(outcome.Outcome==AssistedOutcome.NativeVerified&&appliedProfile!=p.SelectionId) {
       int selected=profiles.FindIndex(x=>x.SelectionId==appliedProfile);if(selected>=0){p=profiles[selected];profileSelect.SetSelectedSilently(selected);settings.Profile=p.SelectionId;SaveSettings();UpdateDetailsText();Log("Применён разрешённый альтернативный профиль: "+p.Name);}
      }
@@ -305,6 +421,21 @@ namespace AGDNS {
     if(!outcome.Attempts.IsDefaultOrEmpty)foreach(var attempt in outcome.Attempts){bool isCust=CustomProfileStore.IsCustomId(attempt.Profile)||attempt.Profile==AppSettings.CustomProfileId;string safeProf=isCust?"custom":attempt.Profile;LogRawOnly("Connect candidate "+safeProf+": "+attempt.Code);if(!string.IsNullOrWhiteSpace(attempt.Detail)&&!isCust)LogRawOnly(attempt.Detail);}
     bool verified=outcome.Outcome==AssistedOutcome.NativeVerified||outcome.Outcome==AssistedOutcome.DisabledVerified;
     if(verified&&assistedBackend.LastSnapshot!=null) {
+     if(action=="restore"){
+      try{
+       var opRb=await Task.Run(()=>{
+        var ub=BrowserPolicyInjector.ReadUserBackup();
+        return ub!=null&&ub.OperaEntries.Count>0?BrowserPolicyInjector.RollbackOperaLocalState():null;
+       });
+       if(opRb!=null&&!IsDisposed){
+        LogEvent(L.T("Откат браузера: ")+CodeTable.Lookup(opRb.Code).Title,"Opera Local State rollback: "+opRb.Code+" "+(opRb.Detail??""),opRb.Ok?"OK":"WARN");
+       }
+      }catch{}
+      if(!IsDisposed){
+       var postInj=BrowserPolicyInjector.InspectStatus();
+       browserPendingRestart=postInj.PendingRestartBrowserIds.Length>0;
+      }
+     }
      using var snapshot=JsonDocument.Parse(assistedBackend.LastSnapshot.Output);
      using var operation=JsonDocument.Parse(string.IsNullOrWhiteSpace(outcome.Output)?"{}":outcome.Output);
      var status=snapshot.RootElement.GetProperty("Status");checksPassed=outcome.Outcome==AssistedOutcome.NativeVerified;
@@ -327,6 +458,7 @@ namespace AGDNS {
      lastCode="";lastInstruction=null;
      string okTitle=CodeTable.Known(outcome.Code)?CodeTable.Lookup(outcome.Code).Title:outcome.Code;
      LogEvent(okTitle,outcome.Code,"OK");
+     _=RefreshSavedBrowserStatusAsync();
     }else if(outcome.Outcome==AssistedOutcome.RecoveryRequired) {
      ShowJournalHint();recoveryNeeded=true;needsRestore=true;checksPassed=false;InvalidateNetworkEvidence();
      string journal=Recovery.ReadJournal();

@@ -112,10 +112,10 @@ namespace AGDNS {
     var chrome=new BrowserInfo{Id="chrome",Name="Google Chrome",Exe=@"C:\Program Files\Google\Chrome\Application\chrome.exe",Family=BrowserFamily.Chromium,SettingsUrl="chrome://settings/security"};
     var polOff=new MemoryBrowserEnv().SetReg(true,@"SOFTWARE\Policies\Google\Chrome","DnsOverHttpsMode","secure").SetReg(true,@"SOFTWARE\Policies\Google\Chrome","DnsOverHttpsTemplates","https://dns.example/dns-query").SetReg(true,@"SOFTWARE\Policies\Google\Chrome","BuiltInDnsClientEnabled",0);
     var vPol=BrowserCatalog.Evaluate(chrome,polOff);
-    Check(vPol.Status==BypassStatus.Follows&&vPol.Code=="POLICY_BUILTIN_DNS_OFF"&&vPol.ByPolicy&&vPol.BuiltInDnsClientEnabled==false,"browser: BuiltInDnsClientEnabled=0 policy overrides DnsOverHttpsMode and follows OS DNS");
+    Check(vPol.Status==BypassStatus.Bypasses&&vPol.Code=="POLICY_ON"&&vPol.ByPolicy&&vPol.BuiltInDnsClientEnabled==false,"browser: BuiltInDnsClientEnabled=0 policy does NOT override DnsOverHttpsMode=secure (still bypasses OS DNS)");
     var lsOff=new MemoryBrowserEnv().SetText(new MemoryBrowserEnv().LocalAppData+@"\Google\Chrome\User Data\Local State","{\"async_dns\":{\"enabled\":false},\"dns_over_https\":{\"mode\":\"secure\",\"templates\":\"https://dns.example/dns-query\"}}");
     var vLs=BrowserCatalog.Evaluate(chrome,lsOff);
-    Check(vLs.Status==BypassStatus.Follows&&vLs.Code=="USER_BUILTIN_DNS_OFF"&&vLs.BuiltInDnsClientEnabled==false,"browser: Local State async_dns.enabled=false indicates built-in DNS client off");
+    Check(vLs.Status==BypassStatus.Bypasses&&vLs.Code=="USER_ON"&&vLs.BuiltInDnsClientEnabled==false,"browser: Local State async_dns.enabled=false still reports Bypasses when dns_over_https.mode=secure");
    }
    Check(Program.ClassifyHttpsFailure(new System.Net.Http.HttpRequestException("tls",new System.Security.Authentication.AuthenticationException("mismatch")))=="HTTPS_TLS_FAILURE"&&
          Program.ClassifyHttpsFailure(new System.Net.Http.HttpRequestException("tcp",new System.Net.Sockets.SocketException(10061)))=="HTTPS_TCP_FAILURE"&&

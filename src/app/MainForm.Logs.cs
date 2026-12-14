@@ -90,7 +90,7 @@ namespace AGDNS {
     int margin=Math.Min(R(Theme.ContentInset),Math.Max(2,availW/20)),gap=Math.Min(R(8),Math.Max(2,availH/36)),padBot=Math.Min(R(8),Math.Max(2,availH/40));
     int cw=Math.Max(1,Math.Min(R(W-28),availW-2*margin));
     int left=Math.Max(margin,(availW-cw)/2);
-    int backW=R(88),headH=R(28),headTop=R(8);
+    int backW=Math.Min(cw,Math.Max(R(96),logsBackBtn.CompactWidth())),headH=R(28),headTop=R(8);
     if(logsTitle!=null)logsTitle.Bounds=new Rectangle(left,headTop,Math.Max(1,cw-backW-R(8)),headH);
     if(logsBackBtn!=null)logsBackBtn.Bounds=new Rectangle(left+cw-backW,headTop-R(1),backW,headH);
     int cardTop=headTop+headH+R(10);
@@ -99,9 +99,9 @@ namespace AGDNS {
     int repY=availH-repBtnH-padBot;
     int rowY=repY-gap-rowBtnH;
     int totalBw=Math.Max(3,cw-2*gap);
-    int needDiag=Math.Max(R(72),diagBtn.PreferredWidth()-R(22));
-    int needCopy=Math.Max(R(72),copyBtn.PreferredWidth()-R(22));
-    int needClear=Math.Max(R(64),clearBtn.PreferredWidth()-R(22));
+    int needDiag=Math.Max(R(72),diagBtn.CompactWidth());
+    int needCopy=Math.Max(R(72),copyBtn.CompactWidth());
+    int needClear=Math.Max(R(64),clearBtn.CompactWidth());
     int needSum=needDiag+needCopy+needClear;
     int wDiag,wCopy,wClear;
     if(needSum<=totalBw){

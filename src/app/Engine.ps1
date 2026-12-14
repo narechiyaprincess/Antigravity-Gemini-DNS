@@ -1,10 +1,11 @@
 ﻿[CmdletBinding()]
 param(
- [ValidateSet('status','diagnose','prepare','enable','restore','resolve-conflicts','rollback-conflicts','lease-acquire','lease-release','lease-recover','lease-status')][string]$Action='status',
+ [ValidateSet('status','diagnose','prepare','enable','restore','resolve-conflicts','rollback-conflicts','browser-inject','browser-rollback','lease-acquire','lease-release','lease-recover','lease-status')][string]$Action='status',
  [ValidateSet('status','enable','disable')][string]$Autostart,
  [ValidateSet('Registry','Task')][string]$AutostartMethod='Registry',
  [switch]$TrustProxy,[switch]$Plain,[switch]$LibraryOnly,[switch]$Repair,
  [switch]$ResolveStale,[switch]$ResolveNrpt,[switch]$ResolveHosts,[switch]$ResolveDoh,[switch]$ResolveFirewall,[switch]$AltHosts,[switch]$ResolveZapret,[switch]$PermanentCleanup,
+ [string[]]$BrowserIds,[switch]$BrowserQuicCompat,[switch]$FirefoxDirect,[string]$OnlyBrowserId,
  [string[]]$Servers,
  [string]$Template,
  [string]$ProfileName,
@@ -47,6 +48,13 @@ $script:CoreHosts=@(if($script:Catalog){$script:Catalog.targets})
 $script:GeminiHosts=@(if($script:Catalog -and $script:Catalog.PSObject.Properties['geminiTargets']){$script:Catalog.geminiTargets})
 # "+ Браузер": suffix namespaces (".google.com" = every name under google.com). They become NRPT rules; every check (DoH, TLS, Windows answers) runs on the exact hosts.
 $script:GoogleNamespaces=@(if($script:Catalog -and $script:Catalog.PSObject.Properties['googleTargets']){$script:Catalog.googleTargets})
+$script:LegacyGoogleNamespaces=@('.google.com','.googleapis.com','.gstatic.com','.googleusercontent.com','.google')
+function Test-HasGoogleScope($List) {
+ $raw=@($List | Where-Object {$_})
+ if(@($script:GoogleNamespaces).Count -gt 0 -and @($script:GoogleNamespaces | Where-Object {$_ -notin $raw}).Count -eq 0){return $true}
+ if(@($script:LegacyGoogleNamespaces | Where-Object {$_ -notin $raw}).Count -eq 0){return $true}
+ return $false
+}
 function Get-Hosts($List) {
  $raw=@($List | Where-Object {$_})
  $hosts=@($raw | Where-Object {!([string]$_).StartsWith('.')})
@@ -54,7 +62,7 @@ function Get-Hosts($List) {
  if($hosts.Count -eq 0 -and $raw.Count -gt 0){return @(@($script:CoreHosts)+@($script:GeminiHosts) | Where-Object {$_})}
  # When the Google Browser scope (.google.com + .googleapis.com + ...) is included without Gemini Desktop,
  # also probe Gemini web hosts so browser Gemini reachability is verified (matches Program.HasGoogle).
- if(@($script:GoogleNamespaces).Count -gt 0 -and @($script:GoogleNamespaces | Where-Object {$_ -notin $raw}).Count -eq 0){
+ if(Test-HasGoogleScope $raw){
   foreach($g in @($script:GeminiHosts)){if($g -and ($g -notin $hosts)){$hosts+=$g}}
  }
  return $hosts
@@ -138,16 +146,22 @@ function Same-NamespaceSet($Left,$Right) {
  return $l -eq $r
 }
 function Test-KnownScope($Targets) {
- # The host sets of one bridge this engine recognises: a non-empty union of whole catalog groups (core domains, Gemini set, Google suffixes). A part of a group (an old single-domain journal) or a foreign name is an old or foreign scope.
+ # The host sets of one bridge this engine recognises: a non-empty union of whole catalog groups (core domains, Gemini set, Google suffixes, or the legacy 5-suffix Google group from 1.2.2/1.2.3). A part of a group (an old single-domain journal) or a foreign name is an old or foreign scope.
  if(@($script:CoreHosts).Count -lt 1){return $false}
  $list=@($Targets)
  if($list.Count -eq 0 -or @($list | Select-Object -Unique).Count -ne $list.Count){return $false}
  $all=@()
- foreach($group in @(@($script:CoreHosts),@($script:GeminiHosts),@($script:GoogleNamespaces))){
+ foreach($group in @(@($script:CoreHosts),@($script:GeminiHosts))){
   if(@($group).Count -eq 0){continue}
   $present=@($group | Where-Object {$_ -in $list}).Count
   if($present -ne 0 -and $present -ne @($group).Count){return $false}
   $all+=@($group)
+ }
+ if(@($script:GoogleNamespaces).Count -gt 0){
+  $presentGoogle=@($script:GoogleNamespaces | Where-Object {$_ -in $list}).Count
+  $exactLegacy=($presentGoogle -eq @($script:LegacyGoogleNamespaces).Count) -and (@($script:LegacyGoogleNamespaces | Where-Object {$_ -notin $list}).Count -eq 0)
+  if($presentGoogle -ne 0 -and $presentGoogle -ne @($script:GoogleNamespaces).Count -and !$exactLegacy){return $false}
+  $all+=@($script:GoogleNamespaces)
  }
  return (@($list | Where-Object {$_ -notin $all}).Count -eq 0)
 }
@@ -2349,6 +2363,33 @@ function Invoke-RollbackConflicts([switch]$OnlyRestoreOnDisconnect,[switch]$Skip
  if($zapretSkipped){$rbOut | Add-Member -NotePropertyName ZapretRollbackSkipped -NotePropertyValue $zapretSkipped -Force}
  return $rbOut
 }
+function Get-BrowserPolicyBackupPath { return (Join-Path $script:Root 'browser-policy-backup.json') }
+function Invoke-BrowserInject {
+ if(!$script:EngineService){throw 'ENGINE_ERROR: browser-inject requires EngineService'}
+ $ids=@(if($BrowserIds){@((@($BrowserIds) -join ',') -split '[,;\s]+' | Where-Object {$_})}else{@('all')})
+ $res=Invoke-EngineService 'browser-inject' ([ordered]@{BrowserIds=$ids;QuicCompat=[bool]$BrowserQuicCompat;FirefoxSplitMode=(![bool]$FirefoxDirect);MachineRoot=[string]$script:Root})
+ if($null -eq $res){throw 'ENGINE_ERROR: empty browser-inject response'}
+ if(![bool]$res.Ok){
+  $code=if($res.PSObject.Properties['Code'] -and $res.Code){[string]$res.Code}else{'BROWSER_POLICY_FOREIGN_CONFLICT'}
+  $det=if($res.PSObject.Properties['Detail'] -and $res.Detail){': '+[string]$res.Detail}else{''}
+  throw ($code+$det)
+ }
+ return [pscustomobject]@{State='Browser policies applied';Code=[string]$res.Code;Detail=[string]$res.Detail;RequiresRestart=[bool]$res.RequiresRestart;AppliedBrowserIds=@($res.AppliedBrowserIds);RestartRequiredBrowserIds=@($res.RestartRequiredBrowserIds)}
+}
+function Invoke-BrowserRollback([string]$FilterBrowserId='') {
+ if(!$script:EngineService){throw 'ENGINE_ERROR: browser-rollback requires EngineService'}
+ $payload=[ordered]@{MachineRoot=[string]$script:Root}
+ $targetId=if($FilterBrowserId){$FilterBrowserId}elseif($OnlyBrowserId){$OnlyBrowserId}else{''}
+ if($targetId){$payload.OnlyBrowserId=$targetId}
+ $res=Invoke-EngineService 'browser-rollback' $payload
+ if($null -eq $res){throw 'ENGINE_ERROR: empty browser-rollback response'}
+ if(![bool]$res.Ok){
+  $code=if($res.PSObject.Properties['Code'] -and $res.Code){[string]$res.Code}else{'ENGINE_ERROR'}
+  $det=if($res.PSObject.Properties['Detail'] -and $res.Detail){': '+[string]$res.Detail}else{''}
+  throw ($code+$det)
+ }
+ return [pscustomobject]@{State='Browser policies restored';Code=[string]$res.Code;Detail=[string]$res.Detail;RolledBackBrowserIds=@($res.RolledBackBrowserIds);DriftedKeysRetained=@($res.DriftedKeysRetained)}
+}
 # A restore answers with the status after it (Status field), so the window needs no second engine start. A status that cannot be read is simply left out.
 function Invoke-Restore {
  Assert-AssistedContext
@@ -2418,6 +2459,15 @@ function Invoke-Restore {
   $r | Add-Member -NotePropertyName DnsCacheFlushed -NotePropertyValue $flushed
  }
  if($cbErr){throw $cbErr}
+ # BO-04: symmetric rollback of AGDNS-managed browser policies on full bridge disconnect.
+ if($script:EngineService -and (Test-Path -LiteralPath (Get-BrowserPolicyBackupPath))){
+  try{
+   $brb=Invoke-BrowserRollback
+   $r | Add-Member -NotePropertyName BrowserRollback -NotePropertyValue $brb -Force
+  }catch{
+   $r | Add-Member -NotePropertyName BrowserRollbackError -NotePropertyValue $_.Exception.Message -Force
+  }
+ }
  $after=$null;try{$after=Get-Status}catch{}
  if($after){$r | Add-Member -NotePropertyName Status -NotePropertyValue $after -Force}
  return $r
@@ -2626,16 +2676,16 @@ function Invoke-Engine {
    'disable'{return (Set-Autostart -Enable $false)}
   }
  }
- if(@($script:Targets).Count -lt 1 -and $Action -notin @('restore','rollback-conflicts','lease-release','lease-recover','lease-status')){throw 'ENGINE_TARGETS_MISSING: profiles.json not found next to Engine.ps1 and no -Targets given'}
- if($Action -in @('enable','restore','resolve-conflicts','rollback-conflicts','lease-acquire','lease-release','lease-recover') -and !(Test-Admin)){throw 'ADMIN_REQUIRED: approve Windows UAC for this operation'}
+ if(@($script:Targets).Count -lt 1 -and $Action -notin @('restore','rollback-conflicts','browser-inject','browser-rollback','lease-release','lease-recover','lease-status')){throw 'ENGINE_TARGETS_MISSING: profiles.json not found next to Engine.ps1 and no -Targets given'}
+ if($Action -in @('enable','restore','resolve-conflicts','rollback-conflicts','browser-inject','browser-rollback','lease-acquire','lease-release','lease-recover') -and !(Test-Admin)){throw 'ADMIN_REQUIRED: approve Windows UAC for this operation'}
  $lock=$null
  try {
-  if($Action -in @('enable','restore','resolve-conflicts','rollback-conflicts','lease-acquire','lease-release','lease-recover')){
+  if($Action -in @('enable','restore','resolve-conflicts','rollback-conflicts','browser-inject','browser-rollback','lease-acquire','lease-release','lease-recover')){
    Initialize-StateDirectory;$lock=Open-OperationLock
    # The program that asked for this elevation stopped waiting at NotAfterMs (a UAC prompt approved too late): change nothing.
    if($script:NotAfterMs -gt 0 -and [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -gt $script:NotAfterMs){throw 'ELEVATION_EXPIRED: approved after the requesting program stopped waiting; nothing was changed'}
   }
-  switch($Action){'status'{Get-Status};'diagnose'{Diagnose};'prepare'{Get-AssistedContext};'restore'{Invoke-Restore};'enable'{Enable-State ([bool]$TrustProxy) ([bool]$Plain)};'resolve-conflicts'{Invoke-ResolveConflicts};'rollback-conflicts'{Invoke-RollbackConflicts};'lease-acquire'{Acquire-NativeLease};'lease-release'{Release-NativeLease};'lease-recover'{Recover-NativeLeases};'lease-status'{Get-NativeLeaseStatus}}
+  switch($Action){'status'{Get-Status};'diagnose'{Diagnose};'prepare'{Get-AssistedContext};'restore'{Invoke-Restore};'enable'{Enable-State ([bool]$TrustProxy) ([bool]$Plain)};'resolve-conflicts'{Invoke-ResolveConflicts};'rollback-conflicts'{Invoke-RollbackConflicts};'browser-inject'{Invoke-BrowserInject};'browser-rollback'{Invoke-BrowserRollback};'lease-acquire'{Acquire-NativeLease};'lease-release'{Release-NativeLease};'lease-recover'{Recover-NativeLeases};'lease-status'{Get-NativeLeaseStatus}}
  }finally{if($lock){$lock.Dispose()}}
 }
 if($ReadOnlySession) {

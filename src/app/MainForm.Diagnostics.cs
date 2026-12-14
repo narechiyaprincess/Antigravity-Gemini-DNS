@@ -64,7 +64,8 @@ namespace AGDNS {
   void Arrange(){
    if(rows==null||rowsCard==null)return;
    int pad=R(Theme.ContentInset),width=Math.Max(1,ClientSize.Width-2*pad),btnH=R(32),footer=Math.Max(R(100),ClientSize.Height-btnH-R(12));
-   title.SetBounds(pad,R(8),Math.Max(1,width-R(96)),R(26));close.SetBounds(ClientSize.Width-pad-R(88),R(6),R(88),R(28));
+   int backW=Math.Min(width,Math.Max(R(96),close.CompactWidth()));
+   title.SetBounds(pad,R(8),Math.Max(1,width-backW-R(8)),R(26));close.SetBounds(ClientSize.Width-pad-backW,R(6),backW,R(28));
    int verdictW=Math.Max(40,width-R(24));
    int verdictMeasured=TextRenderer.MeasureText(verdict.Text??"",verdict.Font,new Size(verdictW,int.MaxValue/4),TextFormatFlags.WordBreak|TextFormatFlags.NoPrefix).Height;
    int verdictH=Math.Clamp(verdictMeasured+R(2),R(20),R(76));

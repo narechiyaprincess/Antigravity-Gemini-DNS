@@ -63,6 +63,7 @@ namespace AGDNS {
    UpdateDetailsText();UpdateButtons();Application.DoEvents();
   }
   internal void OverlayDetails(Bitmap target){
+   if(overlayBackdrop!=null&&overlayBackdrop.Visible){var o=PointToScreen(Point.Empty);using(var g=Graphics.FromImage(target))using(var br=new SolidBrush(overlayBackdrop.BackColor))g.FillRectangle(br,o.X-Left+overlayBackdrop.Left,o.Y-Top+overlayBackdrop.Top,overlayBackdrop.Width,overlayBackdrop.Height);}
    foreach(var panel in new Panel[]{detailsPanel,browserPanel,logsPanel,changelogPanel}){
     if(panel==null||!panel.Visible)continue;
     using(var pb=new Bitmap(panel.Width,panel.Height)){

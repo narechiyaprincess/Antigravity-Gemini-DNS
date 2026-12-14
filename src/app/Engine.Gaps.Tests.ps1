@@ -46,11 +46,12 @@ function Add-DnsClientNrptRule {
 }
 function Remove-DnsClientNrptRule {param($Name,[switch]$Force,$ErrorAction);$script:Writes++;$script:FakeRules=@($script:FakeRules | Where-Object {$_.Name -ne $Name})}
 
-# ENG-GAP-01: legacy journal (Schema 1, 9 targets, 2 owned DoH, no Lease* fields)
+# ENG-GAP-01: legacy journal (Schema 1, 9 targets from 1.2.2/1.2.3, 2 owned DoH, no Lease* fields)
 Reset-Mocks
 $core=@($cat.targets);$gemini=@($cat.geminiTargets);$google=@($cat.googleTargets)
-Check ($core.Count -eq 2 -and $gemini.Count -eq 2 -and $google.Count -eq 5) 'ENG-GAP-01 fixture: 9 targets = core 2 + Gemini 2 + Google suffixes 5 (from profiles.json)'
-$script:Targets=@($core+$gemini+$google)
+$legacyGoogle=@('.google.com','.googleapis.com','.gstatic.com','.googleusercontent.com','.google')
+Check ($core.Count -eq 2 -and $gemini.Count -eq 2 -and $google.Count -eq 14) 'ENG-GAP-01 fixture: catalog has 2 core + 2 Gemini + 14 Google suffixes (from profiles.json)'
+$script:Targets=@($core+$gemini+$legacyGoogle)
 $owner='0123456789abcdef0123456789abcdef';$servers=@('192.0.2.10','192.0.2.11');$tmpl=$script:Template
 $legacyRules=@($script:Targets | ForEach-Object {[pscustomobject]@{Namespace=$_;Name=('{'+[guid]::NewGuid().ToString()+'}');Fingerprint=$null}})
 $script:FakeRules=@($legacyRules | ForEach-Object {[pscustomobject]@{Name=$_.Name;Namespace=@($_.Namespace);NameServers=$servers;DisplayName=('AgDns '+$owner);Comment=('AgDns:'+$owner);NameEncoding='Disable';DnsSecValidationRequired=$false}})

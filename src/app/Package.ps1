@@ -42,7 +42,7 @@ try{
  $zip=[IO.Compression.ZipFile]::Open($temp,[IO.Compression.ZipArchiveMode]::Create)
  try{
   [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,$ExePath,'AGDNS.exe',[IO.Compression.CompressionLevel]::Optimal)
-  $notices=@('LICENSE','docs/licenses/DOTNET-LICENSE.txt','docs/licenses/DOTNET-THIRD-PARTY-NOTICES.txt','docs/licenses/WINDOWS-DESKTOP-LICENSE.txt','docs/licenses/WINDOWS-DESKTOP-THIRD-PARTY-NOTICES.txt')
+  $notices=@('LICENSE','docs/licenses/AGDNS-SANS-OFL.txt','docs/licenses/DOTNET-LICENSE.txt','docs/licenses/DOTNET-THIRD-PARTY-NOTICES.txt','docs/licenses/WINDOWS-DESKTOP-LICENSE.txt','docs/licenses/WINDOWS-DESKTOP-THIRD-PARTY-NOTICES.txt')
   foreach($name in $notices){
    $noticePath=(Resolve-Path -LiteralPath (Join-Path $root $name)).Path
    Assert-TestStandNoReparse $noticePath

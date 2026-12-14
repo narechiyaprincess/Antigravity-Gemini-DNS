@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Drawing;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace AGDNS {
@@ -11,6 +13,9 @@ namespace AGDNS {
   Bitmap LoadIcon(string executable);
   void LaunchSettings(BrowserInfo browser);
   void CopySettingsAddress(string address);
+  BrowserInjectStatus InspectInjectStatus();
+  Task<BrowserInjectResult> InjectAsync(string[] browserIds,bool quicCompat,bool firefoxDirect,CancellationToken ct);
+  Task<BrowserInjectResult> RollbackAsync(string onlyBrowserId,CancellationToken ct);
  }
  internal sealed class LiveBrowserUiServices:IBrowserUiServices {
   public IBrowserEnv Environment {get;}=new LiveBrowserEnv();
@@ -22,5 +27,10 @@ namespace AGDNS {
    Process.Start(start);
   }
   public void CopySettingsAddress(string address)=>Clipboard.SetText(address);
+  public BrowserInjectStatus InspectInjectStatus()=>BrowserPolicyInjector.InspectStatus(null,BrowserCatalog.Detect(Environment));
+  public Task<BrowserInjectResult> InjectAsync(string[] browserIds,bool quicCompat,bool firefoxDirect,CancellationToken ct)=>
+   BrowserPolicyInjector.ExecuteInjectAsync(browserIds,quicCompat,firefoxDirect,ct);
+  public Task<BrowserInjectResult> RollbackAsync(string onlyBrowserId,CancellationToken ct)=>
+   BrowserPolicyInjector.ExecuteRollbackAsync(onlyBrowserId,ct);
  }
 }

@@ -89,7 +89,7 @@ $actionAst = [System.Management.Automation.Language.Parser]::ParseInput($engineR
 $actionParameter = @($actionAst.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq 'Action' })[0]
 $actionValidation = @($actionParameter.Attributes | Where-Object { $_.TypeName.FullName -eq 'ValidateSet' })
 $allowedActions = @($actionValidation | ForEach-Object { $_.PositionalArguments | ForEach-Object { $_.Value } })
-$expectedActions = @('status','diagnose','prepare','enable','restore','resolve-conflicts','rollback-conflicts','lease-acquire','lease-release','lease-recover','lease-status')
+$expectedActions = @('status','diagnose','prepare','enable','restore','resolve-conflicts','rollback-conflicts','browser-inject','browser-rollback','lease-acquire','lease-release','lease-recover','lease-status')
 $hasValidateSet = ($actionErrors.Count -eq 0 -and $actionValidation.Count -eq 1 -and $allowedActions.Count -eq $expectedActions.Count -and (($allowedActions | Sort-Object) -join ',') -ceq (($expectedActions | Sort-Object) -join ','))
 Assert-Condition $hasValidateSet 'T1_F02_05' 'Engine.ps1 declares strict ValidateSet for Action parameter' 'F02'
 
