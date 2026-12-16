@@ -1104,10 +1104,12 @@ namespace AGDNS {
       chScroll.ScrollByWheel(120);
       Check(chScroll.ScrollPositionPx < beforeReverse,
        "122-FINAL: Wheel direction reversal immediately scrolls back without inertia overshoot");
-      for (int step = 0; step < 80; step++) chScroll.ScrollByWheel(-120);
+      // Bounded scroll-to-end: changelog content grows with each release block (1.2.4.1 added ~3 blocks),
+       // so a fixed notch count no longer guarantees reaching the bottom; clamp intent is unchanged.
+       for (int step = 0; step < 400 && chScroll.ScrollPositionPx < chScroll.MaxScrollPx; step++) chScroll.ScrollByWheel(-120);
       Check(chScroll.ScrollPositionPx == chScroll.MaxScrollPx && chScroll.ScrollPositionPx > 0,
-       "122-FINAL: Rapid downward scroll clamps cleanly at bottom boundary");
-      for (int step = 0; step < 80; step++) chScroll.ScrollByWheel(120);
+       $"122-FINAL: Rapid downward scroll clamps cleanly at bottom boundary (pos={chScroll.ScrollPositionPx}, max={chScroll.MaxScrollPx})");
+      for (int step = 0; step < 400 && chScroll.ScrollPositionPx > 0; step++) chScroll.ScrollByWheel(120);
       Check(chScroll.ScrollPositionPx == 0,
        "122-FINAL: Rapid upward scroll clamps cleanly at top boundary");
       mfPolish.KeyForTest(Keys.Escape);

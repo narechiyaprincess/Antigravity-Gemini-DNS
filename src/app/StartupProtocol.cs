@@ -37,7 +37,7 @@ namespace AGDNS {
   static readonly ConcurrentDictionary<string,Task> retained=new();
   internal static Store OpenStore() {
    Store store=null;OverrideStoreForTests(ref store);
-   return store??new Store(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),AppIdentity.StorageName,"startup"),
+   return store??new Store(Path.Combine(AppPaths.SafeLocalAppData(),AppIdentity.StorageName,"startup"),
     Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),AppIdentity.StorageName,"startup"));
   }
   static void RejectReparse(string path) {

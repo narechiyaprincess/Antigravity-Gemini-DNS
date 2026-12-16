@@ -69,7 +69,7 @@ namespace AGDNS {
   static readonly JsonSerializerOptions Json=new JsonSerializerOptions{WriteIndented=true,IncludeFields=true};
   static readonly JsonSerializerOptions JsonLine=new JsonSerializerOptions{IncludeFields=true};
   public OperationHistory(string path=null){this.path=path??DefaultPath;}
-  public static string DefaultPath=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),AppIdentity.StorageName,"operations.json");
+  public static string DefaultPath=>Path.Combine(AppPaths.SafeLocalAppData(),AppIdentity.StorageName,"operations.json");
   static string Clip(string s,int n)=>s==null?"":(s.Length>n?s.Substring(0,n):s);
   static bool TryUtc(OperationEntry e,out DateTime utc) {
    utc=default;return e!=null&&DateTime.TryParse(e.Utc,System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.RoundtripKind,out utc);

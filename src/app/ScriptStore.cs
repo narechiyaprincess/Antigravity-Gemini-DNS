@@ -93,7 +93,7 @@ namespace AGDNS {
    }
    return elevated||processElevated
     ?Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),AppIdentity.StorageName,"bin")
-    :Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),AppIdentity.StorageName,"bin");
+    :Path.Combine(AppPaths.SafeLocalAppData(),AppIdentity.StorageName,"bin");
   }
   internal static void RemoveElevatedTestEnvironment(bool processElevated) {
    // Engine/Integration create their writer child only after Prepare; it must not inherit this test root.

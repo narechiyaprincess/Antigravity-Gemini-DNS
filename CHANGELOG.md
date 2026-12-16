@@ -1,5 +1,25 @@
 # История изменений
 
+## 1.2.4.1 — устойчивый патчер и надёжность запуска (16 декабря 2026 года)
+
+- **Antigravity 2.40+/2.41+ (`language_server.exe`, `PatcherSpec.cs`):**
+  - Новое полное правило **`antigravity-ls-region-241-x64`** закрывает все 4 региональных гейта в одном применении: `(*PersonalAuthValidator).Validate` (с исправленным вариантом `disp8-disp32-rax` и защитой от дубликатов вариантов в валидаторе), хвост `checkFreeTierEligibility`, unified sentinel choice (`+0x98 -> +8` с регистровыми вариантами `lea-rcx`/`lea-rdx`/`lea-rbx`) и равнодлинное clean-room переименование protobuf/JSON-поля `ineligible` во всех вхождениях (`FileDescriptorProto`, `json_name` и Go struct tags остаются полностью согласованными).
+  - Добавлено универсальное запасное правило **`antigravity-ls-field-rename`** (`Architecture: "any"`, x64/arm64, без привязки к кодовым сигнатурам) — расположено в приоритете *до* устаревшего односайтового правила `antigravity-ls-region-240-x64`, поэтому при смещении машинного кода в будущих версиях Antigravity патчер автоматически выбирает рабочий обход.
+- **CLI (`agy.exe` 1.5.30+/1.5.31+) и hub-сервер Antigravity IDE (`~/.gemini/bin/agy.exe`, `PatcherSpec.cs`, `PatcherScanner.cs`):**
+  - Добавлено полное правило **`agy-cli-region-1530-x64`** (все 5 кодовых участков, включая unified sentinel choice, плюс равнодлинное переименование protobuf/JSON-поля `ineligible` — проверено на изолированных копиях `agy.exe` 1.5.30 и 1.5.31).
+  - Добавлено универсальное запасное правило **`agy-cli-field-rename`** (`Architecture: "any"`, x64/arm64), устойчивое к будущим обновлениям `agy.exe`.
+  - В `TryEvaluateAdminSignedGoogleCli` введён приоритетный отбор (`primary -> fallback -> legacy`), сохраняющий работу режима администратора для подписанных `Google LLC` бинарников `agy.exe`.
+- **Antigravity IDE (`resources\app\out\main.js`, `PatcherSpec.cs`, `PatcherExecutor.cs`):**
+  - Наряду с основным правилом `antigravity-ide-region-js` добавлено устойчивое запасное правило **`antigravity-ide-ineligible-js`** (переименование `.ineligibleTiers`) на случай рефакторинга `resetIsTierGCPTos()` / `isGoogleInternal` в будущих версиях IDE.
+  - Очистка кэша Electron (`CachedData`, `Code Cache\js`) дополнительно учитывает `nameShort` из `product.json` (с защитой от path traversal).
+- **Вкладка «Патч» — предпроверка процессов, UX и защита от ошибок (`MainForm.Patch.cs`, `PatcherJournal.cs`, `PatcherExecutor.cs`, `PatcherScanner.cs`, `CompactDialog.cs`, `Lang.cs`):**
+  - Добавлена предпроверка запущенных процессов Antigravity (Desktop/Electron + дочерние, `language_server*.exe`, IDE, `agy.exe`, установщик/апдейтер) перед применением и восстановлением патча: понятный 3-кнопочный диалог со списком процессов и PID, мягким закрытием, отдельным явным подтверждением перед принудительным завершением, повторной проверкой и отменой. Собственные процессы AGDNS и сторонние приложения строго исключены.
+  - Исправлена маскировка устаревших и частичных патчей (`ResolvePartialOrSuperseded`), сохранено реальное состояние при отмене UAC, добавлена проверка свободного места перед записью, различение блокировки антивирусом/CFA, восстановление без краша при битом `patcher-journal.json`, прозрачный показ пути к SHA-256 бэкапу, тосты по итогам операций, диалог с копированием обезличенной диагностики и сохранением отчёта, пустое состояние с подсказкой путей и ручным выбором, защита от двойного клика и гонок фонового сканирования, корректная обработка клавиши `Enter` и доступные имена (`AccessibleName`) в диалогах.
+  - Расширен автопоиск `language_server*.exe` (включая `arm64`), добавлена проверка запущенного родительского процесса Electron и диагностика активного WSL-бэкенда Antigravity (`Interference.cs`).
+- **Устойчивость portable-запуска (`AppSettings.cs`, `MainForm.Lifetime.cs`, `CrashGuard.cs`, `ScriptStore.cs`, `SupportReport.cs`):**
+  - Добавлена безопасная цепочка определения `%LOCALAPPDATA%` (`AppPaths.SafeLocalAppData`), определение запуска из нераспакованного ZIP / сетевого UNC-диска / каталога только для чтения с понятным предупреждением без краша, возврат окна на видимый экран при смене конфигурации мониторов и выбор английского языка по умолчанию на нерусских локалях при первом запуске.
+  - **Как обновиться с 1.2.4:** откройте вкладку **«Патч»**, при необходимости закройте Antigravity (AGDNS подскажет запущенные процессы), выполните **«Восстановить оригинал»**, затем **«Применить патч»** и запустите Antigravity заново.
+
 ## 1.2.4 — DNS Switch + обратимый Browser Inject, каталог Google/AI и AGDNS Sans (14 декабря 2026 года)
 
 ### Детекция браузеров и обратимый Browser Inject (`Browsers.cs`, `BrowserPolicyInjector.cs`, `Engine.ps1`, `EngineChannel.cs`, `Program.cs`)

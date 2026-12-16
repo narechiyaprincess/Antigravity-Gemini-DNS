@@ -19,7 +19,7 @@ namespace AGDNS {
   [DllImport("user32.dll")]static extern bool ReleaseCapture();
   [DllImport("user32.dll")]static extern IntPtr SendMessage(IntPtr hwnd,int message,IntPtr wParam,IntPtr lParam);
   Panel chromeBar;Label chromeTitle;CaptionButton chromeClose;
-  Label msgBody;PillButton[] msgButtons;bool msgSingleRight;int msgLogicalWidth=380;IWin32Window msgOwner;
+  Label msgBody;PillButton[] msgButtons;bool msgSingleRight,msgStackedButtons;int msgLogicalWidth=380;IWin32Window msgOwner;PillButton defaultFocusButton;
   float EffectiveScale(){
    if(IsHandleCreated)return Theme.ScaleOf(this);
    if(msgOwner is Control oc&&oc.IsHandleCreated)return Theme.ScaleOf(oc);
@@ -36,7 +36,12 @@ namespace AGDNS {
    int bodyToBtnGap=(int)Math.Round(16*k);
    int bottomPad=(int)Math.Round(16*k);
    int w=(int)Math.Round(msgLogicalWidth*k);
-   if(!msgSingleRight&&msgButtons.Length==2){
+   if(msgStackedButtons&&msgButtons.Length>0){
+    int needBtn=msgButtons.Max(b=>b.PreferredWidth())-(int)Math.Round(12*k);
+    int needW=needBtn+2*margin;
+    int maxW=Math.Max(w,Math.Min((int)Math.Round(460*k),Math.Max(w,work.Width-2*margin)));
+    if(needW>w)w=Math.Min(needW,maxW);
+   }else if(!msgSingleRight&&msgButtons.Length==2){
     int needBtn=Math.Max(msgButtons[0].PreferredWidth(),msgButtons[1].PreferredWidth())-(int)Math.Round(18*k);
     int needW=2*Math.Max((int)Math.Round(110*k),needBtn)+gap+2*margin;
     int maxW=Math.Max(w,Math.Min((int)Math.Round(460*k),Math.Max(w,work.Width-2*margin)));
@@ -50,22 +55,43 @@ namespace AGDNS {
    msgBody.AutoSize=false;
    msgBody.Bounds=new Rectangle(margin,topPad,textW,bodyH);
    int btnTop=msgBody.Bottom+bodyToBtnGap;
-   if(msgSingleRight&&msgButtons.Length==1){
+   int btnBlockH;
+   if(msgStackedButtons){
+    int by=btnTop;
+    for(int i=0;i<msgButtons.Length;i++){
+     msgButtons[i].Bounds=new Rectangle(margin,by,textW,btnH);
+     by+=btnH+(i+1<msgButtons.Length?gap:0);
+    }
+    btnBlockH=by-btnTop;
+   }else if(msgSingleRight&&msgButtons.Length==1){
     int btnW=Math.Clamp(Math.Max((int)Math.Round(112*k),msgButtons[0].PreferredWidth()),(int)Math.Round(96*k),Math.Max(40,w-2*margin));
     msgButtons[0].Bounds=new Rectangle(w-margin-btnW,btnTop,btnW,btnH);
+    btnBlockH=btnH;
    }else if(msgButtons.Length==2){
     int btnW=Math.Max(40,(w-2*margin-gap)/2);
     msgButtons[0].Bounds=new Rectangle(margin,btnTop,btnW,btnH);
     msgButtons[1].Bounds=new Rectangle(margin+btnW+gap,btnTop,Math.Max(40,w-margin-(margin+btnW+gap)),btnH);
+    btnBlockH=btnH;
+   }else{
+    btnBlockH=btnH;
    }
-   int totalH=btnTop+btnH+bottomPad;
+   int totalH=btnTop+btnBlockH+bottomPad;
    if(totalH>work.Height){
     int overflow=totalH-work.Height;
     int shrunkBodyH=Math.Max((int)Math.Round(44*k),bodyH-overflow);
     msgBody.Bounds=new Rectangle(margin,topPad,textW,shrunkBodyH);
     btnTop=msgBody.Bottom+bodyToBtnGap;
-    foreach(var b in msgButtons)b.Top=btnTop;
-    totalH=Math.Min(work.Height,btnTop+btnH+bottomPad);
+    if(msgStackedButtons){
+     int by=btnTop;
+     for(int i=0;i<msgButtons.Length;i++){
+      msgButtons[i].Top=by;
+      by+=btnH+(i+1<msgButtons.Length?gap:0);
+     }
+     totalH=Math.Min(work.Height,by+bottomPad);
+    }else{
+     foreach(var b in msgButtons)b.Top=btnTop;
+     totalH=Math.Min(work.Height,btnTop+btnH+bottomPad);
+    }
    }
    ClientSize=new Size(w,totalH);
   }
@@ -152,6 +178,10 @@ namespace AGDNS {
   protected override void OnShown(EventArgs e){
    base.OnShown(e);
    FitToWorkArea();
+   if(!ShowWithoutActivation&&defaultFocusButton!=null&&defaultFocusButton.Enabled&&defaultFocusButton.CanFocus){
+    ActiveControl=defaultFocusButton;
+    defaultFocusButton.Focus();
+   }
    if(Motion.Enabled&&!ShowWithoutActivation){
     long start=Stopwatch.GetTimestamp();
     Motion.Run(()=>{
@@ -167,19 +197,29 @@ namespace AGDNS {
    }
   }
   Func<bool> onEnter;
+  int choiceIndex=2;
+  internal int ChoiceResult=>choiceIndex;
   protected override bool ProcessCmdKey(ref Message msg,Keys key){
-   if(key==Keys.Escape){Close();return true;}
-   if(key==Keys.Enter&&onEnter!=null&&onEnter())return true;
+   if(key==Keys.Escape){DialogResult=DialogResult.Cancel;Close();return true;}
+   if(key==Keys.Enter){
+    if(ActiveControl==chromeClose){DialogResult=DialogResult.Cancel;Close();return true;}
+    if(ActiveControl is PillButton pb&&pb.Enabled&&msgButtons!=null&&Array.IndexOf(msgButtons,pb)>=0){
+     pb.InvokeOnClickForDialog();
+     return true;
+    }
+    if(onEnter!=null&&onEnter())return true;
+   }
    return base.ProcessCmdKey(ref msg,key);
   }
 
   static CompactDialog BuildAlertDialog(IWin32Window owner,string title,string message,string okText,bool danger){
    var dlg=CreateMessageDialog(owner,title,message);
-   var ok=new PillButton{Text=okText??(L.En?"OK":"Понятно"),Fill=danger?Theme.Danger:Theme.Accent,TabIndex=0};
+   var ok=new PillButton{Text=okText??(L.En?"OK":"Понятно"),Fill=danger?Theme.Danger:Theme.Accent,TabIndex=0,AccessibleRole=AccessibleRole.PushButton};
    ok.Click+=(_,__)=>{dlg.DialogResult=DialogResult.OK;dlg.Close();};
    dlg.Controls.Add(ok);
    dlg.msgButtons=new[]{ok};
    dlg.msgSingleRight=true;
+   dlg.defaultFocusButton=ok;
    dlg.LayoutMessageDialog();
    dlg.onEnter=()=>{dlg.DialogResult=DialogResult.OK;dlg.Close();return true;};
    return dlg;
@@ -187,15 +227,36 @@ namespace AGDNS {
 
   static CompactDialog BuildConfirmDialog(IWin32Window owner,string title,string message,string yesText,string noText,bool danger,bool defaultNo){
    var dlg=CreateMessageDialog(owner,title,message);
-   var no=new PillButton{Text=noText??(L.En?"Cancel":"Отмена"),Fill=Theme.Raised,TabIndex=defaultNo?0:1};
-   var yes=new PillButton{Text=yesText??(L.En?"Continue":"Продолжить"),Fill=danger?Theme.Danger:Theme.Accent,TabIndex=defaultNo?1:0};
+   var no=new PillButton{Text=noText??(L.En?"Cancel":"Отмена"),Fill=Theme.Raised,TabIndex=defaultNo?0:1,AccessibleRole=AccessibleRole.PushButton};
+   var yes=new PillButton{Text=yesText??(L.En?"Continue":"Продолжить"),Fill=danger?Theme.Danger:Theme.Accent,TabIndex=defaultNo?1:0,AccessibleRole=AccessibleRole.PushButton};
    no.Click+=(_,__)=>{dlg.DialogResult=DialogResult.Cancel;dlg.Close();};
    yes.Click+=(_,__)=>{dlg.DialogResult=DialogResult.OK;dlg.Close();};
    dlg.Controls.Add(no);dlg.Controls.Add(yes);
    dlg.msgButtons=new[]{no,yes};
    dlg.msgSingleRight=false;
+   dlg.defaultFocusButton=defaultNo?no:yes;
    dlg.LayoutMessageDialog();
    dlg.onEnter=()=>{dlg.DialogResult=defaultNo?DialogResult.Cancel:DialogResult.OK;dlg.Close();return true;};
+   return dlg;
+  }
+
+  static CompactDialog BuildChoose3Dialog(IWin32Window owner,string title,string message,string primaryText,string secondaryText,string cancelText,bool primaryDanger,int defaultButtonIndex){
+   var dlg=CreateMessageDialog(owner,title,message);
+   dlg.msgLogicalWidth=410;
+   dlg.choiceIndex=2;
+   var b0=new PillButton{Text=primaryText??(L.En?"Continue":"Продолжить"),Fill=primaryDanger?Theme.Danger:Theme.Accent,TabIndex=0,AccessibleRole=AccessibleRole.PushButton};
+   var b1=new PillButton{Text=secondaryText??(L.En?"Check again":"Проверить снова"),Fill=Theme.Raised,TabIndex=1,AccessibleRole=AccessibleRole.PushButton};
+   var b2=new PillButton{Text=cancelText??(L.En?"Cancel":"Отмена"),Fill=Theme.Raised,TabIndex=2,AccessibleRole=AccessibleRole.PushButton};
+   b0.Click+=(_,__)=>{dlg.choiceIndex=0;dlg.DialogResult=DialogResult.Yes;dlg.Close();};
+   b1.Click+=(_,__)=>{dlg.choiceIndex=1;dlg.DialogResult=DialogResult.Retry;dlg.Close();};
+   b2.Click+=(_,__)=>{dlg.choiceIndex=2;dlg.DialogResult=DialogResult.Cancel;dlg.Close();};
+   dlg.Controls.Add(b0);dlg.Controls.Add(b1);dlg.Controls.Add(b2);
+   dlg.msgButtons=new[]{b0,b1,b2};
+   dlg.msgStackedButtons=true;
+   int safeIdx=Math.Clamp(defaultButtonIndex,0,2);
+   dlg.defaultFocusButton=dlg.msgButtons[safeIdx];
+   dlg.LayoutMessageDialog();
+   dlg.onEnter=()=>{dlg.msgButtons[safeIdx].InvokeOnClickForDialog();return true;};
    return dlg;
   }
 
@@ -207,6 +268,14 @@ namespace AGDNS {
   public static bool Confirm(IWin32Window owner,string title,string message,string yesText=null,string noText=null,bool danger=false,bool defaultNo=false){
    using var dlg=BuildConfirmDialog(owner,title,message,yesText,noText,danger,defaultNo);
    return dlg.ShowDialog(owner)==DialogResult.OK;
+  }
+
+  public static int Choose3(IWin32Window owner,string title,string message,string primaryText,string secondaryText,string cancelText,bool primaryDanger=false,int defaultButtonIndex=2){
+   using var dlg=BuildChoose3Dialog(owner,title,message,primaryText,secondaryText,cancelText,primaryDanger,defaultButtonIndex);
+   var r=dlg.ShowDialog(owner);
+   if(r==DialogResult.Yes)return 0;
+   if(r==DialogResult.Retry)return 1;
+   return 2;
   }
 
   static CompactDialog CreateMessageDialog(IWin32Window owner,string title,string message){
@@ -232,6 +301,11 @@ namespace AGDNS {
    BuildConfirmDialog(owner,title,message,yesText,noText,danger,defaultNo);
   internal static CompactDialog CreateAlertForTest(IWin32Window owner,string title,string message,string okText=null,bool danger=false)=>
    BuildAlertDialog(owner,title,message,okText,danger);
+  internal static CompactDialog CreateChoose3ForTest(IWin32Window owner,string title,string message,string primaryText,string secondaryText,string cancelText,bool primaryDanger=false,int defaultButtonIndex=2)=>
+   BuildChoose3Dialog(owner,title,message,primaryText,secondaryText,cancelText,primaryDanger,defaultButtonIndex);
+  internal PillButton DefaultFocusButtonForTest=>defaultFocusButton;
+  internal Control ChromeCloseForTest=>chromeClose;
+  internal bool DispatchKeyForTest(Keys key){var m=new Message();return ProcessCmdKey(ref m,key);}
   internal void RelayoutMessageForTest(float scaleOverride=0f)=>LayoutMessageDialog(scaleOverride);
   internal Rectangle MessageBodyBoundsForTest=>msgBody?.Bounds??Rectangle.Empty;
   internal Rectangle[] MessageButtonBoundsForTest=>msgButtons?.Select(b=>b.Bounds).ToArray()??Array.Empty<Rectangle>();

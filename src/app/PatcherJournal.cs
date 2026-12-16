@@ -40,7 +40,9 @@ namespace AGDNS {
   const uint FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
   const uint FILE_FLAG_WRITE_THROUGH = 0x80000000;
   const uint TH32CS_SNAPPROCESS = 0x00000002;
+  const uint PROCESS_TERMINATE = 0x0001;
   const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+  const uint SYNCHRONIZE = 0x00100000;
   const int FileAttributeTagInfo = 9;
   const int ERROR_ACCESS_DENIED = 5;
   const int ERROR_SHARING_VIOLATION = 32;
@@ -84,6 +86,324 @@ namespace AGDNS {
   [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
   static extern bool QueryFullProcessImageNameW(SafeFileHandle hProcess, uint dwFlags, StringBuilder lpExeName, ref uint lpdwSize);
 
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool TerminateProcess(SafeFileHandle hProcess, uint uExitCode);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern uint WaitForSingleObject(SafeFileHandle hHandle, uint dwMilliseconds);
+
+  internal sealed record RunningAntigravityProcess(uint Pid, string Name, string Path, string ParentName, string Category);
+
+  static readonly Regex AntigravityLsExeRegex = new Regex(@"^language_server(?:_[a-z0-9_]+)?\.exe$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+  internal static bool IsOwnAgdnsProcess(uint pid, string name, string path, uint currentPid, string currentExePath) {
+   if (pid == 0 || pid == currentPid) return true;
+   if (!string.IsNullOrWhiteSpace(currentExePath) && !string.IsNullOrWhiteSpace(path)) {
+    try {
+     if (string.Equals(Path.GetFullPath(path), Path.GetFullPath(currentExePath), StringComparison.OrdinalIgnoreCase)) return true;
+    } catch { }
+   }
+   string stem = Path.GetFileNameWithoutExtension(string.IsNullOrWhiteSpace(name) ? (path ?? "") : name);
+   if (string.IsNullOrWhiteSpace(stem)) return false;
+   return stem.Equals("AGDNS", StringComparison.OrdinalIgnoreCase) ||
+          stem.StartsWith("AGDNS-", StringComparison.OrdinalIgnoreCase) ||
+          stem.Equals("AntigravityDnsUnlocker", StringComparison.OrdinalIgnoreCase) ||
+          stem.Equals("AntigravityGeminiDns", StringComparison.OrdinalIgnoreCase) ||
+          stem.Equals("Antigravity-Gemini DNS", StringComparison.OrdinalIgnoreCase);
+  }
+
+  static string TryQueryProcessImagePath(uint pid) {
+   try {
+    using var proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+    if (proc == null || proc.IsInvalid) return null;
+    var sb = new StringBuilder(1024);
+    uint len = (uint)sb.Capacity;
+    if (QueryFullProcessImageNameW(proc, 0, sb, ref len) && len > 0) {
+     return sb.ToString(0, (int)len);
+    }
+   } catch { }
+   return null;
+  }
+
+  static List<(uint Pid, uint ParentPid, string Name, string Path)> CaptureProcessSnapshot() {
+   var list = new List<(uint Pid, uint ParentPid, string Name, string Path)>();
+   try {
+    using var snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == null || snap.IsInvalid) return list;
+    var entry = new PROCESSENTRY32W { dwSize = (uint)Marshal.SizeOf<PROCESSENTRY32W>() };
+    if (!Process32FirstW(snap, ref entry)) return list;
+    do {
+     if (entry.th32ProcessID == 0) continue;
+     string p = TryQueryProcessImagePath(entry.th32ProcessID);
+     list.Add((entry.th32ProcessID, entry.th32ParentProcessID, entry.szExeFile ?? (string.IsNullOrEmpty(p) ? "" : Path.GetFileName(p)), p ?? ""));
+    } while (Process32NextW(snap, ref entry));
+   } catch { }
+   return list;
+  }
+
+  static readonly HashSet<string> UnsafeSharedDirNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+   "users", "desktop", "downloads", "documents", "program files", "program files (x86)", "programdata", "windows", "temp", "tmp", "appdata", "local", "roaming", "programs"
+  };
+
+  internal static string DeriveElectronAppRoot(string canonicalPath) {
+   if (string.IsNullOrWhiteSpace(canonicalPath)) return null;
+   string dir = Path.GetDirectoryName(canonicalPath);
+   for (int depth = 0; depth < 6 && !string.IsNullOrEmpty(dir); depth++) {
+    if (string.Equals(Path.GetFileName(dir), "resources", StringComparison.OrdinalIgnoreCase)) {
+     string parent = Path.GetDirectoryName(dir);
+     if (string.IsNullOrEmpty(parent)) return null;
+     string normalized = parent.TrimEnd('\\') + "\\";
+     string root = Path.GetPathRoot(parent);
+     if (!string.IsNullOrEmpty(root) && string.Equals(normalized, root.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)) return null;
+     string leaf = Path.GetFileName(parent.TrimEnd('\\'));
+     if (string.IsNullOrWhiteSpace(leaf) || UnsafeSharedDirNames.Contains(leaf)) return null;
+     string grandParentLeaf = Path.GetFileName((Path.GetDirectoryName(parent.TrimEnd('\\')) ?? "").TrimEnd('\\'));
+     bool namedAntigravity = leaf.IndexOf("antigravity", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             (leaf.StartsWith("app-", StringComparison.OrdinalIgnoreCase) &&
+                              grandParentLeaf.IndexOf("antigravity", StringComparison.OrdinalIgnoreCase) >= 0);
+     if (!namedAntigravity) return null;
+     return normalized;
+    }
+    dir = Path.GetDirectoryName(dir);
+   }
+   return null;
+  }
+
+  internal static List<RunningAntigravityProcess> FindRunningAntigravityProcesses(
+   string targetPath,
+   IEnumerable<string> additionalPaths = null,
+   bool includeHostWide = true
+  ) {
+   string localApp = null;
+   try { localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData); } catch { }
+   return FindRunningAntigravityProcessesFromSnapshot(
+    CaptureProcessSnapshot(),
+    (uint)Environment.ProcessId,
+    Environment.ProcessPath,
+    targetPath,
+    additionalPaths,
+    localApp,
+    includeHostWide
+   );
+  }
+
+  internal static List<RunningAntigravityProcess> FindRunningAntigravityProcessesFromSnapshot(
+   IEnumerable<(uint Pid, uint ParentPid, string Name, string Path)> snapshot,
+   uint currentPid,
+   string currentExePath,
+   string targetPath,
+   IEnumerable<string> additionalPaths,
+   string localAppData,
+   bool includeHostWide
+  ) {
+   var rows = snapshot?.ToList() ?? new List<(uint Pid, uint ParentPid, string Name, string Path)>();
+   var hits = new List<RunningAntigravityProcess>();
+   if (rows.Count == 0) return hits;
+
+   var exactTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+   var appRoots = new List<string>();
+   void AddTarget(string raw) {
+    if (string.IsNullOrWhiteSpace(raw)) return;
+    try {
+     string full = Path.GetFullPath(raw);
+     exactTargets.Add(full);
+     string ar = DeriveElectronAppRoot(full);
+     if (!string.IsNullOrEmpty(ar) && !appRoots.Contains(ar, StringComparer.OrdinalIgnoreCase)) appRoots.Add(ar);
+    } catch { }
+   }
+   AddTarget(targetPath);
+   if (additionalPaths != null) {
+    foreach (string extra in additionalPaths) AddTarget(extra);
+   }
+
+   // Build own AGDNS process tree so we never touch our own child processes (e.g. network-worker, powershell).
+   var agdnsPids = new HashSet<uint> { currentPid };
+   foreach (var r in rows) {
+    if (IsOwnAgdnsProcess(r.Pid, r.Name, r.Path, currentPid, currentExePath)) agdnsPids.Add(r.Pid);
+   }
+   bool expandedAgdns = true;
+   while (expandedAgdns) {
+    expandedAgdns = false;
+    foreach (var r in rows) {
+     if (!agdnsPids.Contains(r.Pid) && agdnsPids.Contains(r.ParentPid)) {
+      agdnsPids.Add(r.Pid);
+      expandedAgdns = true;
+     }
+    }
+   }
+
+   var pidNames = new Dictionary<uint, string>();
+   foreach (var r in rows) {
+    if (r.Pid != 0 && !string.IsNullOrWhiteSpace(r.Name)) pidNames[r.Pid] = r.Name;
+   }
+
+   var matchedPids = new Dictionary<uint, (string Name, string Path, uint ParentPid, string Category)>();
+   var electronHostPids = new HashSet<uint>();
+
+   foreach (var r in rows) {
+    if (agdnsPids.Contains(r.Pid) || string.IsNullOrWhiteSpace(r.Path)) continue;
+    string procPath;
+    try { procPath = Path.GetFullPath(r.Path); } catch { continue; }
+    string exeName = string.IsNullOrWhiteSpace(r.Name) ? Path.GetFileName(procPath) : r.Name;
+
+    string category = null;
+    if (exactTargets.Contains(procPath)) {
+     category = "target";
+    } else if (appRoots.Any(ar => procPath.StartsWith(ar, StringComparison.OrdinalIgnoreCase))) {
+     category = "electron";
+    } else if (includeHostWide) {
+     if (exeName.Equals("Antigravity.exe", StringComparison.OrdinalIgnoreCase)) {
+      category = "desktop";
+      electronHostPids.Add(r.Pid);
+     } else if (exeName.Equals("Antigravity IDE.exe", StringComparison.OrdinalIgnoreCase) ||
+                exeName.Equals("AntigravityIDE.exe", StringComparison.OrdinalIgnoreCase)) {
+      category = "ide";
+      electronHostPids.Add(r.Pid);
+     } else if (AntigravityLsExeRegex.IsMatch(exeName) &&
+                (procPath.IndexOf("antigravity", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 procPath.IndexOf(@"\.gemini\", StringComparison.OrdinalIgnoreCase) >= 0)) {
+      category = "language_server";
+     } else if (exeName.Equals("agy.exe", StringComparison.OrdinalIgnoreCase) &&
+                (procPath.IndexOf(@"\.gemini\", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 procPath.IndexOf(@"\agy\", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 procPath.IndexOf(@"\.antigravity\", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 procPath.IndexOf("antigravity", StringComparison.OrdinalIgnoreCase) >= 0)) {
+      category = "cli";
+     } else if ((procPath.IndexOf(@"-updater\pending\", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                 procPath.IndexOf("antigravity", StringComparison.OrdinalIgnoreCase) >= 0) ||
+                (procPath.EndsWith(@"-updater\installer.exe", StringComparison.OrdinalIgnoreCase) &&
+                 procPath.IndexOf("antigravity", StringComparison.OrdinalIgnoreCase) >= 0) ||
+                (!string.IsNullOrWhiteSpace(localAppData) &&
+                 procPath.StartsWith(localAppData.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase) &&
+                 procPath.Substring(localAppData.TrimEnd('\\').Length + 1).IndexOf("antigravity", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                 (exeName.Equals("Update.exe", StringComparison.OrdinalIgnoreCase) || exeName.Equals("Squirrel.exe", StringComparison.OrdinalIgnoreCase)))) {
+      category = "updater";
+     }
+    }
+
+    if (category != null) {
+     if (category == "electron" &&
+         (exeName.Equals("Antigravity.exe", StringComparison.OrdinalIgnoreCase) ||
+          exeName.Equals("Antigravity IDE.exe", StringComparison.OrdinalIgnoreCase))) {
+      electronHostPids.Add(r.Pid);
+     }
+     matchedPids[r.Pid] = (exeName, procPath, r.ParentPid, category);
+    }
+   }
+
+   // Include direct/transitive child processes of confirmed Antigravity Desktop/IDE Electron hosts (renderers/gpu/workers),
+   // strictly excluding AGDNS processes.
+   if (includeHostWide && electronHostPids.Count > 0) {
+    bool added = true;
+    while (added) {
+     added = false;
+     foreach (var r in rows) {
+      if (agdnsPids.Contains(r.Pid) || matchedPids.ContainsKey(r.Pid) || string.IsNullOrWhiteSpace(r.Path)) continue;
+      if (electronHostPids.Contains(r.ParentPid)) {
+       string procPath;
+       try { procPath = Path.GetFullPath(r.Path); } catch { continue; }
+       string exeName = string.IsNullOrWhiteSpace(r.Name) ? Path.GetFileName(procPath) : r.Name;
+       if (exeName.Equals("Antigravity.exe", StringComparison.OrdinalIgnoreCase) ||
+           exeName.Equals("Antigravity IDE.exe", StringComparison.OrdinalIgnoreCase) ||
+           AntigravityLsExeRegex.IsMatch(exeName) ||
+           exeName.Equals("agy.exe", StringComparison.OrdinalIgnoreCase) ||
+           procPath.IndexOf("antigravity", StringComparison.OrdinalIgnoreCase) >= 0) {
+        matchedPids[r.Pid] = (exeName, procPath, r.ParentPid, "child");
+        electronHostPids.Add(r.Pid);
+        added = true;
+       }
+      }
+     }
+    }
+   }
+
+   foreach (var kv in matchedPids.OrderBy(k => k.Value.Category == "desktop" || k.Value.Category == "ide" ? 0 : 1).ThenBy(k => k.Value.Name, StringComparer.OrdinalIgnoreCase).ThenBy(k => k.Key)) {
+    string parent = null;
+    if (pidNames.TryGetValue(kv.Value.ParentPid, out string pn) &&
+        !string.Equals(pn, kv.Value.Name, StringComparison.OrdinalIgnoreCase) &&
+        (pn.IndexOf("antigravity", StringComparison.OrdinalIgnoreCase) >= 0 || pn.IndexOf("agy", StringComparison.OrdinalIgnoreCase) >= 0)) {
+     parent = Path.GetFileNameWithoutExtension(pn);
+    }
+    hits.Add(new RunningAntigravityProcess(kv.Key, kv.Value.Name, kv.Value.Path, parent, kv.Value.Category));
+   }
+   return hits;
+  }
+
+  internal static bool IsSafeConfirmedAntigravityProcess(uint pid, string expectedPath) {
+   uint currentPid = (uint)Environment.ProcessId;
+   if (pid == 0 || pid == currentPid || string.IsNullOrWhiteSpace(expectedPath)) return false;
+   string livePath = TryQueryProcessImagePath(pid);
+   if (string.IsNullOrWhiteSpace(livePath)) return false;
+   if (IsOwnAgdnsProcess(pid, Path.GetFileName(livePath), livePath, currentPid, Environment.ProcessPath)) return false;
+   try {
+    return string.Equals(Path.GetFullPath(livePath), Path.GetFullPath(expectedPath), StringComparison.OrdinalIgnoreCase);
+   } catch {
+    return false;
+   }
+  }
+
+  internal static void RequestGracefulClose(IEnumerable<RunningAntigravityProcess> processes) {
+   if (processes == null) return;
+   foreach (var item in processes) {
+    if (!IsSafeConfirmedAntigravityProcess(item.Pid, item.Path)) continue;
+    try {
+     using var proc = System.Diagnostics.Process.GetProcessById((int)item.Pid);
+     if (!proc.HasExited && proc.MainWindowHandle != IntPtr.Zero) {
+      proc.CloseMainWindow();
+     }
+    } catch { }
+   }
+  }
+
+  static string TryQueryProcessImagePathFromHandle(SafeFileHandle handle) {
+   if (handle == null || handle.IsInvalid) return null;
+   try {
+    var sb = new StringBuilder(1024);
+    uint len = (uint)sb.Capacity;
+    if (QueryFullProcessImageNameW(handle, 0, sb, ref len) && len > 0) return sb.ToString();
+   } catch { }
+   return null;
+  }
+
+  internal static (int Killed, List<RunningAntigravityProcess> Failed) ForceTerminateConfirmed(IEnumerable<RunningAntigravityProcess> processes) {
+   int killed = 0;
+   var failed = new List<RunningAntigravityProcess>();
+   if (processes == null) return (0, failed);
+   uint currentPid = (uint)Environment.ProcessId;
+   string currentExe = Environment.ProcessPath;
+   foreach (var item in processes) {
+    if (item == null || item.Pid == 0 || item.Pid == currentPid || string.IsNullOrWhiteSpace(item.Path)) continue;
+    string expectedFull;
+    try { expectedFull = Path.GetFullPath(item.Path); } catch { continue; }
+    // Open a single handle for verification + termination to eliminate PID-reuse TOCTOU.
+    using var h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE, false, item.Pid);
+    if (h == null || h.IsInvalid) {
+     int err = Marshal.GetLastWin32Error();
+     // ERROR_INVALID_PARAMETER (87) means process already exited; access denied / other errors mean we failed to terminate.
+     if (err != 87 && IsSafeConfirmedAntigravityProcess(item.Pid, expectedFull)) {
+      failed.Add(item);
+     }
+     continue;
+    }
+    string livePath = TryQueryProcessImagePathFromHandle(h);
+    if (string.IsNullOrWhiteSpace(livePath)) continue;
+    if (IsOwnAgdnsProcess(item.Pid, Path.GetFileName(livePath), livePath, currentPid, currentExe)) continue;
+    string liveFull;
+    try { liveFull = Path.GetFullPath(livePath); } catch { continue; }
+    if (!string.Equals(liveFull, expectedFull, StringComparison.OrdinalIgnoreCase)) continue;
+    if (TerminateProcess(h, 1)) {
+     WaitForSingleObject(h, 1500);
+     killed++;
+    } else {
+     // Re-check if already signaled (exited right before TerminateProcess).
+     if (WaitForSingleObject(h, 0) != 0) {
+      failed.Add(item);
+     }
+    }
+   }
+   return (killed, failed);
+  }
+
   internal static List<(uint Pid, string Name, string Path)> FindRunningProcessesUsingPath(
    string targetPath,
    bool includeParentElectronApp = false,
@@ -110,20 +430,7 @@ namespace AGDNS {
    string canonicalTarget;
    try { canonicalTarget = Path.GetFullPath(targetPath); } catch { return hits; }
 
-   string appRoot = null;
-   if (includeParentElectronApp) {
-    // Walk up from ...\resources\app\out\main.js (or ...\resources\app\main.js) to the Electron install root containing the host .exe.
-    string dir = Path.GetDirectoryName(canonicalTarget);
-    for (int depth = 0; depth < 4 && !string.IsNullOrEmpty(dir); depth++) {
-     string name = Path.GetFileName(dir);
-     if (string.Equals(name, "resources", StringComparison.OrdinalIgnoreCase)) {
-      appRoot = Path.GetDirectoryName(dir);
-      break;
-     }
-     dir = Path.GetDirectoryName(dir);
-    }
-    if (!string.IsNullOrEmpty(appRoot)) appRoot = appRoot.TrimEnd('\\') + "\\";
-   }
+   string appRoot = includeParentElectronApp ? DeriveElectronAppRoot(canonicalTarget) : null;
 
    string localApp = null;
    if (includeUpdater) {
@@ -156,6 +463,7 @@ namespace AGDNS {
       }
      } catch { }
      if (string.IsNullOrEmpty(procPath)) continue;
+     if (IsOwnAgdnsProcess(entry.th32ProcessID, entry.szExeFile, procPath, currentPid, Environment.ProcessPath)) continue;
 
      bool matched = string.Equals(procPath, canonicalTarget, StringComparison.OrdinalIgnoreCase);
      if (!matched && !string.IsNullOrEmpty(appRoot) && procPath.StartsWith(appRoot, StringComparison.OrdinalIgnoreCase)) {
@@ -164,7 +472,8 @@ namespace AGDNS {
      if (!matched && includeUpdater && !string.IsNullOrEmpty(localApp) &&
          procPath.StartsWith(localApp, StringComparison.OrdinalIgnoreCase) &&
          procPath.IndexOf("antigravity", StringComparison.OrdinalIgnoreCase) >= 0 &&
-         procPath.IndexOf("-updater\\pending\\", StringComparison.OrdinalIgnoreCase) >= 0) {
+         (procPath.IndexOf("-updater\\pending\\", StringComparison.OrdinalIgnoreCase) >= 0 ||
+          procPath.EndsWith("-updater\\installer.exe", StringComparison.OrdinalIgnoreCase))) {
       matched = true;
      }
      if (matched) {
@@ -432,7 +741,14 @@ namespace AGDNS {
 
   static bool HasAccess(FileSystemSecurity security, WindowsIdentity identity, FileSystemRights required) {
    var sids = new HashSet<string>(StringComparer.Ordinal);
-   if (identity.User != null) sids.Add(identity.User.Value);
+   if (identity.User != null) {
+    sids.Add(identity.User.Value);
+    try {
+     if (security.GetOwner(typeof(SecurityIdentifier)) is SecurityIdentifier ownerSid && ownerSid == identity.User) {
+      sids.Add("S-1-3-4"); // OWNER RIGHTS well-known SID applies when the current user owns the object.
+     }
+    } catch { }
+   }
    if (identity.Groups != null) {
     foreach (var g in identity.Groups) sids.Add(g.Value);
    }
@@ -491,6 +807,22 @@ namespace AGDNS {
    if (File.Exists(canonical)) {
     VerifyNoReparseInPath(canonical, allowMissingTail: false);
    }
+
+   // Proactive free-space check before staging large binaries so low-disk failures fail fast and cleanly.
+   try {
+    string root = Path.GetPathRoot(dir);
+    if (!string.IsNullOrWhiteSpace(root) && !root.StartsWith(@"\\", StringComparison.Ordinal)) {
+     var di = new DriveInfo(root);
+     if (di.IsReady) {
+      long required = data.LongLength + (data.LongLength > 1024L * 1024L ? 8L * 1024L * 1024L : 64L * 1024L);
+      if (di.AvailableFreeSpace < required) {
+       throw new PatcherException(PatcherCodes.InsufficientSpace, L.T("Недостаточно места на диске для записи файла."));
+      }
+     }
+    }
+   } catch (PatcherException) {
+    throw;
+   } catch { }
 
    // Best-effort sweep of stale orphaned temp files (>10 min old) from interrupted prior writes.
    try {
@@ -553,6 +885,8 @@ namespace AGDNS {
         File.Move(tempPath, canonical, overwrite: true);
        }
        break;
+      } catch (IOException ex) when ((ex.HResult & 0xffff) == ERROR_DISK_FULL || (ex.HResult & 0xffff) == ERROR_HANDLE_DISK_FULL) {
+       throw new PatcherException(PatcherCodes.InsufficientSpace, L.T("Недостаточно места на диске для записи файла."), ex);
       } catch (IOException ex) when ((ex.HResult & 0xffff) == ERROR_SHARING_VIOLATION || (ex.HResult & 0xffff) == ERROR_LOCK_VIOLATION || (ex.HResult & 0xffff) == 1175 || (ex.HResult & 0xffff) == 1176) {
        if (replaceAttempt >= 2) {
         throw new PatcherException(PatcherCodes.TargetInUse, "Target file became locked before atomic replace: " + canonical, ex);
@@ -613,7 +947,7 @@ namespace AGDNS {
   );
 
   public static string UserVaultRoot => Path.Combine(
-   Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+   AppPaths.SafeLocalAppData(),
    AppIdentity.StorageName,
    "patcher"
   );
@@ -798,8 +1132,13 @@ namespace AGDNS {
     return new PatchJournalSnapshot(new PatchJournalDocument(), "", 0);
    }
    byte[] bytes = PatcherNativeIo.ReadAllBytesSafe(JournalPath, out string sha);
-   string text = new UTF8Encoding(false, true).GetString(bytes);
-   var doc = JsonSerializer.Deserialize<PatchJournalDocument>(text, PatcherJson.Options);
+   PatchJournalDocument doc;
+   try {
+    string text = new UTF8Encoding(false, true).GetString(bytes);
+    doc = JsonSerializer.Deserialize<PatchJournalDocument>(text, PatcherJson.Options);
+   } catch (Exception ex) when (ex is JsonException || ex is DecoderFallbackException || ex is ArgumentException) {
+    throw new PatcherException(PatcherCodes.VaultCasMismatch, "Patcher journal JSON is corrupted or unreadable.", ex);
+   }
    if (doc == null || doc.Schema != 1 || doc.Entries == null) {
     throw new PatcherException(PatcherCodes.VaultCasMismatch, "Patcher journal format or schema is invalid.");
    }
@@ -930,7 +1269,7 @@ namespace AGDNS {
   internal static readonly TimeSpan StartGrace = TimeSpan.FromSeconds(30);
 
   public static string DefaultPendingRoot => Path.Combine(
-   Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+   AppPaths.SafeLocalAppData(),
    AppIdentity.StorageName,
    "patcher-pending"
   );

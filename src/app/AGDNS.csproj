@@ -6,7 +6,7 @@
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>disable</Nullable>
     <AssemblyName>AGDNS</AssemblyName>
-    <Version>1.2.4</Version>
+    <Version>1.2.4.1</Version>
     <Product>AGDNS</Product>
     <AssemblyTitle>AGDNS</AssemblyTitle>
     <Authors>narechiyaprincess</Authors>

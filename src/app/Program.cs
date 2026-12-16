@@ -864,7 +864,7 @@ namespace AGDNS {
     }finally{Recovery.ReleaseCompletedChildren();}
    }catch(System.ComponentModel.Win32Exception ex) when(ex.NativeErrorCode==1223){PendingElevation.Clear(id);return(1223,JsonSerializer.Serialize(new{State="Operation cancelled",Code="UAC_CANCELLED",Note="No elevated operation was started"},JsonOptions));}
   }
-  public static string Receipt=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),AppIdentity.StorageName,"last-operation.json");
+  public static string Receipt=Path.Combine(AppPaths.SafeLocalAppData(),AppIdentity.StorageName,"last-operation.json");
   static void SaveReport(string output) {Directory.CreateDirectory(Path.GetDirectoryName(Receipt));if(output.Length<=262144)File.WriteAllText(Receipt,output,new UTF8Encoding(false));}
   // Never reuse an engine or shell exit code for this pre-engine IPC result.
   internal const int MutationAdmissionRejectedExit=0x41474401;

@@ -694,14 +694,19 @@ namespace AGDNS {
 
     // 12. BuiltIn clean-room rules: Antigravity (x64 PE + ASAR), Antigravity IDE (regex JS + Electron cache), CliAgy (.gemini/bin + agy.version.json + PE arch gating).
     {
-     Check(PatchRuleCatalog.BuiltIn.Rules.Length == 6 &&
+     Check(PatchRuleCatalog.BuiltIn.Rules.Length == 11 &&
            PatchRuleCatalog.BuiltIn.Find("antigravity-ls-region-x64") != null &&
            PatchRuleCatalog.BuiltIn.Find("antigravity-ls-region-240-x64") != null &&
+           PatchRuleCatalog.BuiltIn.Find("antigravity-ls-region-241-x64") != null &&
+           PatchRuleCatalog.BuiltIn.Find("antigravity-ls-field-rename") != null &&
            PatchRuleCatalog.BuiltIn.Find("antigravity-ide-region-js") != null &&
+           PatchRuleCatalog.BuiltIn.Find("antigravity-ide-ineligible-js") != null &&
            PatchRuleCatalog.BuiltIn.Find("agy-cli-eligibility-x64") != null &&
            PatchRuleCatalog.BuiltIn.Find("agy-cli-eligibility-1525-x64") != null &&
+           PatchRuleCatalog.BuiltIn.Find("agy-cli-region-1530-x64") != null &&
+           PatchRuleCatalog.BuiltIn.Find("agy-cli-field-rename") != null &&
            PatchRuleCatalog.BuiltIn.Find("agy-cli-eligibility-1530-x64") != null,
-      "patcher built-in: all 6 clean-room verified rules are registered and validated");
+      "patcher built-in: all 11 clean-room verified rules are registered and validated");
 
      byte[] BuildSyntheticPe(ushort machine, byte[] payloadBytes) {
       // Minimal valid PE header: MZ at 0x00, e_lfanew = 0x80 at 0x3C, PE\0\0 + Machine at 0x80.
@@ -2048,6 +2053,403 @@ namespace AGDNS {
           "123-FP: IDE main.js regex handles whitespace/identifier variations and PatchedMarkerRegex cleanly");
         }
 
+        // 32b. AGDNS 1.2.4.1: resilient patcher for Antigravity 2.40+/2.41+, Antigravity IDE, and CLI (agy) 1.5.30+/1.5.31+.
+        {
+         var lsFtRule = PatchRuleCatalog.BuiltIn.Find("antigravity-ls-region-241-x64");
+         var lsFieldRule = PatchRuleCatalog.BuiltIn.Find("antigravity-ls-field-rename");
+         var agyFullRule = PatchRuleCatalog.BuiltIn.Find("agy-cli-region-1530-x64");
+         var agyFieldRule = PatchRuleCatalog.BuiltIn.Find("agy-cli-field-rename");
+         var ideFallbackRule = PatchRuleCatalog.BuiltIn.Find("antigravity-ide-ineligible-js");
+         Check(lsFtRule != null && lsFieldRule != null && agyFullRule != null && agyFieldRule != null && ideFallbackRule != null,
+          "1241-resilient: all primary and fallback rules are registered for Antigravity, IDE and CLI");
+
+         // Validator must reject duplicate identical variant signatures so copy-paste bugs fail at build/test time.
+         var dupVariantRule = new PatchRule(
+          "dup-var-check", PatchTargetId.Antigravity, "DupVar", "DupVar", "2.40.0", null,
+          PatchKind.BinaryFixedLength,
+          ImmutableArray.Create(new PatchByteSite(
+           "s1", "80 78 08 00 74 ?? 48 8B ?? 24 ?? 48 89 ?? 60", 0, "80 78 08 00 74 ??", "C6 40 08 01 90 90", false, "x64",
+           ImmutableArray.Create(
+            new PatchByteSiteVariant("v1", "80 78 08 00 74 ?? 48 8B ?? 24 ?? 48 89 ?? 60", 0, "80 78 08 00 74 ??", "C6 40 08 01 90 90", "x64")))),
+          ImmutableArray<PatchTextReplacement>.Empty);
+         Check(!PatchRuleCatalog.ValidateRule(dupVariantRule, out string dupErr) && dupErr.Contains("duplicate pattern signature"),
+          "1241-resilient: ValidateRule rejects duplicate byte-site variant signatures");
+
+         if (lsFtRule != null && lsFieldRule != null && agyFullRule != null && agyFieldRule != null && ideFallbackRule != null) {
+          byte[] BuildPeArch(ushort machine, params byte[][] chunks) {
+           int bodyLen = chunks.Sum(c => c.Length + 4);
+           byte[] pe = new byte[0x100 + bodyLen];
+           pe[0] = 0x4D; pe[1] = 0x5A;
+           BitConverter.GetBytes(0x80).CopyTo(pe, 0x3C);
+           pe[0x80] = 0x50; pe[0x81] = 0x45;
+           BitConverter.GetBytes(machine).CopyTo(pe, 0x84);
+           int off = 0x100;
+           foreach (var ch in chunks) {
+            Buffer.BlockCopy(ch, 0, pe, off, ch.Length);
+            off += ch.Length;
+            pe[off++] = 0x90; pe[off++] = 0x90; pe[off++] = 0xCC; pe[off++] = 0xCC;
+           }
+           return pe;
+          }
+          byte[] BuildPe64Ft(params byte[][] chunks) => BuildPeArch(0x8664, chunks);
+
+          // Real ls 2.41.1 bytes: Validate + checkFreeTier + unified sentinel + protobuf/JSON ineligible literals.
+          byte[] lsValidate241 = Convert.FromHexString("807808007447488B94248800000048895060488B94249000000048895068");
+          byte[] lsValidateDisp8Disp32 = Convert.FromHexString("807808007447488B54247848895060488B94249000000048895068");
+          byte[] lsValidateDisp32Disp8 = Convert.FromHexString("807808007447488B94248800000048895060488B54247848895068");
+          byte[] lsFreeTier241 = Convert.FromHexString("48894810488D0DBDD974094889484848895050C9C349FFC14D39C1");
+          byte[] lsSentinel241 = Convert.FromHexString("488D0552246509E8254CBCFDC6809800000001488D0D27EE74094889484883");
+          byte[] lsSentinelRdx = Convert.FromHexString("488D0552246509E8254CBCFDC6809800000001488D1527EE74094889504883");
+          byte[] lsSentinelRbx = Convert.FromHexString("488D0552246509E8254CBCFDC6809800000001488D1D27EE74094889584883");
+          byte[] lsField241 = Encoding.ASCII.GetBytes("xxineligibleyyineligible_tierszz");
+          byte[] pe241 = BuildPe64Ft(lsValidate241, lsFreeTier241, lsSentinel241, lsField241);
+
+          var ev241 = PatchRuleEvaluator.Evaluate(lsFtRule, pe241, "2.41.1");
+          Check(ev241.Compatible && ev241.Edits.Length == 5 &&
+                PatchRuleEvaluator.Evaluate(lsFtRule, ev241.PredictedBytes, "2.41.1").IsAlreadyPatched,
+           "1241-ls: 2.41.1 Validate+checkFreeTier+sentinel+2 field renames match uniquely, apply cleanly and recognize patched state");
+          // Verify fixed disp8-disp32-rax, disp32-disp8-rax, and sentinel lea-rdx / lea-rbx variants match without ambiguity!
+          Check(PatchRuleEvaluator.Evaluate(lsFtRule, BuildPe64Ft(lsValidateDisp8Disp32, lsFreeTier241, lsSentinelRdx, lsField241), "2.42.0").Compatible &&
+                PatchRuleEvaluator.Evaluate(lsFtRule, BuildPe64Ft(lsValidateDisp32Disp8, lsFreeTier241, lsSentinelRbx, lsField241), "2.42.0").Compatible,
+           "1241-ls: disp8-disp32-rax, disp32-disp8-rax and sentinel lea-rdx/lea-rbx variants match cleanly");
+          Check(!PatchRuleEvaluator.Evaluate(lsFtRule, pe241, "2.39.0").Compatible &&
+                PatchRuleEvaluator.Evaluate(lsFtRule, pe241, "2.40.0").Compatible &&
+                PatchRuleEvaluator.Evaluate(lsFtRule, pe241, "2.41.1").Compatible &&
+                !PatchRuleEvaluator.Evaluate(lsFtRule, pe241, null).Compatible &&
+                !PatchRuleEvaluator.Evaluate(lsFtRule, BuildPe64Ft(lsValidate241, lsFreeTier241, lsFreeTier241), "2.41.1").Compatible,
+           "1241-ls: version gate 2.40.0+ (rejects 2.39/unknown) and duplicate free-tier site fails closed");
+
+          // Partial patch checks: 1-site, 2-site, and 3-site code-only patches all fail closed for 241 rule.
+          byte[] pePartial = (byte[])pe241.Clone();
+          Buffer.BlockCopy(ev241.Edits[0].ReplacementBytes, 0, pePartial, ev241.Edits[0].Offset, ev241.Edits[0].ReplacementBytes.Length);
+          var evPartial = PatchRuleEvaluator.Evaluate(lsFtRule, pePartial, "2.41.1");
+          byte[] pePartial2 = (byte[])pe241.Clone();
+          Buffer.BlockCopy(ev241.Edits[0].ReplacementBytes, 0, pePartial2, ev241.Edits[0].Offset, ev241.Edits[0].ReplacementBytes.Length);
+          Buffer.BlockCopy(ev241.Edits[1].ReplacementBytes, 0, pePartial2, ev241.Edits[1].Offset, ev241.Edits[1].ReplacementBytes.Length);
+          var evPartial2 = PatchRuleEvaluator.Evaluate(lsFtRule, pePartial2, "2.41.1");
+          byte[] pePartial3 = (byte[])pe241.Clone();
+          foreach (var e in ev241.Edits.Where(e => e.SiteId != "ls-ineligible-field-x64"))
+           Buffer.BlockCopy(e.ReplacementBytes, 0, pePartial3, e.Offset, e.ReplacementBytes.Length);
+          var evPartial3 = PatchRuleEvaluator.Evaluate(lsFtRule, pePartial3, "2.41.1");
+          Check(!evPartial.Compatible && evPartial.IsPartial && evPartial.ReasonCode == PatcherCodes.PartialPatchDetected &&
+                !evPartial2.Compatible && evPartial2.IsPartial && evPartial2.ReasonCode == PatcherCodes.PartialPatchDetected &&
+                !evPartial3.Compatible && evPartial3.IsPartial && evPartial3.ReasonCode == PatcherCodes.PartialPatchDetected,
+           "1241-ls: 1-site, 2-site and 3-site partial patches all report PartialPatchDetected under 241 rule");
+
+          // Clean-room field rename verification: "ineligible" -> "agdnsfield", architecture-independent (x64 & arm64).
+          Check(lsFieldRule.IsFallback && lsFtRule.ByteSites.Any(s => s.SiteId == "ls-ineligible-field-x64" && s.AllowMultiple) &&
+                lsFieldRule.ByteSites.Length == 1 && lsFieldRule.ByteSites[0].AllowMultiple && lsFieldRule.ByteSites[0].Architecture == "any" &&
+                Encoding.ASCII.GetString(Convert.FromHexString(lsFieldRule.ByteSites[0].ExpectedOriginalHex.Replace(" ", ""))) == "ineligible" &&
+                Encoding.ASCII.GetString(Convert.FromHexString(lsFieldRule.ByteSites[0].ReplacementHex.Replace(" ", ""))) == "agdnsfield",
+           "1241-field: universal fallback rule decodes to clean-room ineligible -> agdnsfield with AllowMultiple and Architecture=any");
+          var evField = PatchRuleEvaluator.Evaluate(lsFieldRule, pe241, "2.41.1");
+          string fieldPred = Encoding.ASCII.GetString(evField.PredictedBytes ?? Array.Empty<byte>());
+          var evFieldArm = PatchRuleEvaluator.Evaluate(lsFieldRule, BuildPeArch(0xAA64, lsField241), "2.45.0");
+          Check(evField.Compatible && evField.Edits.Length == 2 &&
+                !fieldPred.Contains("ineligible") && fieldPred.Split(new[] { "agdnsfield" }, StringSplitOptions.None).Length - 1 == 2 &&
+                PatchRuleEvaluator.Evaluate(lsFieldRule, evField.PredictedBytes, "2.41.1").IsAlreadyPatched &&
+                evFieldArm.Compatible && evFieldArm.Edits.Length == 2 &&
+                PatchRuleEvaluator.Evaluate(lsFieldRule, evFieldArm.PredictedBytes, "2.45.0").IsAlreadyPatched,
+           "1241-field: fallback rule renames every ineligible occurrence on both x64 and arm64 and recognizes patched state");
+
+          // End-to-end 2.41.1 fixture: auto-select 241, apply, restore, AND legacy 1.2.4 upgrade detection!
+          string fx34 = Path.Combine(root, "fx34-ls241");
+          string v34 = Path.Combine(root, "v34-ls241");
+          string ls34Path = Path.Combine(fx34, "Antigravity", "resources", "bin", "language_server.exe");
+          string asar34Path = Path.Combine(fx34, "Antigravity", "resources", "app.asar");
+          Directory.CreateDirectory(Path.GetDirectoryName(ls34Path));
+          File.WriteAllBytes(ls34Path, pe241);
+          File.WriteAllBytes(asar34Path, BuildSyntheticAsar(new Dictionary<string, byte[]> {
+           ["package.json"] = Encoding.UTF8.GetBytes("{\"name\":\"antigravity\",\"version\":\"2.41.1\"}")
+          }));
+          var scanOpts34 = new PatchScanOptions { FixtureRoot = fx34, VaultRoot = v34, IncludeHostPaths = false };
+          var execOpts34 = new PatchExecutionOptions { FixtureRoot = fx34, VaultRoot = v34, IncludeHostPaths = false, AllowElevation = false };
+
+          // Simulate a 1.2.4-patched install (legacy antigravity-ls-region-240-x64 applied): MUST flag RecoveryNeeded (CanRestore=true), NOT green Patched!
+          var legacy124Apply = PatchExecutor.Apply(PatchTargetId.Antigravity, "antigravity-ls-region-240-x64", null, execOpts34);
+          var stAfterLegacy124 = PatchScanner.ScanTarget(PatchTargetId.Antigravity, scanOpts34);
+          var directUpgradeRefused = PatchExecutor.Apply(PatchTargetId.Antigravity, "antigravity-ls-region-241-x64", null, execOpts34);
+          var restoreLegacy124 = PatchExecutor.Restore(PatchTargetId.Antigravity, execOpts34);
+          Check(legacy124Apply.Success &&
+                stAfterLegacy124.State == PatchState.RecoveryNeeded && stAfterLegacy124.CanRestore && !stAfterLegacy124.CanApply &&
+                stAfterLegacy124.ReasonCode == PatcherCodes.PartialPatchDetected &&
+                !directUpgradeRefused.Success && directUpgradeRefused.ReasonCode == PatcherCodes.PartialPatchDetected &&
+                restoreLegacy124.Success && File.ReadAllBytes(ls34Path).SequenceEqual(pe241),
+           "1241-upgrade: 1.2.4-patched ls 2.41.1 is flagged RecoveryNeeded (never masked as green Patched) and restores cleanly");
+
+          // Now fresh scan -> auto-select 241 -> apply -> Patched -> restore!
+          var st34 = PatchScanner.ScanTarget(PatchTargetId.Antigravity, scanOpts34);
+          var dry34 = PatchExecutor.PreviewDryRun(PatchTargetId.Antigravity, null, execOpts34);
+          var apply34 = PatchExecutor.Apply(PatchTargetId.Antigravity, "antigravity-ls-region-241-x64", st34.CurrentSha256, execOpts34);
+          var st34After = PatchScanner.ScanTarget(PatchTargetId.Antigravity, scanOpts34);
+          var restore34 = PatchExecutor.Restore(PatchTargetId.Antigravity, execOpts34);
+          Check(st34.State == PatchState.Unpatched && st34.CanApply &&
+                dry34.Success && dry34.RuleId == "antigravity-ls-region-241-x64" && dry34.Hunks.Length == 5 &&
+                apply34.Success && st34After.State == PatchState.Patched && st34After.ActiveRuleId == "antigravity-ls-region-241-x64" &&
+                restore34.Success && File.ReadAllBytes(ls34Path).SequenceEqual(pe241),
+           "1241-ls: 2.41.1 fixture auto-selects 241 (5 hunks), applies, scans Patched, and restores byte-exact");
+
+          // Corrupted half-patched binaries (2 of 3 code sites patched, OR only checkFreeTier patched leaving Validate unpatched, no journal)
+          // MUST NOT be masked as ExternalPatch or Unpatched by legacy 240 or fallback field-rename rules!
+          File.WriteAllBytes(ls34Path, pePartial2);
+          var stCorruptHalf = PatchScanner.ScanTarget(PatchTargetId.Antigravity, scanOpts34);
+          byte[] pePartialFreeTierOnly = (byte[])pe241.Clone();
+          Buffer.BlockCopy(ev241.Edits[1].ReplacementBytes, 0, pePartialFreeTierOnly, ev241.Edits[1].Offset, ev241.Edits[1].ReplacementBytes.Length);
+          File.WriteAllBytes(ls34Path, pePartialFreeTierOnly);
+          var stCorruptFreeTierOnly = PatchScanner.ScanTarget(PatchTargetId.Antigravity, scanOpts34);
+          Check(stCorruptHalf.State == PatchState.StaleAfterUpdate && !stCorruptHalf.CanApply && stCorruptHalf.ReasonCode == PatcherCodes.PartialPatchDetected &&
+                stCorruptFreeTierOnly.State == PatchState.StaleAfterUpdate && !stCorruptFreeTierOnly.CanApply && stCorruptFreeTierOnly.ReasonCode == PatcherCodes.PartialPatchDetected,
+           "1241-safety: corrupted half-patched binaries are rejected (PartialPatchDetected), never masked by legacy or fallback rules");
+
+          // Future Antigravity 2.45.0 build where checkFreeTier/sentinel drifted (even if legacy 240 Validate still matches!)
+          // -> auto-selects universal antigravity-ls-field-rename (NOT broken legacy 240!), applies, and scans Patched!
+          byte[] pe245Drift = BuildPe64Ft(lsValidate241, lsField241);
+          File.WriteAllBytes(ls34Path, pe245Drift);
+          File.WriteAllBytes(asar34Path, BuildSyntheticAsar(new Dictionary<string, byte[]> {
+           ["package.json"] = Encoding.UTF8.GetBytes("{\"name\":\"antigravity\",\"version\":\"2.45.0\"}")
+          }));
+          var st245 = PatchScanner.ScanTarget(PatchTargetId.Antigravity, scanOpts34);
+          var dry245 = PatchExecutor.PreviewDryRun(PatchTargetId.Antigravity, null, execOpts34);
+          var apply245 = PatchExecutor.Apply(PatchTargetId.Antigravity, dry245.RuleId, st245.CurrentSha256, execOpts34);
+          var st245After = PatchScanner.ScanTarget(PatchTargetId.Antigravity, scanOpts34);
+          var restore245 = PatchExecutor.Restore(PatchTargetId.Antigravity, execOpts34);
+          Check(st245.State == PatchState.Unpatched && dry245.Success && dry245.RuleId == "antigravity-ls-field-rename" && dry245.Hunks.Length == 2 &&
+                apply245.Success && st245After.State == PatchState.Patched && st245After.ActiveRuleId == "antigravity-ls-field-rename" &&
+                restore245.Success && File.ReadAllBytes(ls34Path).SequenceEqual(pe245Drift),
+           "1241-future: drifted 2.45.0 auto-selects universal field-rename ahead of legacy 240, applies, scans Patched, and restores");
+
+          // Globbed ARM64 language_server_windows_arm64.exe discovery + universal field-rename end-to-end!
+          string fxArm = Path.Combine(root, "fx34-ls-arm64");
+          string vArm = Path.Combine(root, "v34-ls-arm64");
+          string lsArmPath = Path.Combine(fxArm, "Antigravity", "resources", "bin", "language_server_windows_arm64.exe");
+          Directory.CreateDirectory(Path.GetDirectoryName(lsArmPath));
+          File.WriteAllBytes(lsArmPath, BuildPeArch(0xAA64, lsField241));
+          File.WriteAllBytes(Path.Combine(fxArm, "Antigravity", "resources", "app.asar"), BuildSyntheticAsar(new Dictionary<string, byte[]> {
+           ["package.json"] = Encoding.UTF8.GetBytes("{\"name\":\"antigravity\",\"version\":\"2.46.0\"}")
+          }));
+          var stArm = PatchScanner.ScanTarget(PatchTargetId.Antigravity, new PatchScanOptions { FixtureRoot = fxArm, VaultRoot = vArm, IncludeHostPaths = false });
+          var dryArm = PatchExecutor.PreviewDryRun(PatchTargetId.Antigravity, null, new PatchExecutionOptions { FixtureRoot = fxArm, VaultRoot = vArm, IncludeHostPaths = false, AllowElevation = false });
+          Check(stArm.State == PatchState.Unpatched && string.Equals(stArm.TargetPath, lsArmPath, StringComparison.OrdinalIgnoreCase) &&
+                stArm.Architecture == "arm64" && dryArm.Success && dryArm.RuleId == "antigravity-ls-field-rename",
+           "1241-arm64: globbed language_server_windows_arm64.exe discovered and matched by universal field-rename fallback");
+
+          // CLI (agy) 1.5.31 full 6-site rule + universal fallback + 1.2.4 upgrade detection on twin copies + Admin-mode fallback!
+          byte[] agySite1 = Convert.FromHexString("4885C00F85112233444885C90F8455667788807908000F8599AABBCC488B5424");
+          byte[] agySite2 = Convert.FromHexString("4885C90F8411223344807908000F85556677884889D8E8");
+          byte[] peAgyFull = BuildPe64Ft(agySite1, agySite2, lsValidate241, lsFreeTier241, lsSentinel241, lsField241);
+          string fxAgy31 = Path.Combine(root, "fx34-agy1531");
+          string vAgy31 = Path.Combine(root, "v34-agy1531");
+          string agyHub = Path.Combine(fxAgy31, ".gemini", "bin", "agy.exe");
+          string agyCli = Path.Combine(fxAgy31, "agy", "bin", "agy.exe");
+          Directory.CreateDirectory(Path.GetDirectoryName(agyHub));
+          Directory.CreateDirectory(Path.GetDirectoryName(agyCli));
+          File.WriteAllBytes(agyHub, peAgyFull);
+          File.WriteAllBytes(agyCli, peAgyFull);
+          File.WriteAllText(Path.Combine(fxAgy31, ".gemini", "bin", "agy.version.json"), "{\"version\":\"1.5.31\"}");
+          File.WriteAllText(Path.Combine(fxAgy31, "agy", "bin", "agy.version.json"), "{\"version\":\"1.5.31\"}");
+          var scanAgy31 = new PatchScanOptions { FixtureRoot = fxAgy31, VaultRoot = vAgy31, IncludeHostPaths = false };
+          var execAgy31 = new PatchExecutionOptions { FixtureRoot = fxAgy31, VaultRoot = vAgy31, IncludeHostPaths = false, AllowElevation = false };
+
+          // 1.2.4 legacy 4-site agy patch on BOTH twin copies -> both surface RecoveryNeeded (twin fast-path parity)!
+          var apLegAgy = PatchExecutor.Apply(PatchTargetId.CliAgy, "agy-cli-eligibility-1530-x64", null, execAgy31);
+          var stLegAgy = PatchScanner.ScanTarget(PatchTargetId.CliAgy, scanAgy31);
+          var rsLegAgy = PatchExecutor.Restore(PatchTargetId.CliAgy, execAgy31);
+          Check(apLegAgy.Success &&
+                stLegAgy.State == PatchState.RecoveryNeeded && stLegAgy.CanRestore &&
+                stLegAgy.AdditionalCopies.Length == 1 && stLegAgy.AdditionalCopies[0].State == PatchState.RecoveryNeeded && stLegAgy.AdditionalCopies[0].CanRestore &&
+                rsLegAgy.Success && File.ReadAllBytes(agyHub).SequenceEqual(peAgyFull) && File.ReadAllBytes(agyCli).SequenceEqual(peAgyFull),
+           "1241-agy-upgrade: 1.2.4 4-site agy patch flags RecoveryNeeded on both primary and twin copy, restoring both cleanly");
+
+          // Fresh 1.5.31 scan -> auto-selects agy-cli-region-1530-x64 (7 hunks = 5 code + 2 field renames) -> applies to both copies -> Patched!
+          var stAgyFull0 = PatchScanner.ScanTarget(PatchTargetId.CliAgy, scanAgy31);
+          var dryAgyFull = PatchExecutor.PreviewDryRun(PatchTargetId.CliAgy, null, execAgy31);
+          var apAgyFull = PatchExecutor.Apply(PatchTargetId.CliAgy, dryAgyFull.RuleId, stAgyFull0.CurrentSha256, execAgy31);
+          var stAgyFull1 = PatchScanner.ScanTarget(PatchTargetId.CliAgy, scanAgy31);
+          var rsAgyFull = PatchExecutor.Restore(PatchTargetId.CliAgy, execAgy31);
+          Check(stAgyFull0.State == PatchState.Unpatched && dryAgyFull.Success && dryAgyFull.RuleId == "agy-cli-region-1530-x64" && dryAgyFull.Hunks.Length == 7 &&
+                apAgyFull.Success && stAgyFull1.State == PatchState.Patched && stAgyFull1.ActiveRuleId == "agy-cli-region-1530-x64" &&
+                stAgyFull1.AdditionalCopies.All(c => c.State == PatchState.Patched) &&
+                rsAgyFull.Success && File.ReadAllBytes(agyHub).SequenceEqual(peAgyFull),
+           "1241-agy: 1.5.31 auto-selects agy-cli-region-1530-x64 (5 code + field rename), syncs twin copy, and restores cleanly");
+
+          // Future agy 1.6.0 (code drifted, only ineligible literals remain) -> auto-selects agy-cli-field-rename + Admin-mode signed fallback works!
+          byte[] peAgyDrift = BuildPe64Ft(lsField241);
+          string fxAgyDrift = Path.Combine(root, "fx34-agy-drift");
+          string vAgyDrift = Path.Combine(root, "v34-agy-drift");
+          string agyDriftPath = Path.Combine(fxAgyDrift, "agy", "bin", "agy.exe");
+          Directory.CreateDirectory(Path.GetDirectoryName(agyDriftPath));
+          File.WriteAllBytes(agyDriftPath, peAgyDrift);
+          File.WriteAllText(Path.Combine(fxAgyDrift, "agy", "bin", "agy.version.json"), "{\"version\":\"1.6.0\"}");
+          var scanDrift = new PatchScanOptions { FixtureRoot = fxAgyDrift, VaultRoot = vAgyDrift, IncludeHostPaths = false };
+          var execDrift = new PatchExecutionOptions { FixtureRoot = fxAgyDrift, VaultRoot = vAgyDrift, IncludeHostPaths = false, AllowElevation = false };
+          var dryDrift = PatchExecutor.PreviewDryRun(PatchTargetId.CliAgy, null, execDrift);
+          var apDrift = PatchExecutor.Apply(PatchTargetId.CliAgy, dryDrift.RuleId, null, execDrift);
+          var stDriftAfter = PatchScanner.ScanTarget(PatchTargetId.CliAgy, scanDrift);
+          var rsDrift = PatchExecutor.Restore(PatchTargetId.CliAgy, execDrift);
+          Check(dryDrift.Success && dryDrift.RuleId == "agy-cli-field-rename" && dryDrift.Hunks.Length == 2 &&
+                apDrift.Success && stDriftAfter.State == PatchState.Patched && stDriftAfter.ActiveRuleId == "agy-cli-field-rename" &&
+                rsDrift.Success && File.ReadAllBytes(agyDriftPath).SequenceEqual(peAgyDrift),
+           "1241-agy-future: drifted agy 1.6.0 auto-selects agy-cli-field-rename, applies, scans Patched, and restores");
+
+          // Tiered Admin-mode Google LLC fallback: full 6-site agy picks agy-cli-region-1530-x64; drifted agy picks agy-cli-field-rename!
+          var prevAdmin2 = PatchScanner.IsAdminOverrideForTests;
+          var prevSig2 = PatchScanner.TrustedGoogleSigOverrideForTests;
+          try {
+           PatchScanner.IsAdminOverrideForTests = () => true;
+           PatchScanner.TrustedGoogleSigOverrideForTests = _ => (true, "Google LLC");
+           File.Delete(Path.Combine(fxAgyDrift, "agy", "bin", "agy.version.json"));
+           var dryAdmDrift = PatchExecutor.PreviewDryRun(PatchTargetId.CliAgy, null, execDrift);
+           File.WriteAllBytes(agyDriftPath, peAgyFull);
+           var dryAdmFull = PatchExecutor.PreviewDryRun(PatchTargetId.CliAgy, null, execDrift);
+           PatchScanner.IsAdminOverrideForTests = () => false;
+           var dryNonAdmGoogle = PatchExecutor.PreviewDryRun(PatchTargetId.CliAgy, null, execDrift);
+           PatchScanner.TrustedGoogleSigOverrideForTests = _ => (false, null);
+           var dryNonAdmUnsigned = PatchExecutor.PreviewDryRun(PatchTargetId.CliAgy, null, execDrift);
+           Check(dryAdmDrift.Success && dryAdmDrift.RuleId == "agy-cli-field-rename" &&
+                 dryAdmFull.Success && dryAdmFull.RuleId == "agy-cli-region-1530-x64" &&
+                 dryNonAdmGoogle.Success && dryNonAdmGoogle.RuleId == "agy-cli-region-1530-x64" &&
+                 !dryNonAdmUnsigned.Success && dryNonAdmUnsigned.ReasonCode == PatcherCodes.UnknownVersion,
+            "1241-admin-tiered: Google-signed unversioned agy picks primary/fallback cleanly (Admin + non-admin timeout fallback), while unsigned fails closed");
+          } finally {
+           PatchScanner.IsAdminOverrideForTests = prevAdmin2;
+           PatchScanner.TrustedGoogleSigOverrideForTests = prevSig2;
+          }
+
+          // Antigravity IDE fallback rule (antigravity-ide-ineligible-js) when resetIsTierGCPTos() is absent in future builds!
+          string fxIdeFb = Path.Combine(root, "fx34-ide-fb");
+          string vIdeFb = Path.Combine(root, "v34-ide-fb");
+          string ideFbPath = Path.Combine(fxIdeFb, "Antigravity IDE", "resources", "app", "out", "main.js");
+          Directory.CreateDirectory(Path.GetDirectoryName(ideFbPath));
+          string ideFbSrc = "function check(n){let i='';n?.ineligibleTiers?.forEach(l=>{i=l.reasonMessage});return !i;}";
+          File.WriteAllText(ideFbPath, ideFbSrc, new UTF8Encoding(false));
+          File.WriteAllText(Path.Combine(fxIdeFb, "Antigravity IDE", "resources", "app", "product.json"), "{\"ideVersion\":\"2.15.0\",\"nameShort\":\"Antigravity IDE\"}");
+          var scanIdeFb = new PatchScanOptions { FixtureRoot = fxIdeFb, VaultRoot = vIdeFb, IncludeHostPaths = false };
+          var execIdeFb = new PatchExecutionOptions { FixtureRoot = fxIdeFb, VaultRoot = vIdeFb, IncludeHostPaths = false, AllowElevation = false };
+          var dryIdeFb = PatchExecutor.PreviewDryRun(PatchTargetId.AntigravityIde, null, execIdeFb);
+          var apIdeFb = PatchExecutor.Apply(PatchTargetId.AntigravityIde, dryIdeFb.RuleId, null, execIdeFb);
+          string patchedIdeText = File.ReadAllText(ideFbPath);
+          var stIdeFbAfter = PatchScanner.ScanTarget(PatchTargetId.AntigravityIde, scanIdeFb);
+          var rsIdeFb = PatchExecutor.Restore(PatchTargetId.AntigravityIde, execIdeFb);
+          Check(dryIdeFb.Success && dryIdeFb.RuleId == "antigravity-ide-ineligible-js" && dryIdeFb.Hunks.Length == 1 &&
+                apIdeFb.Success && patchedIdeText.Contains(".agdnsfieldTiers") &&
+                stIdeFbAfter.State == PatchState.Patched && stIdeFbAfter.ActiveRuleId == "antigravity-ide-ineligible-js" &&
+                rsIdeFb.Success && File.ReadAllText(ideFbPath) == ideFbSrc,
+           "1241-ide-fallback: future IDE build without resetIsTierGCPTos auto-selects antigravity-ide-ineligible-js, applies, scans Patched, and restores");
+
+          // Antigravity WSL backend diagnostic signal check.
+          var wslEnvSig = Interference.AntigravityWslSignals(k => k == "ANTIGRAVITY_WSL_DISTRO" ? "Ubuntu" : null, "{\"distro\":\"Ubuntu-24.04\"}");
+          var wslEmptySig = Interference.AntigravityWslSignals(_ => null, "{\"distro\":\"\"}");
+          Check(wslEnvSig.Length == 2 && wslEmptySig.Length == 0,
+           "1241-diag: Interference.AntigravityWslSignals detects env var and wsl_state.json cleanly");
+
+          // Adversarial regression 1: catalog rule ordering on disp8/1525-overlapping variants (non-admin + Admin mode).
+          File.WriteAllBytes(ls34Path, BuildPe64Ft(lsValidateDisp8Disp32, lsFreeTier241, lsSentinelRdx, lsField241));
+          File.WriteAllBytes(asar34Path, BuildSyntheticAsar(new Dictionary<string, byte[]> {
+           ["package.json"] = Encoding.UTF8.GetBytes("{\"name\":\"antigravity\",\"version\":\"2.42.0\"}")
+          }));
+          var dryLsDisp8 = PatchExecutor.PreviewDryRun(PatchTargetId.Antigravity, null, execOpts34);
+          File.WriteAllBytes(ls34Path, BuildPe64Ft(lsValidateDisp8Disp32, lsField241));
+          File.WriteAllBytes(asar34Path, BuildSyntheticAsar(new Dictionary<string, byte[]> {
+           ["package.json"] = Encoding.UTF8.GetBytes("{\"name\":\"antigravity\",\"version\":\"2.45.0\"}")
+          }));
+          var dryLsDisp8Drift = PatchExecutor.PreviewDryRun(PatchTargetId.Antigravity, null, execOpts34);
+          Check(dryLsDisp8.Success && dryLsDisp8.RuleId == "antigravity-ls-region-241-x64" &&
+                dryLsDisp8Drift.Success && dryLsDisp8Drift.RuleId == "antigravity-ls-field-rename",
+           "1241-order-ls: 2.42+ disp8 full selects 241 and drifted disp8 selects universal field-rename (never pre-2.40 single-site rule)");
+
+          byte[] agySite1Rax = Convert.FromHexString("4885C90F85112233444885C00F8455667788807808000F8599AABBCC488B5424");
+          byte[] agyFreeTierRetNil = Convert.FromHexString("48894810488D0D112233444889484848895050C9C331C0C9C3");
+          byte[] peAgyOverlap1525 = BuildPe64Ft(agySite1Rax, agySite2, lsValidateDisp8Disp32, agyFreeTierRetNil, lsSentinel241, lsField241);
+          byte[] peAgyLegacyWithField = BuildPe64Ft(agySite1, agySite2, lsValidate241, lsFreeTier241, lsField241);
+          File.WriteAllBytes(agyDriftPath, peAgyOverlap1525);
+          File.WriteAllText(Path.Combine(fxAgyDrift, "agy", "bin", "agy.version.json"), "{\"version\":\"1.5.31\"}");
+          var dryAgyOverlap = PatchExecutor.PreviewDryRun(PatchTargetId.CliAgy, null, execDrift);
+          var prevAdmin3 = PatchScanner.IsAdminOverrideForTests;
+          var prevSig3 = PatchScanner.TrustedGoogleSigOverrideForTests;
+          try {
+           PatchScanner.IsAdminOverrideForTests = () => true;
+           PatchScanner.TrustedGoogleSigOverrideForTests = _ => (true, "Google LLC");
+           File.Delete(Path.Combine(fxAgyDrift, "agy", "bin", "agy.version.json"));
+           var dryAdmOverlap = PatchExecutor.PreviewDryRun(PatchTargetId.CliAgy, null, execDrift);
+           File.WriteAllBytes(agyDriftPath, peAgyLegacyWithField);
+           var dryAdmFbOverLeg = PatchExecutor.PreviewDryRun(PatchTargetId.CliAgy, null, execDrift);
+           Check(dryAgyOverlap.Success && dryAgyOverlap.RuleId == "agy-cli-region-1530-x64" &&
+                 dryAdmOverlap.Success && dryAdmOverlap.RuleId == "agy-cli-region-1530-x64" &&
+                 dryAdmFbOverLeg.Success && dryAdmFbOverLeg.RuleId == "agy-cli-field-rename",
+            "1241-order-agy: 1525-overlapping 1.5.31 selects 6-site rule (non-admin + Admin), and Admin prefers universal fallback over legacy 1530");
+          } finally {
+           PatchScanner.IsAdminOverrideForTests = prevAdmin3;
+           PatchScanner.TrustedGoogleSigOverrideForTests = prevSig3;
+          }
+
+          // Adversarial regression 2: mixed-rule twin copy Apply succeeds when sibling is already Patched with full 6-site rule.
+          File.WriteAllBytes(agyHub, peAgyFull);
+          File.WriteAllBytes(agyCli, peAgyFull);
+          File.WriteAllText(Path.Combine(fxAgy31, ".gemini", "bin", "agy.version.json"), "{\"version\":\"1.5.31\"}");
+          File.WriteAllText(Path.Combine(fxAgy31, "agy", "bin", "agy.version.json"), "{\"version\":\"1.5.31\"}");
+          var apMixInit = PatchExecutor.Apply(PatchTargetId.CliAgy, "agy-cli-region-1530-x64", null, execAgy31);
+          File.WriteAllBytes(agyCli, peAgyDrift);
+          File.WriteAllText(Path.Combine(fxAgy31, "agy", "bin", "agy.version.json"), "{\"version\":\"1.6.0\"}");
+          var apMixDrift = PatchExecutor.Apply(PatchTargetId.CliAgy, "agy-cli-field-rename", null, execAgy31);
+          var stMixAfter = PatchScanner.ScanTarget(PatchTargetId.CliAgy, scanAgy31);
+          var rsMix = PatchExecutor.Restore(PatchTargetId.CliAgy, execAgy31);
+          Check(apMixInit.Success && apMixDrift.Success && stMixAfter.State == PatchState.Patched &&
+                stMixAfter.AdditionalCopies.Length == 1 && stMixAfter.AdditionalCopies[0].State == PatchState.Patched &&
+                rsMix.Success && File.ReadAllBytes(agyHub).SequenceEqual(peAgyFull) && File.ReadAllBytes(agyCli).SequenceEqual(peAgyDrift),
+           "1241-mixed-twin: Apply on drifted primary succeeds cleanly when sibling is already Patched under full rule");
+
+          // Adversarial regression 3: legacy 240 on drifted binary flags RecoveryNeeded (field-rename upgrade), AND
+          // a journal-patched fallback whose payload changed (simulated prior 1-site rule revision) flags RecoveryNeeded.
+          File.WriteAllBytes(ls34Path, pe245Drift);
+          File.WriteAllBytes(asar34Path, BuildSyntheticAsar(new Dictionary<string, byte[]> {
+           ["package.json"] = Encoding.UTF8.GetBytes("{\"name\":\"antigravity\",\"version\":\"2.45.0\"}")
+          }));
+          var apLegDrift = PatchExecutor.Apply(PatchTargetId.Antigravity, "antigravity-ls-region-240-x64", null, execOpts34);
+          var stLegDrift = PatchScanner.ScanTarget(PatchTargetId.Antigravity, scanOpts34);
+          var rsLegDrift = PatchExecutor.Restore(PatchTargetId.Antigravity, execOpts34);
+
+          string fxRev = Path.Combine(root, "fx34-rev-check");
+          string vRev = Path.Combine(root, "v34-rev-check");
+          string lsRevPath = Path.Combine(fxRev, "Antigravity", "resources", "bin", "language_server.exe");
+          Directory.CreateDirectory(Path.GetDirectoryName(lsRevPath));
+          File.WriteAllBytes(lsRevPath, pe245Drift);
+          File.WriteAllBytes(Path.Combine(fxRev, "Antigravity", "resources", "app.asar"), BuildSyntheticAsar(new Dictionary<string, byte[]> {
+           ["package.json"] = Encoding.UTF8.GetBytes("{\"name\":\"antigravity\",\"version\":\"2.45.0\"}")
+          }));
+          var oldRevCatalog = new PatchRuleCatalog(new[] {
+           new PatchRule(
+            Id: "antigravity-ls-field-rename",
+            TargetId: PatchTargetId.Antigravity,
+            DisplayName: "Old revision",
+            Description: "Old revision payload",
+            MinVersion: "2.15.0",
+            MaxVersion: null,
+            Kind: PatchKind.BinaryFixedLength,
+            ByteSites: ImmutableArray.Create(
+             new PatchByteSite("ls-ineligible-field", "69 6E 65 6C 69 67 69 62 6C 65", 0, "69 6E 65 6C 69 67 69 62 6C 65", "6F 6C 64 70 61 79 6C 6F 61 64", AllowMultiple: true, Architecture: "any")
+            ),
+            TextReplacements: ImmutableArray<PatchTextReplacement>.Empty,
+            RequiresVerifiedBuild: true,
+            IsBuiltIn: true,
+            IsFallback: true
+           )
+          });
+          var apOldRev = PatchExecutor.Apply(PatchTargetId.Antigravity, "antigravity-ls-field-rename", null,
+           new PatchExecutionOptions { FixtureRoot = fxRev, VaultRoot = vRev, IncludeHostPaths = false, AllowElevation = false, Catalog = oldRevCatalog });
+          var stOldRevBuiltIn = PatchScanner.ScanTarget(PatchTargetId.Antigravity,
+           new PatchScanOptions { FixtureRoot = fxRev, VaultRoot = vRev, IncludeHostPaths = false });
+          var apOldRevNoOpRefused = PatchExecutor.Apply(PatchTargetId.Antigravity, "antigravity-ls-field-rename", null,
+           new PatchExecutionOptions { FixtureRoot = fxRev, VaultRoot = vRev, IncludeHostPaths = false, AllowElevation = false });
+          var rsOldRev = PatchExecutor.Restore(PatchTargetId.Antigravity,
+           new PatchExecutionOptions { FixtureRoot = fxRev, VaultRoot = vRev, IncludeHostPaths = false, AllowElevation = false });
+          Check(apLegDrift.Success && stLegDrift.State == PatchState.RecoveryNeeded && stLegDrift.CanRestore && rsLegDrift.Success &&
+                apOldRev.Success && stOldRevBuiltIn.State == PatchState.RecoveryNeeded && stOldRevBuiltIn.CanRestore && stOldRevBuiltIn.ReasonCode == PatcherCodes.PartialPatchDetected &&
+                !apOldRevNoOpRefused.Success && apOldRevNoOpRefused.ReasonCode == PatcherCodes.PartialPatchDetected &&
+                rsOldRev.Success && File.ReadAllBytes(lsRevPath).SequenceEqual(pe245Drift),
+           "1241-legacy-recovery: legacy 240 on drifted build and superseded 1-site fallback revision both flag RecoveryNeeded and restore cleanly");
+         }
+        }
+
         // 33. 1.2.3 Admin-mode signed Google LLC fallback (Scan + DryRun + Apply + Patched scan + Restore; negative unsigned/non-Google/ambiguous).
         {
          string fxAdm = Path.Combine(root, "fx33-admin-fallback");
@@ -2194,6 +2596,336 @@ namespace AGDNS {
                string.Equals(stCyr2.CurrentSha256, stCyr0.CurrentSha256, StringComparison.OrdinalIgnoreCase),
           "123-PORT: Cyrillic + spaces path completes scan -> dry-run -> apply -> restore with exact SHA-256 parity");
         }
+
+        // 36. 1.2.4.1 Running Antigravity process preflight detection (Desktop/Electron children, LS, IDE, agy, updater; never AGDNS or unrelated apps).
+        {
+         var snap = new List<(uint Pid, uint ParentPid, string Name, string Path)> {
+          (100, 1, "AGDNS.exe", @"C:\Tools\AGDNS.exe"),
+          (101, 100, "powershell.exe", @"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"),
+          (102, 1, "AGDNS-1.2.4.1-win-x64.exe", @"C:\Users\demo\Downloads\AGDNS-1.2.4.1-win-x64.exe"),
+          (200, 1, "notepad.exe", @"C:\Windows\System32\notepad.exe"),
+          (201, 1, "language_server.exe", @"C:\RustTools\bin\language_server.exe"),
+          (202, 1, "agy.exe", @"C:\OtherApp\agy.exe"),
+          (300, 1, "Antigravity.exe", @"C:\Users\demo\AppData\Local\Programs\Antigravity\Antigravity.exe"),
+          (301, 300, "Antigravity.exe", @"C:\Users\demo\AppData\Local\Programs\Antigravity\Antigravity.exe"),
+          (302, 300, "language_server_windows_x64.exe", @"C:\Users\demo\AppData\Local\Programs\Antigravity\resources\bin\language_server_windows_x64.exe"),
+          (303, 1, "Antigravity IDE.exe", @"C:\Users\demo\AppData\Local\Programs\Antigravity IDE\Antigravity IDE.exe"),
+          (304, 303, "agy.exe", @"C:\Users\demo\.gemini\bin\agy.exe"),
+          (305, 1, "installer.exe", @"C:\Users\demo\AppData\Local\antigravity-updater\installer.exe")
+         };
+         var detected = PatcherNativeIo.FindRunningAntigravityProcessesFromSnapshot(
+          snap, currentPid: 100, currentExePath: @"C:\Tools\AGDNS.exe",
+          targetPath: @"C:\Users\demo\AppData\Local\Programs\Antigravity\resources\bin\language_server_windows_x64.exe",
+          additionalPaths: null, localAppData: @"C:\Users\demo\AppData\Local", includeHostWide: true);
+         var pids = detected.Select(d => d.Pid).ToHashSet();
+         Check(!pids.Contains(100) && !pids.Contains(101) && !pids.Contains(102),
+          "1241-PREFLIGHT: AGDNS self, other AGDNS copies, and AGDNS child processes are NEVER matched");
+         Check(!pids.Contains(200) && !pids.Contains(201) && !pids.Contains(202),
+          "1241-PREFLIGHT: unrelated processes (notepad, foreign language_server/agy) are NEVER matched");
+         Check(pids.Contains(300) && pids.Contains(301) && pids.Contains(302) && pids.Contains(303) && pids.Contains(304) && pids.Contains(305),
+          "1241-PREFLIGHT: Antigravity Desktop+children, language_server*, IDE, .gemini agy.exe, and updater are all detected");
+        }
+
+        // 37. 1.2.4.1 Corrupted patcher-journal.json & corrupted backup integrity + read-only target file handling.
+        {
+         string fxCor = Path.Combine(root, "t37-corrupt");
+         string vCor = Path.Combine(root, "v37-corrupt");
+         string pCor = Path.Combine(root, "p37-corrupt");
+         string agyCor = Path.Combine(fxCor, "agy", "agy.exe");
+         Directory.CreateDirectory(Path.GetDirectoryName(agyCor));
+         File.WriteAllBytes(agyCor, agyPe31);
+         File.WriteAllText(Path.Combine(Path.GetDirectoryName(agyCor), "agy.version.json"), "{\"version\":\"1.5.30\"}");
+         File.SetAttributes(agyCor, FileAttributes.ReadOnly);
+         var execCor = new PatchExecutionOptions { FixtureRoot = fxCor, VaultRoot = vCor, PendingRoot = pCor, IncludeHostPaths = false, AllowElevation = false };
+         var apRo = PatchExecutor.Apply(PatchTargetId.CliAgy, "agy-cli-eligibility-1530-x64", null, execCor);
+         bool stillRo = (File.GetAttributes(agyCor) & FileAttributes.ReadOnly) != 0;
+         Check(apRo.Success && stillRo, "1241-RO: Apply succeeds on read-only target file and preserves ReadOnly attribute");
+
+         var journalCor = new PatchJournal(vCor);
+         var entryCor = journalCor.FindEntryReadOnly(agyCor);
+         string bakFile = journalCor.BackupPathFor(entryCor.OrigHash);
+         byte[] origBakBytes = File.ReadAllBytes(bakFile);
+         string beforeCorruptSha = PatcherNativeIo.ComputeSha256Safe(agyCor);
+         byte[] tamperedBak = (byte[])origBakBytes.Clone();
+         tamperedBak[0] ^= 0xFF;
+         File.WriteAllBytes(bakFile, tamperedBak);
+         var rsTampered = PatchExecutor.Restore(PatchTargetId.CliAgy, execCor);
+         Check(!rsTampered.Success && rsTampered.ReasonCode == PatcherCodes.VaultCasMismatch &&
+               string.Equals(PatcherNativeIo.ComputeSha256Safe(agyCor), beforeCorruptSha, StringComparison.OrdinalIgnoreCase),
+          "1241-BACKUP: Restore refuses corrupted vault backup (SHA-256 mismatch) without modifying target");
+         File.WriteAllBytes(bakFile, origBakBytes);
+
+         string origJournalText = File.ReadAllText(journalCor.JournalPath);
+         File.WriteAllText(journalCor.JournalPath, "{ \"Schema\": 1, \"Entries\": [ broken");
+         var apCorruptJ = PatchExecutor.Apply(PatchTargetId.CliAgy, "agy-cli-eligibility-1530-x64", null, execCor);
+         var rsCorruptJ = PatchExecutor.Restore(PatchTargetId.CliAgy, execCor);
+         var scCorruptJ = PatchScanner.ScanTarget(PatchTargetId.CliAgy, new PatchScanOptions { FixtureRoot = fxCor, VaultRoot = vCor, PendingRoot = pCor, IncludeHostPaths = false });
+         Check(!apCorruptJ.Success && apCorruptJ.ReasonCode == PatcherCodes.VaultCasMismatch &&
+               !rsCorruptJ.Success && rsCorruptJ.ReasonCode == PatcherCodes.VaultCasMismatch &&
+               scCorruptJ.State == PatchState.RecoveryNeeded,
+          "1241-JOURNAL: Corrupted patcher-journal.json fails cleanly with VaultCasMismatch / RecoveryNeeded (no unhandled JsonException)");
+         File.WriteAllText(journalCor.JournalPath, origJournalText);
+         File.SetAttributes(agyCor, FileAttributes.Normal);
+        }
+
+        // 38. 1.2.4.1 Patch Tab UI Preflight flow (Cancel / Recheck / Graceful+ForceConfirm / BgScan Race / RecoveryNeeded / NotInstalled) + CompactDialog.Choose3 DPI & Focus.
+        {
+         string fxUi = Path.Combine(root, "t38-ui");
+         string vUi = Path.Combine(root, "v38-ui");
+         string pUi = Path.Combine(root, "p38-ui");
+         string agyUi = Path.Combine(fxUi, "agy", "agy.exe");
+         Directory.CreateDirectory(Path.GetDirectoryName(agyUi));
+         File.WriteAllBytes(agyUi, agyPe31);
+         File.WriteAllText(Path.Combine(Path.GetDirectoryName(agyUi), "agy.version.json"), "{\"version\":\"1.5.30\"}");
+         string origUiSha = PatcherNativeIo.ComputeSha256Safe(agyUi);
+
+         bool prevLangUi = L.En;
+         try {
+          L.En = false;
+          using var form = new MainForm(true);
+          form.Show();
+          System.Windows.Forms.Application.DoEvents();
+          form.SelectTab(2);
+          form.PatchTestScanOptions = new PatchScanOptions { FixtureRoot = fxUi, VaultRoot = vUi, PendingRoot = pUi, IncludeHostPaths = false, AllowScanCache = false };
+          form.PatchTestExecOptions = new PatchExecutionOptions { FixtureRoot = fxUi, VaultRoot = vUi, PendingRoot = pUi, IncludeHostPaths = false, AllowElevation = false };
+          form.SelectPatchTargetForTest(PatchTargetId.CliAgy);
+          form.RunPatchScanTargetForTestAsync(PatchTargetId.CliAgy, allowScanCache: false).GetAwaiter().GetResult();
+          System.Windows.Forms.Application.DoEvents();
+
+          var fakeProcs = new List<PatcherNativeIo.RunningAntigravityProcess> {
+           new(4242, "Antigravity.exe", @"C:\Users\demo\AppData\Local\Programs\Antigravity\Antigravity.exe", null, "desktop")
+          };
+          string seenPreflightSummary = null;
+          form.PatchTestRunningProcsHandler = _ => new List<PatcherNativeIo.RunningAntigravityProcess>(fakeProcs);
+          form.PatchTestChooseRunningActionHandler = s => { seenPreflightSummary = s; return 2; };
+          form.PatchTestConfirmHandler = (_, __) => true;
+          form.RunPatchApplyForTestAsync().GetAwaiter().GetResult();
+          Check(seenPreflightSummary != null && seenPreflightSummary.Contains("4242") &&
+                string.Equals(PatcherNativeIo.ComputeSha256Safe(agyUi), origUiSha, StringComparison.OrdinalIgnoreCase),
+           "1241-UI-PREFLIGHT: Cancel when Antigravity is running aborts Apply without modifying binary");
+
+          int step = 0;
+          bool gracefulCalled = false, forceConfirmShown = false, forceKillCalled = false;
+          form.PatchTestRunningProcsHandler = _ => step < 3
+           ? new List<PatcherNativeIo.RunningAntigravityProcess>(fakeProcs)
+           : new List<PatcherNativeIo.RunningAntigravityProcess>();
+          form.PatchTestChooseRunningActionHandler = _ => {
+           if (step == 0) { step = 1; return 0; }
+           step = 3; return 1;
+          };
+          form.PatchTestGracefulCloseHandler = _ => { gracefulCalled = true; step = 2; };
+          form.PatchTestConfirmForceCloseHandler = _ => { forceConfirmShown = true; return false; };
+          form.PatchTestForceTerminateHandler = _ => { forceKillCalled = true; return new List<PatcherNativeIo.RunningAntigravityProcess>(); };
+          form.RunPatchApplyForTestAsync().GetAwaiter().GetResult();
+          System.Windows.Forms.Application.DoEvents();
+          Check(gracefulCalled && forceConfirmShown && !forceKillCalled &&
+                form.PatchStatusForTest(PatchTargetId.CliAgy)?.State == PatchState.Patched &&
+                form.PatchOutputTextForTest.Contains("Запустите Antigravity заново"),
+           "1241-UI-PREFLIGHT: graceful close -> separate force confirmation (declined, not killed) -> recheck -> Apply succeeds with restart guidance");
+
+          // Restore with confirmed force-close path (graceful stays alive -> confirm force -> force terminates -> Restore succeeds).
+          int rStep = 0;
+          bool rForceCalled = false;
+          form.PatchTestRunningProcsHandler = _ => rStep < 2
+           ? new List<PatcherNativeIo.RunningAntigravityProcess>(fakeProcs)
+           : new List<PatcherNativeIo.RunningAntigravityProcess>();
+          form.PatchTestChooseRunningActionHandler = _ => 0;
+          form.PatchTestGracefulCloseHandler = _ => { rStep = 1; };
+          form.PatchTestConfirmForceCloseHandler = _ => true;
+          form.PatchTestForceTerminateHandler = _ => { rForceCalled = true; rStep = 2; return new List<PatcherNativeIo.RunningAntigravityProcess>(); };
+          form.RunPatchRestoreForTestAsync().GetAwaiter().GetResult();
+          System.Windows.Forms.Application.DoEvents();
+          Check(rForceCalled && form.PatchStatusForTest(PatchTargetId.CliAgy)?.State == PatchState.Unpatched,
+           "1241-UI-PREFLIGHT: Restore runs running-process preflight and confirmed force-close proceeds cleanly");
+
+          // Error diagnostics dialog seam: failed Apply (file locked exclusively) offers SupportReport/Copy/Close.
+          PatchOperationResult seenErrorRes = null;
+          form.PatchTestRunningProcsHandler = _ => new List<PatcherNativeIo.RunningAntigravityProcess>();
+          form.PatchTestErrorDialogHandler = r => { seenErrorRes = r; return 2; };
+          using (new FileStream(agyUi, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) {
+           form.RunPatchApplyForTestAsync().GetAwaiter().GetResult();
+          }
+          System.Windows.Forms.Application.DoEvents();
+          Check(seenErrorRes != null && !seenErrorRes.Success && seenErrorRes.ReasonCode == PatcherCodes.TargetInUse,
+           "1241-UI-ERR: failed Patch operation surfaces short-reason error diagnostics dialog hook");
+          form.PatchTestErrorDialogHandler = null;
+
+          form.SetPatchBgPendingForTest(PatchTargetId.CliAgy, scanning: true);
+          Check(form.PatchVisiblyBusyForTest && !form.PatchApplyEnabledForTest && !form.PatchRestoreEnabledForTest &&
+                form.PatchBadgeTextForTest == L.T("Проверка файлов…"),
+           "1241-UI-RACE: pending background scan locks Patch actions and prevents stale-state display");
+          form.SetPatchBgPendingForTest(PatchTargetId.CliAgy, scanning: false);
+
+          var noBakRecovery = new[] {
+           new PatchTargetStatus(PatchTargetId.Antigravity, "Antigravity", PatchState.NotInstalled, PatcherMessages.StateLabel(PatchState.NotInstalled),
+            null, null, null, null, 0, false, false, false, null, PatcherCodes.NotInstalled, "", PatcherMessages.ServerLimitationNote, ImmutableArray<PatchRuleSummary>.Empty),
+           new PatchTargetStatus(PatchTargetId.AntigravityIde, "Antigravity IDE", PatchState.RecoveryNeeded, PatcherMessages.StateLabel(PatchState.RecoveryNeeded),
+            @"C:\Users\demo\main.js", "2.10.0", "ProductJson", "AAAA", 100, true, false, false, null, PatcherCodes.TargetInUse, "locked", PatcherMessages.ServerLimitationNote, ImmutableArray<PatchRuleSummary>.Empty),
+           new PatchTargetStatus(PatchTargetId.CliAgy, "CLI (agy)", PatchState.RecoveryNeeded, PatcherMessages.StateLabel(PatchState.RecoveryNeeded),
+            @"C:\Users\demo\agy.exe", "1.5.30", "AgyVersionJson", "BBBB", 100, true, false, false, null, PatcherCodes.PendingOperationUnresolved, "unconfirmed", PatcherMessages.ServerLimitationNote, ImmutableArray<PatchRuleSummary>.Empty)
+          };
+          form.SmokePatchTarget(0, false, noBakRecovery);
+          Check(form.PatchPathToggleTextForTest == L.T("Указать файл или папку вручную") && form.PatchOutputTextForTest.Contains(L.T("Где искать")),
+           "1241-UI-EMPTY: NotInstalled surfaces manual browse action and typical install path hint");
+          form.SmokePatchTarget(1, false, noBakRecovery);
+          Check(!form.PatchRestoreEnabledForTest && form.PatchCompatTextForTest.Contains("занят") && !form.PatchCompatTextForTest.Contains("Восстановить оригинал"),
+           "1241-UI-LOGIC: RecoveryNeeded (TargetInUse) explains file lock instead of telling user to click disabled Restore");
+          form.SmokePatchTarget(2, false, noBakRecovery);
+          Check(!form.PatchRestoreEnabledForTest && !form.PatchCompatTextForTest.Contains("Нажмите «Восстановить оригинал»"),
+           "1241-UI-LOGIC: RecoveryNeeded without backup never tells user to click disabled Restore");
+
+          foreach (bool en in new[] { false, true }) {
+           L.En = en;
+           using var c3 = CompactDialog.CreateChoose3ForTest(
+            form, L.T("Применить патч"),
+            L.T("Antigravity нужно закрыть, иначе файлы заняты или патч не подхватится.") + "\n\n• Antigravity.exe (PID 1234)\n• language_server.exe (PID 5678)",
+            L.T("Закрыть Antigravity и продолжить"), L.T("Я закрою сам, проверить снова"), L.T("Отмена"),
+            primaryDanger: false, defaultButtonIndex: 2);
+           c3.PrepareForCapture(); c3.Show(); System.Windows.Forms.Application.DoEvents();
+           foreach (float scale in new[] { 1.0f, 1.5f, 2.0f }) {
+            c3.RelayoutMessageForTest(scale);
+            var body = c3.MessageBodyBoundsForTest;
+            var btns = c3.MessageButtonBoundsForTest;
+            Check(btns.Length == 3 && body.Bottom < btns[0].Top && btns[0].Bottom < btns[1].Top && btns[1].Bottom < btns[2].Top &&
+                  btns[2].Bottom <= c3.ClientSize.Height && c3.DefaultFocusButtonForTest != null &&
+                  c3.DefaultFocusButtonForTest.Text == L.T("Отмена"),
+             $"1241-CHOOSE3: CompactDialog.Choose3 fits cleanly with safe Cancel focus ({(en ? "EN" : "RU")} {scale:0.0}x)");
+           }
+           c3.Close();
+          }
+         } finally {
+          L.En = prevLangUi;
+         }
+        }
+
+        // 39. 1.2.4.1 Section 2 release compatibility checks (locale default, SafeLocalAppData, LaunchEnvironment, Cyrillic SupportReport redaction).
+        {
+         Check(AppSettings.ResolveDefaultLanguage("ru-RU") == "ru" &&
+               AppSettings.ResolveDefaultLanguage("ru") == "ru" &&
+               AppSettings.ResolveDefaultLanguage("en-US") == "en" &&
+               AppSettings.ResolveDefaultLanguage("de-DE") == "en" &&
+               AppSettings.ResolveDefaultLanguage("ja-JP") == "en" &&
+               AppSettings.ResolveDefaultLanguage("") == "en",
+          "1241-COMPAT: non-RU locales (en/de/ja/empty) default cleanly to EN; ru-* defaults to RU");
+
+         string safeFallback = AppPaths.SafeLocalAppData(
+          specialFolder: () => "",
+          readEnv: _ => "",
+          userProfile: () => "",
+          tempPath: () => Path.GetTempPath());
+         Check(!string.IsNullOrWhiteSpace(safeFallback) && Path.IsPathFullyQualified(safeFallback),
+          "1241-COMPAT: SafeLocalAppData falls back cleanly to rooted TempPath when LocalAppData/UserProfile are empty");
+
+         var envZip = LaunchEnvironment.Inspect(@"C:\Users\demo\AppData\Local\Temp\Temp1_AGDNS-1.2.4.1-win-x64.zip\AGDNS.exe", root, _ => DriveType.Fixed, _ => true);
+         var env7z = LaunchEnvironment.Inspect(@"C:\Users\demo\AppData\Local\Temp\7zO1A2B3C\AGDNS.exe", root, _ => DriveType.Fixed, _ => true);
+         var envUnc = LaunchEnvironment.Inspect(@"\\fileserver\share\AGDNS.exe", root, _ => DriveType.Network, _ => true);
+         var envNet = LaunchEnvironment.Inspect(@"Z:\Tools\AGDNS.exe", root, _ => DriveType.Network, _ => true);
+         var envCleanCyr = LaunchEnvironment.Inspect(@"C:\Users\Иван Петров\Downloads\AGDNS 1.2.4.1\AGDNS.exe", root, _ => DriveType.Fixed, _ => true);
+         var envRoData = LaunchEnvironment.Inspect(@"C:\Tools\AGDNS.exe", root, _ => DriveType.Fixed, p => !string.Equals(p, root, StringComparison.OrdinalIgnoreCase));
+         Check(envZip.RunningFromArchiveTemp && env7z.RunningFromArchiveTemp &&
+               envUnc.RunningFromNetwork && envNet.RunningFromNetwork &&
+               !envCleanCyr.RunningFromArchiveTemp && !envCleanCyr.RunningFromNetwork && !envCleanCyr.UserDataUnwritable &&
+               envRoData.UserDataUnwritable,
+          "1241-COMPAT: LaunchEnvironment classifies ZIP temp, 7z temp, UNC/network drives, unwritable data dir, and Cyrillic local paths");
+
+         var cyrCtx = new RedactionContext {
+          UserName = "Иван Петров",
+          MachineName = "ПК-ИВАНА",
+          ProfileDir = @"C:\Users\Иван Петров",
+          ExtraPaths = new[] { @"C:\Users\Иван Петров\AppData\Local" }
+         };
+         string rawReport = "Patch: C:\\Users\\Иван Петров\\AppData\\Local\\Programs\\Antigravity\\resources\\bin\\language_server.exe on ПК-ИВАНА";
+         string sanitized = SupportReport.Sanitize(rawReport, cyrCtx, maskNetworkAndPaths: true);
+         Check(!sanitized.Contains("Иван Петров") && !sanitized.Contains("ПК-ИВАНА"),
+          "1241-COMPAT: SupportReport.Sanitize redacts Cyrillic usernames with spaces and Cyrillic machine names");
+        }
+
+        // 40. Adversarial review regression suite (P1-1, P1-2, P2-1, P2-3, P2-5)
+       {
+        Check(PatcherNativeIo.DeriveElectronAppRoot(@"D:\resources\Antigravity\agy.exe") == null,
+         "1241-ADV: DeriveElectronAppRoot rejects drive root D:\\");
+        Check(PatcherNativeIo.DeriveElectronAppRoot(@"C:\Users\alice\Desktop\resources\Antigravity\language_server.exe") == null,
+         "1241-ADV: DeriveElectronAppRoot rejects Desktop shared folder");
+        Check(PatcherNativeIo.DeriveElectronAppRoot(@"C:\Tools\resources\Antigravity\language_server.exe") == null,
+         "1241-ADV: DeriveElectronAppRoot rejects non-Antigravity parent folder");
+        Check(string.Equals(
+          PatcherNativeIo.DeriveElectronAppRoot(@"C:\Users\alice\AppData\Local\Programs\Antigravity\resources\bin\language_server.exe"),
+          @"C:\Users\alice\AppData\Local\Programs\Antigravity\", StringComparison.OrdinalIgnoreCase),
+         "1241-ADV: DeriveElectronAppRoot accepts standard Antigravity install root");
+        Check(string.Equals(
+          PatcherNativeIo.DeriveElectronAppRoot(@"C:\Users\alice\AppData\Local\Antigravity\app-2.41.1\resources\bin\language_server.exe"),
+          @"C:\Users\alice\AppData\Local\Antigravity\app-2.41.1\", StringComparison.OrdinalIgnoreCase),
+         "1241-ADV: DeriveElectronAppRoot accepts Squirrel app-* Antigravity root");
+
+        var advSnap = new (uint Pid, uint ParentPid, string Name, string Path)[] {
+         (9001, 4, "game.exe", @"D:\Games\game.exe"),
+         (9002, 4, "Update.exe", @"C:\Users\antigravity_user\AppData\Local\Discord\Update.exe"),
+         (9003, 4, "Update.exe", @"C:\Users\antigravity_user\AppData\Local\Antigravity\Update.exe"),
+        };
+        var advHits = PatcherNativeIo.FindRunningAntigravityProcessesFromSnapshot(
+         advSnap, currentPid: 100, currentExePath: @"C:\Tools\AGDNS.exe",
+         targetPath: @"D:\resources\Antigravity\agy.exe",
+         additionalPaths: null,
+         localAppData: @"C:\Users\antigravity_user\AppData\Local",
+         includeHostWide: true);
+        Check(!advHits.Any(h => h.Pid == 9001),
+         "1241-ADV: unrelated process on D:\\ is never matched when target is under D:\\resources\\...");
+        Check(!advHits.Any(h => h.Pid == 9002),
+         "1241-ADV: Discord Update.exe is never matched when Windows username contains 'antigravity'");
+        Check(advHits.Any(h => h.Pid == 9003 && h.Category == "updater"),
+         "1241-ADV: Antigravity Update.exe under LocalAppData is still detected");
+
+        using (var dlg = CompactDialog.CreateConfirmForTest(null, "Update", "Install update?", "Install", "Cancel", danger: false, defaultNo: false)) {
+         _ = dlg.Handle;
+         dlg.ActiveControl = dlg.ChromeCloseForTest;
+         bool handled = dlg.DispatchKeyForTest(System.Windows.Forms.Keys.Enter);
+         Check(handled && dlg.DialogResult == System.Windows.Forms.DialogResult.Cancel,
+          "1241-ADV: Enter on CompactDialog chromeClose cancels instead of accepting");
+        }
+
+        {
+         string p21Root = Path.Combine(root, "adv_p21");
+         string p21Vault = Path.Combine(root, "adv_p21_v");
+         string p21Pending = Path.Combine(root, "adv_p21_p");
+         string p21Agy = Path.Combine(p21Root, "agy", "agy.exe");
+         Directory.CreateDirectory(Path.GetDirectoryName(p21Agy));
+         File.WriteAllBytes(p21Agy, agyPe31);
+         File.WriteAllText(Path.Combine(Path.GetDirectoryName(p21Agy), "agy.version.json"), "{\"version\":\"1.5.30\"}");
+         bool probeCalled = false;
+         using var form = new MainForm(true);
+         form.Show();
+         System.Windows.Forms.Application.DoEvents();
+         form.SelectTab(2);
+         form.PatchTestScanOptions = new PatchScanOptions { FixtureRoot = p21Root, VaultRoot = p21Vault, PendingRoot = p21Pending, IncludeHostPaths = false, AllowScanCache = false };
+         form.PatchTestExecOptions = new PatchExecutionOptions { FixtureRoot = p21Root, VaultRoot = p21Vault, PendingRoot = p21Pending, IncludeHostPaths = false, AllowElevation = false };
+         form.PatchTestConfirmHandler = (_, __) => false;
+         form.PatchTestRunningProcsHandler = _ => {
+          probeCalled = true;
+          return new List<PatcherNativeIo.RunningAntigravityProcess> {
+           new PatcherNativeIo.RunningAntigravityProcess(7777, "Antigravity.exe", @"C:\Apps\Antigravity\Antigravity.exe", null, "desktop")
+          };
+         };
+         form.SelectPatchTargetForTest(PatchTargetId.CliAgy);
+         form.RunPatchScanTargetForTestAsync(PatchTargetId.CliAgy, allowScanCache: false).GetAwaiter().GetResult();
+         System.Windows.Forms.Application.DoEvents();
+         form.RunPatchApplyForTestAsync().GetAwaiter().GetResult();
+         Check(!probeCalled,
+          "1241-ADV: declining patch confirmation aborts before preflight touches running Antigravity");
+        }
+
+        {
+         var resetCfg = new AppSettings { Language = "ru" };
+         resetCfg.ResetToDefaults();
+         string expectedLang = AppSettings.ResolveDefaultLanguage(System.Globalization.CultureInfo.CurrentUICulture?.Name);
+         Check(resetCfg.Language == expectedLang,
+          "1241-ADV: ResetToDefaults restores locale default language (" + expectedLang + ")");
+        }
+
+        Check(PatcherCodes.WriteBlockedBySecurity != PatcherCodes.ElevationRequired,
+         "1241-ADV: WriteBlockedBySecurity has distinct code from ElevationRequired");
+        Check(L.Swap("Запись заблокирована антивирусом", true) == "Write blocked by antivirus",
+         "1241-ADV: WriteBlockedBySecurity label translates to English");
+       }
        }
       }
     }

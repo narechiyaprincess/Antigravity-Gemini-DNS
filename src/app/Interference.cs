@@ -42,6 +42,23 @@ namespace AGDNS {
    }
    signals.AddRange(ProxySignals(Environment.GetEnvironmentVariable));
    try {
+    string wslStateJson = null;
+    string appDataRoot = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+    if (!string.IsNullOrEmpty(appDataRoot)) {
+     string wslPath = Path.Combine(appDataRoot, "Antigravity", "wsl_state.json");
+     if (File.Exists(wslPath)) {
+      using var wf = new FileStream(wslPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+      const int wslLimit = 16 * 1024;
+      if (wf.Length <= wslLimit) {
+       var wb = new byte[wslLimit + 1];
+       int wc = wf.ReadAtLeast(wb, wb.Length, false);
+       if (wc <= wslLimit) wslStateJson = Encoding.UTF8.GetString(wb, 0, wc);
+      }
+     }
+    }
+    signals.AddRange(AntigravityWslSignals(Environment.GetEnvironmentVariable, wslStateJson));
+   } catch (IOException) { } catch (UnauthorizedAccessException) { }
+   try {
     string root=Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
     if(!string.IsNullOrEmpty(root)) {
      foreach(string directory in Directory.EnumerateDirectories(root,"Antigravity*").Take(16)) {
@@ -63,6 +80,20 @@ namespace AGDNS {
 
   internal static IEnumerable<string> ProxySignals(Func<string,string> read)=>ProxyVariables
    .Where(key=>!string.IsNullOrWhiteSpace(read(key))).Select(key=>"AGDNS environment: "+key);
+
+  internal static string[] AntigravityWslSignals(Func<string,string> readEnv,string wslStateJson) {
+   var list=new List<string>();
+   if(readEnv!=null&&!string.IsNullOrWhiteSpace(readEnv("ANTIGRAVITY_WSL_DISTRO")))list.Add("Antigravity WSL backend: ANTIGRAVITY_WSL_DISTRO");
+   if(!string.IsNullOrWhiteSpace(wslStateJson)) {
+    try {
+     using var doc=JsonDocument.Parse(wslStateJson.TrimStart('\uFEFF'),new JsonDocumentOptions{AllowTrailingCommas=true,CommentHandling=JsonCommentHandling.Skip});
+     if(doc.RootElement.ValueKind==JsonValueKind.Object&&doc.RootElement.TryGetProperty("distro",out var d)&&d.ValueKind==JsonValueKind.String&&!string.IsNullOrWhiteSpace(d.GetString())) {
+      list.Add("Antigravity WSL backend: wsl_state.json");
+     }
+    } catch(JsonException) { }
+   }
+   return list.ToArray();
+  }
 
   internal static string[] IdeSignals(string json) {
    try {

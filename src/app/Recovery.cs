@@ -257,7 +257,7 @@ namespace AGDNS {
  // while the elevated child opens and holds its machine receipt exclusively until exit.
  public static partial class PendingElevation {
   public enum State { None, Busy, Unresolved }
-  static readonly string LiveRoot=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),AppIdentity.StorageName);
+  static readonly string LiveRoot=Path.Combine(AppPaths.SafeLocalAppData(),AppIdentity.StorageName);
   static partial void OverridePendingRootForTests(ref string root);
   static string PendingRoot{get{string root=LiveRoot;OverridePendingRootForTests(ref root);return root;}}
   static partial void OverridePendingReceiptForTests(string id,ref bool handled,ref string path);

@@ -523,6 +523,12 @@ namespace AGDNS {
   internal PatchScanOptions PatchTestScanOptions;
   internal PatchExecutionOptions PatchTestExecOptions;
   internal Func<bool,string,bool?> PatchTestConfirmHandler;
+  internal Func<PatchTargetStatus,List<PatcherNativeIo.RunningAntigravityProcess>> PatchTestRunningProcsHandler;
+  internal Func<string,int?> PatchTestChooseRunningActionHandler;
+  internal Func<string,bool?> PatchTestConfirmForceCloseHandler;
+  internal Action<IReadOnlyList<PatcherNativeIo.RunningAntigravityProcess>> PatchTestGracefulCloseHandler;
+  internal Func<IReadOnlyList<PatcherNativeIo.RunningAntigravityProcess>,List<PatcherNativeIo.RunningAntigravityProcess>> PatchTestForceTerminateHandler;
+  internal Func<PatchOperationResult,int?> PatchTestErrorDialogHandler;
   partial void ConfigurePatchOptionsForTests(ref PatchScanOptions scan,ref PatchExecutionOptions exec){
    if(PatchTestScanOptions!=null)scan=PatchTestScanOptions;
    if(PatchTestExecOptions!=null)exec=PatchTestExecOptions;
@@ -530,6 +536,33 @@ namespace AGDNS {
   partial void ConfirmPatchActionForTests(bool isRestore,string summary,ref bool? decision){
    if(PatchTestConfirmHandler!=null)decision=PatchTestConfirmHandler(isRestore,summary);
   }
+  partial void FindRunningProcessesForPatchPreflightForTests(PatchTargetStatus st,ref List<PatcherNativeIo.RunningAntigravityProcess> procs){
+   if(PatchTestRunningProcsHandler!=null)procs=PatchTestRunningProcsHandler(st);
+  }
+  partial void ChooseRunningProcessActionForTests(string summary,ref int? choice){
+   if(PatchTestChooseRunningActionHandler!=null)choice=PatchTestChooseRunningActionHandler(summary);
+  }
+  partial void ConfirmForceCloseProcessesForTests(string summary,ref bool? decision){
+   if(PatchTestConfirmForceCloseHandler!=null)decision=PatchTestConfirmForceCloseHandler(summary);
+  }
+  partial void RequestGracefulCloseForTests(IReadOnlyList<PatcherNativeIo.RunningAntigravityProcess> procs,ref bool handled){
+   if(PatchTestGracefulCloseHandler!=null){PatchTestGracefulCloseHandler(procs);handled=true;}
+  }
+  partial void ForceTerminateForTests(IReadOnlyList<PatcherNativeIo.RunningAntigravityProcess> procs,ref bool handled,ref List<PatcherNativeIo.RunningAntigravityProcess> failed){
+   if(PatchTestForceTerminateHandler!=null){failed=PatchTestForceTerminateHandler(procs);handled=true;}
+  }
+  partial void HandlePatchErrorDialogForTests(PatchOperationResult res,ref int? choice){
+   if(PatchTestErrorDialogHandler!=null)choice=PatchTestErrorDialogHandler(res);
+  }
+  internal void SetPatchBgPendingForTest(PatchTargetId id,bool scanning){
+   patchBgScanning=scanning;
+   patchBgPendingTargets.Clear();
+   if(scanning)patchBgPendingTargets.Add(id);
+   RenderPatchTarget();
+   Application.DoEvents();
+  }
+  internal bool PatchVisiblyBusyForTest=>IsPatchTargetVisiblyBusy;
+  internal string PatchPathToggleTextForTest=>patchPathToggle.Text;
   internal Task RunPatchScanForTestAsync(bool allowScanCache=false)=>ScanPatchAsync(allowScanCache);
   internal Task RunPatchScanTargetForTestAsync(PatchTargetId id,bool allowScanCache=false)=>ScanPatchTargetAsync(id,allowScanCache);
   internal Task RunPatchApplyForTestAsync()=>ApplyPatchAsync();

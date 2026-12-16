@@ -9,7 +9,7 @@
   <Nullable>disable</Nullable>
   <AssemblyName>AGDNS</AssemblyName>
   <RootNamespace>AGDNS</RootNamespace>
-  <Version>1.2.4</Version>
+  <Version>1.2.4.1</Version>
   <Product>AGDNS</Product>
   <AssemblyTitle>AGDNS</AssemblyTitle>
   <Description>DNS bridge for Antigravity, Gemini and Google services on Windows (test build)</Description>

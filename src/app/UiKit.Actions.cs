@@ -49,6 +49,7 @@ namespace AGDNS {
   protected override void OnEnabledChanged(EventArgs e){if(!Enabled){hoverA.To(0f,true);downA.To(0f,true);}Cursor=Enabled?Cursors.Hand:Cursors.Default;Invalidate();base.OnEnabledChanged(e);}
   protected override void OnTextChanged(EventArgs e){AccessibleName=Text;Invalidate();base.OnTextChanged(e);}
   protected override bool IsInputKey(Keys k)=>k==Keys.Space||k==Keys.Enter||base.IsInputKey(k);
+  internal void InvokeOnClickForDialog(){if(Enabled)OnClick(EventArgs.Empty);}
   protected override void OnKeyDown(KeyEventArgs e){if(OrbitToggle&&Enabled&&(e.KeyCode==Keys.Space||e.KeyCode==Keys.Enter))downA.To(1f);base.OnKeyDown(e);}
   protected override void OnKeyUp(KeyEventArgs e){if(e.KeyCode==Keys.Space||e.KeyCode==Keys.Enter){downA.To(0f);if(Enabled)OnClick(EventArgs.Empty);}base.OnKeyUp(e);}
   // Icon: unified 16-grid vector icon drawn before the text. Glyph: legacy icon-font character fallback.

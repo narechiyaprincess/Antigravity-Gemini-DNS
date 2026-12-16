@@ -45,8 +45,11 @@ namespace AGDNS {
   public string LastNotifiedUpdateVersion="";
   public string PatchAntigravityPath="",PatchIdePath="",PatchCliPath="";
   public string StaleElevatedNotifiedVersion="";
-  public static string UserDataDir=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),AppIdentity.StorageName);
+  public static string UserDataDir=>Path.Combine(AppPaths.SafeLocalAppData(),AppIdentity.StorageName);
   internal static string FilePath=>Path.Combine(UserDataDir,"settings.json");
+  internal static string ResolveDefaultLanguage(string cultureName)=>
+   !string.IsNullOrWhiteSpace(cultureName)&&cultureName.Trim().StartsWith("ru",StringComparison.OrdinalIgnoreCase)?"ru":"en";
+  static AppSettings CreateFirstLaunchDefaults()=>new AppSettings{Language=ResolveDefaultLanguage(System.Globalization.CultureInfo.CurrentUICulture?.Name)};
   // a file that cannot be used (broken, wrong types, a newer version) gives the defaults; the file is kept as a dated copy and the reason is noted in LoadNote
   public static string LoadNote;
   static System.Threading.Mutex OpenSettingsMutex(string path) {
@@ -69,13 +72,13 @@ namespace AGDNS {
   internal static AppSettings TryReadWithoutSideEffects(string path)=>LoadFrom(path,updateLoadNote:false);
   internal static AppSettings LoadFrom(string path,bool updateLoadNote) {
    try{
-    if(!File.Exists(path))return new AppSettings();
+    if(!File.Exists(path))return updateLoadNote?CreateFirstLaunchDefaults():new AppSettings();
     using var mutex=OpenSettingsMutex(path);
     bool held=false;
     try{
      try{held=mutex.WaitOne(2000);}catch(System.Threading.AbandonedMutexException){held=true;}
-     if(!held){if(updateLoadNote)LoadNote="READ_FAILED";return new AppSettings();}
-     if(!File.Exists(path))return new AppSettings();
+     if(!held){if(updateLoadNote)LoadNote="READ_FAILED";return updateLoadNote?CreateFirstLaunchDefaults():new AppSettings();}
+     if(!File.Exists(path))return updateLoadNote?CreateFirstLaunchDefaults():new AppSettings();
      var parsed=SettingsRecovery.Parse(ReadTextSharedWithRetry(path));
      if(parsed.Settings!=null)return parsed.Settings;
      if(updateLoadNote){
@@ -84,7 +87,7 @@ namespace AGDNS {
      }
     }finally{if(held)mutex.ReleaseMutex();}
    }catch{if(updateLoadNote)LoadNote="READ_FAILED";}
-   return new AppSettings();
+   return updateLoadNote?CreateFirstLaunchDefaults():new AppSettings();
   }
   public const string CustomProfileId="__custom__";
   public int ProfileIdentityVersion;
@@ -102,7 +105,7 @@ namespace AGDNS {
   }
   public void ResetToDefaults(bool preserveActiveBridgeScope=false,string preserveProfile=null){
    CloseToTray=true;StartHidden=true;Notify=true;
-   Language="ru";Browser="";TrayHintShown=false;AutostartPath="";PreviousCopy="";
+   Language=ResolveDefaultLanguage(System.Globalization.CultureInfo.CurrentUICulture?.Name);Browser="";TrayHintShown=false;AutostartPath="";PreviousCopy="";
    CustomName="";CustomServers="";CustomTemplate="";
    WinX=int.MinValue;WinY=int.MinValue;
    LastAddrSource="";LastAddrTime="";LastAddrServers="";LastAddrTemplate="";
@@ -172,6 +175,78 @@ namespace AGDNS {
      }
     }finally{try{if(File.Exists(tmp))File.Delete(tmp);}catch{}}
    }finally{if(held)mutex.ReleaseMutex();}
+  }
+ }
+
+ internal static class AppPaths {
+  internal static string SafeLocalAppData(Func<string> specialFolder=null,Func<string,string> readEnv=null,Func<string> userProfile=null,Func<string> tempPath=null){
+   string[] candidates={
+    SafeCall(specialFolder??(()=>Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData))),
+    SafeCall(()=>(readEnv??Environment.GetEnvironmentVariable)("LOCALAPPDATA")),
+    CombineProfile(SafeCall(userProfile??(()=>Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)))),
+    SafeCall(tempPath??Path.GetTempPath)
+   };
+   foreach(string c in candidates){
+    if(!string.IsNullOrWhiteSpace(c)&&Path.IsPathFullyQualified(c.Trim())){
+     try{return Path.GetFullPath(c.Trim());}catch{}
+    }
+   }
+   return Path.GetTempPath();
+  }
+  static string CombineProfile(string prof)=>string.IsNullOrWhiteSpace(prof)?null:Path.Combine(prof,"AppData","Local");
+  static string SafeCall(Func<string> fn){try{return fn?.Invoke();}catch{return null;}}
+ }
+
+ internal sealed record LaunchEnvironmentCheck(bool RunningFromArchiveTemp,bool RunningFromNetwork,bool ExeDirReadOnly,bool UserDataUnwritable);
+
+ internal static class LaunchEnvironment {
+  static readonly System.Text.RegularExpressions.Regex ExplorerZipTempRx=new System.Text.RegularExpressions.Regex(@"\\Temp\\Temp\d+_[^\\]+\.zip\\",System.Text.RegularExpressions.RegexOptions.IgnoreCase|System.Text.RegularExpressions.RegexOptions.CultureInvariant|System.Text.RegularExpressions.RegexOptions.Compiled);
+  static readonly System.Text.RegularExpressions.Regex SevenZipTempRx=new System.Text.RegularExpressions.Regex(@"\\Temp\\(?:7z[A-Z0-9]+|Rar\$[^\\]+)\\",System.Text.RegularExpressions.RegexOptions.IgnoreCase|System.Text.RegularExpressions.RegexOptions.CultureInvariant|System.Text.RegularExpressions.RegexOptions.Compiled);
+
+  internal static LaunchEnvironmentCheck Inspect(string exePath=null,string userDataDir=null,Func<string,DriveType> driveTypeProbe=null,Func<string,bool> dirWritableProbe=null){
+   string exe=string.IsNullOrWhiteSpace(exePath)?(Environment.ProcessPath??""):exePath.Trim();
+   bool fromNetwork=false;
+   bool fromArchive=false;
+   bool exeReadOnly=false;
+   if(!string.IsNullOrWhiteSpace(exe)){
+    if(exe.StartsWith(@"\\",StringComparison.Ordinal)||exe.StartsWith("//",StringComparison.Ordinal)){
+     fromNetwork=true;
+    }else{
+     try{
+      string full=Path.GetFullPath(exe);
+      string root=Path.GetPathRoot(full);
+      if(!string.IsNullOrWhiteSpace(root)){
+       var dt=driveTypeProbe!=null?driveTypeProbe(root):new DriveInfo(root).DriveType;
+       if(dt==DriveType.Network)fromNetwork=true;
+       if(dt==DriveType.CDRom)exeReadOnly=true;
+      }
+      fromArchive=ExplorerZipTempRx.IsMatch(full)||SevenZipTempRx.IsMatch(full)||
+                  full.IndexOf(@"\INetCache\",StringComparison.OrdinalIgnoreCase)>=0||
+                  full.IndexOf(@"\Temporary Internet Files\",StringComparison.OrdinalIgnoreCase)>=0;
+      if(!exeReadOnly){
+       string exeDir=Path.GetDirectoryName(full);
+       if(!string.IsNullOrEmpty(exeDir)&&dirWritableProbe!=null)exeReadOnly=!dirWritableProbe(exeDir);
+      }
+     }catch{}
+    }
+   }
+   string dataDir=string.IsNullOrWhiteSpace(userDataDir)?AppSettings.UserDataDir:userDataDir;
+   bool dataUnwritable=dirWritableProbe!=null?!dirWritableProbe(dataDir):!CanWriteDirectoryProbe(dataDir);
+   return new LaunchEnvironmentCheck(fromArchive,fromNetwork,exeReadOnly,dataUnwritable);
+  }
+
+  static bool CanWriteDirectoryProbe(string dir){
+   if(string.IsNullOrWhiteSpace(dir))return false;
+   try{
+    string full=Path.GetFullPath(dir);
+    PatcherNativeIo.VerifyNoReparseInPath(full,allowMissingTail:true);
+    Directory.CreateDirectory(full);
+    string probe=Path.Combine(full,".agdns-probe-"+Guid.NewGuid().ToString("N")+".tmp");
+    using(new FileStream(probe,FileMode.CreateNew,FileAccess.Write,FileShare.None,1,FileOptions.DeleteOnClose)){}
+    return true;
+   }catch{
+    return false;
+   }
   }
  }
 }

@@ -133,9 +133,10 @@ namespace AGDNS {
    }
    bool inUse = false;
    bool needsElev = scan.RequiresElevation;
+   bool checkParentElectron = targetId == PatchTargetId.AntigravityIde || targetId == PatchTargetId.Antigravity;
    try {
     var probe = PatcherNativeIo.ProbeWriteAccess(scan.TargetPath);
-    var running = PatcherNativeIo.FindRunningProcessesUsingPath(scan.TargetPath, includeParentElectronApp: PatchTargetCatalog.Get(targetId).IsElectronJs, includeUpdater: true);
+    var running = PatcherNativeIo.FindRunningProcessesUsingPath(scan.TargetPath, includeParentElectronApp: checkParentElectron, includeUpdater: true);
     inUse = probe.InUse || running.Count > 0;
     needsElev = probe.NeedsElevation || scan.RequiresElevation;
    } catch { }
@@ -213,7 +214,7 @@ namespace AGDNS {
        return Fail(targetId, scan.State, PatcherCodes.ElevationRequired, L.T("Для изменения дополнительной копии требуются права администратора."), scan.TargetPath, ruleId, scan.CurrentSha256);
       }
       var elevSyncOpts = WithVaultRoot(options, effectiveVault);
-      var elevSyncRes = await ElevateAsync("patcher-apply", targetId, scan.ActiveRuleId ?? ruleId, expectedOrigSha256 ?? scan.CurrentSha256, null, elevSyncOpts, cancellationToken, syncAdditionalCopies: true, callerUserProfile: Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+      var elevSyncRes = await ElevateAsync("patcher-apply", targetId, scan.ActiveRuleId ?? ruleId, expectedOrigSha256 ?? scan.CurrentSha256, null, elevSyncOpts, cancellationToken, syncAdditionalCopies: true, callerUserProfile: Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), preState: scan.State);
       PatchScanner.InvalidateScanCache(targetId);
       return elevSyncRes;
      }
@@ -233,7 +234,7 @@ namespace AGDNS {
     bool syncCopies = !hasExplicitOverride && !scan.IsCustomPath;
     string elevTargetOverride = hasExplicitOverride ? options.GetTargetPathOverride(targetId) : null;
     string callerProfile = syncCopies ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) : null;
-    var elevRes = await ElevateAsync("patcher-apply", targetId, ruleId, expectedOrigSha256 ?? scan.CurrentSha256, elevTargetOverride, elevOpts, cancellationToken, syncAdditionalCopies: syncCopies, callerUserProfile: callerProfile);
+    var elevRes = await ElevateAsync("patcher-apply", targetId, ruleId, expectedOrigSha256 ?? scan.CurrentSha256, elevTargetOverride, elevOpts, cancellationToken, syncAdditionalCopies: syncCopies, callerUserProfile: callerProfile, preState: scan.State);
     if (elevRes.Success && !elevRes.CacheCleared && !string.IsNullOrWhiteSpace(elevRes.TargetPath)) {
      bool userCleared = ClearElectronCaches(targetId, options, elevRes.TargetPath, out string userCacheNote);
      if (userCleared || !string.IsNullOrEmpty(userCacheNote)) {
@@ -289,7 +290,7 @@ namespace AGDNS {
     bool syncCopies = !hasExplicitOverride && !scan.IsCustomPath;
     string elevTargetOverride = hasExplicitOverride ? options.GetTargetPathOverride(targetId) : null;
     string callerProfile = syncCopies ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) : null;
-    var elevRes = await ElevateAsync("patcher-restore", targetId, null, null, elevTargetOverride, elevOpts, cancellationToken, syncAdditionalCopies: syncCopies, callerUserProfile: callerProfile);
+    var elevRes = await ElevateAsync("patcher-restore", targetId, null, null, elevTargetOverride, elevOpts, cancellationToken, syncAdditionalCopies: syncCopies, callerUserProfile: callerProfile, preState: scan.State);
     if (elevRes.Success) {
      PatcherPendingLatch.ClearForTarget(targetId, options.PendingRoot);
     }
@@ -410,12 +411,20 @@ namespace AGDNS {
 
     var existingEntry = snapshot.Document.Entries.FirstOrDefault(e => string.Equals(e.TargetPath, Path.GetFullPath(discovered.Path), StringComparison.OrdinalIgnoreCase));
     if (existingEntry != null && existingEntry.Phase == "Patched" && string.Equals(origSha, existingEntry.PatchedHash, StringComparison.OrdinalIgnoreCase)) {
-     return new PatchOperationResult(
-      true, targetId, PatchState.Patched, PatcherCodes.AlreadyPatched,
-      L.T("Цель уже пропатчена; файл и резервная копия не изменялись."),
-      discovered.Path, existingEntry.RuleId ?? rule.Id, origSha, origSha,
-      snapshot.Generation, false, Program.IsAdmin(), PatcherMessages.ServerLimitationNote
-     );
+     if (string.IsNullOrWhiteSpace(existingEntry.RuleId) || string.Equals(existingEntry.RuleId, rule.Id, StringComparison.Ordinal)) {
+      var existingRuleCheck = PatchRuleEvaluator.EvaluateBytesOnly(rule, origBytes, computePredictedBytes: false);
+      if (existingRuleCheck.IsAlreadyPatched) {
+       return new PatchOperationResult(
+        true, targetId, PatchState.Patched, PatcherCodes.AlreadyPatched,
+        L.T("Цель уже пропатчена; файл и резервная копия не изменялись."),
+        discovered.Path, existingEntry.RuleId ?? rule.Id, origSha, origSha,
+        snapshot.Generation, false, Program.IsAdmin(), PatcherMessages.ServerLimitationNote
+       );
+      }
+     }
+     return Fail(targetId, PatchState.RecoveryNeeded, PatcherCodes.PartialPatchDetected,
+      L.T("Обнаружен прежний неполный патч AGDNS; нажмите «Восстановить оригинал», затем примените обновлённый патч."),
+      discovered.Path, rule.Id, origSha, snapshot.Generation);
     }
 
     if (existingEntry != null && (existingEntry.Phase == "Applying" || existingEntry.Phase == "Restoring" || existingEntry.Phase == "Failed")) {
@@ -459,7 +468,6 @@ namespace AGDNS {
     if (!eval.Compatible && !eval.IsAlreadyPatched && !eval.IsPartial &&
         string.IsNullOrWhiteSpace(effectiveVersion) &&
         targetId == PatchTargetId.CliAgy &&
-        PatchScanner.EffectiveIsAdmin() &&
         string.Equals(eval.ReasonCode, PatcherCodes.UnknownVersion, StringComparison.Ordinal)) {
      EnsureOrigSigInspected();
      var signedFallback = PatchScanner.TryEvaluateAdminSignedGoogleCli(
@@ -497,7 +505,7 @@ namespace AGDNS {
 
     // Check running processes, file-in-use, and ACL requirements BEFORE creating vault backup or mutating journal.
     try {
-     var running = PatcherNativeIo.FindRunningProcessDetailsUsingPath(discovered.Path, includeParentElectronApp: PatchTargetCatalog.Get(targetId).IsElectronJs, includeUpdater: true);
+     var running = PatcherNativeIo.FindRunningProcessDetailsUsingPath(discovered.Path, includeParentElectronApp: targetId == PatchTargetId.AntigravityIde || targetId == PatchTargetId.Antigravity, includeUpdater: true);
      if (running.Count > 0) {
       return Fail(targetId, PatchState.Unpatched, PatcherCodes.TargetInUse,
        L.F("Приложение запущено или обновляется ({0}). Закройте его и повторите.", PatcherNativeIo.FormatRunningProcessList(running)), discovered.Path, rule.Id, origSha);
@@ -525,7 +533,8 @@ namespace AGDNS {
     try {
      journal.StoreBackup(origBytes, origSha);
     } catch (PatcherException ex) {
-     return Fail(targetId, PatchState.RecoveryNeeded, ex.Code, ex.Message, discovered.Path, rule.Id, origSha);
+     PatchState st = ex.Code == PatcherCodes.InsufficientSpace ? PatchState.Unpatched : PatchState.RecoveryNeeded;
+     return Fail(targetId, st, ex.Code, ex.Message, discovered.Path, rule.Id, origSha);
     }
 
     // Record original Authenticode metadata before replacing target bytes so post-patch scans report publisher accurately.
@@ -590,6 +599,7 @@ namespace AGDNS {
     } catch (UnauthorizedAccessException) {
      bool unchanged = false;
      try { string diskSha = PatcherNativeIo.ComputeSha256Safe(discovered.Path); unchanged = string.Equals(diskSha, origSha, StringComparison.OrdinalIgnoreCase); } catch { }
+     bool likelyAvBlock = Program.IsAdmin() || PatcherNativeIo.CurrentUserCanWritePath(discovered.Path);
      if (unchanged) {
       try {
        snapshot = journal.CommitCas(snapshot, doc => {
@@ -597,9 +607,17 @@ namespace AGDNS {
         else doc.Entries.RemoveAll(e => string.Equals(e.TargetPath, applyingEntry.TargetPath, StringComparison.OrdinalIgnoreCase));
        });
       } catch { }
-      return Fail(targetId, PatchState.Unpatched, PatcherCodes.ElevationRequired, L.T("Нет прав записи; требуется UAC."), discovered.Path, rule.Id, origSha, snapshot.Generation);
+      return Fail(targetId, PatchState.Unpatched, likelyAvBlock ? PatcherCodes.WriteBlockedBySecurity : PatcherCodes.ElevationRequired,
+       likelyAvBlock
+        ? L.T("Доступ к записи заблокирован системой или антивирусом. Проверьте защиту от программ-вымогателей и повторите.")
+        : L.T("Нет прав записи; требуется UAC."),
+       discovered.Path, rule.Id, origSha, snapshot.Generation);
      }
-     return Fail(targetId, PatchState.RecoveryNeeded, PatcherCodes.ElevationRequired, L.T("Нет прав записи после начала изменения файла; используйте восстановление."), discovered.Path, rule.Id, origSha, snapshot.Generation);
+     return Fail(targetId, PatchState.RecoveryNeeded, likelyAvBlock ? PatcherCodes.WriteBlockedBySecurity : PatcherCodes.ElevationRequired,
+      likelyAvBlock
+       ? L.T("Запись заблокирована системой или антивирусом после начала изменения файла; используйте восстановление.")
+       : L.T("Нет прав записи после начала изменения файла; используйте восстановление."),
+      discovered.Path, rule.Id, origSha, snapshot.Generation);
     } catch (Exception ex) {
      return Fail(targetId, PatchState.RecoveryNeeded, PatcherCodes.PostWriteVerifyFailed, ex.Message, discovered.Path, rule.Id, origSha, snapshot.Generation);
     }
@@ -780,6 +798,10 @@ namespace AGDNS {
      var extraOpts = WithSiblingOverride(options, extra);
      string extraRuleId = ruleId;
      var extraScan = PatchScanner.ScanTarget(targetId, ToScanOptions(extraOpts));
+     if (extraScan != null && extraScan.State == PatchState.Patched) {
+      outcomes.Add(new PatchCopyOutcome(extra, true, PatchState.Patched, PatcherCodes.AlreadyPatched, extraScan.CurrentSha256, extraScan.CurrentSha256, extraScan.ActiveRuleId ?? ruleId, L.T("Дополнительная копия уже пропатчена.")));
+      continue;
+     }
      if (extraScan != null && extraScan.State == PatchState.ExternalPatch) {
       outcomes.Add(new PatchCopyOutcome(extra, true, PatchState.ExternalPatch, PatcherCodes.AlreadyPatched, extraScan.CurrentSha256, extraScan.CurrentSha256, extraScan.ActiveRuleId, L.T("Дополнительная копия уже пропатчена (внешне).")));
       continue;
@@ -936,7 +958,7 @@ namespace AGDNS {
       if (extState == PatchExternalBackupState.VerifiedOriginal && extBytes != null) {
        string extOrigSha = PatcherNativeIo.Sha256Hex(extBytes);
        try {
-        var runningExt = PatcherNativeIo.FindRunningProcessDetailsUsingPath(canonicalPath, includeParentElectronApp: PatchTargetCatalog.Get(targetId).IsElectronJs, includeUpdater: true);
+        var runningExt = PatcherNativeIo.FindRunningProcessDetailsUsingPath(canonicalPath, includeParentElectronApp: targetId == PatchTargetId.AntigravityIde || targetId == PatchTargetId.Antigravity, includeUpdater: true);
         if (runningExt.Count > 0) {
          return Fail(targetId, PatchState.ExternalPatch, PatcherCodes.TargetInUse,
           L.F("Приложение запущено или обновляется ({0}). Закройте его и повторите восстановление.", PatcherNativeIo.FormatRunningProcessList(runningExt)), canonicalPath, null, currentSha, snapshot.Generation);
@@ -1020,7 +1042,7 @@ namespace AGDNS {
     // Probe running processes, file lock, and ACL before modifying journal.
     PatchState preRestoreState = entry.Phase == "Patched" ? PatchState.Patched : PatchState.RecoveryNeeded;
     try {
-     var running = PatcherNativeIo.FindRunningProcessDetailsUsingPath(canonicalPath, includeParentElectronApp: PatchTargetCatalog.Get(targetId).IsElectronJs, includeUpdater: true);
+     var running = PatcherNativeIo.FindRunningProcessDetailsUsingPath(canonicalPath, includeParentElectronApp: targetId == PatchTargetId.AntigravityIde || targetId == PatchTargetId.Antigravity, includeUpdater: true);
      if (running.Count > 0) {
       return Fail(targetId, preRestoreState, PatcherCodes.TargetInUse,
        L.F("Приложение запущено или обновляется ({0}). Закройте его и повторите восстановление.", PatcherNativeIo.FormatRunningProcessList(running)), canonicalPath, entry.RuleId, currentSha, snapshot.Generation);
@@ -1068,12 +1090,17 @@ namespace AGDNS {
     } catch (UnauthorizedAccessException) {
      bool unchanged = false;
      try { string diskSha = PatcherNativeIo.ComputeSha256Safe(canonicalPath); unchanged = string.Equals(diskSha, currentSha, StringComparison.OrdinalIgnoreCase); } catch { }
+     bool likelyAvBlock = Program.IsAdmin() || PatcherNativeIo.CurrentUserCanWritePath(canonicalPath);
+     string errMsg = likelyAvBlock
+      ? L.T("Доступ к записи заблокирован системой или антивирусом. Проверьте защиту от программ-вымогателей и повторите.")
+      : L.T("Недостаточно прав для восстановления файла.");
+     string errCode = likelyAvBlock ? PatcherCodes.WriteBlockedBySecurity : PatcherCodes.ElevationRequired;
      if (unchanged && entry.Phase == "Patched") {
       try { snapshot = journal.CommitCas(snapshot, doc => PatchJournal.UpsertEntry(doc, entry)); } catch { }
-      return Fail(targetId, PatchState.Patched, PatcherCodes.ElevationRequired, L.T("Недостаточно прав для восстановления файла."), canonicalPath, entry.RuleId, currentSha, snapshot.Generation);
+      return Fail(targetId, PatchState.Patched, errCode, errMsg, canonicalPath, entry.RuleId, currentSha, snapshot.Generation);
      }
-     return Fail(targetId, PatchState.RecoveryNeeded, PatcherCodes.ElevationRequired,
-      L.T("Недостаточно прав для восстановления файла."), canonicalPath, entry.RuleId, currentSha, snapshot.Generation);
+     return Fail(targetId, PatchState.RecoveryNeeded, errCode,
+      errMsg, canonicalPath, entry.RuleId, currentSha, snapshot.Generation);
     }
 
     bool cacheCleared = ClearElectronCaches(targetId, options, canonicalPath, out string cacheNote);
@@ -1131,7 +1158,8 @@ namespace AGDNS {
    PatchExecutionOptions options,
    CancellationToken cancellationToken,
    bool syncAdditionalCopies = false,
-   string callerUserProfile = null
+   string callerUserProfile = null,
+   PatchState preState = PatchState.Unpatched
   ) {
    string elevatedVaultArg = options.VaultRoot;
    string elevatedPendingArg = options.PendingRoot;
@@ -1158,7 +1186,7 @@ namespace AGDNS {
    try {
     PatcherPendingLatch.Mark(id, action, notAfter, elevatedPendingArg, targetId: targetId);
    } catch (Exception ex) {
-    return Fail(targetId, PatchState.Unpatched, PatcherCodes.PendingOperationUnresolved, ex.Message, null, ruleId, null);
+    return Fail(targetId, preState, PatcherCodes.PendingOperationUnresolved, ex.Message, null, ruleId, null);
    }
 
    var psi = new ProcessStartInfo(Environment.ProcessPath) {
@@ -1175,7 +1203,7 @@ namespace AGDNS {
     using var proc = await Task.Run(() => Process.Start(psi));
     if (proc == null) {
      PatcherPendingLatch.Clear(id, elevatedPendingArg);
-     return Fail(targetId, PatchState.Unpatched, PatcherCodes.ElevationStartFailed, L.T("Не удалось запустить процесс с правами администратора."), null, ruleId, null);
+     return Fail(targetId, preState, PatcherCodes.ElevationStartFailed, L.T("Не удалось запустить процесс с правами администратора."), null, ruleId, null);
     }
     using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
     cts.CancelAfter(ElevationDeadline);
@@ -1209,10 +1237,10 @@ namespace AGDNS {
     throw;
    } catch (Win32Exception ex) when (ex.NativeErrorCode == 1223) {
     PatcherPendingLatch.Clear(id, elevatedPendingArg);
-    return Fail(targetId, PatchState.Unpatched, PatcherCodes.ElevationCancelled, L.T("Запрос прав администратора (UAC) отменён пользователем."), null, ruleId, null);
+    return Fail(targetId, preState, PatcherCodes.ElevationCancelled, L.T("Запрос прав администратора (UAC) отменён пользователем."), null, ruleId, null);
    } catch (Win32Exception ex) {
     PatcherPendingLatch.Clear(id, elevatedPendingArg);
-    return Fail(targetId, PatchState.Unpatched, PatcherCodes.ElevationStartFailed, L.T("Не удалось запустить процесс с правами администратора: ") + ex.Message, null, ruleId, null);
+    return Fail(targetId, preState, PatcherCodes.ElevationStartFailed, L.T("Не удалось запустить процесс с правами администратора: ") + ex.Message, null, ruleId, null);
    }
   }
 
@@ -1282,8 +1310,10 @@ namespace AGDNS {
    if (options.CacheRootsOverride != null) {
     roots.AddRange(options.CacheRootsOverride.Where(r => !string.IsNullOrWhiteSpace(r)));
    } else {
+    string dynamicNameShort = TryReadIdeProductNameShort(targetPath);
     string targetUserProfile = ExtractUserProfileFromPath(targetPath);
     if (!string.IsNullOrWhiteSpace(targetUserProfile)) {
+     if (!string.IsNullOrWhiteSpace(dynamicNameShort)) roots.Add(Path.Combine(targetUserProfile, "AppData", "Roaming", dynamicNameShort));
      roots.Add(Path.Combine(targetUserProfile, "AppData", "Roaming", "Antigravity IDE"));
      roots.Add(Path.Combine(targetUserProfile, "AppData", "Roaming", "Antigravity"));
      roots.Add(Path.Combine(targetUserProfile, "scoop", "persist", "antigravity-ide", "data", "user-data"));
@@ -1302,6 +1332,7 @@ namespace AGDNS {
     string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
     string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
     if (!string.IsNullOrWhiteSpace(appData)) {
+     if (!string.IsNullOrWhiteSpace(dynamicNameShort)) roots.Add(Path.Combine(appData, dynamicNameShort));
      roots.Add(Path.Combine(appData, "Antigravity IDE"));
      roots.Add(Path.Combine(appData, "Antigravity"));
     }
@@ -1316,6 +1347,31 @@ namespace AGDNS {
      if (seen.Add(full) && Directory.Exists(full)) yield return full;
     }
    }
+  }
+
+  static string TryReadIdeProductNameShort(string targetPath) {
+   if (string.IsNullOrWhiteSpace(targetPath)) return null;
+   try {
+    string dir = Path.GetDirectoryName(Path.GetFullPath(targetPath));
+    for (int depth = 0; depth < 4 && !string.IsNullOrEmpty(dir); depth++) {
+     foreach (string prodPath in new[] { Path.Combine(dir, "product.json"), Path.Combine(dir, "app", "product.json") }) {
+      if (!File.Exists(prodPath)) continue;
+      byte[] bytes = PatcherNativeIo.ReadAllBytesSafe(prodPath, out _);
+      string name = PatchScanner.TryParseJsonStringProperty(bytes, "nameShort");
+      if (!string.IsNullOrWhiteSpace(name)) {
+       string trimmed = name.Trim();
+       if (trimmed.Length <= 64 &&
+           !trimmed.Contains('\\') && !trimmed.Contains('/') && !trimmed.Contains("..") &&
+           trimmed.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 &&
+           trimmed.IndexOf("antigravity", StringComparison.OrdinalIgnoreCase) >= 0) {
+        return trimmed;
+       }
+      }
+     }
+     dir = Path.GetDirectoryName(dir);
+    }
+   } catch { }
+   return null;
   }
 
   static string ExtractUserProfileFromPath(string targetPath) {

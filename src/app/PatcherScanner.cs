@@ -845,8 +845,7 @@ namespace AGDNS {
    bool includeHostPaths,
    PatchSignatureState sigState
   ) {
-   return EffectiveIsAdmin() &&
-          targetId == PatchTargetId.CliAgy &&
+   return targetId == PatchTargetId.CliAgy &&
           string.IsNullOrWhiteSpace(effectiveVer) &&
           (includeHostPaths || HasTrustedGoogleSigTestOverride) &&
           !string.IsNullOrWhiteSpace(filePath) &&
@@ -854,9 +853,14 @@ namespace AGDNS {
           IsVerifiedGooglePublisher(filePath);
   }
 
+  static int RuleSiteCount(PatchRule rule) =>
+   (rule.ByteSites.IsDefaultOrEmpty ? 0 : rule.ByteSites.Length) +
+   (rule.TextReplacements.IsDefaultOrEmpty ? 0 : rule.TextReplacements.Length);
+
   // Safe read-only fallback when AGDNS itself runs elevated (Program.IsAdmin() == true):
   // never launches third-party agy.exe elevated, and admits ONLY when Authenticode is Valid + Google LLC
-  // and strictly one built-in verified rule matches cleanly with zero ambiguity or partial drift.
+  // and a unique built-in verified rule in the highest matching priority tier (primary -> fallback -> legacy,
+  // breaking intra-tier subset ties by strictly highest site count) matches cleanly with zero ambiguity or drift.
   internal static RuleEvaluation TryEvaluateAdminSignedGoogleCli(
    PatchTargetId targetId,
    PatchRule requestedRule,
@@ -880,14 +884,109 @@ namespace AGDNS {
     return null;
    }
    var cleanMatches = builtInEvals.Where(e => e.Compatible && !e.IsAlreadyPatched && !e.IsPartial).ToList();
-   if (cleanMatches.Count != 1) return null;
-   var winner = cleanMatches[0];
+   var primaryMatches = cleanMatches.Where(e => !e.Rule.IsFallback && !e.Rule.IsLegacySuperseded).ToList();
+   var fallbackMatches = cleanMatches.Where(e => e.Rule.IsFallback).ToList();
+   var legacyMatches = cleanMatches.Where(e => !e.Rule.IsFallback && e.Rule.IsLegacySuperseded).ToList();
+
+   List<RuleEvaluation> tierMatches = primaryMatches.Count > 0 ? primaryMatches
+    : fallbackMatches.Count > 0 ? fallbackMatches
+    : legacyMatches;
+   if (tierMatches.Count == 0) return null;
+   RuleEvaluation winner;
+   if (tierMatches.Count == 1) {
+    winner = tierMatches[0];
+   } else {
+    int maxSites = tierMatches.Max(e => RuleSiteCount(e.Rule));
+    var mostComplete = tierMatches.Where(e => RuleSiteCount(e.Rule) == maxSites).ToList();
+    if (mostComplete.Count != 1) return null;
+    winner = mostComplete[0];
+   }
    if (requestedRule != null && !string.Equals(winner.Rule.Id, requestedRule.Id, StringComparison.Ordinal)) {
-    return null;
+    var explicitMatch = cleanMatches.FirstOrDefault(e => string.Equals(e.Rule.Id, requestedRule.Id, StringComparison.Ordinal));
+    if (explicitMatch == null) return null;
+    winner = explicitMatch;
    }
    return computePredictedBytes
     ? PatchRuleEvaluator.EvaluateBytesOnly(winner.Rule, targetBytes, computePredictedBytes: true, maskMemo: maskMemo)
     : winner;
+  }
+
+  // Shared decision logic for both ScanTargetCoreUncached and TryBuildIdenticalTwinCopyStatus:
+  // 1. A journal-recorded Patched install whose own rule no longer validates as AlreadyPatched (partial
+  //    or missing due to rule revision, e.g. prior fallback payload), OR whose recorded rule is
+  //    IsLegacySuperseded while a newer primary rule has all its sites present (0 Missing, >0 Unpatched)
+  //    or a universal fallback rule is unpatched & compatible, MUST surface as RecoveryNeeded
+  //    (isOwnLegacyPartial) so upgrades from older AGDNS builds are never masked as green Patched.
+  // 2. A journal-recorded Patched install whose recorded rule evaluates IsAlreadyPatched (e.g. universal
+  //    fallback applied to a future build where code sites are Missing) stays cleanly Patched.
+  // 3. Outside a journal-confirmed Patched rule, an unpatched IsFallback or IsLegacySuperseded rule MUST
+  //    NOT mask an IsPartial finding from a primary rule (e.g. corrupted half-patched binary).
+  internal static (RuleEvaluation Partial, bool IsOwnLegacyPartial) ResolvePartialOrSuperseded(
+   List<RuleEvaluation> evaluations,
+   PatchJournalEntry entry,
+   string currentSha,
+   bool hasBackup
+  ) {
+   bool isJournalPatched = entry != null &&
+    string.Equals(entry.Phase, "Patched", StringComparison.Ordinal) &&
+    string.Equals(currentSha, entry.PatchedHash, StringComparison.OrdinalIgnoreCase);
+
+   if (isJournalPatched) {
+    var recordedEval = !string.IsNullOrWhiteSpace(entry.RuleId)
+     ? evaluations.FirstOrDefault(e => string.Equals(e.Rule.Id, entry.RuleId, StringComparison.Ordinal))
+     : null;
+
+    if (recordedEval != null && !recordedEval.IsAlreadyPatched && !recordedEval.SiteDiagnostics.IsDefaultOrEmpty) {
+     var flagged = recordedEval.IsPartial && recordedEval.ReasonCode == PatcherCodes.PartialPatchDetected
+      ? recordedEval
+      : recordedEval with { IsPartial = true, ReasonCode = PatcherCodes.PartialPatchDetected };
+     return (flagged, hasBackup);
+    }
+
+    if (recordedEval != null && recordedEval.Rule.IsLegacySuperseded) {
+     var upgradePartial = evaluations.FirstOrDefault(e =>
+      !e.Rule.IsFallback &&
+      !e.Rule.IsLegacySuperseded &&
+      e.IsPartial &&
+      !e.SiteDiagnostics.IsDefaultOrEmpty &&
+      !e.SiteDiagnostics.Any(d => d.State == PatchSiteMatchState.Missing) &&
+      e.SiteDiagnostics.Any(d => d.State == PatchSiteMatchState.Unpatched));
+     if (upgradePartial != null) {
+      return (upgradePartial, hasBackup);
+     }
+     var fallbackUpgrade = evaluations.FirstOrDefault(e =>
+      e.Rule.IsFallback &&
+      e.Compatible &&
+      !e.IsAlreadyPatched &&
+      !e.IsPartial);
+     if (fallbackUpgrade != null) {
+      return (fallbackUpgrade with { IsPartial = true, ReasonCode = PatcherCodes.PartialPatchDetected }, hasBackup);
+     }
+    }
+
+    if (recordedEval != null && recordedEval.IsAlreadyPatched) {
+     return (null, false);
+    }
+   }
+
+   int maxNonLegacyPartialPatchedSites = evaluations
+    .Where(e => !e.Rule.IsFallback && !e.Rule.IsLegacySuperseded && e.IsPartial && !e.SiteDiagnostics.IsDefaultOrEmpty)
+    .Select(e => e.SiteDiagnostics.Count(d => d.State == PatchSiteMatchState.Patched || d.State == PatchSiteMatchState.Mixed))
+    .DefaultIfEmpty(0)
+    .Max();
+
+   bool hasCleanMatch = evaluations.Any(e => {
+    if (!e.Rule.IsLegacySuperseded && e.IsAlreadyPatched) return true;
+    if (!e.Rule.IsFallback && !e.Rule.IsLegacySuperseded && e.Compatible && !e.IsPartial) return true;
+    if (e.Rule.IsLegacySuperseded && e.IsAlreadyPatched && RuleSiteCount(e.Rule) >= maxNonLegacyPartialPatchedSites) return true;
+    return false;
+   });
+   if (hasCleanMatch) return (null, false);
+
+   var partial = evaluations.FirstOrDefault(e => e.IsPartial);
+   if (partial == null) return (null, false);
+
+   return (partial, isJournalPatched && hasBackup);
   }
 
   sealed record PrimaryCopyScanReuse(
@@ -990,10 +1089,9 @@ namespace AGDNS {
      return true;
     }
 
-    bool hasClean = primaryReuse.Evaluations.Any(e => e.IsAlreadyPatched || (e.Compatible && !e.IsPartial));
-    if (!hasClean && primaryReuse.Evaluations.Any(e => e.IsPartial)) {
-     bool isOwnLegacy = hasBackup && entry != null && entry.Phase == "Patched" && string.Equals(extraSha, entry.PatchedHash, StringComparison.OrdinalIgnoreCase);
-     copyStatus = new PatchCopyStatus(extraPath, isOwnLegacy ? PatchState.RecoveryNeeded : PatchState.StaleAfterUpdate, effVer, CanApply: false, CanRestore: isOwnLegacy && hasBackup, RequiresElevation: needsElevation, IsIdeHub: isIdeHub);
+    var (twinPartial, twinOwnLegacy) = ResolvePartialOrSuperseded(primaryReuse.Evaluations, entry, extraSha, hasBackup);
+    if (twinPartial != null) {
+     copyStatus = new PatchCopyStatus(extraPath, twinOwnLegacy ? PatchState.RecoveryNeeded : PatchState.StaleAfterUpdate, effVer, CanApply: false, CanRestore: twinOwnLegacy && hasBackup, RequiresElevation: needsElevation, IsIdeHub: isIdeHub);
      return true;
     }
 
@@ -1049,10 +1147,12 @@ namespace AGDNS {
   static string CatalogEpoch(PatchRuleCatalog catalog,PatchTargetId targetId) {
    var sb=new StringBuilder();
    foreach(var r in catalog.ForTarget(targetId)){
-    sb.Append(r.Id).Append('|').Append(r.MinVersion??"").Append('|').Append(r.MaxVersion??"").Append('|');
+    sb.Append(r.Id).Append('|').Append(r.MinVersion??"").Append('|').Append(r.MaxVersion??"").Append('|')
+      .Append(r.IsFallback?"F":"P").Append(r.IsLegacySuperseded?"L":"C").Append('|');
     if(!r.ByteSites.IsDefaultOrEmpty){
      foreach(var s in r.ByteSites){
-      sb.Append(s.SiteId).Append('|').Append(s.PatternHex).Append('|').Append(s.PatchOffset).Append('|').Append(s.ExpectedOriginalHex).Append('|').Append(s.ReplacementHex).Append('|');
+      sb.Append(s.SiteId).Append('|').Append(s.Architecture??"").Append('|').Append(s.AllowMultiple?"M":"1").Append('|')
+        .Append(s.PatternHex).Append('|').Append(s.PatchOffset).Append('|').Append(s.ExpectedOriginalHex).Append('|').Append(s.ReplacementHex).Append('|');
       if(!s.AlternativeSites.IsDefaultOrEmpty){
        foreach(var a in s.AlternativeSites)sb.Append(a.VariantId).Append(':').Append(a.PatternHex).Append(':').Append(a.PatchOffset).Append(':').Append(a.ReplacementHex).Append(',');
       }
@@ -1373,13 +1473,9 @@ namespace AGDNS {
     );
    }
 
-   // Any rule showing partial patch indicates interrupted, legacy-partial, or drifted state,
-   // unless another verified rule for this target matched cleanly (e.g. version-specific sibling rule).
-   bool hasCleanRuleMatch = evaluations.Any(e => e.IsAlreadyPatched || (e.Compatible && !e.IsPartial));
-   var partial = hasCleanRuleMatch ? null : evaluations.FirstOrDefault(e => e.IsPartial);
+   // Any rule showing partial patch or superseded legacy AGDNS patch demands restore/recheck first.
+   var (partial, isOwnLegacyPartial) = ResolvePartialOrSuperseded(evaluations, entry, currentSha, hasBackup);
    if (partial != null) {
-    bool isOwnLegacyPartial = hasBackup && entry != null && entry.Phase == "Patched" &&
-     string.Equals(currentSha, entry.PatchedHash, StringComparison.OrdinalIgnoreCase);
     return new PatchTargetStatus(
      targetId, desc.DisplayName, isOwnLegacyPartial ? PatchState.RecoveryNeeded : PatchState.StaleAfterUpdate,
      PatcherMessages.StateLabel(isOwnLegacyPartial ? PatchState.RecoveryNeeded : PatchState.StaleAfterUpdate),
@@ -1714,6 +1810,32 @@ namespace AGDNS {
    _ => Array.Empty<string>()
   };
 
+  static bool TryResolveGlobbedLanguageServer(string baseDir, string rootDir, out string resolvedPath, out string error) {
+   resolvedPath = null;
+   error = null;
+   foreach (string sub in new[] { @"resources\bin", @"resources\app\extensions\antigravity\bin", @"resources\app.asar.unpacked\bin", "" }) {
+    string dir = string.IsNullOrEmpty(sub) ? baseDir : Path.Combine(baseDir, sub);
+    if (!Directory.Exists(dir)) continue;
+    try {
+     if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0) continue;
+     foreach (string file in Directory.GetFiles(dir, "language_server*.exe").OrderBy(f => f, StringComparer.OrdinalIgnoreCase)) {
+      if (!IsAllowedFilename(PatchTargetId.Antigravity, file)) continue;
+      string cand = Path.GetFullPath(file);
+      if (!IsSubPath(rootDir, cand)) continue;
+      if (PathSegmentExistsOrReparse(cand, out bool hadReparse, out _)) {
+       resolvedPath = cand;
+       return true;
+      }
+      if (hadReparse) {
+       error = L.F("Отклонён небезопасный путь (reparse point): {0}", cand);
+       return false;
+      }
+     }
+    } catch { }
+   }
+   return false;
+  }
+
   static bool TryResolveFromInstallDirectory(PatchTargetId targetId, string rootDir, out string resolvedPath, out string error) {
    resolvedPath = null;
    error = null;
@@ -1730,6 +1852,10 @@ namespace AGDNS {
      return false;
     }
    }
+   if (targetId == PatchTargetId.Antigravity) {
+    if (TryResolveGlobbedLanguageServer(rootDir, rootDir, out resolvedPath, out error)) return true;
+    if (!string.IsNullOrEmpty(error)) return false;
+   }
    // Support Squirrel/Electron versioned app-* folders directly under the selected installation directory.
    try {
     foreach (string appDir in OrderVersionDirsDesc(Directory.GetDirectories(rootDir, "app-*"))) {
@@ -1744,6 +1870,10 @@ namespace AGDNS {
        error = L.F("Отклонён небезопасный путь (reparse point): {0}", cand);
        return false;
       }
+     }
+     if (targetId == PatchTargetId.Antigravity) {
+      if (TryResolveGlobbedLanguageServer(appDir, rootDir, out resolvedPath, out error)) return true;
+      if (!string.IsNullOrEmpty(error)) return false;
      }
     }
    } catch { }
@@ -1767,6 +1897,11 @@ namespace AGDNS {
      string full = Path.GetFullPath(Path.Combine(fixRoot, rel));
      if (IsSubPath(fixRoot, full)) {
       candidates.Add((full, fixRoot, null));
+     }
+    }
+    if (targetId == PatchTargetId.Antigravity && Directory.Exists(fixRoot)) {
+     foreach (string baseSub in new[] { Path.Combine(fixRoot, "Antigravity"), Path.Combine(fixRoot, "Programs", "Antigravity"), fixRoot }) {
+      AddGlobbedLanguageServerCandidates(baseSub, fixRoot, null, candidates);
      }
     }
    }
@@ -1943,15 +2078,40 @@ namespace AGDNS {
    _ => Array.Empty<string>()
   };
 
+  static readonly Regex AllowedLanguageServerExeRegex = new Regex(@"^language_server(?:_[a-z0-9_]+)?\.exe$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
   static bool IsAllowedFilename(PatchTargetId targetId, string fullPath) {
    string name = Path.GetFileName(fullPath);
+   if (string.IsNullOrEmpty(name)) return false;
    return targetId switch {
-    PatchTargetId.Antigravity => string.Equals(name, "language_server.exe", StringComparison.OrdinalIgnoreCase) ||
-                                 string.Equals(name, "language_server_windows_x64.exe", StringComparison.OrdinalIgnoreCase),
+    PatchTargetId.Antigravity => AllowedLanguageServerExeRegex.IsMatch(name),
     PatchTargetId.AntigravityIde => string.Equals(name, "main.js", StringComparison.OrdinalIgnoreCase),
     PatchTargetId.CliAgy => string.Equals(name, "agy.exe", StringComparison.OrdinalIgnoreCase),
     _ => false
    };
+  }
+
+  static void AddGlobbedLanguageServerCandidates(
+   string baseDir,
+   string allowRoot,
+   string registryVersion,
+   List<(string FilePath, string AllowRoot, string RegistryVersion)> candidates
+  ) {
+   if (string.IsNullOrWhiteSpace(baseDir) || !Directory.Exists(baseDir)) return;
+   foreach (string sub in new[] { @"resources\bin", @"resources\app\extensions\antigravity\bin", @"resources\app.asar.unpacked\bin" }) {
+    string dir = Path.Combine(baseDir, sub);
+    if (!Directory.Exists(dir)) continue;
+    try {
+     if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0) continue;
+     foreach (string file in Directory.GetFiles(dir, "language_server*.exe").OrderBy(f => f, StringComparer.OrdinalIgnoreCase)) {
+      if (!IsAllowedFilename(PatchTargetId.Antigravity, file)) continue;
+      string full = Path.GetFullPath(file);
+      if (IsSubPath(allowRoot, full)) {
+       candidates.Add((full, allowRoot, registryVersion));
+      }
+     }
+    } catch { }
+   }
   }
 
   static bool IsPackageManagerShimPath(string fullPath) {
@@ -2063,10 +2223,16 @@ namespace AGDNS {
     candidates.Add((Path.Combine(installRoot, rel), installRoot, registryVersion));
    }
    if (!Directory.Exists(installRoot)) return;
+   if (targetId == PatchTargetId.Antigravity) {
+    AddGlobbedLanguageServerCandidates(installRoot, installRoot, registryVersion, candidates);
+   }
    try {
     foreach (string appDir in OrderVersionDirsDesc(Directory.GetDirectories(installRoot, "app-*"))) {
      foreach (string rel in rels) {
       candidates.Add((Path.Combine(appDir, rel), installRoot, registryVersion));
+     }
+     if (targetId == PatchTargetId.Antigravity) {
+      AddGlobbedLanguageServerCandidates(appDir, installRoot, registryVersion, candidates);
      }
     }
    } catch { }
@@ -2793,7 +2959,7 @@ namespace AGDNS {
     if (proc == null) return null;
     var readOut = proc.StandardOutput.ReadToEndAsync();
     var readErr = proc.StandardError.ReadToEndAsync();
-    if (!proc.WaitForExit(2500)) {
+    if (!proc.WaitForExit(6000)) {
      try { proc.Kill(entireProcessTree: true); } catch { }
      return null;
     }

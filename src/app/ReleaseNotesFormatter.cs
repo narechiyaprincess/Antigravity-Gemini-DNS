@@ -379,27 +379,37 @@ namespace AGDNS {
     }
   }
 
-  // Embedded factual offline changelog for AGDNS (1.2.4 and uniformly formatted previous 1.2.x releases, no GitHub access required).
+  // Embedded factual offline changelog for AGDNS (1.2.4.1 and uniformly formatted previous 1.2.x releases, no GitHub access required).
   internal static class AppChangelog {
-    public const string ReleaseDateRu = "14.12.2026";
-    public const string ReleaseDateEn = "2026-12-14";
+    public const string ReleaseDateRu = "16.12.2026";
+    public const string ReleaseDateEn = "2026-12-16";
 
     public static string ReleaseDate => L.En ? ReleaseDateEn : ReleaseDateRu;
 
     public static string CurrentSummary() {
       if (L.En) {
-        return "• Reversible Browser Inject for 6+ Windows browsers\n" +
-               "• 14 Google/AI NRPT zones & honest Browser checkmark\n" +
-               "• Embedded AGDNS Sans font & 96–192 DPI UI polish";
+        return "• Resilient patcher for Antigravity 2.41+, IDE & CLI (agy)\n" +
+               "• Process preflight, SHA-256 backups & recovery UX\n" +
+               "• Portable launch resilience & 96–192 DPI RU/EN parity";
       }
-      return "• Обратимый Browser Inject для Chrome, Edge, Firefox и др.\n" +
-             "• 14 зон Google/AI в каталоге и честная галочка «Браузер»\n" +
-             "• Шрифт AGDNS Sans и полировка интерфейса (96–192 DPI)";
+      return "• Патчер Antigravity 2.41+, IDE и CLI (agy) с fallback\n" +
+             "• Проверка процессов, SHA-256 бэкапы и диагностика\n" +
+             "• Устойчивый portable-запуск и выверка 96–192 DPI";
     }
 
     public static IReadOnlyList<ReleaseNoteBlock> CurrentBlocks() {
       if (L.En) {
         return new[] {
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Heading, "Version 1.2.4.1 — 2026-12-16"),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Resilient Patcher for Antigravity, IDE & CLI"),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Antigravity 2.40+/2.41+ (language_server.exe): complete 4-site rule (PersonalAuthValidator.Validate, checkFreeTierEligibility, unified sentinel choice, and equal-length protobuf/JSON eligibility field rename) plus an architecture-independent universal fallback rule (x64/arm64) that survives Go codegen changes across future updates."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "CLI (agy) 1.5.30+/1.5.31+ and Antigravity IDE hub (~/.gemini/bin/agy.exe): new 6-site rule adding unified sentinel choice and protobuf/JSON eligibility field rename, plus a universal x64/arm64 fallback rule and tiered Google-signed Admin-mode selection."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Antigravity IDE (main.js): added resilient .ineligibleTiers fallback rule alongside the primary rule, plus product.json nameShort support for Electron cache cleanup."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Patch Tab UX & Launch Resilience"),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Running-process preflight: before applying or restoring a patch, AGDNS checks Antigravity Desktop, IDE, language_server, agy.exe, and updater processes, offering graceful close, explicit confirmation before force close, manual re-check, or cancel without touching AGDNS or unrelated apps."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Upgrade detection & transparent backups: installations patched by 1.2.4 are flagged for Restore original → Apply instead of appearing up to date; the Details pane and confirmations show the SHA-256 backup path, and patch errors offer a redacted diagnostics report."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Portable launch compatibility: clear notices when launched directly from an unextracted ZIP, network UNC share, or unwritable directory; safe %LOCALAPPDATA% fallback, automatic recovery from corrupted config/journal files, off-screen window recentering, and default English UI on non-Russian locales."),
+
           new ReleaseNoteBlock(ReleaseNoteBlockKind.Heading, "Version 1.2.4 — 2026-12-14"),
           new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Browser DNS & Reversible Inject"),
           new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Reversible Browser Policy Inject (no MITM/Root CA): dynamic HKLM policies for Chrome, Edge, Brave, Yandex, Vivaldi, Chromium, Thorium; Smart Split excluded-domains for Firefox & Gecko forks; closed-process atomic Local State patch for Opera / Opera GX with automatic rollback on disconnect."),
@@ -455,6 +465,16 @@ namespace AGDNS {
         };
       }
       return new[] {
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Heading, "Версия 1.2.4.1 — 16.12.2026"),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Устойчивый патчер для Antigravity, IDE и CLI"),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Antigravity 2.40+/2.41+ (language_server.exe): полное правило из 4 участков (PersonalAuthValidator.Validate, checkFreeTierEligibility, unified sentinel choice и равнодлинное переименование protobuf/JSON-поля ineligible) плюс универсальное запасное правило без кодовых сигнатур (x64/arm64), устойчивое к будущим обновлениям."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "CLI (agy) 1.5.30+/1.5.31+ и hub-сервер Antigravity IDE (~/.gemini/bin/agy.exe): новое правило из 6 участков (добавлены unified sentinel choice и переименование protobuf/JSON-поля), универсальное запасное правило x64/arm64 и приоритетный отбор в режиме администратора."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Antigravity IDE (main.js): добавлено запасное правило переименования .ineligibleTiers на случай изменения основной сигнатуры и поддержка product.json nameShort при очистке кэша Electron."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Удобство вкладки «Патч» и устойчивый запуск"),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Предпроверка запущенных процессов: перед применением и восстановлением патча AGDNS проверяет Antigravity Desktop, IDE, language_server, agy.exe и установщик, предлагая мягкое закрытие, отдельное подтверждение принудительного завершения, повторную проверку или отмену."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Обновление со старых патчей и прозрачные бэкапы: установки от 1.2.4 переводятся в режим «Восстановить оригинал» → «Применить»; в подробностях и подтверждениях показан путь к SHA-256 бэкапу, а при ошибках доступен обезличенный отчёт диагностики."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Совместимость portable-сборки: понятные предупреждения при запуске из нераспакованного ZIP, сетевой папки или каталога только для чтения; безопасный fallback %LOCALAPPDATA%, восстановление при битом конфиге/журнале, возврат окна с отключённого монитора и английский язык по умолчанию для нерусских локалей."),
+
         new ReleaseNoteBlock(ReleaseNoteBlockKind.Heading, "Версия 1.2.4 — 14.12.2026"),
         new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "DNS браузеров и Browser Inject"),
         new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Обратимый Browser Inject (без MITM/Root CA): динамические политики HKLM для Chrome, Edge, Brave, Yandex, Vivaldi, Chromium, Thorium; Smart Split для Firefox и Gecko-форков; атомарный патч Local State для закрытой Opera / GX с автооткатом."),

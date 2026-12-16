@@ -1,14 +1,14 @@
 # Индекс документации AGDNS
 
 Единая точка навигации и реестр владельцев документации репозитория (SSOT).  
-Текущий публичный релиз — **1.2.4** ([CHANGELOG.md](../CHANGELOG.md), [Релиз на GitHub](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.4), исторический аудит `1.2.2` — в [FINAL_RELEASE_AUDIT_1.2.2.md](v1.2.2/FINAL_RELEASE_AUDIT_1.2.2.md)).
+Текущий публичный релиз — **1.2.4.1** ([CHANGELOG.md](../CHANGELOG.md), [Релиз на GitHub](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.4.1), [Заметки к релизу 1.2.4.1](v1.2.4/RELEASE_NOTES_1.2.4.1.md), исторический аудит `1.2.2` — в [FINAL_RELEASE_AUDIT_1.2.2.md](v1.2.2/FINAL_RELEASE_AUDIT_1.2.2.md)).
 
 > [!IMPORTANT]
 > Принцип единого источника истины (SSOT): каждая сущность (`QG-xx`, `F-xxx`, `R-xxx`, `EDD-xx`, `ADR-xxx`, `DEC-xxx`, `OVR-xx`, `IMP-xx`, `VS-xx`, `RB-xx`) имеет **одну каноническую запись**. Остальные документы ссылаются на неё по ID и относительной ссылке. Исторические отчёты явно помечены и не выдаются за текущее состояние.
 
 ---
 
-**Релиз 1.2.4 (Browser DNS & Inject)** · [Обзор комплекта](v1.2.4/README.md) · [Заметки к релизу](v1.2.4/RELEASE_NOTES_1.2.4.md) · [Исследование браузеров](v1.2.4/BROWSER_DNS_RESEARCH.md) · [Каталог доменов Google/AI](v1.2.4/GOOGLE_DOMAINS_CATALOG.md) · [Спецификация патча 1.2.4](v1.2.4/PATCH_1_2_4_BROWSER_INJECT_SPEC.md).
+**Релиз 1.2.4 / 1.2.4.1** · [Заметки к релизу 1.2.4.1](v1.2.4/RELEASE_NOTES_1.2.4.1.md) · [Обзор комплекта 1.2.4](v1.2.4/README.md) · [Заметки к релизу 1.2.4](v1.2.4/RELEASE_NOTES_1.2.4.md) · [Исследование браузеров](v1.2.4/BROWSER_DNS_RESEARCH.md) · [Каталог доменов Google/AI](v1.2.4/GOOGLE_DOMAINS_CATALOG.md) · [Спецификация патча 1.2.4](v1.2.4/PATCH_1_2_4_BROWSER_INJECT_SPEC.md).
 
 ## 1. Полная инвентаризация документации репозитория
 
@@ -16,8 +16,8 @@
 
 | Документ | Назначение | Владелец информации | Статус актуальности |
 |---|---|---|---|
-| [README.md](../README.md) / [README.en.md](../README.en.md) / [docs/EN/README.md](EN/README.md) | Публичный обзор, баннеры, установка, диагностика, патчер, Browser Inject, CLI (RU / EN) | Продукт / Релиз | Актуально для `1.2.4` |
-| [CHANGELOG.md](../CHANGELOG.md) | Публичная история изменений (`1.0.0`–`1.2.4`) | Релиз | Актуально до `1.2.4` |
+| [README.md](../README.md) / [README.en.md](../README.en.md) / [docs/EN/README.md](EN/README.md) | Публичный обзор, баннеры, установка, диагностика, патчер, Browser Inject, CLI (RU / EN) | Продукт / Релиз | Актуально для `1.2.4.1` |
+| [CHANGELOG.md](../CHANGELOG.md) | Публичная история изменений (`1.0.0`–`1.2.4.1`) | Релиз | Актуально до `1.2.4.1` |
 | [LICENSE](../LICENSE) | Лицензия проекта — **MIT License** | Юридический / Владелец | Актуально |
 | [SECURITY.md](../SECURITY.md) | Политика безопасности и раскрытия уязвимостей | Безопасность | Актуально |
 | [AGENTS.md](../AGENTS.md) | Инварианты и правила работы для AI-агентов и разработчиков | Инженерия | Актуально (подключены `INDEX.md`, `v1.2.4/`, `PRODUCT_QUALITY_GUIDELINES.md`, Visual Design Freeze) |
@@ -68,7 +68,7 @@
 
 ## 3. Текущий статус и вход в дальнейшую разработку
 
-Релиз **1.2.4** собран и прошёл полную офлайн-верификацию (`STANDARD` 29/29: `SELF_TEST 4383/4383`, `ALL_CONTRACTS 899/899`, `ENGINE_PS 783/783`, `E2E_OFFLINE 437/437`, `UI_SCALE` 96–192 DPI RU/EN 10/10, `--ui-stress` PASS, воспроизводимая сборка из `AGDNS-1.2.4-src.zip`); подробности — в [CHANGELOG.md](../CHANGELOG.md) и [v1.2.4/RELEASE_NOTES_1.2.4.md](v1.2.4/RELEASE_NOTES_1.2.4.md).
+Релиз **1.2.4.1** собран и прошёл полную офлайн-верификацию (`STANDARD` 29/29: `PATCHER_SELF_TEST_PASS 298`, `ALL_CONTRACTS`, `ENGINE_PS`, `E2E_OFFLINE`, `UI_SURFACES`, `UI_SCALE` 96–192 DPI RU/EN, воспроизводимая сборка из `AGDNS-1.2.4.1-src.zip`); подробности — в [CHANGELOG.md](../CHANGELOG.md) и [v1.2.4/RELEASE_NOTES_1.2.4.1.md](v1.2.4/RELEASE_NOTES_1.2.4.1.md).
 
 1. Перед правками ознакомьтесь с [ARCHITECTURE.md](ARCHITECTURE.md), [src/OWNERSHIP.md](../src/OWNERSHIP.md) и [PRODUCT_QUALITY_GUIDELINES.md](PRODUCT_QUALITY_GUIDELINES.md).
 2. Для быстрой проверки используйте `src\tools\test.ps1 -Mode FAST`, для полной — `-Mode STANDARD`; сборка Release EXE выполняется через `src\app\Build.ps1`.

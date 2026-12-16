@@ -259,7 +259,7 @@ namespace AGDNS {
  }
 
  public static class ConflictResolver {
-  internal static string UserBackupPath=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),AppIdentity.StorageName,"conflict-user-backup.json");
+  internal static string UserBackupPath=>Path.Combine(AppPaths.SafeLocalAppData(),AppIdentity.StorageName,"conflict-user-backup.json");
   internal static string MachineZapretBackupPath=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),AppIdentity.StorageName,"zapret-backup.json");
   internal static string MachineZapretBackupPathIn(string machineRoot)=>Path.Combine(string.IsNullOrWhiteSpace(machineRoot)?Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),AppIdentity.StorageName):machineRoot,"zapret-backup.json");
 

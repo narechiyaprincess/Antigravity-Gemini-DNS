@@ -210,7 +210,7 @@ namespace AGDNS {
    if(windowSession.Interactive){
     InitTray();Log("Приложение запущено");ShowJournalHint();ShowCrashNotice();ShowUpdateNotice();InitHealth();RestoreWindowPosition();
     _=Task.Run(()=>UpdateChecker.CleanupStaleStageDirectories());
-    startupTimer=new System.Windows.Forms.Timer{Interval=50};startupTimer.Tick+=async(_,__)=>{var st=startupTimer;startupTimer=null;if(st!=null){st.Stop();st.Dispose();}if(IsDisposed||Disposing)return;try{await RefreshStatus();_=CheckUpdatesOnLaunchAsync();}catch(Exception ex){if(!IsDisposed)Log("Ошибка: "+ex.Message);}};startupTimer.Start();
+    startupTimer=new System.Windows.Forms.Timer{Interval=50};startupTimer.Tick+=async(_,__)=>{var st=startupTimer;startupTimer=null;if(st!=null){st.Stop();st.Dispose();}if(IsDisposed||Disposing)return;try{ShowLaunchEnvironmentNotice();await RefreshStatus();_=CheckUpdatesOnLaunchAsync();}catch(Exception ex){if(!IsDisposed)Log("Ошибка: "+ex.Message);}};startupTimer.Start();
     updateTimer=new System.Windows.Forms.Timer{Interval=15*60*1000};updateTimer.Tick+=(_,__)=>{if(!IsDisposed&&!Disposing)_=CheckUpdatesPeriodicAsync();};updateTimer.Start();
     Activated+=async(_,__)=>{if(pages[TabBridge] is BridgeHeroPage hp)hp.SetWindowActive(true);nav?.SetWindowActive(true);UpdatePrecisionProfile();if(isActive)_=MeasureSpeedAsync(false);if(!busy&&(isActive||needsRestore||altHostsActive||recoveryNeeded||!known)&&(DateTime.UtcNow-lastStatus).TotalSeconds>20){try{await RefreshStatus();}catch(Exception ex){if(!IsDisposed)Log("Ошибка: "+ex.Message);}}};
     Deactivate+=(_,__)=>{if(pages[TabBridge] is BridgeHeroPage hp)hp.SetWindowActive(false);nav?.SetWindowActive(false);};

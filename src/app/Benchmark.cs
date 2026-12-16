@@ -73,7 +73,7 @@ namespace AGDNS {
  }
 
  public static partial class Benchmark {
-  public static string HistoryPath=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),AppIdentity.StorageName,"benchmark-history.json");
+  public static string HistoryPath=Path.Combine(AppPaths.SafeLocalAppData(),AppIdentity.StorageName,"benchmark-history.json");
   public const int HistoryLimit=30;
   public const double ReachThreshold=0.75;
   public const int SampleLimit=48;

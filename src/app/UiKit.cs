@@ -77,7 +77,7 @@ namespace AGDNS {
  internal static class UiDiag {
   public static bool Enabled;   // on in the real window only; the self-test and the render run write nothing
   static int written;
-  static string FilePath=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),AppIdentity.StorageName,"ui-errors.log");
+  static string FilePath=>Path.Combine(AppPaths.SafeLocalAppData(),AppIdentity.StorageName,"ui-errors.log");
   public static void Thread(Exception e){Write("window",e);}
   public static void Paint(string who,Exception e)=>Write("paint of "+who,e);
   static void Write(string who,Exception e){

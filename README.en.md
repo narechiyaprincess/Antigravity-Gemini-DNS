@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.4"><img src="https://img.shields.io/badge/release-v1.2.4-4D8EFF?style=for-the-badge&labelColor=0D1322" alt="Release v1.2.4"></a>
+  <a href="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.4.1"><img src="https://img.shields.io/badge/release-v1.2.4.1-4D8EFF?style=for-the-badge&labelColor=0D1322" alt="Release v1.2.4.1"></a>
   <img src="https://img.shields.io/badge/Windows-10%20(1809%2B)%20%2F%2011%20x64-1E293B?style=for-the-badge&logo=windows&logoColor=60A5FA&labelColor=0D1322" alt="Windows 10/11 x64">
   <img src="https://img.shields.io/badge/.NET%2010-Portable%20EXE-34D399?style=for-the-badge&labelColor=0D1322" alt="Portable EXE">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-F58A42?style=for-the-badge&labelColor=0D1322" alt="MIT License"></a>
@@ -154,10 +154,10 @@ flowchart TD
 The **Patch** tab (and `--patcher-*` CLI) addresses local client-side region checks independently of the DNS bridge:
 
 - **Three independent targets:**
-  - **Antigravity** (`resources\bin\language_server.exe`, rules `antigravity-ls-region-x64` and `antigravity-ls-region-240-x64` for `2.40+`);
-  - **Antigravity IDE** (`resources\app\out\main.js`, rule `antigravity-ide-region-js`, `product.json` `ideVersion` detection and Electron JS cache cleanup);
-  - **CLI (`agy`)** (`agy.exe`, rules for `1.5.25+` and `1.5.30+`, automatic dual-copy sync of `~/.gemini/bin/agy.exe` and `%LOCALAPPDATA%\agy\bin\agy.exe`, locking-process diagnostics on `TARGET_IN_USE`).
-- **Isolation & safety:** never touches NRPT, DoH, or `hosts`. Stores state in `%ProgramData%\AntigravityDnsUnlocker\patcher\` (`patcher-journal.json` with CAS, `patcher.lock`, SHA-256 backups). Supports **Dry-Run**, rejects symlinks/reparse points, uses streaming SHA-256 for 268+ MiB binaries, and fails closed on unknown builds (`NoVerifiedRuleForBuild`).
+  - **Antigravity** (`resources\bin\language_server*.exe`, complete 4-site rule `antigravity-ls-region-241-x64` for `2.40+/2.41+` plus universal fallback `antigravity-ls-field-rename` for future updates);
+  - **Antigravity IDE** (`resources\app\out\main.js`, primary `antigravity-ide-region-js` + fallback `antigravity-ide-ineligible-js`, `product.json` version detection and `nameShort`-aware Electron JS cache cleanup);
+  - **CLI (`agy`)** (`agy.exe`, complete 6-site rule `agy-cli-region-1530-x64` for `1.5.30+/1.5.31+` + universal fallback `agy-cli-field-rename`, automatic dual-copy sync of `~/.gemini/bin/agy.exe` and `%LOCALAPPDATA%\agy\bin\agy.exe`).
+- **Safety, process preflight & isolation:** before applying or restoring a patch, checks running Antigravity processes (Desktop/Electron, `language_server`, IDE, `agy`, updater) and offers graceful close, re-check, or cancel without touching AGDNS or unrelated apps. Never touches NRPT, DoH, or `hosts`. Stores state in `%ProgramData%\AntigravityDnsUnlocker\patcher\` (`patcher-journal.json` with CAS, `patcher.lock`, SHA-256 backups with visible path and integrity verification before restore). Supports **Dry-Run**, rejects symlinks/reparse points, uses streaming SHA-256 for 268+ MiB binaries, and fails closed on unknown builds (`NoVerifiedRuleForBuild`).
 - **Caveats:** patching signed third-party binaries removes their Authenticode signature until rollback; client updates mark status `StaleAfterUpdate`; never bypasses server `HTTP 403/500` or account limits.
 
 ---
@@ -202,22 +202,23 @@ Core invariants are defined in [`src/OWNERSHIP.md`](src/OWNERSHIP.md) (`INV-01`�
 
 > **Requirements:** Windows 11 x64 or Windows 10 x64 (`1809+`), Windows PowerShell 5.1, working CIM/WMI and `Dnscache`. **.NET 10 Windows Desktop is bundled inside the portable EXE** — no separate runtime install needed.
 
-Release [`v1.2.4`](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.4) is available as the portable `AGDNS-1.2.4-win-x64.exe` and `AGDNS-1.2.4-win-x64.zip`.
+Release [`v1.2.4.1`](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.4.1) is available as the portable `AGDNS-1.2.4.1-win-x64.exe` and `AGDNS-1.2.4.1-win-x64.zip`.
 
 ### Quick Start
 
-1. Download the EXE from the release page and compare its SHA-256 with `29E553265A686761F07EC0E5948CEAB3099DF39C1D99EF796E8C6C2D8C724B22`:
+1. Download the EXE (or ZIP) from the release page and verify its SHA-256 against the release `SHA256SUMS.txt`:
    ```powershell
-   Get-FileHash .\AGDNS-1.2.4-win-x64.exe -Algorithm SHA256
+   Get-FileHash .\AGDNS-1.2.4.1-win-x64.exe -Algorithm SHA256
    ```
-2. Place the EXE in a permanent user-writable folder such as `D:\Tools\AGDNS\`.
-3. On the **Test** tab, run a benchmark (7 primary + 10 reserve profiles, or add your own in **Settings → Custom DNS profiles**).
-4. On the **Bridge** tab, select a provider and services (`Antigravity`, `Antigravity IDE`, `CLI (agy)`, `Gemini Desktop`, `Browser`), click **Connect bridge**, and approve UAC.
-5. If **Browser** is enabled and Secure DNS is detected, click **Auto-configure** in the Browser overlay to get a green ✓. Optionally open **Patch**, run **Dry-Run**, and apply if matched.
+2. If you downloaded the ZIP, extract it to a permanent user-writable folder such as `D:\Tools\AGDNS\`.
+3. On first launch, Windows SmartScreen may show a warning because the binary is not signed with a paid Authenticode certificate: click **More info** → **Run anyway**.
+4. On the **Test** tab, run a benchmark (7 primary + 10 reserve profiles, or add your own in **Settings → Custom DNS profiles**).
+5. On the **Bridge** tab, select a provider and services (`Antigravity`, `Antigravity IDE`, `CLI (agy)`, `Gemini Desktop`, `Browser`), click **Connect bridge**, and approve UAC.
+6. If **Browser** is enabled and Secure DNS is detected, click **Auto-configure** in the Browser overlay to get a green ✓. Optionally open **Patch**, run **Dry-Run**, and apply if matched.
 
 ### Upgrading and Clean Removal
 
-- **Upgrading from `1.2.0` / `1.2.1` / `1.2.2` / `1.2.3` to `1.2.4`:** download and verify `AGDNS-1.2.4-win-x64.exe` (or update in-place from **Info** when `AGDNS-1.2.4-win-x64.zip` and `SHA256SUMS.txt` are attached). For manual replacement, disconnect the bridge in the old version, exit via tray, and replace the EXE.
+- **Upgrading from `1.2.0`–`1.2.4` to `1.2.4.1`:** download and verify `AGDNS-1.2.4.1-win-x64.exe` (or update in-place from **Info** when `AGDNS-1.2.4.1-win-x64.zip` and `SHA256SUMS.txt` are attached). If Antigravity or CLI was patched with `1.2.4`, open **Patch** and run **Restore original → Apply patch**. For manual replacement, disconnect the bridge in the old version, exit via tray, and replace the EXE.
 - **From `1.1.0`:** disconnect the bridge in `1.1.0`, wait for restore, exit via tray, and replace the EXE manually.
 - **Full removal:** click **Disconnect** (Windows DNS rules and Browser Inject policies roll back automatically) → restore patched files on **Patch** if needed → disable autostart in **Settings** → exit via tray → delete the EXE. **Never delete** `%ProgramData%\AntigravityDnsUnlocker\state.json` manually while a bridge is active.
 
@@ -271,6 +272,7 @@ See [`docs/BUILD.md`](docs/BUILD.md) and [`docs/TESTING.md`](docs/TESTING.md) fo
 
 | Version | Date | Highlights |
 | --- | --- | --- |
+| **1.2.4.1** | 2026-12-16 | Resilient patcher for **Antigravity 2.41+**, **IDE**, and **CLI (`agy` 1.5.30+)** with universal fallback rules, running-process preflight dialog before patch/restore, transparent SHA-256 backups, redacted error diagnostics, and portable launch resilience (ZIP/UNC/read-only notice, `%LOCALAPPDATA%` fallback, monitor recentering, locale defaults) ([v1.2.4.1](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.4.1), [release notes](docs/v1.2.4/RELEASE_NOTES_1.2.4.1.md)). |
 | **1.2.4** | 2026-12-14 | Reversible **Browser Policy Inject** for 16 Windows browsers (Chromium HKLM, Firefox Smart Split + `CityHash64`, Opera closed-process atomic `Local State`, built-in VPN detection), **14 Google/AI NRPT suffixes**, honest green `Verified` Browser tile, embedded **`AGDNS Sans`** typography (SIL OFL 1.1), and 96–192 DPI UI polish ([v1.2.4](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.4), [release notes](docs/v1.2.4/RELEASE_NOTES_1.2.4.md)). |
 | **1.2.3** | 2026-12-13 | Resilient fail-closed patcher signatures for Antigravity `2.40+` & CLI (`agy`) `1.5.30+`, instant post-mutation UI refresh, progressive 230–300 MB scan, admin-mode `Google LLC` support, cross-PC discovery, and fixed GitHub updater ([v1.2.3](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.3)). |
 | **1.2.2** | 2026-12-09 | Audited 17-profile catalog (7 + 10), custom DNS/DoH profiles, L1–L5 diagnostics with `/sorry` and `HTTP 429`, CLI `1.5.25+`, Zapret WAL, redesigned Info tab with offline changelog, `0%` idle CPU ([v1.2.2](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.2), [release notes](docs/v1.2.2/RELEASE_NOTES_1.2.2.md)). |
@@ -287,7 +289,7 @@ See [`docs/BUILD.md`](docs/BUILD.md) and [`docs/TESTING.md`](docs/TESTING.md) fo
 | --- | --- |
 | [Русский README](README.md) | [Documentation Index (RU)](docs/INDEX.md) |
 | [Changelog (RU)](CHANGELOG.md) | [Architecture & File Map (RU)](docs/ARCHITECTURE.md) |
-| [v1.2.4 Release Notes](docs/v1.2.4/RELEASE_NOTES_1.2.4.md) | [Ownership Invariants & Bridge States](src/OWNERSHIP.md) |
+| [v1.2.4.1 Release Notes](docs/v1.2.4/RELEASE_NOTES_1.2.4.1.md) · [v1.2.4](docs/v1.2.4/RELEASE_NOTES_1.2.4.md) | [Ownership Invariants & Bridge States](src/OWNERSHIP.md) |
 | [Release Verification & Signing (RU)](docs/RELEASE_SIGNING_GUIDE.md) | [CLI, Paths & Environment (RU)](docs/INTERFACES.md) |
 | [Security Policy (RU)](SECURITY.md) | [Build (RU)](docs/BUILD.md) · [Testing (RU)](docs/TESTING.md) |
 | [Compatibility Identifiers](docs/COMPATIBILITY-IDENTIFIERS.md) | [Browser Inject 1.2.4 Spec (RU)](docs/v1.2.4/PATCH_1_2_4_BROWSER_INJECT_SPEC.md) |

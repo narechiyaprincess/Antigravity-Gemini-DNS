@@ -47,6 +47,13 @@ namespace AGDNS {
   public void ShowWindow(){
    if(IsDisposed||Disposing)return;
    if(WindowState==FormWindowState.Minimized)WindowState=FormWindowState.Normal;
+   if(windowSession.Interactive&&!ShowWithoutActivation){
+    var screens=Screen.AllScreens.Select(s=>s.WorkingArea).ToArray();
+    if(screens.Length>0&&!TitleBarOnScreen(Bounds,screens)){
+     var work=Screen.PrimaryScreen.WorkingArea;
+     Location=new Point(work.Left+Math.Max(0,(work.Width-Width)/2),work.Top+Math.Max(0,(work.Height-Height)/2));
+    }
+   }
    bool wasHidden=!Visible;
    if(wasHidden){
     if(Motion.Enabled&&windowSession.Interactive&&!ShowWithoutActivation)Opacity=0;
@@ -56,17 +63,20 @@ namespace AGDNS {
    Activate();BringToFront();
    try{SetForegroundWindow(Handle);}catch{}
    if(wasHidden&&Opacity<1){
-    if(!Motion.Enabled){Opacity=1;return;}
-    long start=System.Diagnostics.Stopwatch.GetTimestamp();
-    Motion.Run(()=>{
-     if(IsDisposed||!Visible){if(!IsDisposed)Opacity=1;return false;}
-     if(!Motion.Enabled){Opacity=1;return false;}
-     float t=(float)((System.Diagnostics.Stopwatch.GetTimestamp()-start)*1000.0/System.Diagnostics.Stopwatch.Frequency/140.0);
-     if(t>=1f){Opacity=1;return false;}
-     Opacity=Motion.Ease(t);
-     return true;
-    });
+    if(!Motion.Enabled){Opacity=1;}
+    else{
+     long start=System.Diagnostics.Stopwatch.GetTimestamp();
+     Motion.Run(()=>{
+      if(IsDisposed||!Visible){if(!IsDisposed)Opacity=1;return false;}
+      if(!Motion.Enabled){Opacity=1;return false;}
+      float t=(float)((System.Diagnostics.Stopwatch.GetTimestamp()-start)*1000.0/System.Diagnostics.Stopwatch.Frequency/140.0);
+      if(t>=1f){Opacity=1;return false;}
+      Opacity=Motion.Ease(t);
+      return true;
+     });
+    }
    }
+   FlushDeferredLaunchEnvironmentNotice();
   }
   internal static void Flash(PillButton b,string text,int ms=1400){
    var prev=b.Tag as Tuple<string,System.Windows.Forms.Timer>;string orig=prev?.Item1??b.Text;
@@ -119,7 +129,33 @@ namespace AGDNS {
    }
   }
   bool PatchWriteBusy=>patchBusyKind==PatchBusyKind.Applying||patchBusyKind==PatchBusyKind.Restoring;
-  bool PatchReadBusy=>patchBusyKind==PatchBusyKind.Scanning||patchBusyKind==PatchBusyKind.DryRun||patchBgScanning;
+  bool PatchReadBusy=>patchBusyKind==PatchBusyKind.Scanning||patchBusyKind==PatchBusyKind.DryRun||patchBusyKind==PatchBusyKind.ClosingApps||patchPreflightActive||patchBgScanning;
+  string pendingLaunchEnvAlert;
+  void FlushDeferredLaunchEnvironmentNotice(){
+   if(string.IsNullOrEmpty(pendingLaunchEnvAlert)||IsDisposed||!Visible||!windowSession.Interactive)return;
+   string msg=pendingLaunchEnvAlert;
+   pendingLaunchEnvAlert=null;
+   try{BeginInvoke(new Action(()=>{if(!IsDisposed&&Visible)CompactDialog.Alert(this,Text,msg,danger:false);}));}catch{}
+  }
+  void ShowLaunchEnvironmentNotice(){
+   try{
+    var env=LaunchEnvironment.Inspect();
+    string alertMsg=null;
+    if(env.RunningFromArchiveTemp){
+     LogEvent(L.T("Запуск из временной папки ZIP-архива"),"LaunchEnvironment: running from archive temp ("+Environment.ProcessPath+")","WARN");
+     alertMsg=L.T("AGDNS запущен прямо из ZIP-архива без распаковки.\n\nРаспакуйте архив в постоянную локальную папку (например, в Документы или на Рабочий стол), иначе автозапуск и обновления не будут работать корректно.");
+    }else if(env.RunningFromNetwork){
+     LogEvent(L.T("Запуск с сетевого диска (UNC)"),"LaunchEnvironment: running from network path ("+Environment.ProcessPath+")","WARN");
+     alertMsg=L.T("AGDNS запущен с сетевого диска или UNC-пути.\n\nДля надёжной работы UAC, DNS-моста и патчера скопируйте AGDNS.exe на локальный диск (например, в Документы или на Рабочий стол).");
+    }else if(env.UserDataUnwritable){
+     LogEvent(L.T("Папка данных пользователя недоступна для записи"),"LaunchEnvironment: user data directory unwritable ("+AppSettings.UserDataDir+")","WARN");
+    }
+    if(!string.IsNullOrEmpty(alertMsg)){
+     if(Visible)CompactDialog.Alert(this,Text,alertMsg,danger:false);
+     else pendingLaunchEnvAlert=alertMsg;
+    }
+   }catch{}
+  }
   internal bool AbortedBusyOnClose{get;private set;}
   void OnFormClosing(object s,FormClosingEventArgs e){
    SaveWindowPosition();
@@ -130,6 +166,7 @@ namespace AGDNS {
     return;
    }
    if(windowSession.Interactive&&!exiting&&e.CloseReason==CloseReason.UserClosing&&settings.CloseToTray&&tray!=null){
+    if(patchPreflightActive)patchCts?.Cancel();
     e.Cancel=true;Hide();
     if(!settings.TrayHintShown){settings.TrayHintShown=true;SaveSettings();try{tray.ShowBalloonTip(3000,"AGDNS",L.T("Программа осталась в трее. Выход — в меню значка."),ToolTipIcon.Info);}catch{}}
     return;

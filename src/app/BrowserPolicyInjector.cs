@@ -184,7 +184,7 @@ namespace AGDNS {
     ?Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),AppIdentity.StorageName)
     :machineRoot;
    string uRoot=string.IsNullOrWhiteSpace(userRoot)
-    ?Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),AppIdentity.StorageName)
+    ?Path.Combine(AppPaths.SafeLocalAppData(),AppIdentity.StorageName)
     :userRoot;
    MachineBackupPath=Path.Combine(mRoot,"browser-policy-backup.json");
    UserBackupPath=Path.Combine(uRoot,"browser-user-backup.json");

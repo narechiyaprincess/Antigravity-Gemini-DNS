@@ -113,6 +113,7 @@ namespace AGDNS {
   public const string AuthBypassForbidden = "AUTH_BYPASS_RULE_FORBIDDEN";
   public const string VersionMismatch = "VERSION_MISMATCH";
   public const string ReadFailed = "TARGET_READ_FAILED";
+  public const string WriteBlockedBySecurity = "WRITE_BLOCKED_BY_SECURITY";
   public const string InsufficientSpace = "INSUFFICIENT_DISK_SPACE";
   public const string Applied = "PATCH_APPLIED";
   public const string Restored = "PATCH_RESTORED";
@@ -240,7 +241,9 @@ namespace AGDNS {
   bool RequiresVerifiedBuild = true,
   bool IsBuiltIn = false,
   string DisplayNameEn = null,
-  string DescriptionEn = null
+  string DescriptionEn = null,
+  bool IsFallback = false,
+  bool IsLegacySuperseded = false
  ) {
   public string DisplayNameFor(bool english) => english && !string.IsNullOrWhiteSpace(DisplayNameEn) ? DisplayNameEn : DisplayName;
   public string DescriptionFor(bool english) => english && !string.IsNullOrWhiteSpace(DescriptionEn) ? DescriptionEn : Description;
@@ -413,13 +416,152 @@ namespace AGDNS {
   // Clean-room verified regional-restriction bypass rules.
   // Any unknown or modified binary without a verified anchor fails closed with NoVerifiedRuleForBuild.
   public static readonly PatchRuleCatalog BuiltIn = new PatchRuleCatalog(new[] {
+   // AGDNS 1.2.4.1+: Antigravity 2.40+/2.41+ complete regional bypass rule.
+   // Combines three verified x64 code sites (PersonalAuthValidator.Validate, checkFreeTierEligibility
+   // loop tail, and unified sentinel choice +0x98 -> +8) with clean-room equal-length protobuf/JSON
+   // eligibility field renaming ("ineligible" -> "agdnsfield", 10 lowercase ASCII letters so Go
+   // FileDescriptorProto names, camelCase JsonNames, and struct tags remain 100% consistent while
+   // server JSON ineligibleTiers / oneof ineligible payloads are ignored).
+   new PatchRule(
+    Id: "antigravity-ls-region-241-x64",
+    TargetId: PatchTargetId.Antigravity,
+    DisplayName: "2.40+ x64 · Полный обход региона (рекомендуется)",
+    Description: "Полный локальный патч региональных ограничений Antigravity 2.40+ (x64): PersonalAuthValidator.Validate, checkFreeTierEligibility, unified sentinel choice и переименование protobuf/JSON-поля ineligible.",
+    MinVersion: "2.40.0",
+    MaxVersion: null,
+    Kind: PatchKind.BinaryFixedLength,
+    ByteSites: ImmutableArray.Create(
+     new PatchByteSite(
+      SiteId: "ls-region-gate-241-x64",
+      PatternHex: "80 78 08 00 74 ?? 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 60 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 68",
+      PatchOffset: 0,
+      ExpectedOriginalHex: "80 78 08 00 74 ??",
+      ReplacementHex: "C6 40 08 01 90 90",
+      AllowMultiple: false,
+      Architecture: "x64",
+      AlternativeSites: ImmutableArray.Create(
+       new PatchByteSiteVariant(
+        VariantId: "disp32-rcx",
+        PatternHex: "80 79 08 00 74 ?? 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 60 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 68",
+        PatchOffset: 0,
+        ExpectedOriginalHex: "80 79 08 00 74 ??",
+        ReplacementHex: "C6 41 08 01 90 90",
+        Architecture: "x64"
+       ),
+       new PatchByteSiteVariant(
+        VariantId: "disp32-rdx",
+        PatternHex: "80 7A 08 00 74 ?? 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 60 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 68",
+        PatchOffset: 0,
+        ExpectedOriginalHex: "80 7A 08 00 74 ??",
+        ReplacementHex: "C6 42 08 01 90 90",
+        Architecture: "x64"
+       ),
+       new PatchByteSiteVariant(
+        VariantId: "disp8-rax",
+        PatternHex: "80 78 08 00 74 ?? 48 8B ?? 24 ?? 48 89 ?? 60 48 8B ?? 24 ?? 48 89 ?? 68",
+        PatchOffset: 0,
+        ExpectedOriginalHex: "80 78 08 00 74 ??",
+        ReplacementHex: "C6 40 08 01 90 90",
+        Architecture: "x64"
+       ),
+       new PatchByteSiteVariant(
+        VariantId: "disp8-disp32-rax",
+        PatternHex: "80 78 08 00 74 ?? 48 8B ?? 24 ?? 48 89 ?? 60 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 68",
+        PatchOffset: 0,
+        ExpectedOriginalHex: "80 78 08 00 74 ??",
+        ReplacementHex: "C6 40 08 01 90 90",
+        Architecture: "x64"
+       ),
+       new PatchByteSiteVariant(
+        VariantId: "disp32-disp8-rax",
+        PatternHex: "80 78 08 00 74 ?? 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 60 48 8B ?? 24 ?? 48 89 ?? 68",
+        PatchOffset: 0,
+        ExpectedOriginalHex: "80 78 08 00 74 ??",
+        ReplacementHex: "C6 40 08 01 90 90",
+        Architecture: "x64"
+       )
+      )
+     ),
+     new PatchByteSite(
+      SiteId: "ls-freetier-gate-x64",
+      PatternHex: "48 89 48 10 48 8D 0D ?? ?? ?? ?? 48 89 48 48 48 89 50 50 C9 C3 ?? FF ?? ?? 39 ??",
+      PatchOffset: 4,
+      ExpectedOriginalHex: "48 8D 0D ?? ?? ?? ?? 48 89 48 48 48 89 50 50",
+      ReplacementHex: "C6 40 08 01 31 C9 48 89 48 18 90 90 90 90 90",
+      AllowMultiple: false,
+      Architecture: "x64",
+      AlternativeSites: ImmutableArray.Create(
+       new PatchByteSiteVariant(
+        VariantId: "return-nil",
+        PatternHex: "48 89 48 10 48 8D 0D ?? ?? ?? ?? 48 89 48 48 48 89 50 50 C9 C3 31 C0 C9 C3",
+        PatchOffset: 4,
+        ExpectedOriginalHex: "48 8D 0D ?? ?? ?? ?? 48 89 48 48 48 89 50 50",
+        ReplacementHex: "C6 40 08 01 31 C9 48 89 48 18 90 90 90 90 90",
+        Architecture: "x64"
+       ),
+       new PatchByteSiteVariant(
+        VariantId: "loop-lea-rdx",
+        PatternHex: "48 89 48 10 48 8D 15 ?? ?? ?? ?? 48 89 50 48 48 89 48 50 C9 C3 ?? FF ?? ?? 39 ??",
+        PatchOffset: 4,
+        ExpectedOriginalHex: "48 8D 15 ?? ?? ?? ?? 48 89 50 48 48 89 48 50",
+        ReplacementHex: "C6 40 08 01 31 C9 48 89 48 18 90 90 90 90 90",
+        Architecture: "x64"
+       )
+      )
+     ),
+     new PatchByteSite(
+      SiteId: "ls-sentinel-gate-x64",
+      PatternHex: "48 8D 05 ?? ?? ?? ?? E8 ?? ?? ?? ?? C6 80 98 00 00 00 01 48 8D 0D ?? ?? ?? ?? 48 89 48 48",
+      PatchOffset: 12,
+      ExpectedOriginalHex: "C6 80 98 00 00 00 01",
+      ReplacementHex: "C6 80 08 00 00 00 01",
+      AllowMultiple: false,
+      Architecture: "x64",
+      AlternativeSites: ImmutableArray.Create(
+       new PatchByteSiteVariant(
+        VariantId: "lea-rdx",
+        PatternHex: "48 8D 05 ?? ?? ?? ?? E8 ?? ?? ?? ?? C6 80 98 00 00 00 01 48 8D 15 ?? ?? ?? ?? 48 89 50 48",
+        PatchOffset: 12,
+        ExpectedOriginalHex: "C6 80 98 00 00 00 01",
+        ReplacementHex: "C6 80 08 00 00 00 01",
+        Architecture: "x64"
+       ),
+       new PatchByteSiteVariant(
+        VariantId: "lea-rbx",
+        PatternHex: "48 8D 05 ?? ?? ?? ?? E8 ?? ?? ?? ?? C6 80 98 00 00 00 01 48 8D 1D ?? ?? ?? ?? 48 89 58 48",
+        PatchOffset: 12,
+        ExpectedOriginalHex: "C6 80 98 00 00 00 01",
+        ReplacementHex: "C6 80 08 00 00 00 01",
+        Architecture: "x64"
+       )
+      )
+     ),
+     // Clean-room equal-length protobuf/JSON field rename: "ineligible" -> "agdnsfield" (10 bytes).
+     new PatchByteSite(
+      SiteId: "ls-ineligible-field-x64",
+      PatternHex: "69 6E 65 6C 69 67 69 62 6C 65",
+      PatchOffset: 0,
+      ExpectedOriginalHex: "69 6E 65 6C 69 67 69 62 6C 65",
+      ReplacementHex: "61 67 64 6E 73 66 69 65 6C 64",
+      AllowMultiple: true,
+      Architecture: "x64"
+     )
+    ),
+    TextReplacements: ImmutableArray<PatchTextReplacement>.Empty,
+    RequiresVerifiedBuild: true,
+    IsBuiltIn: true,
+    DisplayNameEn: "2.40+ x64 · Full region bypass (recommended)",
+    DescriptionEn: "Complete local patch for the regional gates in Antigravity 2.40+ (x64): PersonalAuthValidator.Validate, checkFreeTierEligibility, unified sentinel choice, and renaming the ineligible protobuf/JSON field."
+   ),
+   // Pre-2.40 Antigravity Desktop x64 single-site rule (capped at 2.39.99 so 2.40+ builds
+   // always auto-select the complete 4-site rule or universal field-rename fallback).
    new PatchRule(
     Id: "antigravity-ls-region-x64",
     TargetId: PatchTargetId.Antigravity,
     DisplayName: "x64 · Обход региона (language_server)",
     Description: "Обход регионального ограничения клиента Antigravity (x64).",
     MinVersion: "2.15.0",
-    MaxVersion: null,
+    MaxVersion: "2.39.99",
     Kind: PatchKind.BinaryFixedLength,
     ByteSites: ImmutableArray.Create(
      new PatchByteSite(
@@ -438,13 +580,44 @@ namespace AGDNS {
     DisplayNameEn: "x64 · Region bypass (language_server)",
     DescriptionEn: "Bypasses the regional gate in the Antigravity client binary (x64)."
    ),
-   // 2.40.0+ uses disp32 for both stack loads. Generalized structural masks with per-site variants
-   // cover disp32/disp8 stack offsets and RAX/RCX/RDX registers with register-consistent replacements.
+   // Architecture-independent resilient fallback: renames the protobuf/JSON field "ineligible" -> "agdnsfield"
+   // without code-pattern dependencies, so future builds survive Go codegen drift (x64 & arm64).
+   // Catalogued AFTER antigravity-ls-region-241-x64 and BEFORE legacy 1-site 240 so future builds where
+   // checkFreeTier/sentinel drift automatically pick this complete field-rename bypass instead of the
+   // superseded 1-site 240 rule.
+   new PatchRule(
+    Id: "antigravity-ls-field-rename",
+    TargetId: PatchTargetId.Antigravity,
+    DisplayName: "Универсальный · Переименование поля (запасной)",
+    Description: "Устойчивый запасной патч без кодовых сигнатур (x64/arm64): переименование protobuf/JSON-поля ineligible во всех вхождениях. Автовыбор при изменении кодовых сигнатур в новых сборках.",
+    MinVersion: "2.15.0",
+    MaxVersion: null,
+    Kind: PatchKind.BinaryFixedLength,
+    ByteSites: ImmutableArray.Create(
+     new PatchByteSite(
+      SiteId: "ls-ineligible-field",
+      PatternHex: "69 6E 65 6C 69 67 69 62 6C 65",
+      PatchOffset: 0,
+      ExpectedOriginalHex: "69 6E 65 6C 69 67 69 62 6C 65",
+      ReplacementHex: "61 67 64 6E 73 66 69 65 6C 64",
+      AllowMultiple: true,
+      Architecture: "any"
+     )
+    ),
+    TextReplacements: ImmutableArray<PatchTextReplacement>.Empty,
+    RequiresVerifiedBuild: true,
+    IsBuiltIn: true,
+    DisplayNameEn: "Universal · Eligibility field rename (fallback)",
+    DescriptionEn: "Code-independent resilient fallback (x64/arm64): renames the ineligible protobuf/JSON field at every occurrence. Auto-selected when code patterns change in newer builds.",
+    IsFallback: true
+   ),
+   // Superseded 1.2.4 single-site rule retained strictly for backwards recognition and upgrade detection
+   // of existing 1.2.4-patched installations (marked IsLegacySuperseded).
    new PatchRule(
     Id: "antigravity-ls-region-240-x64",
     TargetId: PatchTargetId.Antigravity,
-    DisplayName: "2.40+ x64 · Обход региона (language_server)",
-    Description: "Локальный патч регионального ограничения клиента Antigravity 2.40+ (x64).",
+    DisplayName: "2.40 legacy · Базовый обход (устаревшее)",
+    Description: "Устаревшее односайтовое правило 1.2.4 (только Validate); сохранено для распознавания и обновления старых установок.",
     MinVersion: "2.40.0",
     MaxVersion: null,
     Kind: PatchKind.BinaryFixedLength,
@@ -504,13 +677,14 @@ namespace AGDNS {
     TextReplacements: ImmutableArray<PatchTextReplacement>.Empty,
     RequiresVerifiedBuild: true,
     IsBuiltIn: true,
-    DisplayNameEn: "2.40+ x64 · Region bypass (language_server)",
-    DescriptionEn: "Local patch for the regional gate in Antigravity 2.40+ client binary (x64)."
+    DisplayNameEn: "2.40 legacy · Basic gate only (legacy)",
+    DescriptionEn: "Superseded 1.2.4 single-site rule (Validate only); kept for recognizing and upgrading older installations.",
+    IsLegacySuperseded: true
    ),
    new PatchRule(
     Id: "antigravity-ide-region-js",
     TargetId: PatchTargetId.AntigravityIde,
-    DisplayName: "JS · Обход региона (main.js)",
+    DisplayName: "JS · Обход региона (рекомендуется)",
     Description: "Обход регионального флага в main.js Antigravity IDE (для панели агента и входа также нужен патч CLI (agy)).",
     MinVersion: "2.5.5",
     MaxVersion: null,
@@ -529,8 +703,278 @@ namespace AGDNS {
     ),
     RequiresVerifiedBuild: true,
     IsBuiltIn: true,
-    DisplayNameEn: "JS · Region bypass (main.js)",
+    DisplayNameEn: "JS · Region bypass (recommended)",
     DescriptionEn: "Bypasses the regional flag in Antigravity IDE main.js (also patch CLI (agy) for the agent panel and sign-in)."
+   ),
+   // Resilient IDE fallback: if future IDE builds refactor resetIsTierGCPTos()/isGoogleInternal,
+   // renaming property access .ineligibleTiers -> .agdnsfieldTiers bypasses the free-tier refusal loop.
+   new PatchRule(
+    Id: "antigravity-ide-ineligible-js",
+    TargetId: PatchTargetId.AntigravityIde,
+    DisplayName: "JS · Поле ineligibleTiers (запасной)",
+    Description: "Устойчивый запасной патч для main.js Antigravity IDE: переименование свойства .ineligibleTiers, если основная сигнатура изменилась в новой версии.",
+    MinVersion: "2.5.5",
+    MaxVersion: null,
+    Kind: PatchKind.TextReplace,
+    ByteSites: ImmutableArray<PatchByteSite>.Empty,
+    TextReplacements: ImmutableArray.Create(
+     new PatchTextReplacement(
+      SiteId: "ide-ineligible-tiers",
+      SearchText: @"\.ineligibleTiers\b",
+      ReplaceText: ".agdnsfieldTiers",
+      AllowMultiple: true,
+      IsRegex: true,
+      PatchedMarker: ".agdnsfieldTiers",
+      PatchedMarkerRegex: @"\.agdnsfieldTiers\b"
+     )
+    ),
+    RequiresVerifiedBuild: true,
+    IsBuiltIn: true,
+    DisplayNameEn: "JS · ineligibleTiers property (fallback)",
+    DescriptionEn: "Resilient fallback for Antigravity IDE main.js: renames .ineligibleTiers property access when the primary signature changes in newer builds.",
+    IsFallback: true
+   ),
+   // AGDNS 1.2.4.1+: Complete agy.exe 1.5.30+/1.5.31+ regional bypass (CLI + Antigravity IDE hub).
+   // Catalogued FIRST for CliAgy so newer/complete builds always auto-select the 6-site rule ahead of
+   // pre-1.5.30 rules whose patterns overlap its disp8/return-nil variants.
+   // Patches all 5 verified x64 code sites (eligibility, auth result, PersonalAuthValidator.Validate,
+   // checkFreeTierEligibility, and unified sentinel choice) plus clean-room equal-length protobuf/JSON
+   // eligibility field renaming ("ineligible" -> "agdnsfield").
+   new PatchRule(
+    Id: "agy-cli-region-1530-x64",
+    TargetId: PatchTargetId.CliAgy,
+    DisplayName: "1.5.30+ x64 · Полный обход региона (рекомендуется)",
+    Description: "Полное снятие региональных ограничений CLI и hub-сервера Antigravity IDE в agy.exe 1.5.30+ (x64): все 5 кодовых участков (вкл. unified sentinel choice) и переименование protobuf/JSON-поля ineligible.",
+    MinVersion: "1.5.30",
+    MaxVersion: null,
+    Kind: PatchKind.BinaryFixedLength,
+    ByteSites: ImmutableArray.Create(
+     new PatchByteSite(
+      SiteId: "agy-eligibility-x64",
+      PatternHex: "48 85 C0 0F 85 ?? ?? ?? ?? 48 85 C9 0F 84 ?? ?? ?? ?? 80 79 08 00 0F 85 ?? ?? ?? ?? 48 8B ?? 24",
+      PatchOffset: 18,
+      ExpectedOriginalHex: "80 79 08 00",
+      ReplacementHex: "48 85 C9 90",
+      AllowMultiple: false,
+      Architecture: "x64",
+      AlternativeSites: ImmutableArray.Create(
+       new PatchByteSiteVariant(
+        VariantId: "rax-stack",
+        PatternHex: "48 85 C9 0F 85 ?? ?? ?? ?? 48 85 C0 0F 84 ?? ?? ?? ?? 80 78 08 00 0F 85 ?? ?? ?? ?? 48 8B ?? 24",
+        PatchOffset: 18,
+        ExpectedOriginalHex: "80 78 08 00",
+        ReplacementHex: "48 85 C0 90",
+        Architecture: "x64"
+       ),
+       new PatchByteSiteVariant(
+        VariantId: "rdx-stack",
+        PatternHex: "48 85 C0 0F 85 ?? ?? ?? ?? 48 85 D2 0F 84 ?? ?? ?? ?? 80 7A 08 00 0F 85 ?? ?? ?? ?? 48 8B ?? 24",
+        PatchOffset: 18,
+        ExpectedOriginalHex: "80 7A 08 00",
+        ReplacementHex: "48 85 D2 90",
+        Architecture: "x64"
+       )
+      )
+     ),
+     new PatchByteSite(
+      SiteId: "agy-auth-result-x64",
+      PatternHex: "48 85 C9 0F 84 ?? ?? ?? ?? 80 79 08 00 0F 85 ?? ?? ?? ?? 48 89 ?? E8",
+      PatchOffset: 9,
+      ExpectedOriginalHex: "80 79 08 00",
+      ReplacementHex: "48 85 C9 90",
+      AllowMultiple: false,
+      Architecture: "x64",
+      AlternativeSites: ImmutableArray.Create(
+       new PatchByteSiteVariant(
+        VariantId: "rax-call",
+        PatternHex: "48 85 C0 0F 84 ?? ?? ?? ?? 80 78 08 00 0F 85 ?? ?? ?? ?? 48 89 ?? E8",
+        PatchOffset: 9,
+        ExpectedOriginalHex: "80 78 08 00",
+        ReplacementHex: "48 85 C0 90",
+        Architecture: "x64"
+       ),
+       new PatchByteSiteVariant(
+        VariantId: "rdx-call",
+        PatternHex: "48 85 D2 0F 84 ?? ?? ?? ?? 80 7A 08 00 0F 85 ?? ?? ?? ?? 48 89 ?? E8",
+        PatchOffset: 9,
+        ExpectedOriginalHex: "80 7A 08 00",
+        ReplacementHex: "48 85 D2 90",
+        Architecture: "x64"
+       )
+      )
+     ),
+     new PatchByteSite(
+      SiteId: "agy-ls-region-x64",
+      PatternHex: "80 78 08 00 74 ?? 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 60 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 68",
+      PatchOffset: 0,
+      ExpectedOriginalHex: "80 78 08 00 74 ??",
+      ReplacementHex: "C6 40 08 01 90 90",
+      AllowMultiple: false,
+      Architecture: "x64",
+      AlternativeSites: ImmutableArray.Create(
+       new PatchByteSiteVariant(
+        VariantId: "disp32-rcx",
+        PatternHex: "80 79 08 00 74 ?? 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 60 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 68",
+        PatchOffset: 0,
+        ExpectedOriginalHex: "80 79 08 00 74 ??",
+        ReplacementHex: "C6 41 08 01 90 90",
+        Architecture: "x64"
+       ),
+       new PatchByteSiteVariant(
+        VariantId: "disp32-rdx",
+        PatternHex: "80 7A 08 00 74 ?? 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 60 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 68",
+        PatchOffset: 0,
+        ExpectedOriginalHex: "80 7A 08 00 74 ??",
+        ReplacementHex: "C6 42 08 01 90 90",
+        Architecture: "x64"
+       ),
+       new PatchByteSiteVariant(
+        VariantId: "disp8-rax",
+        PatternHex: "80 78 08 00 74 ?? 48 8B ?? 24 ?? 48 89 ?? 60 48 8B ?? 24 ?? 48 89 ?? 68",
+        PatchOffset: 0,
+        ExpectedOriginalHex: "80 78 08 00 74 ??",
+        ReplacementHex: "C6 40 08 01 90 90",
+        Architecture: "x64"
+       ),
+       new PatchByteSiteVariant(
+        VariantId: "disp8-disp32-rax",
+        PatternHex: "80 78 08 00 74 ?? 48 8B ?? 24 ?? 48 89 ?? 60 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 68",
+        PatchOffset: 0,
+        ExpectedOriginalHex: "80 78 08 00 74 ??",
+        ReplacementHex: "C6 40 08 01 90 90",
+        Architecture: "x64"
+       ),
+       new PatchByteSiteVariant(
+        VariantId: "disp32-disp8-rax",
+        PatternHex: "80 78 08 00 74 ?? 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 60 48 8B ?? 24 ?? 48 89 ?? 68",
+        PatchOffset: 0,
+        ExpectedOriginalHex: "80 78 08 00 74 ??",
+        ReplacementHex: "C6 40 08 01 90 90",
+        Architecture: "x64"
+       )
+      )
+     ),
+     new PatchByteSite(
+      SiteId: "agy-check-free-tier-x64",
+      PatternHex: "48 89 48 10 48 8D 0D ?? ?? ?? ?? 48 89 48 48 48 89 50 50 C9 C3 ?? FF ?? ?? 39 ??",
+      PatchOffset: 4,
+      ExpectedOriginalHex: "48 8D 0D ?? ?? ?? ?? 48 89 48 48 48 89 50 50",
+      ReplacementHex: "C6 40 08 01 31 C9 48 89 48 18 90 90 90 90 90",
+      AllowMultiple: false,
+      Architecture: "x64",
+      AlternativeSites: ImmutableArray.Create(
+       new PatchByteSiteVariant(
+        VariantId: "return-nil",
+        PatternHex: "48 89 48 10 48 8D 0D ?? ?? ?? ?? 48 89 48 48 48 89 50 50 C9 C3 31 C0 C9 C3",
+        PatchOffset: 4,
+        ExpectedOriginalHex: "48 8D 0D ?? ?? ?? ?? 48 89 48 48 48 89 50 50",
+        ReplacementHex: "C6 40 08 01 31 C9 48 89 48 18 90 90 90 90 90",
+        Architecture: "x64"
+       ),
+       new PatchByteSiteVariant(
+        VariantId: "loop-lea-rdx",
+        PatternHex: "48 89 48 10 48 8D 15 ?? ?? ?? ?? 48 89 50 48 48 89 48 50 C9 C3 ?? FF ?? ?? 39 ??",
+        PatchOffset: 4,
+        ExpectedOriginalHex: "48 8D 15 ?? ?? ?? ?? 48 89 50 48 48 89 48 50",
+        ReplacementHex: "C6 40 08 01 31 C9 48 89 48 18 90 90 90 90 90",
+        Architecture: "x64"
+       )
+      )
+     ),
+     new PatchByteSite(
+      SiteId: "agy-sentinel-gate-x64",
+      PatternHex: "48 8D 05 ?? ?? ?? ?? E8 ?? ?? ?? ?? C6 80 98 00 00 00 01 48 8D 0D ?? ?? ?? ?? 48 89 48 48",
+      PatchOffset: 12,
+      ExpectedOriginalHex: "C6 80 98 00 00 00 01",
+      ReplacementHex: "C6 80 08 00 00 00 01",
+      AllowMultiple: false,
+      Architecture: "x64",
+      AlternativeSites: ImmutableArray.Create(
+       new PatchByteSiteVariant(
+        VariantId: "lea-rdx",
+        PatternHex: "48 8D 05 ?? ?? ?? ?? E8 ?? ?? ?? ?? C6 80 98 00 00 00 01 48 8D 15 ?? ?? ?? ?? 48 89 50 48",
+        PatchOffset: 12,
+        ExpectedOriginalHex: "C6 80 98 00 00 00 01",
+        ReplacementHex: "C6 80 08 00 00 00 01",
+        Architecture: "x64"
+       ),
+       new PatchByteSiteVariant(
+        VariantId: "lea-rbx",
+        PatternHex: "48 8D 05 ?? ?? ?? ?? E8 ?? ?? ?? ?? C6 80 98 00 00 00 01 48 8D 1D ?? ?? ?? ?? 48 89 58 48",
+        PatchOffset: 12,
+        ExpectedOriginalHex: "C6 80 98 00 00 00 01",
+        ReplacementHex: "C6 80 08 00 00 00 01",
+        Architecture: "x64"
+       )
+      )
+     ),
+     new PatchByteSite(
+      SiteId: "agy-ineligible-field-x64",
+      PatternHex: "69 6E 65 6C 69 67 69 62 6C 65",
+      PatchOffset: 0,
+      ExpectedOriginalHex: "69 6E 65 6C 69 67 69 62 6C 65",
+      ReplacementHex: "61 67 64 6E 73 66 69 65 6C 64",
+      AllowMultiple: true,
+      Architecture: "x64"
+     )
+    ),
+    TextReplacements: ImmutableArray<PatchTextReplacement>.Empty,
+    RequiresVerifiedBuild: true,
+    IsBuiltIn: true,
+    DisplayNameEn: "1.5.30+ x64 · Full region bypass (recommended)",
+    DescriptionEn: "Complete local patch for CLI and Antigravity IDE hub in agy.exe 1.5.30+ (x64): all 5 code sites (including unified sentinel choice) plus renaming the ineligible protobuf/JSON field."
+   ),
+   new PatchRule(
+    Id: "agy-cli-eligibility-1525-x64",
+    TargetId: PatchTargetId.CliAgy,
+    DisplayName: "x64 · Экран региона (agy 1.5.25–1.5.29)",
+    Description: "Полное снятие региональных проверок CLI и hub-сервера Antigravity IDE в agy.exe 1.5.25–1.5.29 (x64).",
+    MinVersion: "1.5.25",
+    MaxVersion: "1.5.29",
+    Kind: PatchKind.BinaryFixedLength,
+    ByteSites: ImmutableArray.Create(
+     new PatchByteSite(
+      SiteId: "agy-eligibility-x64",
+      PatternHex: "48 85 C0 0F 84 ?? ?? ?? ?? 80 78 08 00 0F 85 ?? ?? ?? ??",
+      PatchOffset: 9,
+      ExpectedOriginalHex: "80 78 08 00",
+      ReplacementHex: "48 85 C0 90",
+      AllowMultiple: false,
+      Architecture: "x64"
+     ),
+     new PatchByteSite(
+      SiteId: "agy-auth-result-x64",
+      PatternHex: "48 85 C9 0F 84 ?? ?? ?? ?? 80 79 08 00 0F 85 ?? ?? ?? ??",
+      PatchOffset: 9,
+      ExpectedOriginalHex: "80 79 08 00",
+      ReplacementHex: "48 85 C9 90",
+      AllowMultiple: false,
+      Architecture: "x64"
+     ),
+     new PatchByteSite(
+      SiteId: "agy-ls-region-x64",
+      PatternHex: "80 78 08 00 74 ?? 48 8B ?? 24 ?? 48 89 ?? 60",
+      PatchOffset: 0,
+      ExpectedOriginalHex: "80 78 08 00 74 ??",
+      ReplacementHex: "C6 40 08 01 90 90",
+      AllowMultiple: false,
+      Architecture: "x64"
+     ),
+     new PatchByteSite(
+      SiteId: "agy-check-free-tier-x64",
+      PatternHex: "48 89 48 10 48 8D 0D ?? ?? ?? ?? 48 89 48 48 48 89 50 50 C9 C3 31 C0 C9 C3",
+      PatchOffset: 4,
+      ExpectedOriginalHex: "48 8D 0D ?? ?? ?? ?? 48 89 48 48 48 89 50 50",
+      ReplacementHex: "C6 40 08 01 31 C9 48 89 48 18 90 90 90 90 90",
+      AllowMultiple: false,
+      Architecture: "x64"
+     )
+    ),
+    TextReplacements: ImmutableArray<PatchTextReplacement>.Empty,
+    RequiresVerifiedBuild: true,
+    IsBuiltIn: true,
+    DisplayNameEn: "x64 · Region bypass (agy 1.5.25–1.5.29)",
+    DescriptionEn: "Bypasses all verified regional eligibility gates in agy.exe 1.5.25–1.5.29 for CLI and Antigravity IDE hub (x64)."
    ),
    new PatchRule(
     Id: "agy-cli-eligibility-x64",
@@ -584,63 +1028,39 @@ namespace AGDNS {
     DisplayNameEn: "x64 · Region bypass (agy)",
     DescriptionEn: "Bypasses all verified regional eligibility gates in agy.exe for CLI and Antigravity IDE hub (x64)."
    ),
+   // Architecture-independent resilient CLI/IDE-hub fallback (x64 & arm64): survives Go codegen drift across future agy updates.
    new PatchRule(
-    Id: "agy-cli-eligibility-1525-x64",
+    Id: "agy-cli-field-rename",
     TargetId: PatchTargetId.CliAgy,
-    DisplayName: "x64 · Экран региона (agy 1.5.25+)",
-    Description: "Полное снятие региональных проверок CLI и hub-сервера Antigravity IDE в agy.exe 1.5.25+ (x64).",
-    MinVersion: "1.5.25",
+    DisplayName: "Универсальный · Переименование поля (запасной)",
+    Description: "Устойчивый запасной патч для agy.exe без кодовых сигнатур (x64/arm64): переименование protobuf/JSON-поля ineligible во всех вхождениях. Автовыбор при изменении кодовых сигнатур в новых сборках.",
+    MinVersion: "1.0.0",
     MaxVersion: null,
     Kind: PatchKind.BinaryFixedLength,
     ByteSites: ImmutableArray.Create(
      new PatchByteSite(
-      SiteId: "agy-eligibility-x64",
-      PatternHex: "48 85 C0 0F 84 ?? ?? ?? ?? 80 78 08 00 0F 85 ?? ?? ?? ??",
-      PatchOffset: 9,
-      ExpectedOriginalHex: "80 78 08 00",
-      ReplacementHex: "48 85 C0 90",
-      AllowMultiple: false,
-      Architecture: "x64"
-     ),
-     new PatchByteSite(
-      SiteId: "agy-auth-result-x64",
-      PatternHex: "48 85 C9 0F 84 ?? ?? ?? ?? 80 79 08 00 0F 85 ?? ?? ?? ??",
-      PatchOffset: 9,
-      ExpectedOriginalHex: "80 79 08 00",
-      ReplacementHex: "48 85 C9 90",
-      AllowMultiple: false,
-      Architecture: "x64"
-     ),
-     new PatchByteSite(
-      SiteId: "agy-ls-region-x64",
-      PatternHex: "80 78 08 00 74 ?? 48 8B ?? 24 ?? 48 89 ?? 60",
+      SiteId: "agy-ineligible-field",
+      PatternHex: "69 6E 65 6C 69 67 69 62 6C 65",
       PatchOffset: 0,
-      ExpectedOriginalHex: "80 78 08 00 74 ??",
-      ReplacementHex: "C6 40 08 01 90 90",
-      AllowMultiple: false,
-      Architecture: "x64"
-     ),
-     new PatchByteSite(
-      SiteId: "agy-check-free-tier-x64",
-      PatternHex: "48 89 48 10 48 8D 0D ?? ?? ?? ?? 48 89 48 48 48 89 50 50 C9 C3 31 C0 C9 C3",
-      PatchOffset: 4,
-      ExpectedOriginalHex: "48 8D 0D ?? ?? ?? ?? 48 89 48 48 48 89 50 50",
-      ReplacementHex: "C6 40 08 01 31 C9 48 89 48 18 90 90 90 90 90",
-      AllowMultiple: false,
-      Architecture: "x64"
+      ExpectedOriginalHex: "69 6E 65 6C 69 67 69 62 6C 65",
+      ReplacementHex: "61 67 64 6E 73 66 69 65 6C 64",
+      AllowMultiple: true,
+      Architecture: "any"
      )
     ),
     TextReplacements: ImmutableArray<PatchTextReplacement>.Empty,
     RequiresVerifiedBuild: true,
     IsBuiltIn: true,
-    DisplayNameEn: "x64 · Region bypass (agy 1.5.25+)",
-    DescriptionEn: "Bypasses all verified regional eligibility gates in agy.exe 1.5.25+ for CLI and Antigravity IDE hub (x64)."
+    DisplayNameEn: "Universal · Eligibility field rename (fallback)",
+    DescriptionEn: "Code-independent resilient fallback for agy.exe (x64/arm64): renames the ineligible protobuf/JSON field at every occurrence. Auto-selected when code patterns change in newer builds.",
+    IsFallback: true
    ),
+   // Superseded 1.2.3/1.2.4 4-site CLI rule kept after field-rename for backwards recognition and upgrade detection.
    new PatchRule(
     Id: "agy-cli-eligibility-1530-x64",
     TargetId: PatchTargetId.CliAgy,
-    DisplayName: "x64 · Экран региона (agy 1.5.30+)",
-    Description: "Локальный патч региональных проверок CLI и hub-сервера Antigravity IDE в agy.exe 1.5.30+ (x64).",
+    DisplayName: "1.5.30 legacy · Кодовый обход (устаревшее)",
+    Description: "Устаревшее четырёхсайтовое правило 1.2.4 для agy.exe (без sentinel и переименования поля); сохранено для распознавания и обновления старых установок.",
     MinVersion: "1.5.30",
     MaxVersion: null,
     Kind: PatchKind.BinaryFixedLength,
@@ -781,8 +1201,9 @@ namespace AGDNS {
     TextReplacements: ImmutableArray<PatchTextReplacement>.Empty,
     RequiresVerifiedBuild: true,
     IsBuiltIn: true,
-    DisplayNameEn: "x64 · Region bypass (agy 1.5.30+)",
-    DescriptionEn: "Local patch for verified regional eligibility gates in agy.exe 1.5.30+ for CLI and Antigravity IDE hub (x64)."
+    DisplayNameEn: "1.5.30 legacy · Code gates only (legacy)",
+    DescriptionEn: "Superseded 1.2.4 four-site rule for agy.exe (without sentinel or field rename); kept for recognizing and upgrading older installations.",
+    IsLegacySuperseded: true
    )
   });
 
@@ -956,11 +1377,20 @@ namespace AGDNS {
    return false;
   }
 
+  static string VariantSignatureKey(CompiledByteSite c) {
+   var sb = new StringBuilder(c.UnpatchedMask.Length * 2 + c.Replacement.Length * 2 + 24);
+   sb.Append((c.EffectiveArchitecture ?? "any").ToLowerInvariant()).Append('|').Append(c.PatchOffset).Append('|');
+   foreach (var b in c.UnpatchedMask) sb.Append(b.HasValue ? b.Value.ToString("X2") : "..");
+   sb.Append('|').Append(Convert.ToHexString(c.Replacement));
+   return sb.ToString();
+  }
+
   internal static bool TryCompileByteSiteVariants(PatchByteSite site, out List<CompiledByteSite> variants, out string error) {
    variants = null;
    error = null;
    if (!TryCompileByteSite(site, out var primary, out error)) return false;
    var list = new List<CompiledByteSite> { primary };
+   var seenSignatures = new HashSet<string>(StringComparer.Ordinal) { VariantSignatureKey(primary) };
    if (!site.AlternativeSites.IsDefaultOrEmpty) {
     if (site.AlternativeSites.Length > 16) {
      error = $"Site {site.SiteId} exceeds maximum 16 alternative variants.";
@@ -984,7 +1414,12 @@ namespace AGDNS {
       error = $"Site {site.SiteId}/{vid}: {altErr}";
       return false;
      }
-     list.Add(compiledAlt with { Site = site, PatchOffset = alt.PatchOffset, VariantId = vid, EffectiveArchitecture = effArch });
+     var finalAlt = compiledAlt with { Site = site, PatchOffset = alt.PatchOffset, VariantId = vid, EffectiveArchitecture = effArch };
+     if (!seenSignatures.Add(VariantSignatureKey(finalAlt))) {
+      error = $"Site {site.SiteId}/{vid}: duplicate pattern signature.";
+      return false;
+     }
+     list.Add(finalAlt);
     }
    }
    variants = list;

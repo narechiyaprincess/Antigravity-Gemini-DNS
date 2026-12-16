@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.4"><img src="https://img.shields.io/badge/release-v1.2.4-4D8EFF?style=for-the-badge&labelColor=0D1322" alt="Release v1.2.4"></a>
+  <a href="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.4.1"><img src="https://img.shields.io/badge/release-v1.2.4.1-4D8EFF?style=for-the-badge&labelColor=0D1322" alt="Release v1.2.4.1"></a>
   <img src="https://img.shields.io/badge/Windows-10%20(1809%2B)%20%2F%2011%20x64-1E293B?style=for-the-badge&logo=windows&logoColor=60A5FA&labelColor=0D1322" alt="Windows 10/11 x64">
   <img src="https://img.shields.io/badge/.NET%2010-Portable%20EXE-34D399?style=for-the-badge&labelColor=0D1322" alt="Portable EXE">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-F58A42?style=for-the-badge&labelColor=0D1322" alt="MIT License"></a>
@@ -154,10 +154,10 @@ flowchart TD
 Вкладка **«Патч»** (и CLI `--patcher-*`) снимает локальную клиентскую проверку региона независимо от DNS-моста:
 
 - **Три независимые цели:**
-  - **Antigravity** (`resources\bin\language_server.exe`, правила `antigravity-ls-region-x64` и `antigravity-ls-region-240-x64` для `2.40+`);
-  - **Antigravity IDE** (`resources\app\out\main.js`, правило `antigravity-ide-region-js`, определение версии по `product.json` `ideVersion` и очистка Electron JS-кэшей);
-  - **CLI (`agy`)** (`agy.exe`, правила для `1.5.25+` и `1.5.30+`, автоматическая синхронизация парных копий `~/.gemini/bin/agy.exe` и `%LOCALAPPDATA%\agy\bin\agy.exe`, диагностика занявшего файл процесса при `TARGET_IN_USE`).
-- **Безопасность и изоляция:** не трогает NRPT, DoH и `hosts`. Данные хранятся в `%ProgramData%\AntigravityDnsUnlocker\patcher\` (`patcher-journal.json` с CAS, `patcher.lock`, SHA-256 бэкапы оригиналов). Поддерживает **«Анализ»** (`Dry-Run`), отклоняет симлинки/reparse points, использует потоковый SHA-256 для тяжёлых бинарников `268+ МиБ` и работает строго fail-closed на неизвестных сборках (`NoVerifiedRuleForBuild`).
+  - **Antigravity** (`resources\bin\language_server*.exe`, полное 4-сайтовое правило `antigravity-ls-region-241-x64` для `2.40+/2.41+` и универсальное запасное `antigravity-ls-field-rename` для будущих обновлений);
+  - **Antigravity IDE** (`resources\app\out\main.js`, основное правило `antigravity-ide-region-js` + запасное `antigravity-ide-ineligible-js`, определение версии по `product.json` и очистка Electron JS-кэшей с учётом `nameShort`);
+  - **CLI (`agy`)** (`agy.exe`, полное 6-сайтовое правило `agy-cli-region-1530-x64` для `1.5.30+/1.5.31+` + универсальное запасное `agy-cli-field-rename`, автоматическая синхронизация парных копий `~/.gemini/bin/agy.exe` и `%LOCALAPPDATA%\agy\bin\agy.exe`).
+- **Безопасность, предпроверка процессов и изоляция:** перед применением и восстановлением проверяет запущенные процессы Antigravity (Desktop/Electron, `language_server`, IDE, `agy`, установщик) и предлагает мягкое закрытие, повторную проверку или отмену, не трогая AGDNS и сторонние программы. Не затрагивает NRPT, DoH и `hosts`. Данные хранятся в `%ProgramData%\AntigravityDnsUnlocker\patcher\` (`patcher-journal.json` с CAS, `patcher.lock`, SHA-256 бэкапы оригиналов с отображением пути и проверкой целостности перед откатом). Поддерживает **«Анализ»** (`Dry-Run`), отклоняет симлинки/reparse points, использует потоковый SHA-256 для тяжёлых бинарников `268+ МиБ` и работает строго fail-closed на неизвестных сборках (`NoVerifiedRuleForBuild`).
 - **Ограничения:** модификация подписанных файлов снимает их подпись Authenticode до момента отката оригинала; при обновлении клиента статус переходит в `StaleAfterUpdate`; патчер не обходит серверные `HTTP 403/500` и ограничения аккаунта.
 
 ---
@@ -202,22 +202,23 @@ flowchart TD
 
 > **Требования:** Windows 11 x64 или Windows 10 x64 (`1809+`), PowerShell 5.1, службы CIM/WMI и `Dnscache`. Среда **.NET 10 Windows Desktop уже встроена в EXE** — ничего доустанавливать не нужно.
 
-Версия [`v1.2.4`](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.4) доступна как портативный `AGDNS-1.2.4-win-x64.exe` и архив `AGDNS-1.2.4-win-x64.zip`.
+Версия [`v1.2.4.1`](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.4.1) доступна как портативный `AGDNS-1.2.4.1-win-x64.exe` и архив `AGDNS-1.2.4.1-win-x64.zip`.
 
 ### Первый запуск
 
-1. Скачайте EXE со страницы релиза и сверьте SHA-256 с `29E553265A686761F07EC0E5948CEAB3099DF39C1D99EF796E8C6C2D8C724B22`:
+1. Скачайте EXE (или ZIP) со страницы релиза и сверьте контрольную сумму с `SHA256SUMS.txt` из релиза:
    ```powershell
-   Get-FileHash .\AGDNS-1.2.4-win-x64.exe -Algorithm SHA256
+   Get-FileHash .\AGDNS-1.2.4.1-win-x64.exe -Algorithm SHA256
    ```
-2. Поместите EXE в постоянную папку, доступную для записи (например, `D:\Tools\AGDNS\`).
-3. На вкладке **«Замер»** проверьте доступные DoH-профили (7 основных + 10 резервных, либо добавьте свой в **Настройках → Свои DNS-профили**).
-4. На вкладке **«Мост»** выберите провайдера и нужные сервисы (`Antigravity`, `Antigravity IDE`, `CLI (agy)`, `Gemini Desktop`, `Браузер`), нажмите **«Подключить мост»** и подтвердите UAC.
-5. Если включён **«Браузер»** и обнаружен Secure DNS — нажмите **«Автонастройка»** в оверлее браузера, чтобы получить зелёную галочку ✓. При необходимости откройте **«Патч»**, выполните **«Анализ»** (`Dry-Run`) и примените патч.
+2. Если скачивали ZIP — обязательно распакуйте его в постоянную папку, доступную для записи (например, `D:\Tools\AGDNS\`).
+3. При первом запуске Windows SmartScreen может показать предупреждение (файл без платной подписи Authenticode): нажмите **«Подробнее»** → **«Выполнить в любом случае»**.
+4. На вкладке **«Замер»** проверьте доступные DoH-профили (7 основных + 10 резервных, либо добавьте свой в **Настройках → Свои DNS-профили**).
+5. На вкладке **«Мост»** выберите провайдера и нужные сервисы (`Antigravity`, `Antigravity IDE`, `CLI (agy)`, `Gemini Desktop`, `Браузер`), нажмите **«Подключить мост»** и подтвердите UAC.
+6. Если включён **«Браузер»** и обнаружен Secure DNS — нажмите **«Автонастройка»** в оверлее браузера, чтобы получить зелёную галочку ✓. При необходимости откройте **«Патч»**, выполните **«Анализ»** (`Dry-Run`) и примените патч.
 
 ### Обновление и корректное удаление
 
-- **Переход с `1.2.0` / `1.2.1` / `1.2.2` / `1.2.3` на `1.2.4`:** скачайте и проверьте `AGDNS-1.2.4-win-x64.exe` (или обновитесь во вкладке **«Инфо»**, если в релизе приложены `AGDNS-1.2.4-win-x64.zip` и `SHA256SUMS.txt`). При ручной замене отключите мост в старой версии, выйдите через трей и замените EXE.
+- **Переход с `1.2.0`–`1.2.4` на `1.2.4.1`:** скачайте и проверьте `AGDNS-1.2.4.1-win-x64.exe` (или обновитесь во вкладке **«Инфо»**, если в релизе приложены `AGDNS-1.2.4.1-win-x64.zip` и `SHA256SUMS.txt`). Если на `1.2.4` применялся патч Antigravity/CLI, откройте **«Патч»** и выполните **«Восстановить оригинал» → «Применить патч»**. При ручной замене отключите мост в старой версии, выйдите через трей и замените EXE.
 - **С `1.1.0`:** отключите мост в `1.1.0`, дождитесь восстановления, выйдите из трея и замените EXE вручную.
 - **Полное удаление:** нажмите **«Отключить мост»** (правила Windows и политики Browser Inject откатятся автоматически) → при необходимости откатите патч на вкладке **«Патч»** → выключите автозапуск в **«Настройках»** → выйдите из трея → удалите EXE. **Не удаляйте** `%ProgramData%\AntigravityDnsUnlocker\state.json` вручную при активном мосте.
 
@@ -271,6 +272,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\tools\test.ps1 -Mo
 
 | Версия | Дата | Ключевые изменения |
 | --- | --- | --- |
+| **1.2.4.1** | 2026-12-16 | Устойчивый патчер для **Antigravity 2.41+**, **IDE** и **CLI (`agy` 1.5.30+)** с универсальными запасными правилами, предпроверка запущенных процессов перед патчем/откатом, прозрачные SHA-256 бэкапы, обезличенная диагностика ошибок и защита portable-запуска (ZIP/UNC/read-only, `%LOCALAPPDATA%` fallback, мониторы, локаль) ([v1.2.4.1](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.4.1), [заметки](docs/v1.2.4/RELEASE_NOTES_1.2.4.1.md)). |
 | **1.2.4** | 2026-12-14 | Обратимый **Browser Policy Inject** для 16 браузеров Windows (Chromium HKLM, Firefox Smart Split + `CityHash64`, Opera closed-process atomic `Local State`, встроенные VPN), **14 зон Google/AI**, честная зелёная галочка «Браузер», встроенный шрифт **`AGDNS Sans`** (SIL OFL 1.1) и полировка UI на 96–192 DPI ([v1.2.4](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.4), [заметки](docs/v1.2.4/RELEASE_NOTES_1.2.4.md)). |
 | **1.2.3** | 2026-12-13 | Устойчивые fail-closed сигнатуры патчера для Antigravity `2.40+` и CLI (`agy`) `1.5.30+`, мгновенное обновление статуса, прогрессивный скан 230–300 МБ, поддержка `Google LLC` от админа, кросс-ПК автопоиск и исправление обновлений GitHub ([v1.2.3](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.3)). |
 | **1.2.2** | 2026-12-09 | Каталог из 17 проверенных профилей (7 + 10), свои DNS/DoH-профили, диагностика L1–L5 с `/sorry` и `429`, CLI `1.5.25+`, Zapret WAL, обновлённая вкладка «Инфо» и `0%` CPU в простое ([v1.2.2](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.2), [заметки](docs/v1.2.2/RELEASE_NOTES_1.2.2.md)). |
@@ -287,7 +289,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\tools\test.ps1 -Mo
 | --- | --- |
 | [English README](README.en.md) | [Индекс документации](docs/INDEX.md) |
 | [История изменений (CHANGELOG)](CHANGELOG.md) | [Архитектура и карта файлов](docs/ARCHITECTURE.md) |
-| [Заметки к релизу 1.2.4](docs/v1.2.4/RELEASE_NOTES_1.2.4.md) | [Инварианты владения и состояния моста](src/OWNERSHIP.md) |
+| [Заметки к релизу 1.2.4.1](docs/v1.2.4/RELEASE_NOTES_1.2.4.1.md) · [1.2.4](docs/v1.2.4/RELEASE_NOTES_1.2.4.md) | [Инварианты владения и состояния моста](src/OWNERSHIP.md) |
 | [Проверка целостности и подписей](docs/RELEASE_SIGNING_GUIDE.md) | [CLI, пути и переменные окружения](docs/INTERFACES.md) |
 | [Политика безопасности](SECURITY.md) | [Сборка и упаковка](docs/BUILD.md) · [Тестирование](docs/TESTING.md) |
 | [Идентификаторы совместимости](docs/COMPATIBILITY-IDENTIFIERS.md) | [Спецификация Browser Inject 1.2.4](docs/v1.2.4/PATCH_1_2_4_BROWSER_INJECT_SPEC.md) |

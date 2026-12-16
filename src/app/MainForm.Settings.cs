@@ -87,7 +87,7 @@ namespace AGDNS {
   }
   partial void ConfirmResetSettingsForTests(bool bridgeActive,ref bool? decision);
   internal bool ResetSettingsToDefaults(){
-   if(busy||benchRunning||elevatedBusy||updateInstalling||patchBusy||IsDisposed)return false;
+   if(busy||benchRunning||elevatedBusy||updateInstalling||PatchBusyOrPreflight||IsDisposed)return false;
    bool bridgeActive=isActive||needsRestore||recoveryNeeded||altHostsActive;
    bool? decision=null;ConfirmResetSettingsForTests(bridgeActive,ref decision);
    if(decision==null){
@@ -138,7 +138,7 @@ namespace AGDNS {
   void OnLanguageSelected(){
    string want=langSel.SelectedIndex==1?"en":"ru";
    if(settings.Language==want)return;
-   if(busy||benchRunning||updateInstalling){langSel.SelectedIndex=L.En?1:0;return;}
+   if(busy||benchRunning||updateInstalling||PatchBusyOrPreflight){langSel.SelectedIndex=L.En?1:0;return;}
    settings.Language=want;SaveSettings();
    ApplyLanguage(want=="en");
   }

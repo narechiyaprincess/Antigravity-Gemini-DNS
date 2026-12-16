@@ -19,7 +19,7 @@ namespace AGDNS {
   // Set once by Program.Main before the window opens; null when the guard did not run (tests, CLI).
   public static Report Current;
 
-  public static string MarkerPath=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),AppIdentity.StorageName,"session.json");
+  public static string MarkerPath=>Path.Combine(AppPaths.SafeLocalAppData(),AppIdentity.StorageName,"session.json");
 
   // Pure decision. markerJson = session.json (null when absent), journalJson = state.json (null when absent).
   // An unreadable marker counts as unclean: the window then tells the user what the journal says instead of staying silent.
