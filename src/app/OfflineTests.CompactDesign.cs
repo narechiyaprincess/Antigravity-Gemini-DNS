@@ -122,9 +122,7 @@ namespace AGDNS {
         if(dpi==96)baselineActionGlyphHeight=glyphHeight;
         if(dpi==192&&glyphHeight<baselineActionGlyphHeight*1.65f)problems.Add(at+" primary action glyphs did not scale with the window");
        }
-       bool fullHeightFit=form.Height>=(int)Math.Round(564*(dpi/96f))-2;
-       if(dpi<=144&&fullHeightFit&&!form.CompactBodyForTest())problems.Add(at+" main actions require scrolling");
-       if(dpi<=144&&!fullHeightFit&&!(form.AdaptiveViewportForTest&&form.AdaptiveActionsReachableForTest()))problems.Add(at+" clamped viewport lost adaptive reachability");
+       if(dpi<=144&&!form.CompactBodyForTest())problems.Add(at+" main actions require scrolling");
        for(int tab=0;tab<form.TabCount;tab++){
         form.SelectTab(tab);Application.DoEvents();
         if(form.PageTopUnits(tab)<0||form.ChromeBottomForTest<=0||form.NavControl.Bottom>form.ClientSize.Height)problems.Add(at+" chrome/nav overlap tab "+tab);
@@ -136,18 +134,11 @@ namespace AGDNS {
        using(var bitmap=new Bitmap(table.Width,table.Height)){
         table.DrawToBitmap(bitmap,new Rectangle(Point.Empty,bitmap.Size));renders++;
         float k=form.DeviceDpi/96f,rh=table.RowHeightPx;
-        float viewportBot=Math.Max(26*k+1f,table.Height-2*k);
-        bool scrolled=(table.Rows.Count*rh-(viewportBot-26*k))>1f;
-        int availL=Math.Max(0,(int)((scrolled?172:176)*k)),availR=Math.Min(bitmap.Width,(int)((scrolled?208:212)*k));
-        int medL=Math.Max(0,(int)((scrolled?208:212)*k)),medR=Math.Min(bitmap.Width,(int)((scrolled?276:288)*k));
         var rightEdges=new List<int>();var availabilityEdges=new List<int>();
-        int visibleRows=0;
         for(int row=0;row<table.Rows.Count;row++){
          int top=(int)Math.Ceiling(26*k+row*rh+4*k),bottom=(int)Math.Floor(26*k+(row+1)*rh-7*k);
-         if(top<0||bottom>bitmap.Height||bottom>(int)Math.Floor(viewportBot))break;
-         visibleRows++;
          int edge=-1,glyphTop=bottom,glyphBottom=top-1;
-         for(int y=top;y<bottom;y++)for(int x=medL;x<medR;x++){
+         for(int y=top;y<bottom;y++)for(int x=(int)(234*k);x<(int)(290*k);x++){
           var pixel=bitmap.GetPixel(x,y);
           if(Math.Max(pixel.R,Math.Max(pixel.G,pixel.B))<=100)continue;
           edge=Math.Max(edge,x);glyphTop=Math.Min(glyphTop,y);glyphBottom=Math.Max(glyphBottom,y);
@@ -158,10 +149,9 @@ namespace AGDNS {
           if(dpi==192&&glyphHeight<baselineGlyphHeight*1.65f)problems.Add(at+" median glyphs did not scale with the window");
          }
          if(edge<0)problems.Add(at+" missing median row "+row);else rightEdges.Add(edge);
-         edge=-1;for(int y=top;y<bottom;y++)for(int x=availL;x<availR;x++){var pixel=bitmap.GetPixel(x,y);if(Math.Max(pixel.R,Math.Max(pixel.G,pixel.B))>100)edge=Math.Max(edge,x);}
+         edge=-1;for(int y=top;y<bottom;y++)for(int x=(int)(182*k);x<(int)(234*k);x++){var pixel=bitmap.GetPixel(x,y);if(Math.Max(pixel.R,Math.Max(pixel.G,pixel.B))>100)edge=Math.Max(edge,x);}
          if(edge<0)problems.Add(at+" missing availability row "+row);else availabilityEdges.Add(edge);
         }
-        if(visibleRows<2)problems.Add(at+" fewer than 2 visible table rows ("+visibleRows+")");
         if(rightEdges.Count>0&&rightEdges.Max()-rightEdges.Min()>1)problems.Add(at+" median right edges drift");
         if(availabilityEdges.Count>0&&availabilityEdges.Max()-availabilityEdges.Min()>1)problems.Add(at+" availability right edges drift");
        }

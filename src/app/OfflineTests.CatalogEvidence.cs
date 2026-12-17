@@ -26,7 +26,7 @@ namespace AGDNS {
    Check(cat.Find("ZAPRET").Id=="dns.zapret.moe"&&cat.Find("PEREVAL-LEGACY").Id=="pereval.portbuddy.tech"&&cat.Find("MAGICINFO-RPC").Id=="api.magicinfo.art-rpc"&&cat.Find("MALW-CF").Id=="5u35p8m9i7.cloudflare-gateway.com"&&cat.Find("doh.dagami.ru:2053").Id=="doh.dagami.ru-2053"&&cat.FindRetired("COMSS").Id=="dns.comss.one"&&cat.FindRetired("p2").Id=="xbox-dns.ru"&&cat.FindRetired("DNS-AI").Id=="dns.dns-ai.ru"&&cat.FindRetired("DNS-AI-CF").Id=="cf.dns-ai.ru"&&cat.FindRetired("WLRUS").Id=="dns.wlrus.cfd"&&cat.FindRetired("WEBSHIFT").Id=="d.webshiftvpn.ru"&&cat.FindRetired("GEOHIDE-EU").Id=="eu.geohide.ru","catalog evidence: live aliases and retired/quarantined identity reservations remain case-insensitive");
    var zapret=cat.Find("dns.zapret.moe");
    Check(zapret.Servers.Length==2&&zapret.Experimental&&zapret.Evidence.PinPublication=="UNPUBLISHED"&&zapret.Evidence.Conflict.Contains(zapret.Servers[0])&&zapret.Evidence.Conflict.Contains("83.217.211.149"),"catalog evidence: updated pin conflict disclosure preserves current pins/experimental identity");
-   Check(zapret.Servers.SequenceEqual(new[]{"188.114.96.1","188.114.97.1"})&&cat.Find("dns.bezmezhau.com").Servers.SequenceEqual(new[]{"143.20.64.55","31.58.216.201"})&&cat.Find("sync.bezmezhau.com").Servers.SequenceEqual(new[]{"185.236.10.189"})&&cat.Find("pereval.portbuddy.tech").Servers.SequenceEqual(new[]{"153.80.200.170"}),"catalog evidence: updated 2026-12-08 live-checked addresses match catalog data");
+   Check(zapret.Servers.SequenceEqual(new[]{"188.114.96.1","188.114.97.1"})&&cat.Find("dns.bezmezhau.com").Servers.SequenceEqual(new[]{"143.20.64.55","31.58.216.201"})&&cat.Find("sync.bezmezhau.com").Servers.SequenceEqual(new[]{"178.18.158.197","185.236.10.189"})&&cat.Find("pereval.portbuddy.tech").Servers.SequenceEqual(new[]{"153.80.200.170"}),"catalog evidence: updated 2026-12-16 live-checked addresses match catalog data");
    Check(ProviderCatalogEvidence.Summary(zapret,true).Contains("not established by the catalog")&&ProviderCatalogEvidence.Summary(zapret,false).Contains("Каталог не подтверждает"),"catalog evidence: documentary summary disclosure is honest in RU/EN");
    Check(!ProviderCatalogEvidence.Summary(zapret,true).Any(c=>c>='А'&&c<='я'),"catalog evidence: English summary has no Russian-only status text");
    Check(ProviderCatalogEvidence.Summary(null,true).Contains("unknown"),"catalog evidence: absent/custom/retired qualification defaults to unknown");
@@ -129,7 +129,10 @@ namespace AGDNS {
     System.Threading.Tasks.Task<string> V6FailProbe(string[] ips,string host,System.Threading.CancellationToken ct)=>System.Threading.Tasks.Task.FromResult(ips[0].Contains(':')?"HTTPS_TCP_FAILURE":"TLS_OK_HTTP_200");
     var v6Live=Program.CheckCandidate("8.8.8.8","https://fixture.invalid/dns-query",transport:v6Transport,tlsProbe:V6FailProbe,ipv6Active:()=>true).GetAwaiter().GetResult();
     var v6Off=Program.CheckCandidate("8.8.8.8","https://fixture.invalid/dns-query",transport:v6Transport,tlsProbe:V6FailProbe,ipv6Active:()=>false).GetAwaiter().GetResult();
-    Check(v6Live.Ipv6Status.Contains("IPV6_TARGET_TLS_FAILURE",StringComparison.Ordinal)&&!v6Off.Ipv6Status.Contains("IPV6_TARGET_TLS_FAILURE",StringComparison.Ordinal),"check candidate: IPv6 TLS failure surfaces IPV6_TARGET_TLS_FAILURE only when host IPv6 is active");
+    Check(v6Live.Ipv6Status.Contains("IPV6_TARGET_TLS_FAILURE",StringComparison.Ordinal)&&v6Live.TargetTlsFailed&&!v6Off.Ipv6Status.Contains("IPV6_TARGET_TLS_FAILURE",StringComparison.Ordinal),"check candidate: IPv6 TLS failure surfaces IPV6_TARGET_TLS_FAILURE and sets TargetTlsFailed only when host IPv6 is active");
+    var aaaaErrTransport=new AaaaErrorStubTransport("DNS_SERVFAIL");
+    var aaaaErrCand=Program.CheckCandidate("8.8.8.8","https://fixture.invalid/dns-query",transport:aaaaErrTransport,tlsProbe:(_,__,___)=>System.Threading.Tasks.Task.FromResult("TLS_OK_HTTP_200"),ipv6Active:()=>true).GetAwaiter().GetResult();
+    Check(aaaaErrCand.DohValidated&&aaaaErrCand.TargetA.Length>0,"1.2.4.2 T-W6: AAAA SERVFAIL on active-IPv6 host does not kill validated IPv4 DoH candidate");
    }
    for(int sample=0;sample<30;sample++) {
     var watch=System.Diagnostics.Stopwatch.StartNew();var parsed=ProfileCatalog.Parse(raw);double response=watch.Elapsed.TotalMilliseconds;
@@ -145,6 +148,16 @@ namespace AGDNS {
    public System.Threading.Tasks.Task<TlsInfo> AnswerTlsAsync(ProfileSpec p,string ip,string host,int timeoutMs,System.Threading.CancellationToken ct)=>System.Threading.Tasks.Task.FromResult(new TlsInfo{Ok=true});
    public System.Threading.Tasks.Task<Reply> QueryAsync(ProfileSpec p,string server,string host,int type,int timeoutMs,System.Threading.CancellationToken ct){
     var a=addrs(type);return System.Threading.Tasks.Task.FromResult(new Reply{Code=a.Length>0?"DNS_OK":"DNS_NODATA",Transport="DoH",Addresses=a,Cnames=Array.Empty<string>(),Host=host,Type=type,Server=server,Milliseconds=1});
+   }
+  }
+  sealed class AaaaErrorStubTransport:IBenchTransport {
+   readonly string aaaaCode;
+   public AaaaErrorStubTransport(string aaaaCode){this.aaaaCode=aaaaCode;}
+   public System.Threading.Tasks.Task<TlsInfo> HandshakeAsync(ProfileSpec p,string server,int timeoutMs,System.Threading.CancellationToken ct)=>System.Threading.Tasks.Task.FromResult(new TlsInfo{Ok=true});
+   public System.Threading.Tasks.Task<TlsInfo> AnswerTlsAsync(ProfileSpec p,string ip,string host,int timeoutMs,System.Threading.CancellationToken ct)=>System.Threading.Tasks.Task.FromResult(new TlsInfo{Ok=true});
+   public System.Threading.Tasks.Task<Reply> QueryAsync(ProfileSpec p,string server,string host,int type,int timeoutMs,System.Threading.CancellationToken ct){
+    if(type==28)return System.Threading.Tasks.Task.FromResult(new Reply{Code=aaaaCode,Transport="DoH",Addresses=Array.Empty<string>(),Cnames=Array.Empty<string>(),Host=host,Type=28,Server=server,Milliseconds=1});
+    return System.Threading.Tasks.Task.FromResult(new Reply{Code="DNS_OK",Transport="DoH",Addresses=new[]{"193.233.112.11"},Cnames=Array.Empty<string>(),Host=host,Type=1,Server=server,Milliseconds=1});
    }
   }
  }

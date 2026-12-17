@@ -4,8 +4,8 @@
   "targets": ["daily-cloudcode-pa.googleapis.com", "generativelanguage.googleapis.com"],
   "geminiTargets": ["gemini.google.com", "geminiweb-pa.clients6.google.com"],
   "googleTargets": [".google.com", ".googleapis.com", ".gstatic.com", ".googleusercontent.com", ".google", ".goog", ".google.dev", ".withgoogle.com", ".deepmind.com", ".ai.studio", ".ai.dev", ".gvt1.com", ".ggpht.com", ".recaptcha.net"],
-  "version": "2026.12.14.1",
-  "updated": "2026-12-14",
+  "version": "2026.12.16.1",
+  "updated": "2026-12-16",
   "policy": "A server IP is pinned only after: (1) the host name resolved identically by the system resolver and public DoH cross-checks, (2) TLS on the provider NAME validated with the default certificate chain, (3) an RFC 8484 DoH query was answered. Tier A profiles and selected stable Tier B endpoints form the primary pool (Tier B remains experimental with explicit user choice only and no automatic failover); remaining Tier B mirrors/variants stay in the reserve pool; Tier C (quarantine) and Tier X (excluded, including DNS-AI) are removed from active selection with historical P-IDs reserved in retired.",
   "profiles": [
     {
@@ -178,20 +178,20 @@
     {
       "id": "sync.bezmezhau.com", "slot": "P16", "aliases": ["bezmezhau-sync"],
       "template": "https://sync.bezmezhau.com/dns-query",
-      "servers": ["185.236.10.189"],
+      "servers": ["178.18.158.197", "185.236.10.189"],
       "reserve": false,
-      "origin": "added 2026-12-01; security audit Rev3 Tier A; live re-checked 2026-12-08 (live DNS rotated to 185.236.10.189 across sys/CF/Google/Quad9; passed DoH HTTP/2 + SNI proxies 46.183.16.7/27 + TLS OK + HTTP 200/404 on all 4 targets)",
+      "origin": "added 2026-12-01; security audit Rev3 Tier A; live re-checked 2026-12-16 (live DNS returned 178.18.158.197 and previous pin 185.236.10.189 also stays alive; both passed DoH + SNI proxies + TLS OK on Antigravity/Gemini targets)",
       "bootstrap": {
-        "date": "2026-12-08",
-        "resolved": ["185.236.10.189"],
-        "crossCheck": "system resolver + Cloudflare/Google/Quad9 DoH + live AGDNS --network L1-L4 probe 2026-12-08",
-        "pinned": ["185.236.10.189"],
+        "date": "2026-12-16",
+        "resolved": ["178.18.158.197", "185.236.10.189"],
+        "crossCheck": "system resolver + direct IP DoH/TLS probe 2026-12-16 (both 178.18.158.197 and 185.236.10.189 active)",
+        "pinned": ["178.18.158.197", "185.236.10.189"],
         "excluded": [],
         "tls": "CN=sync.bezmezhau.com, h2, TLS_OK_HTTP_404",
-        "replaced": ["178.18.158.197"]
+        "replaced": []
       },
-      "note": "Tier A (резервный узел Bezmezhau, обновлённый IP 185.236.10.189 от 2026-12-08; прежний 178.18.158.197 заменён в DNS). Прошёл DoH + SNI-прокси (46.183.16.7 / 46.183.16.27) + TLS и HTTP 200/404 на всех 4 доменах с отдельным от dns.bezmezhau.com выходным пулом.",
-      "noteEn": "Tier A (secondary Bezmezhau node, updated live IP 185.236.10.189 as of 2026-12-08; prior 178.18.158.197 rotated in DNS). Passed DoH + SNI proxies (46.183.16.7 / 46.183.16.27) + TLS and HTTP 200/404 across all 4 domains using egress IPs distinct from dns.bezmezhau.com.",
+      "note": "Tier A (резервный узел Bezmezhau, два проверенных IP от 2026-12-16: 178.18.158.197 и 185.236.10.189). Прошёл DoH + SNI-прокси (46.183.16.7 / 46.183.16.27 / 194.110.174.114) + TLS и HTTP 200/404 на доменах Antigravity/Gemini с отдельным от dns.bezmezhau.com выходным пулом.",
+      "noteEn": "Tier A (secondary Bezmezhau node, dual verified IPs as of 2026-12-16: 178.18.158.197 and 185.236.10.189). Passed DoH + SNI proxies (46.183.16.7 / 46.183.16.27 / 194.110.174.114) + TLS and HTTP 200/404 on Antigravity/Gemini domains using egress IPs distinct from dns.bezmezhau.com.",
       "evidence": {
         "schema": 1,
         "level": "LIMITED_EVIDENCE",

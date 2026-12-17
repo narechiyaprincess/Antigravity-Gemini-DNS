@@ -730,6 +730,41 @@ namespace AGDNS {
       form.Close();
      }
     }
+
+    // 12. T-W1: PendingElevation durable admission accepts all 7 mutating actions including browser-inject & browser-rollback
+    {
+     string admRoot=Path.Combine(Path.GetTempPath(),"agdns-tw1-"+Guid.NewGuid().ToString("N"));
+     string markers=Path.Combine(admRoot,"markers"),receipts=Path.Combine(admRoot,"receipts");
+     Directory.CreateDirectory(markers);Directory.CreateDirectory(receipts);
+     string savedRoot=PendingElevation.Root;var savedReceipt=PendingElevation.ReceiptPath;
+     PendingElevation.Root=markers;PendingElevation.ReceiptPath=id=>Path.Combine(receipts,"operation-"+id+".json");
+     try {
+      string[] allSeven={"enable","restore","integration","resolve-conflicts","rollback-conflicts","browser-inject","browser-rollback"};
+      foreach(string act in allSeven){
+       string id=Guid.NewGuid().ToString("N");
+       var expiry=DateTimeOffset.FromUnixTimeMilliseconds(DateTimeOffset.UtcNow.AddMinutes(2).ToUnixTimeMilliseconds());
+       PendingElevation.Mark(id,act,expiry);
+       bool createdAgain=PendingElevation.EnsureMarked(id,act,expiry);
+       bool busyForOthers=PendingElevation.Inspect()==PendingElevation.State.Busy;
+       bool omittedForSelf=PendingElevation.InspectPrior(id,act,expiry.ToUnixTimeMilliseconds())==PendingElevation.State.None;
+       string admBusy=act=="enable"||act=="resolve-conflicts"||act=="rollback-conflicts"||act=="browser-inject"||act=="browser-rollback"?Program.EnableAdmission(act):null;
+       string admSelf=act=="enable"||act=="resolve-conflicts"||act=="rollback-conflicts"||act=="browser-inject"||act=="browser-rollback"?Program.EnableAdmission(act,id,expiry.ToUnixTimeMilliseconds()):null;
+       string recJson=JsonSerializer.Serialize(new{OperationId=id,Action=act,Quiescent=true,ExitCode=0});
+       File.WriteAllText(PendingElevation.ReceiptPath(id),recJson);
+       using var rdoc=JsonDocument.Parse(recJson);
+       bool termOk=PendingElevation.Terminal(rdoc.RootElement,id,act);
+       bool cleared=PendingElevation.Inspect()==PendingElevation.State.None&&!File.Exists(Path.Combine(markers,"pending-"+id+".json"));
+       Check(!createdAgain&&busyForOthers&&omittedForSelf&&termOk&&cleared&&(act=="restore"||act=="integration"||(admBusy=="OPERATION_IN_PROGRESS"&&admSelf==null)),
+        "1.2.4.2 T-W1: PendingElevation Mark/EnsureMarked/InspectPrior/Terminal/EnableAdmission works for "+act);
+      }
+      bool bogusRejected=false;
+      try{PendingElevation.Mark(Guid.NewGuid().ToString("N"),"browser-unknown",DateTimeOffset.UtcNow.AddMinutes(1));}catch(ArgumentException){bogusRejected=true;}
+      Check(bogusRejected,"1.2.4.2 T-W1: PendingElevation.Mark still rejects unknown actions");
+     } finally {
+      PendingElevation.Root=savedRoot;PendingElevation.ReceiptPath=savedReceipt;
+      try{Directory.Delete(admRoot,true);}catch{}
+     }
+    }
    }
   }
  }

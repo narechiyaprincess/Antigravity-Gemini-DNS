@@ -27,6 +27,8 @@ jobs:
       contents: read
     outputs:
       version: ${{ steps.ver.outputs.version }}
+      release_version: ${{ steps.ver.outputs.release_version }}
+      is_prerelease: ${{ steps.ver.outputs.is_prerelease }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -35,11 +37,22 @@ jobs:
       - name: Read product version
         id: ver
         shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_FULL: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           $csproj = Get-Content -Raw src/app/AGDNS.csproj
           $ver = [regex]::Match($csproj, '<Version>([^<]+)</Version>').Groups[1].Value
-          if (-not $ver -or $ver -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') { throw "Invalid or missing version (X.Y.Z or X.Y.Z.W) in AGDNS.csproj: '$ver'" }
+          if (-not $ver -or $ver -notmatch '^\d+\.\d+\.\d+(?:\.\d+)?$') { throw "Invalid or missing version in AGDNS.csproj: '$ver'" }
+          $relVer = $ver
+          if ($env:EVENT_NAME -eq 'push' -and $env:REF_FULL.StartsWith('refs/tags/v')) {
+            $relVer = $env:REF_NAME.Substring(1)
+          }
+          $isPre = if ($relVer.Contains('-')) { 'true' } else { 'false' }
           "version=$ver" >> $env:GITHUB_OUTPUT
+          "release_version=$relVer" >> $env:GITHUB_OUTPUT
+          "is_prerelease=$isPre" >> $env:GITHUB_OUTPUT
 
       - name: Verify release tag matches project version
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
@@ -48,12 +61,13 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           PROJ_VER: ${{ steps.ver.outputs.version }}
         run: |
-          if ($env:REF_NAME -notmatch '^v\d+\.\d+\.\d+(\.\d+)?$') {
-            throw "Release tag '$($env:REF_NAME)' does not match stable release format vX.Y.Z or vX.Y.Z.W."
+          if ($env:REF_NAME -notmatch '^v\d+\.\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$') {
+            throw "Release tag '$($env:REF_NAME)' does not match valid release format vX.Y.Z[.W][-prerelease]."
           }
           $tagVer = $env:REF_NAME.Substring(1)
-          if ($tagVer -ne $env:PROJ_VER) {
-            throw "Release tag '$tagVer' does not match AGDNS.csproj Version '$($env:PROJ_VER)'."
+          $tagBaseVer = ($tagVer -split '-', 2)[0]
+          if ($tagBaseVer -ne $env:PROJ_VER) {
+            throw "Release tag '$tagVer' (base '$tagBaseVer') does not match AGDNS.csproj Version '$($env:PROJ_VER)'."
           }
 
       # Respect global.json (exact feature-band latestPatch pin).
@@ -72,33 +86,30 @@ jobs:
           & powershell -NoProfile -ExecutionPolicy Bypass -File src/tools/Invoke-NonElevated.ps1 -FilePath $ps5 -ArgumentString '-NoProfile -ExecutionPolicy Bypass -File src/tools/test.ps1 -Mode STANDARD -Tag ci'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Print failing gate log tail
-        if: failure()
-        shell: pwsh
-        run: |
-          if (Test-Path 'src/.work/logs/ci') {
-            Get-ChildItem -LiteralPath 'src/.work/logs/ci' -Filter '*.txt' | Sort-Object LastWriteTime -Descending | Select-Object -First 3 | ForEach-Object {
-              Write-Host "=== $($_.Name) (FAIL lines + tail 80) ==="
-              Select-String -LiteralPath $_.FullName -Pattern 'FAIL|Exception|Error:' | Select-Object -Last 20 | ForEach-Object { Write-Host $_.Line }
-              Write-Host "--- tail 80 ---"
-              Get-Content -LiteralPath $_.FullName -Tail 80
-            }
-          }
-
       - name: Package (portable zip, source zip, SHA256SUMS.txt) and verify allowlist
         shell: powershell
         env:
           PROJ_VER: ${{ steps.ver.outputs.version }}
+          RELEASE_VER: ${{ steps.ver.outputs.release_version }}
         run: |
           $ErrorActionPreference = 'Stop'
           $dist = 'src/.work/dist'
-          $srcZip = "$dist/AGDNS-$($env:PROJ_VER)-src.zip"
-          $portZip = "$dist/AGDNS-$($env:PROJ_VER)-win-x64.zip"
+          $relVer = $env:RELEASE_VER
+          $srcZip = "$dist/AGDNS-$relVer-src.zip"
+          $portZip = "$dist/AGDNS-$relVer-win-x64.zip"
           $sumsFile = "$dist/SHA256SUMS.txt"
           $builtExe = 'src/.work/logs/ci/release/AGDNS.exe'
+          if ($relVer -cne $env:PROJ_VER) {
+            $preBuildOut = 'src/.work/dist-prerelease-exe'
+            & powershell -NoProfile -ExecutionPolicy Bypass -File src/app/Build.ps1 -OutputDirectory $preBuildOut -InformationalVersion $relVer
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $builtExe = "$preBuildOut/AGDNS.exe"
+            $vOut = (& $builtExe --verify-scripts | Out-String)
+            if ($LASTEXITCODE -ne 0 -or $vOut -notmatch '"Verified": true') { throw "Prerelease --verify-scripts failed: $vOut" }
+          }
           & powershell -NoProfile -ExecutionPolicy Bypass -File src/tools/package-source.ps1 -OutputPath $srcZip
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & powershell -NoProfile -ExecutionPolicy Bypass -File src/app/Package.ps1 -ExePath $builtExe -OutputDirectory $dist -ReadmePath README.md -SourceZipPath $srcZip
+          & powershell -NoProfile -ExecutionPolicy Bypass -File src/app/Package.ps1 -ExePath $builtExe -OutputDirectory $dist -ReadmePath README.md -SourceZipPath $srcZip -ExpectedVersion $relVer
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $lines = @(Get-Content -LiteralPath $sumsFile | Where-Object { $_.Trim().Length -gt 0 })
           if ($lines.Count -ne 2) { throw "Expected exactly 2 lines in SHA256SUMS.txt, got $($lines.Count)" }
@@ -118,8 +129,8 @@ jobs:
         with:
           name: antigravity-gemini-dns-package
           path: |
-            src/.work/dist/AGDNS-${{ steps.ver.outputs.version }}-win-x64.zip
-            src/.work/dist/AGDNS-${{ steps.ver.outputs.version }}-src.zip
+            src/.work/dist/AGDNS-${{ steps.ver.outputs.release_version }}-win-x64.zip
+            src/.work/dist/AGDNS-${{ steps.ver.outputs.release_version }}-src.zip
             src/.work/dist/SHA256SUMS.txt
           if-no-files-found: error
 
@@ -144,12 +155,15 @@ jobs:
         shell: pwsh
         env:
           PROJ_VER: ${{ needs.build.outputs.version }}
+          RELEASE_VER: ${{ needs.build.outputs.release_version }}
           REF_NAME: ${{ github.ref_name }}
         run: |
-          if ($env:REF_NAME -cne "v$($env:PROJ_VER)") { throw 'Release job tag/version mismatch' }
+          $tagBase = ($env:REF_NAME -split '-', 2)[0]
+          if ($tagBase -cne "v$($env:PROJ_VER)") { throw 'Release job tag/version mismatch' }
+          if ($env:REF_NAME -cne "v$($env:RELEASE_VER)") { throw 'Release job exact tag/release_version mismatch' }
           $expected = @(
-            "AGDNS-$($env:PROJ_VER)-win-x64.zip",
-            "AGDNS-$($env:PROJ_VER)-src.zip",
+            "AGDNS-$($env:RELEASE_VER)-win-x64.zip",
+            "AGDNS-$($env:RELEASE_VER)-src.zip",
             'SHA256SUMS.txt'
           ) | Sort-Object
           $actual = @(Get-ChildItem -LiteralPath dist -File | Select-Object -ExpandProperty Name | Sort-Object)
@@ -161,15 +175,16 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
-            dist/AGDNS-${{ needs.build.outputs.version }}-win-x64.zip
-            dist/AGDNS-${{ needs.build.outputs.version }}-src.zip
+            dist/AGDNS-${{ needs.build.outputs.release_version }}-win-x64.zip
+            dist/AGDNS-${{ needs.build.outputs.release_version }}-src.zip
             dist/SHA256SUMS.txt
 
       - name: Draft release for a tag
         uses: softprops/action-gh-release@72f2c25fcb47643c292f7107632f7a47c1df5cd8 # v2.3.2
         with:
           draft: true
+          prerelease: ${{ needs.build.outputs.is_prerelease == 'true' }}
           files: |
-            dist/AGDNS-${{ needs.build.outputs.version }}-win-x64.zip
-            dist/AGDNS-${{ needs.build.outputs.version }}-src.zip
+            dist/AGDNS-${{ needs.build.outputs.release_version }}-win-x64.zip
+            dist/AGDNS-${{ needs.build.outputs.release_version }}-src.zip
             dist/SHA256SUMS.txt

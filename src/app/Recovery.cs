@@ -160,8 +160,16 @@ namespace AGDNS {
    }
    if(!hasJournal&&altLines.Count==0)return null;
    var sb=new StringBuilder();
+   sb.AppendLine(hasJournal
+    ?(L.T("Восстановление не завершилось автоматически (фаза журнала: ")+phase+L.T("). Что сделать:"))
+    :L.T("Восстановление не завершилось автоматически. Что сделать:"));
+   sb.AppendLine(L.T("1. Закройте сторонний VPN и конфликтующие окна, затем нажмите «Восстановить» ещё раз."));
+   sb.AppendLine(L.T("2. Если не помогло — перезагрузите Windows и снова нажмите «Восстановить»: программа сверит журнал и закроет его, когда её записей не останется."));
+   sb.AppendLine(L.T("3. Если нужна помощь — нажмите «Копировать» и приложите текст к обращению."));
+   sb.AppendLine(L.T("4. При неизвестном или изменённом состоянии сохраните записи и журнал; перезагрузка сама по себе не подтверждает восстановление — после неё нажмите «Восстановить»."));
+   sb.AppendLine();
+   sb.AppendLine(L.T("--- Технические данные журнала (для ручной проверки) ---"));
    if(hasJournal){
-    sb.AppendLine(L.T("Автоматическое восстановление не подтверждено. Что осталось по журналу (фаза: ")+phase+"):");
     sb.AppendLine();
     var ruleLines=new List<string>();
     if(root.TryGetProperty("Rules",out var rules)&&rules.ValueKind==JsonValueKind.Array)
@@ -170,7 +178,7 @@ namespace AGDNS {
       if(!string.IsNullOrEmpty(name)&&GuidName.IsMatch(name))ruleLines.Add("  "+PolicyKey+"{"+name.Trim('{','}').ToLowerInvariant()+L.T("}   (правило для ")+(ns??"?")+")");
       else if(string.IsNullOrEmpty(name))ruleLines.Add(L.T("  правило для ")+(ns??"?")+L.T(": имя в журнале не записано. Найдите в том же разделе ")+PolicyKey+L.T(" ключ, у которого значение Comment = AgDns:")+owner+".");
      }
-    sb.AppendLine(L.T("1. Правила NRPT. Маркеры служат только для поиска: Comment = AgDns:")+owner+L.T(" и DisplayName = AgDns ")+owner+L.T(" . Они не подтверждают право удаления. Сохраните записи до проверки полного fingerprint:"));
+    sb.AppendLine(L.T("Правила NRPT. Маркеры служат только для поиска: Comment = AgDns:")+owner+L.T(" и DisplayName = AgDns ")+owner+L.T(" . Они не подтверждают право удаления. Сохраните записи до проверки полного fingerprint:"));
     if(ruleLines.Count==0)sb.AppendLine(L.T("  (в журнале нет записанных правил)"));else foreach(string l in ruleLines)sb.AppendLine(l);
     sb.AppendLine(L.T("Полная проверка NRPT: точные Name, Namespace и NameServers из журнала, Comment и DisplayName владельца, а также fingerprint всех security, encoding и auxiliary policy fields по Assert-OwnedRule / Rule-Fingerprint. Совпадения маркеров недостаточно. Если fingerprint отсутствует или проверка невозможна, не удаляйте; используйте «Восстановить» или передайте журнал специалисту."));
     sb.AppendLine();
@@ -181,7 +189,7 @@ namespace AGDNS {
       if(ip==null||!IPAddress.TryParse(ip,out var parsed)||parsed.ToString()!=ip||!created)continue;
       if(own=="Owned")owned.Add("  "+DohKey+ip);else if(own=="Pending")uncertain.Add("  "+DohKey+ip);else if(own=="Relinquished")retained.Add("  "+DohKey+ip);
      }
-    sb.AppendLine(L.T("2. DoH-записи из журнала (Ownership=Owned). Это список для проверки, а не разрешение удаления:"));
+    sb.AppendLine(L.T("DoH-записи из журнала (Ownership=Owned). Это список для проверки, а не разрешение удаления:"));
     if(owned.Count==0)sb.AppendLine(L.T("  (нет)"));else foreach(string l in owned)sb.AppendLine(l);
     sb.AppendLine(L.T("Для DoH нужны Created=true и Ownership=Owned, ровно одна текущая регистрация, точный DohTemplate из журнала, AutoUpgrade=true и AllowFallbackToUdp=false. После удаления только подтверждённых своих NRPT проверьте все ссылки на IP: обычные и effective NRPT, DNS-серверы всех адаптеров. При любой ссылке, изменении flags/template, Pending, Relinquished или неизвестном результате сохраните регистрацию; не удаляйте её и не очищайте журнал вручную."));
     if(retained.Count>0){sb.AppendLine(L.T("  Сохранённые общие записи (Ownership=Relinquished): не удаляйте, они используются или могли измениться:"));foreach(string l in retained)sb.AppendLine(l);}
@@ -194,8 +202,6 @@ namespace AGDNS {
     foreach(string al in altLines)sb.AppendLine("  "+al);
     sb.AppendLine();
    }
-   sb.AppendLine(L.T("3. При неизвестном или изменённом состоянии сохраните записи и журнал. Перезагрузка сама по себе не подтверждает восстановление."));
-   sb.AppendLine(L.T("4. После перезагрузки нажмите «Восстановить»: программа сверит журнал и закроет его, когда её записей не останется."));
    sb.AppendLine(L.T("Записи, которых нет в списке (адаптеры, hosts, VPN, чужие правила и DoH), программа не создавала."));
    return sb.ToString();
   }
@@ -235,14 +241,36 @@ namespace AGDNS {
    try{path=path??ConflictBackupPath;if(!File.Exists(path))return null;using(var fs=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))using(var sr=new StreamReader(fs,Encoding.UTF8))return sr.ReadToEnd();}catch{return null;}
   }
 
+  internal static string FormatReasonSummary(string reason,string detail=null) {
+   string tok=CodeTable.TokenOf(reason);
+   string cleanDet=string.IsNullOrWhiteSpace(detail)?null:SupportReport.ScrubSecretsOnly(detail.Trim());
+   if(cleanDet!=null&&cleanDet.Length>160)cleanDet=cleanDet.Substring(0,157)+"...";
+   if(!string.IsNullOrEmpty(tok)&&CodeTable.Known(tok)){
+    var ci=CodeTable.Lookup(tok);
+    string head=tok+" — "+ci.Text;
+    if(!string.IsNullOrWhiteSpace(cleanDet)&&!cleanDet.Equals(tok,StringComparison.OrdinalIgnoreCase)&&!ci.Text.Contains(cleanDet,StringComparison.OrdinalIgnoreCase))
+     return head+" ("+cleanDet+")";
+    return head;
+   }
+   string baseReason=!string.IsNullOrEmpty(tok)?tok:reason?.Trim();
+   if(string.IsNullOrWhiteSpace(baseReason))return cleanDet;
+   if(!string.IsNullOrWhiteSpace(cleanDet)&&!cleanDet.Equals(baseReason,StringComparison.OrdinalIgnoreCase))return baseReason+": "+cleanDet;
+   return baseReason;
+  }
   // Unknown completion preserves recovery. A retry must first prove child completion and current authority.
-  internal static string ConnectUnconfirmedJson(string reason,string journalJson)=>JsonSerializer.Serialize(new{
-   State="Failed (restorable)",Code="RECOVERY_REQUIRED",Reason=reason,Instruction=BuildInstruction(journalJson),
+  internal static string ConnectUnconfirmedJson(string reason,string journalJson)=>ConnectUnconfirmedJson(reason,journalJson,null);
+  internal static string ConnectUnconfirmedJson(string reason,string journalJson,string detail)=>JsonSerializer.Serialize(new{
+   State="Failed (restorable)",Code="RECOVERY_REQUIRED",Reason=reason,ReasonText=FormatReasonSummary(reason,detail),Detail=detail,Instruction=BuildInstruction(journalJson),
    Note="The connect outcome is unknown. Restore requires proof of completion and current ownership."
   },Program.JsonOptions);
-  public static string UnconfirmedJson(string reason,string journalJson) {
+  public static string UnconfirmedJson(string reason,string journalJson)=>UnconfirmedJson(reason,journalJson,null);
+  internal static string UnconfirmedJson(string reason,string journalJson,string detail) {
    string instruction=BuildInstruction(journalJson);
-   return JsonSerializer.Serialize(new{State="Failed (restorable)",Code=RestoreUnconfirmed,Reason=reason,Instruction=instruction,Note="Restore was not confirmed within the time limit. The journal is retained. Retry Restore after the previous child has exited; current ownership and context must be verified first."},Program.JsonOptions);
+   return JsonSerializer.Serialize(new{State="Failed (restorable)",Code=RestoreUnconfirmed,Reason=reason,ReasonText=FormatReasonSummary(reason,detail),Detail=detail,Instruction=instruction,Note="Restore was not confirmed within the time limit. The journal is retained. Retry Restore after the previous child has exited; current ownership and context must be verified first."},Program.JsonOptions);
+  }
+  internal static string RecoveryFailureJson(string displayCode,string reason,string detail,string journalJson) {
+   string instruction=BuildInstruction(journalJson);
+   return JsonSerializer.Serialize(new{State="Failed (restorable)",Code=displayCode,Reason=reason,ReasonText=FormatReasonSummary(reason,detail),Detail=detail,Instruction=instruction,Note="Operation did not complete cleanly. The journal is retained; review the reason and instruction."},Program.JsonOptions);
   }
   public static string BlockedJson(string action,GuardResult g,string journalJson) {
    if(action=="restore"){
@@ -279,7 +307,7 @@ namespace AGDNS {
    using var fs=new FileStream(marker,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.Read,4096,FileOptions.WriteThrough);
    DurableOperationIO.WriteChecked(fs,text,()=>fs.Flush(true));
   }
-  static bool ValidAction(string action)=>action=="enable"||action=="restore"||action=="integration"||action=="resolve-conflicts"||action=="rollback-conflicts";
+  static bool ValidAction(string action)=>action=="enable"||action=="restore"||action=="integration"||action=="resolve-conflicts"||action=="rollback-conflicts"||action=="browser-inject"||action=="browser-rollback";
   internal static bool EnsureMarked(string id,string action,DateTimeOffset notAfter) {
    string path=MarkerPath(id);
    if(!File.Exists(path)){Mark(id,action,notAfter);return true;}

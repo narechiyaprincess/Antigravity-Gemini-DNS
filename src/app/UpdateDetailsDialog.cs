@@ -13,6 +13,8 @@ namespace AGDNS {
     readonly RichTextBox notesBox;
     readonly DarkVScrollBar notesScroll;
     readonly PillButton closeBtn,githubBtn,installBtn;
+    readonly ToolTip tip;
+    bool disabledInstallTipShown;
 
     public UpdateDetailsDialog(UpdateCheckResult result,bool allowInstall) {
       release=result??new UpdateCheckResult{CurrentVersion=AppInfo.Version};
@@ -35,7 +37,7 @@ namespace AGDNS {
       headerCard=new RoundPanel{Fill=Theme.Card,GradientTop=Theme.CardTop,Border=Theme.Divider,Radius=Theme.SurfaceRadius};
       string relTitle=!string.IsNullOrWhiteSpace(release.ReleaseName)
         ?release.ReleaseName.Trim()
-        :(!string.IsNullOrWhiteSpace(release.LatestVersion)?L.T("Версия")+" "+release.LatestVersion:L.T("Обновление"));
+        :(!string.IsNullOrWhiteSpace(release.LatestVersion)?(release.IsBeta?L.F("Доступна бета {0}",release.LatestVersion):L.T("Версия")+" "+release.LatestVersion):L.T("Обновление"));
       titleLbl=new Label{Text=relTitle,UseMnemonic=false,Font=Theme.F(10.5f,true),ForeColor=Theme.Text,BackColor=Color.Transparent,AutoEllipsis=true};
       metaLbl=new Label{Text=BuildMetaLine(release),UseMnemonic=false,Font=Theme.F(8f),ForeColor=Theme.Muted,BackColor=Color.Transparent,AutoEllipsis=true};
       bool hasSha=!string.IsNullOrWhiteSpace(release.AssetDigestSha256)||!string.IsNullOrWhiteSpace(release.ChecksumAssetUrl);
@@ -92,15 +94,16 @@ namespace AGDNS {
 
       closeBtn=new PillButton{Text=L.En?"Close":"Закрыть",Fill=Theme.Raised,ForeColor=Theme.Text,Font=Theme.F(9f,true)};
       closeBtn.Click+=(_,__)=>{DialogResult=DialogResult.Cancel;Close();};
-      githubBtn=new PillButton{Text="GitHub ↗",Fill=Theme.Raised,ForeColor=Theme.Text,Font=Theme.F(9f,true)};
+      githubBtn=new PillButton{Text="GitHub ↗",Fill=Theme.Raised,ForeColor=Theme.Muted,Font=Theme.F(8.5f,false)};
       githubBtn.Click+=(_,__)=>{
-        string url=UpdateChecker.SafeReleaseUrl(release.ReleaseUrl);
+        string url=UpdateChecker.SafeReleaseUrl(release.ReleaseUrl,release.Channel);
         if(!string.IsNullOrWhiteSpace(url)){
           try{System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url){UseShellExecute=true});}catch{}
         }
       };
       installBtn=new PillButton{
-        Text=L.T("Установить"),
+        Text=L.T("Скачать и установить"),
+        Icon=IconKind.Download,
         Fill=Theme.GreenSolid,
         ForeColor=Theme.ActionOn,
         Font=Theme.F(9f,true),
@@ -108,6 +111,10 @@ namespace AGDNS {
         Enabled=canInstall
       };
       installBtn.Click+=(_,__)=>{DialogResult=DialogResult.Yes;Close();};
+      tip=Theme.CreateToolTip(5000);
+      tip.ShowAlways=true;
+      if(installBtn.Visible&&!installBtn.Enabled)
+        tip.SetToolTip(installBtn,L.T("Обновление недоступно во время активной операции или при необходимости восстановления."));
 
       Controls.Add(closeBtn);
       Controls.Add(githubBtn);
@@ -147,6 +154,29 @@ namespace AGDNS {
       LayoutContents();
     }
 
+    protected override void OnMouseMove(MouseEventArgs e) {
+      base.OnMouseMove(e);
+      // Win32 routes WM_MOUSEMOVE over disabled child controls to the parent form.
+      bool overDisabled=installBtn!=null&&installBtn.Visible&&!installBtn.Enabled&&installBtn.Bounds.Contains(e.Location);
+      if(overDisabled&&!disabledInstallTipShown){
+        disabledInstallTipShown=true;
+        tip?.Show(L.T("Обновление недоступно во время активной операции или при необходимости восстановления."),this,installBtn.Left,Math.Max(0,installBtn.Top-28),5000);
+      }else if(!overDisabled&&disabledInstallTipShown){
+        disabledInstallTipShown=false;
+        tip?.Hide(this);
+      }
+    }
+
+    protected override void OnMouseLeave(EventArgs e) {
+      base.OnMouseLeave(e);
+      if(disabledInstallTipShown){disabledInstallTipShown=false;tip?.Hide(this);}
+    }
+
+    protected override void Dispose(bool disposing) {
+      if(disposing)tip?.Dispose();
+      base.Dispose(disposing);
+    }
+
     void LayoutContents() {
       if(headerCard==null)return;
       float k=Theme.ScaleOf(this);
@@ -155,7 +185,12 @@ namespace AGDNS {
 
       int hdrH=R(60);
       headerCard.SetBounds(pad,top,w,hdrH);
-      int inPad=R(12),shaW=shaBadge.Visible?R(84):0;
+      int inPad=R(12);
+      int shaW=0;
+      if(shaBadge.Visible){
+        int measuredSha=TextRenderer.MeasureText(shaBadge.Text??"",shaBadge.Font,Size.Empty,TextFormatFlags.SingleLine|TextFormatFlags.NoPadding).Width+R(8);
+        shaW=Math.Min(Math.Max(R(70),measuredSha),Math.Max(R(70),(w-2*inPad)/2));
+      }
       titleLbl.SetBounds(inPad,R(8),Math.Max(1,w-2*inPad-(shaW>0?shaW+R(6):0)),R(23));
       if(shaBadge.Visible)shaBadge.SetBounds(w-inPad-shaW,R(9),shaW,R(20));
       metaLbl.SetBounds(inPad,R(33),Math.Max(1,w-2*inPad),R(18));
@@ -163,10 +198,16 @@ namespace AGDNS {
       int btnH=R(34),btnY=ClientSize.Height-pad-btnH;
       int btnGap=R(8);
       if(installBtn.Visible) {
-        int bw=Math.Max(R(70),(w-2*btnGap)/3);
-        closeBtn.SetBounds(pad,btnY,bw,btnH);
-        githubBtn.SetBounds(pad+bw+btnGap,btnY,bw,btnH);
-        installBtn.SetBounds(pad+2*(bw+btnGap),btnY,Math.Max(bw,w-2*(bw+btnGap)),btnH);
+        int closeW=Math.Max(R(76),closeBtn.CompactWidth());
+        int ghW=Math.Max(R(76),githubBtn.CompactWidth());
+        int instW=Math.Max(R(140),w-closeW-ghW-2*btnGap);
+        if(closeW+ghW+instW+2*btnGap>w){
+          int bw=Math.Max(R(68),(w-2*btnGap)/4);
+          closeW=bw;ghW=bw;instW=Math.Max(bw,w-2*bw-2*btnGap);
+        }
+        closeBtn.SetBounds(pad,btnY,closeW,btnH);
+        githubBtn.SetBounds(pad+closeW+btnGap,btnY,ghW,btnH);
+        installBtn.SetBounds(pad+closeW+ghW+2*btnGap,btnY,instW,btnH);
       } else {
         int bw=Math.Max(R(80),(w-btnGap)/2);
         closeBtn.SetBounds(pad,btnY,bw,btnH);
@@ -193,16 +234,17 @@ namespace AGDNS {
       string cur=string.IsNullOrWhiteSpace(r.CurrentVersion)?AppInfo.Version:r.CurrentVersion;
       string lat=string.IsNullOrWhiteSpace(r.LatestVersion)?"?":r.LatestVersion;
       string ver=r.State==UpdateState.UpdateAvailable?(cur+" → "+lat):("v"+lat);
+      string ch=r.IsBeta?(" · "+L.T("Бета")):"";
       string date="";
       if(!string.IsNullOrWhiteSpace(r.PublishedUtc)&&DateTime.TryParse(r.PublishedUtc,CultureInfo.InvariantCulture,DateTimeStyles.RoundtripKind,out DateTime dt)) {
-        date=" · "+dt.ToLocalTime().ToString("d",CultureInfo.CurrentCulture);
+        date=" · "+dt.ToLocalTime().ToString(L.En?"yyyy-MM-dd":"dd.MM.yyyy",CultureInfo.InvariantCulture);
       }
       string size="";
       if(r.AssetSize>0) {
         double mb=r.AssetSize/(1024.0*1024.0);
         size=" · "+mb.ToString("0.0",CultureInfo.InvariantCulture)+(L.En?" MB":" МБ");
       }
-      return ver+date+size;
+      return ver+ch+date+size;
     }
   }
 }

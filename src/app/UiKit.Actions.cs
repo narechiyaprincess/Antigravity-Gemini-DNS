@@ -132,7 +132,7 @@ namespace AGDNS {
    }else if(b==Theme.Raised){
     Color hovered=Theme.Mix(Theme.Raised,Theme.NeutralHover,hoverA.Value);
     c=Theme.Mix(hovered,Theme.NeutralPressed,downA.Value);
-    ink=Theme.Text;
+    ink=ForeColor==Theme.Muted?Theme.Mix(Theme.Muted,Theme.Text,hoverA.Value):Theme.Text;
     edge=Theme.Mix(Theme.Line,Theme.BorderStrong,hoverA.Value);
    }else{
     Color hoverTint=b==Theme.GreenSolid?Theme.Green:b==Theme.AmberSolid?Theme.Amber:Theme.BorderStrong;
@@ -1124,5 +1124,285 @@ namespace AGDNS {
    Color ink=Color.FromArgb((int)(255*fadeA.Value),Theme.Text);
    TextRenderer.DrawText(g,message,Font,new Rectangle(tx,0,Math.Max(1,Width-tx-(int)Math.Round(10*k)),Height),ink,TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.NoPadding|TextFormatFlags.EndEllipsis);
   }
+ }
+
+ internal sealed class UpdateBanner:RoundPanel{
+  sealed class RoundedBadgeLabel:Label{
+   public RoundedBadgeLabel(){
+    SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.SupportsTransparentBackColor|ControlStyles.ResizeRedraw,true);
+    BackColor=Color.Transparent;
+   }
+   protected override void OnPaintBackground(PaintEventArgs e){
+    if(Parent is RoundPanel){
+     using var b=new SolidBrush(Theme.Card);
+     e.Graphics.FillRectangle(b,ClientRectangle);
+    }else base.OnPaintBackground(e);
+   }
+   protected override void OnPaint(PaintEventArgs e){
+    var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
+    float k=Theme.ScaleOf(this);
+    var rf=new RectangleF(0.5f,0.5f,Math.Max(1f,Width-1.5f),Math.Max(1f,Height-1.5f));
+    float rad=Math.Min(rf.Height/2f,4.5f*k);
+    using(var p=Theme.Round(rf,rad)){
+     using(var b=new SolidBrush(Theme.StatusWarnBg))g.FillPath(b,p);
+     using(var pen=new Pen(Theme.Mix(Theme.Divider,Theme.Amber,0.45f),1f))g.DrawPath(pen,p);
+    }
+    TextRenderer.DrawText(g,Text??"",Font,ClientRectangle,ForeColor,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.NoPadding|TextFormatFlags.NoPrefix);
+   }
+  }
+  readonly Label titleLbl,betaBadge;
+  readonly PillButton installBtn,notesBtn,dismissBtn,cancelBtn;
+  readonly BannerBar progressBar;
+  readonly ToolTip tip;
+  bool installing,isBeta;
+  string version="",stageText="";
+
+  public event EventHandler InstallClicked;
+  public event EventHandler NotesClicked;
+  public event EventHandler DismissClicked;
+  public event EventHandler CancelClicked;
+
+  public bool IsInstalling=>installing;
+  public bool IsBeta=>isBeta;
+  public string TargetVersion=>version;
+
+  public UpdateBanner(){
+   Fill=Theme.Card;GradientTop=Theme.CardTop;Border=Theme.SegmentRim;Radius=Theme.SurfaceRadius;
+   Visible=false;
+   tip=Theme.CreateToolTip(4000);
+   betaBadge=new RoundedBadgeLabel{
+    Text=L.En?"BETA":"БЕТА",
+    UseMnemonic=false,
+    Font=Theme.F(7f,true),
+    ForeColor=Theme.Amber,
+    TextAlign=ContentAlignment.MiddleCenter,
+    Visible=false
+   };
+   titleLbl=new Label{
+    Text="",
+    UseMnemonic=false,
+    AutoEllipsis=true,
+    Font=Theme.F(8.5f,true),
+    ForeColor=Theme.Text,
+    BackColor=Color.Transparent,
+    TextAlign=ContentAlignment.MiddleLeft
+   };
+   installBtn=new PillButton{
+    Text=L.T("Обновить"),
+    Icon=IconKind.Download,
+    Fill=Theme.GreenSolid,
+    ForeColor=Theme.ActionOn,
+    Font=Theme.F(8.25f,true)
+   };
+   installBtn.Click+=(_,__)=>InstallClicked?.Invoke(this,EventArgs.Empty);
+   notesBtn=new PillButton{
+    Text=L.T("Что нового"),
+    Fill=Theme.Raised,
+    ForeColor=Theme.Text,
+    Font=Theme.F(8.25f,true)
+   };
+   notesBtn.Click+=(_,__)=>NotesClicked?.Invoke(this,EventArgs.Empty);
+   dismissBtn=new PillButton{
+    Text="",
+    Icon=IconKind.Close,
+    Fill=Theme.Raised,
+    ForeColor=Theme.Muted,
+    Font=Theme.F(8f,true),
+    AccessibleName=L.T("Скрыть уведомление об обновлении")
+   };
+   dismissBtn.Click+=(_,__)=>DismissClicked?.Invoke(this,EventArgs.Empty);
+   tip.SetToolTip(dismissBtn,L.T("Скрыть уведомление об обновлении"));
+   cancelBtn=new PillButton{
+    Text=L.T("Отмена"),
+    Fill=Theme.Raised,
+    ForeColor=Theme.Text,
+    Font=Theme.F(8f,true),
+    Visible=false
+   };
+   cancelBtn.Click+=(_,__)=>CancelClicked?.Invoke(this,EventArgs.Empty);
+   progressBar=new BannerBar{Visible=false};
+
+   Controls.Add(betaBadge);
+   Controls.Add(titleLbl);
+   Controls.Add(installBtn);
+   Controls.Add(notesBtn);
+   Controls.Add(dismissBtn);
+   Controls.Add(cancelBtn);
+   Controls.Add(progressBar);
+  }
+
+  public void SetAvailable(string latestVersion,bool beta,bool installEnabled){
+   installing=false;
+   version=latestVersion??"";
+   isBeta=beta;
+   stageText="";
+   Border=beta?Theme.Mix(Theme.Divider,Theme.Amber,0.55f):Theme.SegmentRim;
+   betaBadge.Text=L.En?"BETA":"БЕТА";
+   betaBadge.Visible=beta;
+   titleLbl.Text=L.F("Доступна версия {0}",version);
+   installBtn.Text=L.T("Обновить");
+   installBtn.Enabled=installEnabled;
+   installBtn.Visible=true;
+   notesBtn.Text=L.T("Что нового");
+   notesBtn.Visible=true;
+   dismissBtn.AccessibleName=L.T("Скрыть уведомление об обновлении");
+   tip.SetToolTip(dismissBtn,L.T("Скрыть уведомление об обновлении"));
+   dismissBtn.Visible=true;
+   cancelBtn.Visible=false;
+   progressBar.Visible=false;
+   progressBar.Reset();
+   LayoutChildren();
+   Invalidate();
+  }
+
+  public void SetInstalling(string stage,float progress){
+   installing=true;
+   stageText=string.IsNullOrWhiteSpace(stage)?L.T("Скачивание обновления…"):stage;
+   Border=Theme.SegmentRim;
+   betaBadge.Visible=false;
+   titleLbl.Text=stageText;
+   installBtn.Visible=false;
+   notesBtn.Visible=false;
+   dismissBtn.Visible=false;
+   cancelBtn.Text=L.T("Отмена");
+   cancelBtn.Visible=true;
+   progressBar.Visible=true;
+   progressBar.Progress=progress;
+   LayoutChildren();
+   Invalidate();
+  }
+
+  public void Relabel(){
+   if(installing){
+    titleLbl.Text=string.IsNullOrWhiteSpace(stageText)?L.T("Скачивание обновления…"):stageText;
+    cancelBtn.Text=L.T("Отмена");
+   }else{
+    betaBadge.Text=L.En?"BETA":"БЕТА";
+    titleLbl.Text=L.F("Доступна версия {0}",version);
+    installBtn.Text=L.T("Обновить");
+    notesBtn.Text=L.T("Что нового");
+    dismissBtn.AccessibleName=L.T("Скрыть уведомление об обновлении");
+    tip.SetToolTip(dismissBtn,L.T("Скрыть уведомление об обновлении"));
+   }
+   LayoutChildren();
+   Invalidate();
+  }
+
+  public int PreferredHeight(float scale){
+   int R(int v)=>(int)Math.Round(v*scale);
+   int padY=R(8),gap=R(6);
+   int row1H=Math.Max(R(22),Math.Max(titleLbl.Font.Height+R(4),betaBadge.Font.Height+R(4)));
+   int row2H=Math.Max(R(26),installBtn.Font.Height+R(10));
+   return padY+row1H+gap+row2H+padY;
+  }
+
+  protected override void OnSizeChanged(EventArgs e){base.OnSizeChanged(e);LayoutChildren();}
+  protected override void OnDpiChangedAfterParent(EventArgs e){base.OnDpiChangedAfterParent(e);LayoutChildren();}
+  protected override void Dispose(bool disposing){if(disposing)tip?.Dispose();base.Dispose(disposing);}
+
+  internal void LayoutChildren(){
+   if(titleLbl==null||Width<=0||Height<=0)return;
+   float k=Theme.ScaleOf(this);
+   int R(int v)=>(int)Math.Round(v*k);
+   int padX=R(12),padY=R(8),gap=R(6),w=Math.Max(1,Width-2*padX);
+   int row1H=Math.Max(R(22),Math.Max(titleLbl.Font.Height+R(4),betaBadge.Font.Height+R(4)));
+   int row2H=Math.Max(R(26),Math.Min(Height-padY*2-row1H-gap,Math.Max(R(26),installBtn.Font.Height+R(10))));
+   if(row2H<R(20))row2H=Math.Max(R(20),Height-padY*2-row1H-gap);
+   int y2=padY+row1H+gap;
+
+   if(!installing){
+    int closeSz=R(22);
+    dismissBtn.SetBounds(Width-padX-closeSz,padY+Math.Max(0,(row1H-closeSz)/2),closeSz,closeSz);
+    int leftX=padX;
+    if(isBeta&&betaBadge.Visible){
+     string badgeText=betaBadge.Text??"BETA";
+     int bW=Math.Max(R(36),TextRenderer.MeasureText(badgeText,betaBadge.Font,Size.Empty,TextFormatFlags.SingleLine|TextFormatFlags.NoPadding).Width+R(12));
+     int bH=Math.Max(R(17),betaBadge.Font.Height+R(3));
+     betaBadge.SetBounds(leftX,padY+Math.Max(0,(row1H-bH)/2),bW,bH);
+     leftX+=bW+R(6);
+    }
+    int titleW=Math.Max(1,dismissBtn.Left-R(6)-leftX);
+    titleLbl.SetBounds(leftX,padY,titleW,row1H);
+    int btnGap=R(8);
+    int instW=Math.Max(R(86),installBtn.CompactWidth());
+    int noteW=Math.Max(R(84),notesBtn.CompactWidth());
+    if(instW+btnGap+noteW>w){
+     int avail=Math.Max(2,w-btnGap);
+     instW=Math.Min(instW,avail/2);
+     noteW=Math.Max(1,avail-instW);
+    }
+    installBtn.SetBounds(padX,y2,instW,row2H);
+    notesBtn.SetBounds(padX+instW+btnGap,y2,noteW,row2H);
+   }else{
+    int cancelW=Math.Min(w/2,Math.Max(R(66),cancelBtn.CompactWidth()));
+    int cancelH=Math.Max(R(22),cancelBtn.Font.Height+R(4));
+    cancelBtn.SetBounds(Width-padX-cancelW,padY+Math.Max(0,(row1H-cancelH)/2),cancelW,cancelH);
+    int titleW=Math.Max(1,cancelBtn.Left-R(8)-padX);
+    titleLbl.SetBounds(padX,padY,titleW,row1H);
+    int barH=Math.Max(R(6),6);
+    progressBar.SetBounds(padX,y2+Math.Max(0,(row2H-barH)/2),w,barH);
+   }
+  }
+
+  sealed class BannerBar:Surface{
+   readonly Anim valA;
+   public BannerBar(){valA=new Anim(this,0f,140);}
+   [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+   public float Progress{get=>valA.Target;set=>valA.To(Math.Clamp(value,0f,1f),!Motion.Enabled);}
+   public void Reset()=>valA.To(0f,true);
+   protected override void OnPaint(PaintEventArgs e){
+    var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
+    float r=Height/2f;
+    using(var tp=Theme.Round(new RectangleF(0,0,Math.Max(1,Width-1),Math.Max(1,Height-1)),r))
+    using(var tb=new SolidBrush(Theme.TrackOff))g.FillPath(tb,tp);
+    float fw=Math.Max(0f,(Width-1)*valA.Value);
+    if(fw>1f){
+     Color fill=valA.Value>=0.99f?Theme.Green:Theme.AccentHover;
+     using(var fp=Theme.Round(new RectangleF(0,0,fw,Math.Max(1,Height-1)),r))
+     using(var fb=new SolidBrush(fill))g.FillPath(fb,fp);
+    }
+   }
+  }
+
+#if TESTS
+  internal PillButton InstallButtonForTest=>installBtn;
+  internal PillButton NotesButtonForTest=>notesBtn;
+  internal PillButton DismissButtonForTest=>dismissBtn;
+  internal PillButton CancelButtonForTest=>cancelBtn;
+  internal Label TitleLabelForTest=>titleLbl;
+  internal Label BetaBadgeForTest=>betaBadge;
+  internal Control ProgressBarForTest=>progressBar;
+  internal System.Collections.Generic.List<string> LayoutProblemsForTest(){
+   var bad=new System.Collections.Generic.List<string>();
+   if(!Visible)return bad;
+   var cr=ClientRectangle;
+   void CheckBox(string name,Control c){
+    if(c==null||!c.Visible)return;
+    if(!cr.Contains(c.Bounds))bad.Add(name+" outside banner: "+c.Bounds+" in "+cr);
+    if(c is PillButton pb&&!string.IsNullOrEmpty(pb.Text)){
+     int need=pb.CompactWidth()-Math.Max(2,(int)Math.Round(6*Theme.ScaleOf(this)));
+     if(pb.Width<need)bad.Add(name+" clipped ("+pb.Width+" < "+need+")");
+    }
+   }
+   void CheckNoOverlap(string aName,Control a,string bName,Control b){
+    if(a==null||b==null||!a.Visible||!b.Visible)return;
+    if(a.Bounds.IntersectsWith(b.Bounds))bad.Add(aName+" overlaps "+bName);
+   }
+   CheckBox("betaBadge",betaBadge);
+   CheckBox("titleLbl",titleLbl);
+   CheckBox("installBtn",installBtn);
+   CheckBox("notesBtn",notesBtn);
+   CheckBox("dismissBtn",dismissBtn);
+   CheckBox("cancelBtn",cancelBtn);
+   CheckBox("progressBar",progressBar);
+   CheckNoOverlap("betaBadge",betaBadge,"titleLbl",titleLbl);
+   CheckNoOverlap("titleLbl",titleLbl,"dismissBtn",dismissBtn);
+   CheckNoOverlap("titleLbl",titleLbl,"cancelBtn",cancelBtn);
+   CheckNoOverlap("installBtn",installBtn,"notesBtn",notesBtn);
+   CheckNoOverlap("titleLbl",titleLbl,"installBtn",installBtn);
+   CheckNoOverlap("titleLbl",titleLbl,"progressBar",progressBar);
+   return bad;
+  }
+#endif
  }
 }

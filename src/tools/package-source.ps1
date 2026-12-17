@@ -26,7 +26,7 @@ $files+=Get-ChildItem -LiteralPath (Join-Path $repo 'tools') -Recurse -File -For
  $relative -notmatch '(^|[\\/])(\.[^\\/]*|bin|obj|node_modules)([\\/]|$)'
 }
 # Release documentation is selected explicitly. Private work queues and previous receipts stay in the checkout.
-$publicDocs=@('ARCHITECTURE.md','ATTRIBUTION.md','BUILD.md','BUILD_FOOTPRINT_AUDIT.md','BUILD_OPTIMIZATION_REPORT.md','BUILD_REGRESSION_REPORT.md','COMPATIBILITY-IDENTIFIERS.md','INTERFACES.md','NETWORK_COMPATIBILITY_FIELD_TEST.md','RELEASE_SIGNING_GUIDE.md','TESTING.md','TEST_STAND.md')
+$publicDocs=@('ARCHITECTURE.md','ATTRIBUTION.md','BETA_AND_UPDATES_GUIDE.md','BUILD.md','BUILD_FOOTPRINT_AUDIT.md','BUILD_OPTIMIZATION_REPORT.md','BUILD_REGRESSION_REPORT.md','COMPATIBILITY-IDENTIFIERS.md','INTERFACES.md','NETWORK_COMPATIBILITY_FIELD_TEST.md','RELEASE_SIGNING_GUIDE.md','TESTING.md','TEST_STAND.md')
 foreach($name in $publicDocs){$files+=Get-Item -LiteralPath (Join-Path $repo ('docs/'+$name))}
 $files+=Get-ChildItem -LiteralPath (Join-Path $repo 'docs/licenses') -File
 if(Test-Path -LiteralPath (Join-Path $repo '.github')){$files+=Get-ChildItem -LiteralPath (Join-Path $repo '.github') -Recurse -File -Force}

@@ -416,6 +416,10 @@ namespace AGDNS {
      var ci=CodeTable.Known(code)?CodeTable.Lookup(code):null;
      parts.Add(ci!=null?ci.Title:code);
     }
+    string reasonText=GetStr(root,"ReasonText");
+    string reasonCode=GetStr(root,"Reason");
+    if(!string.IsNullOrWhiteSpace(reasonText)&&reasonText.Length<=140)parts.Add(L.T("Причина: ")+reasonText);
+    else if(!string.IsNullOrWhiteSpace(reasonCode)&&!string.Equals(reasonCode,code,StringComparison.OrdinalIgnoreCase))parts.Add(L.T("Причина: ")+reasonCode);
     if(active==true)parts.Add(L.T("мост активен"));
     else if(alt==true)parts.Add(L.T("запасной режим hosts"));
     if(!string.IsNullOrWhiteSpace(profile))parts.Add(profile);

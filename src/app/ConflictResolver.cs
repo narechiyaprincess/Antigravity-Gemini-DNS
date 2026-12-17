@@ -537,7 +537,19 @@ namespace AGDNS {
     }
     input.ProviderRoutes=Interference.Routes(input.Servers,EvidenceContext.BestInterfaceFor);
     ReadFirewallState(input);
-    input.Zapret=InspectZapret(input.Servers,input.Template,input.Targets);
+   var zapretIps=new List<string>(input.Servers??Array.Empty<string>());
+   if(input.BridgeActive||input.AltHostsActive){
+    foreach(string probeHost in ProfileCatalog.BuiltIn.Targets.Append("cloudcode-pa.googleapis.com").Distinct(StringComparer.OrdinalIgnoreCase)){
+     try{
+      foreach(var addr in Dns.GetHostAddresses(probeHost)){
+       if(addr.AddressFamily!=AddressFamily.InterNetwork)continue;
+       string ip=addr.ToString();
+       if(AddressPolicy.ProtectedDestination(ip)&&!Wire.IsDirectGoogleIpv4(ip)&&!zapretIps.Contains(ip,StringComparer.Ordinal))zapretIps.Add(ip);
+      }
+     }catch{}
+    }
+   }
+   input.Zapret=InspectZapret(zapretIps.ToArray(),input.Template,input.Targets);
     input.Amnezia=InspectAmnezia();
     input.OtherVpnAdapters=InspectOtherVpns(input.Amnezia);
    },ct).ConfigureAwait(false);
@@ -549,7 +561,7 @@ namespace AGDNS {
   }
 
   internal static readonly HashSet<string> ExtraDiagnosticForeignHosts=new HashSet<string>(StringComparer.OrdinalIgnoreCase){
-   "cloudcode-pa.googleapis.com","aicode.googleapis.com"
+   "cloudcode-pa.googleapis.com","aicode.googleapis.com","antigravity-pa.googleapis.com","antigravity.googleapis.com","antigravity-unleash.goog","antigravity.google"
   };
 
   static async Task<ForeignTargetHealthRecord[]> ProbeForeignTargetsAsync(IEnumerable<string> targets,CancellationToken ct) {
@@ -889,9 +901,19 @@ namespace AGDNS {
    if(Uri.TryCreate(template,UriKind.Absolute,out var u)&&!string.IsNullOrWhiteSpace(u.IdnHost)&&!IPAddress.TryParse(u.IdnHost,out _)){
     list.Add(u.IdnHost.ToLowerInvariant());
    }
+   string primaryCore=ProfileCatalog.BuiltIn.Targets.Length>0?ProfileCatalog.BuiltIn.Targets[0]:"";
+   bool hasCore=false,hasGoogleApis=false;
    foreach(string t in targets??Array.Empty<string>()){
     if(string.IsNullOrWhiteSpace(t))continue;
-    list.Add(t.Trim().TrimStart('.').ToLowerInvariant());
+    string clean=t.Trim().TrimStart('.').ToLowerInvariant();
+    if(!string.IsNullOrEmpty(primaryCore)&&clean==primaryCore)hasCore=true;
+    if(clean=="googleapis.com")hasGoogleApis=true;
+    list.Add(clean);
+   }
+   if(hasCore&&!hasGoogleApis){
+    foreach(string extra in new[]{"cloudcode-pa.googleapis.com","antigravity-pa.googleapis.com","antigravity.googleapis.com","antigravity-unleash.goog","antigravity.google"}){
+     list.Add(extra);
+    }
    }
    return list.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
   }
@@ -1163,7 +1185,8 @@ namespace AGDNS {
        }
        if(needUserZapret){
         if(scan?.Input?.Zapret!=null&&!string.IsNullOrEmpty(scan.Input.Zapret.InstallDir)){
-         var zres=ApplyZapretExclusionsTransactional(scan.Input.Zapret.InstallDir,servers,template,scan.Input.Targets,backup,userPolicy);
+         var effectiveIps=(servers??Array.Empty<string>()).Concat(scan.Input.Zapret.MissingIpExclusions??Array.Empty<string>()).Where(x=>!string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.Ordinal).ToArray();
+         var zres=ApplyZapretExclusionsTransactional(scan.Input.Zapret.InstallDir,effectiveIps,template,scan.Input.Targets,backup,userPolicy);
          zapretApplied+=zres.AppliedCount;
          if(!zres.Ok){zapretFailed=true;zapretErrorCode=string.IsNullOrEmpty(zres.Code)?"ZAPRET_EXCLUSION_FAILED":zres.Code;}
          else if(zres.AppliedCount==0&&scan.Input.Zapret.HasExclusionConflict){zapretFailed=true;zapretErrorCode="ZAPRET_EXCLUSION_FAILED";}
@@ -2362,6 +2385,19 @@ namespace AGDNS {
    if(!v.Ok){
     return new{Ok=false,Code=v.Code??"ZAPRET_INSTALLATION_UNVERIFIED",Detail=v.Detail,AppliedCount=0};
    }
+   var effectiveServers=new List<string>(servers??Array.Empty<string>());
+   if(verifierOverride==null){
+    foreach(string probeHost in ProfileCatalog.BuiltIn.Targets.Append("cloudcode-pa.googleapis.com").Distinct(StringComparer.OrdinalIgnoreCase)){
+     try{
+      foreach(var addr in Dns.GetHostAddresses(probeHost)){
+       if(addr.AddressFamily!=AddressFamily.InterNetwork)continue;
+       string ip=addr.ToString();
+       if(AddressPolicy.ProtectedDestination(ip)&&!Wire.IsDirectGoogleIpv4(ip)&&!effectiveServers.Contains(ip,StringComparer.Ordinal))effectiveServers.Add(ip);
+      }
+     }catch{}
+    }
+   }
+   servers=effectiveServers.ToArray();
    var loaded=LoadUserBackup(bp,out bool unreadable);
    if(unreadable){return new{Ok=false,Code="ZAPRET_PARTIAL_RECOVERY_REQUIRED",Detail="Machine zapret-backup.json unreadable",AppliedCount=0};}
    var backup=loaded??new UserConflictBackup();

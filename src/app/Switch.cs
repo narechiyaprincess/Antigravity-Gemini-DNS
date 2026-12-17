@@ -115,7 +115,7 @@ namespace AGDNS {
 
  public static class ProviderSwitch {
   // The failures that mean "this provider has no address that works right now". Anything else (a conflict, a missing right, a dead WMI) is not a reason to change provider.
-  public static readonly string[] Triggers={"BOOTSTRAP_NO_ADDRESS","BOOTSTRAP_TIMEOUT","DOH_NO_VALIDATED_ENDPOINT"};
+  public static readonly string[] Triggers={"BOOTSTRAP_NO_ADDRESS","BOOTSTRAP_TIMEOUT","DOH_NO_VALIDATED_ENDPOINT","TARGET_TLS_FAILURE","DNS_TIMEOUT_OR_UNREACHABLE_OR_TLS_FAILURE"};
   public static bool IsTrigger(string code)=>Triggers.Contains(CodeTable.TokenOf(code));
 
   // What is measured: the non-experimental profiles of the catalog, each with its pins and the addresses an earlier bootstrap found for it (not older than 30 days).

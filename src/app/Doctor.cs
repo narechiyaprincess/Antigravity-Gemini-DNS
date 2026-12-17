@@ -118,6 +118,9 @@ namespace AGDNS {
   public string[] BrowserInjectApplied=Array.Empty<string>();
   public string[] BrowserInjectPendingRestart=Array.Empty<string>();
   public string BrowserGoogleZonesDetail;
+  public string[] Ipv6LeakHosts=Array.Empty<string>();
+  public string AntigravityEndpointWarning;
+  public string[] StaleAntigravityProcesses=Array.Empty<string>();
  }
 
  public interface IDoctorProbe {
@@ -190,10 +193,15 @@ namespace AGDNS {
    string probeSkip=!bridge?BridgeOff:i.AltHostsActive?"Запасной режим hosts (DoH не используется)":p==null?"Провайдер не проверялся":null;
    string providerHttpDetail=p==null?null:string.Join("; ",p.TransportDetails.Where(kv=>IsHttpRefusal(kv.Value)).Select(kv=>kv.Key+": "+kv.Value));
    if(string.IsNullOrEmpty(providerHttpDetail))providerHttpDetail=null;
-   layers.Add(probeSkip!=null?Skip(IdProvider,L.T(probeSkip),providerHttpDetail)
-     :p.Validated.Length==0?Layer(IdProvider,DoctorLevel.Fail,L.T("Ни один адрес провайдера не отвечает по DoH и TLS"),providerHttpDetail)
-     :p.Validated.Length<Math.Max(1,i.Servers.Length)?Layer(IdProvider,DoctorLevel.Warning,L.F("Отвечают {0} из {1} адресов провайдера",p.Validated.Length,Math.Max(1,i.Servers.Length)),providerHttpDetail)
-     :Layer(IdProvider,DoctorLevel.Ok,L.T("Провайдер отвечает по DoH и TLS"),providerHttpDetail));
+   int nonStdDohPort=NonStandardDohPort(i.Template,i.PlainDns);
+   string nonStdPortNote=nonStdDohPort>0?L.F("Шаблон DoH использует нестандартный порт :{0}. Встроенный DNS-клиент Windows 11 может не выполнять автоапгрейд DoH на портах кроме 443 — при сбоях выберите профиль на порту 443.",nonStdDohPort):null;
+   string providerDetail=string.Join("\n",new[]{providerHttpDetail,nonStdPortNote}.Where(s=>!string.IsNullOrWhiteSpace(s)));
+   if(string.IsNullOrEmpty(providerDetail))providerDetail=null;
+   layers.Add(probeSkip!=null?Skip(IdProvider,L.T(probeSkip),providerDetail)
+     :p.Validated.Length==0?Layer(IdProvider,DoctorLevel.Fail,L.T("Ни один адрес провайдера не отвечает по DoH и TLS"),providerDetail)
+     :p.Validated.Length<Math.Max(1,i.Servers.Length)?Layer(IdProvider,DoctorLevel.Warning,L.F("Отвечают {0} из {1} адресов провайдера",p.Validated.Length,Math.Max(1,i.Servers.Length)),providerDetail)
+     :nonStdDohPort>0?Layer(IdProvider,DoctorLevel.Warning,L.F("Провайдер отвечает по DoH, но использует нестандартный порт :{0}",nonStdDohPort),providerDetail)
+     :Layer(IdProvider,DoctorLevel.Ok,L.T("Провайдер отвечает по DoH и TLS"),providerDetail));
 
    // answers: the protected hosts get an answer from the bridge's addresses.
    // Suffix namespaces (e.g. .google.com) cannot be queried directly as hosts; they are noted separately instead of marking answers incomplete.
@@ -207,15 +215,27 @@ namespace AGDNS {
    string notMeasured=unmeasured.Length>0?L.T("Не проверены: ")+string.Join(", ",unmeasured):suffixNote;
    bool suffixOnlyOk=exactTargets.Length==0&&suffixTargets.Length>0&&p!=null&&p.Answers.Count>0&&p.Answers.Values.All(v=>v!=null&&v.Length>0);
    string answersSkip=!bridge?BridgeOff:engineSilent?EngineSilent:(p==null&&!i.AltHostsActive?"Провайдер не проверялся":null);
+   var extraAnswerNotes=new List<string>();
+   if(!string.IsNullOrEmpty(notMeasured))extraAnswerNotes.Add(notMeasured);
+   if(i.Ipv6LeakHosts!=null&&i.Ipv6LeakHosts.Length>0)extraAnswerNotes.Add(L.T("Утечка IPv6 (AAAA) мимо IPv4-моста: ")+string.Join(", ",i.Ipv6LeakHosts));
+   if(!string.IsNullOrEmpty(i.AntigravityEndpointWarning))extraAnswerNotes.Add(i.AntigravityEndpointWarning);
+   if(i.StaleAntigravityProcesses!=null&&i.StaleAntigravityProcesses.Length>0)extraAnswerNotes.Add(L.T("Запущен до включения моста — перезапустите: ")+string.Join(", ",i.StaleAntigravityProcesses));
+   string combinedAnswerDetail=extraAnswerNotes.Count>0?string.Join("\n",extraAnswerNotes):null;
+   bool hasIpv6Leak=i.Ipv6LeakHosts!=null&&i.Ipv6LeakHosts.Length>0;
+   bool hasEndpointWarn=!string.IsNullOrEmpty(i.AntigravityEndpointWarning);
+   bool hasStaleProcs=i.StaleAntigravityProcesses!=null&&i.StaleAntigravityProcesses.Length>0;
    layers.Add(answersSkip!=null?Skip(IdAnswers,L.T(answersSkip))
-     :i.SystemAnswersMatch==false?Layer(IdAnswers,DoctorLevel.Fail,L.T("Защищённые домены не получили ответа от адресов моста"),notMeasured)
+     :i.SystemAnswersMatch==false?Layer(IdAnswers,DoctorLevel.Fail,L.T("Защищённые домены не получили ответа от адресов моста"),combinedAnswerDetail)
      :i.SystemAnswersMatch==null?Skip(IdAnswers,L.T("Защищённые домены не проверялись"))
-     :i.AltHostsActive?Layer(IdAnswers,DoctorLevel.Ok,L.T("Запасной режим hosts отвечает для защищённых доменов"),notMeasured)
+     :(!i.AltHostsActive&&!suffixOnlyOk&&measured.Length>0&&(answersMissing||i.EngineCode=="NRPT_NOT_EFFECTIVE"))?Layer(IdAnswers,DoctorLevel.Fail,L.T("Защищённые домены не получили ответа от адресов моста"),combinedAnswerDetail)
+     :(!i.AltHostsActive&&!suffixOnlyOk&&measured.Length==0)?Skip(IdAnswers,L.T("Защищённые домены не проверялись"))
+     :(!i.AltHostsActive&&!suffixOnlyOk&&unmeasured.Length>0)?Layer(IdAnswers,DoctorLevel.Skipped,L.T("Часть защищённых доменов не проверена"),combinedAnswerDetail)
+     :hasIpv6Leak?Layer(IdAnswers,DoctorLevel.Warning,L.T("Обнаружена утечка IPv6 (AAAA): клиенты могут обходить IPv4-мост"),combinedAnswerDetail)
+     :hasEndpointWarn?Layer(IdAnswers,DoctorLevel.Warning,L.T("Часть доменов Antigravity идёт в обход моста или не проходит TLS"),combinedAnswerDetail)
+     :hasStaleProcs?Layer(IdAnswers,DoctorLevel.Warning,L.T("Antigravity запущен до включения моста — перезапустите приложение"),combinedAnswerDetail)
+     :i.AltHostsActive?Layer(IdAnswers,DoctorLevel.Ok,L.T("Запасной режим hosts отвечает для защищённых доменов"),combinedAnswerDetail)
      :suffixOnlyOk?Layer(IdAnswers,DoctorLevel.Ok,L.T("Контрольные домены суффиксов получают ответ"),suffixNote)
-     :measured.Length==0?Skip(IdAnswers,L.T("Защищённые домены не проверялись"))
-     :answersMissing||i.EngineCode=="NRPT_NOT_EFFECTIVE"?Layer(IdAnswers,DoctorLevel.Fail,L.T("Защищённые домены не получили ответа от адресов моста"),notMeasured)
-     :unmeasured.Length>0?Layer(IdAnswers,DoctorLevel.Skipped,L.T("Часть защищённых доменов не проверена"),notMeasured)
-     :Layer(IdAnswers,DoctorLevel.Ok,L.T("Защищённые домены получают ответ"),notMeasured));
+     :Layer(IdAnswers,DoctorLevel.Ok,L.T("Защищённые домены получают ответ"),combinedAnswerDetail));
 
    // tls: only when the probe measured it separately; otherwise the provider layer already says whether TLS works.
    layers.Add(!bridge?Skip(IdTls,L.T(BridgeOff))
@@ -229,14 +249,16 @@ namespace AGDNS {
    // vpn, proxy and browser: they may bypass the system resolver. Warnings, never failures: the bridge itself may still be fine.
    var signals=i.NetworkSignals.Concat(string.IsNullOrWhiteSpace(i.SystemProxy)?Array.Empty<string>():new[]{"WinINET proxy/PAC"}).ToArray();
    bool possibleInterference=i.VpnAdapters.Length>0||signals.Length>0;
+   bool hasProxySignal=!string.IsNullOrWhiteSpace(i.SystemProxy)||signals.Any(s=>s.IndexOf("PROXY",StringComparison.OrdinalIgnoreCase)>=0||s.IndexOf("http.proxy",StringComparison.OrdinalIgnoreCase)>=0);
    string vpnSummary=possibleInterference
     ?(L.En?"VPN/TUN, proxy or network tools detected. Their effect on the bridge is unverified.":"Обнаружены VPN/TUN, прокси или сетевые инструменты. Их влияние на мост не проверено.")
     :(L.En?"No VPN/TUN, proxy or network tools detected by these checks.":"По этим проверкам VPN/TUN, прокси и сетевые инструменты не обнаружены.");
    string routeDetails=i.ProviderRoutes.Length==0
     ?(L.En?"No provider route was measured.":"Маршрут к провайдеру не проверен.")
     :(L.En?"Windows route selection (interface index) — ":"Выбор маршрута Windows (индекс интерфейса) — ")+string.Join(", ",i.ProviderRoutes);
+   string proxyNote=hasProxySignal?("\n"+(L.En?"Note: AGDNS probes DNS/TLS directly (bypassing proxies), whereas Antigravity/Electron follows system proxy, PAC, and HTTP_PROXY/HTTPS_PROXY variables.":"Внимание: AGDNS проверяет DNS/TLS напрямую (в обход прокси), а Antigravity/Electron следует системному прокси, PAC и переменным HTTP_PROXY/HTTPS_PROXY.")):"";
    // The support report masks the first detail line that contains local adapter names.
-   string vpnDetail=(i.VpnAdapters.Length>0?string.Join(", ",i.VpnAdapters):"—")+"\n"+string.Join(" | ",signals.Append(routeDetails));
+   string vpnDetail=(i.VpnAdapters.Length>0?string.Join(", ",i.VpnAdapters):"—")+"\n"+string.Join(" | ",signals.Append(routeDetails))+proxyNote;
    layers.Add(Layer(IdVpn,possibleInterference?DoctorLevel.Warning:DoctorLevel.Ok,vpnSummary,vpnDetail));
    bool hasGeminiTarget=Program.HasGemini(i.Targets)||(i.Targets!=null&&i.Targets.Any(t=>string.Equals(t,"gemini.google.com",StringComparison.OrdinalIgnoreCase)));
    string browserSkipDetail=(bridge&&(Program.HasGoogle(i.Targets)||hasGeminiTarget))
@@ -330,6 +352,10 @@ namespace AGDNS {
 
   // O2-04: classify a measured TLS failure by class — certificate problems must not read as
    // generic transport failure, and a revoked certificate is its own verdict.
+   internal static int NonStandardDohPort(string template,bool plainDns) {
+    if(plainDns||string.IsNullOrWhiteSpace(template))return 0;
+    return Uri.TryCreate(template,UriKind.Absolute,out var u)&&u.Scheme==Uri.UriSchemeHttps&&u.Port>0&&u.Port!=443?u.Port:0;
+   }
    internal static string TlsFailureClassOf(TlsInfo tls) {
     if(tls==null||tls.Ok)return null;
     if(tls.Error=="CERT_REVOKED")return "certificate-revoked";
@@ -348,8 +374,8 @@ namespace AGDNS {
    public static string LayerForCode(string code) {
     if(string.IsNullOrWhiteSpace(code))return null;
     string c=code.ToUpperInvariant();
-    if(c.Contains("PATCH")||c.Contains("VAULT")||c.StartsWith("TARGET_")||c.Contains("PENDING_OPERATION"))return IdPatcher;
     if(c.Contains("CERT")||c.Contains("TLS")||c.Contains("HTTPS"))return IdTls;
+    if(c.Contains("PATCH")||c.Contains("VAULT")||c.StartsWith("TARGET_")||c.Contains("PENDING_OPERATION"))return IdPatcher;
     if(c.Contains("PROVIDER")||c.Contains("DOH")||c.Contains("NO_WORKING"))return IdProvider;
     if(c.Contains("HOSTS")||c.Contains("ALT_"))return IdAnswers;
     if(c.Contains("NRPT")||c.Contains("OWNED_RULE"))return IdRules;
@@ -534,35 +560,120 @@ namespace AGDNS {
     }catch(OperationCanceledException){throw;}catch{Doctor.ApplyStatus(i,null,1);}
     foreach(string id in new[]{Doctor.IdRules,Doctor.IdConflicts})Record(id,"Windows NRPT engine status","bounded status/readback","windows-system-resolver",i.EngineReason==null?ObservationOutcome.Passed:ObservationOutcome.Unknown,i.EngineReason);
     var live=new HealthMonitor.Live();
+    var providerAnswerUnion=new Dictionary<string,HashSet<string>>(StringComparer.OrdinalIgnoreCase);
     if(i.BridgeOn&&!i.AltHostsActive&&i.Servers.Length>0&&(i.PlainDns||!string.IsNullOrEmpty(i.Template))){
      try{
       var probeTargets=(i.PartialBridge&&i.AppliedTargets.Length>0)?i.AppliedTargets:i.Targets;
       var scopeTargets=i.Targets.Length>0?i.Targets:probeTargets;
       var scopeFlags=Program.ScopeFlagsCovering(scopeTargets);
       i.Provider=await live.Provider(i.Servers,i.Template,scopeTargets,i.PlainDns,ct);
+      if(i.Provider?.Answers!=null){
+       foreach(var kv in i.Provider.Answers)providerAnswerUnion[kv.Key]=new HashSet<string>(kv.Value??Array.Empty<string>(),StringComparer.Ordinal);
+      }
       if(!i.AltHostsActive&&i.RulesOk&&i.Provider.Validated.Length>0&&(scopeFlags.Core||scopeFlags.Gemini||scopeFlags.Google)){
        var hosts=HealthMonitor.UnshadowedProbeHosts(probeTargets,i.SkippedTargets,i.NarrowerForeignTargets);
        if(hosts.Length>0){
         using var netSess=NetworkLifetime.OpenSession();
-        i.SystemAnswersMatch=await Program.InScopeAsync(scopeFlags.Core,scopeFlags.Gemini,scopeFlags.Google,async()=>{
-         ProviderProbe fresh=null;
-         foreach(var host in hosts){
-          var answers=await live.SystemAnswers(host,ct);
-          if(!i.Provider.Answers.TryGetValue(host,out var expected)||expected.Length==0)return (bool?)null;
-          if(answers.Length==0)return false;
-          if(answers.Any(address=>!expected.Contains(address))){
-           if(answers.Any(address=>!Program.PublicIp(address)))return false;
-           fresh??=await live.Provider(i.Servers,i.Template,scopeTargets,i.PlainDns,ct);
-           if(!fresh.Answers.TryGetValue(host,out var freshExp)||freshExp.Length==0||answers.Any(address=>!freshExp.Contains(address)))return false;
+         i.SystemAnswersMatch=await Program.InScopeAsync(scopeFlags.Core,scopeFlags.Gemini,scopeFlags.Google,()=>
+          VerifySystemAnswersWithPoolAsync(hosts,i.Provider.Answers,
+           (h,tok)=>live.SystemAnswers(h,tok),
+           tok=>live.Provider(i.Servers,i.Template,scopeTargets,i.PlainDns,tok),
+           (ip,h,tok)=>live.VerifyAltHostTlsAsync(ip,h,tok),
+           providerAnswerUnion,ct));
+         // Check for IPv6 (AAAA) leaks bypassing the IPv4 SNI proxy (Go/Electron Happy Eyeballs prefers AAAA over A).
+         try{
+          var leakedV6=new List<string>();
+          foreach(var host in hosts.Take(4)){
+           ct.ThrowIfCancellationRequested();
+           i.Provider.AnswersV6.TryGetValue(host,out var expV6);
+           expV6??=Array.Empty<string>();
+           using var v6Doc=JsonDocument.Parse(JsonSerializer.Serialize(await Program.InScopeAsync(scopeFlags.Core,scopeFlags.Gemini,scopeFlags.Google,()=>Wire.SystemQueryAsync(host,28,ct))));
+           var sysV6=v6Doc.RootElement.TryGetProperty("Addresses",out var a6)&&a6.ValueKind==JsonValueKind.Array?a6.EnumerateArray().Select(x=>x.GetString()).Where(s=>!string.IsNullOrEmpty(s)).ToArray():Array.Empty<string>();
+           var unexpectedV6=sysV6.Where(a=>!expV6.Contains(a,StringComparer.OrdinalIgnoreCase)).ToArray();
+           if(unexpectedV6.Length>0)leakedV6.Add(host+" -> "+string.Join(", ",unexpectedV6.Take(2)));
           }
-         }
-         return true;
-        });
+          if(leakedV6.Count>0)i.Ipv6LeakHosts=leakedV6.ToArray();
+         }catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}catch{}
+        }
        }
       }
+      catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}catch{}
      }
-     catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}catch{}
-    }
+     // Real-OS Antigravity endpoint & stale-process verification (only when Core is in scope; checks what Antigravity actually resolves, including hosts/cache + cloudcode-pa.googleapis.com).
+     if(i.BridgeOn&&(i.RulesOk||i.AltHostsActive)&&Program.HasCore(i.Targets)){
+      try{
+       using var antigravityNetSess=NetworkLifetime.OpenSession();
+       var endpointIssues=new List<string>();
+       // 1. Check cloudcode-pa.googleapis.com (production Antigravity API; on some providers uses a different SNI proxy IP than the primary catalog host).
+       try{
+        using var ccCts=CancellationTokenSource.CreateLinkedTokenSource(ct);
+        ccCts.CancelAfter(TimeSpan.FromSeconds(4));
+        var ccAddrs=(await System.Net.Dns.GetHostAddressesAsync("cloudcode-pa.googleapis.com",System.Net.Sockets.AddressFamily.InterNetwork,ccCts.Token)).Select(a=>a.ToString()).Distinct().ToArray();
+        if(ccAddrs.Length==0){
+         endpointIssues.Add(L.T("cloudcode-pa.googleapis.com не разрешается системным DNS Windows."));
+        }else if(ccAddrs.All(Wire.IsDirectGoogleIpv4)){
+         bool hasGoogleScope=Program.HasGoogle(i.Targets);
+         endpointIssues.Add(hasGoogleScope
+          ?L.F("Выбранный DNS-профиль не перенаправляет cloudcode-pa.googleapis.com через сервер-посредник (прямой IP Google: {0}). Выберите другой профиль (например free.pereval.top или dns.bezmezhau.com).",ccAddrs[0])
+          :L.F("cloudcode-pa.googleapis.com идёт напрямую в Google ({0}). Включите «Браузер» в профиле сервисов, чтобы покрыть все домены Antigravity.",ccAddrs[0]));
+        }else{
+         string proxyIp=ccAddrs.FirstOrDefault(a=>!Wire.IsDirectGoogleIpv4(a)&&AddressPolicy.ProtectedDestination(a));
+         if(!string.IsNullOrEmpty(proxyIp)){
+          var ccTls=await Probing.TlsAsync(proxyIp,443,"cloudcode-pa.googleapis.com",3500,ct);
+          if(!ccTls.Ok&&ccTls.Error!="NETWORK_ADMISSION_TIMEOUT"&&ccTls.Error!="CANCELLED"){
+           endpointIssues.Add(L.F("Сервер-посредник для cloudcode-pa.googleapis.com ({0}) не прошёл TLS ({1}). Выберите другой DNS-профиль (например free.pereval.top).",proxyIp,ccTls.Error??"TLS_ERROR"));
+          }
+         }else{
+          string bogusIp=ccAddrs.FirstOrDefault(a=>!AddressPolicy.ProtectedDestination(a))??ccAddrs[0];
+          endpointIssues.Add(L.F("cloudcode-pa.googleapis.com разрешается в локальный или служебный адрес ({0}). Проверьте hosts и DNS-фильтры.",bogusIp));
+         }
+        }
+       }catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}catch{}
+       // 2. Compare real OS resolver (with hosts + Dnscache) for the primary Antigravity host against accumulated provider pool to catch stale cache or shadowing hosts without false positives on rotating SNI pools.
+       string primaryHost=ProfileCatalog.BuiltIn.Targets.Length>0?ProfileCatalog.BuiltIn.Targets[0]:"";
+       string[] expPrimaryUnion=null;
+       if(!string.IsNullOrEmpty(primaryHost)){
+        if(providerAnswerUnion.TryGetValue(primaryHost,out var pu)&&pu.Count>0)expPrimaryUnion=pu.ToArray();
+        else if(i.Provider!=null&&i.Provider.Answers.TryGetValue(primaryHost,out var ep)&&ep.Length>0)expPrimaryUnion=ep;
+       }
+       if(!i.AltHostsActive&&!string.IsNullOrEmpty(primaryHost)&&expPrimaryUnion!=null&&expPrimaryUnion.Length>0){
+        try{
+         using var dcCts=CancellationTokenSource.CreateLinkedTokenSource(ct);
+         dcCts.CancelAfter(TimeSpan.FromSeconds(3));
+         var realPrimary=(await System.Net.Dns.GetHostAddressesAsync(primaryHost,System.Net.Sockets.AddressFamily.InterNetwork,dcCts.Token)).Select(a=>a.ToString()).Distinct().ToArray();
+         if(realPrimary.Length>0&&!await IsPrimaryAnswerConsistentWithPoolAsync(primaryHost,realPrimary,expPrimaryUnion,(ip,h,tok)=>live.VerifyAltHostTlsAsync(ip,h,tok),ct)){
+          endpointIssues.Add(L.F("Обычный системный резолвер Windows (кэш/hosts) отдаёт для {0} адрес {1} вместо адреса провайдера ({2}). Сбросьте DNS-кэш или проверьте hosts.",primaryHost,realPrimary[0],expPrimaryUnion[0]));
+         }
+        }catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}catch{}
+       }
+       if(endpointIssues.Count>0)i.AntigravityEndpointWarning=string.Join(" ",endpointIssues);
+       // 3. Detect Antigravity / language_server / agy processes that started BEFORE the bridge was connected (stale HTTP/2, gRPC & DNS sockets).
+       DateTime? bridgeUpdatedUtc=null;
+       try{
+        string rawTimeJson=i.AltHostsActive?Recovery.ReadConflictBackup():journal;
+        if(!string.IsNullOrWhiteSpace(rawTimeJson)){
+         using var tdoc=JsonDocument.Parse(rawTimeJson);
+         string ts=null;
+         if(i.AltHostsActive&&tdoc.RootElement.TryGetProperty("AltHosts",out var ah)&&ah.ValueKind==JsonValueKind.Object)ts=Doctor.Str(ah,"UpdatedUtc");
+         else ts=Doctor.Str(tdoc.RootElement,"UpdatedUtc");
+         if(!string.IsNullOrWhiteSpace(ts)&&DateTime.TryParse(ts,null,System.Globalization.DateTimeStyles.AdjustToUniversal|System.Globalization.DateTimeStyles.AssumeUniversal,out var parsedTs))bridgeUpdatedUtc=parsedTs;
+        }
+       }catch{}
+       if(bridgeUpdatedUtc.HasValue){
+        var stale=new List<string>();
+        foreach(var proc in PatcherNativeIo.FindRunningAntigravityProcesses(null,null,includeHostWide:true)){
+         if(proc.Pid==0||proc.Pid>int.MaxValue)continue;
+         try{
+          using var pObj=System.Diagnostics.Process.GetProcessById((int)proc.Pid);
+          if(pObj.StartTime.ToUniversalTime()<bridgeUpdatedUtc.Value.AddSeconds(-2)){
+           stale.Add(proc.Name+" (PID "+proc.Pid+")");
+          }
+         }catch{}
+        }
+        if(stale.Count>0)i.StaleAntigravityProcesses=stale.Take(6).ToArray();
+       }
+      }catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}catch{}
+     }
     if(i.BridgeOn&&i.AltHostsActive){
      try{
       var altEntries=new List<(string Host,string Address)>();
@@ -723,6 +834,77 @@ namespace AGDNS {
      string after=Revision();if(Volatile.Read(ref changed)!=0||after!=i.ContextRevision)i.ContextRevision=null;
     return i;
    }finally{NetworkChange.NetworkAddressChanged-=handler;}
+  }
+  internal static async Task<bool?> VerifySystemAnswersWithPoolAsync(
+   string[] hosts,
+   Dictionary<string,string[]> initialAnswers,
+   Func<string,CancellationToken,Task<string[]>> getSystemAnswers,
+   Func<CancellationToken,Task<ProviderProbe>> refreshProvider,
+   Func<string,string,CancellationToken,Task<bool?>> verifyTls,
+   Dictionary<string,HashSet<string>> unionPool,
+   CancellationToken ct) {
+   unionPool??=new Dictionary<string,HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+   if(initialAnswers!=null){
+    foreach(var kv in initialAnswers){
+     if(!unionPool.TryGetValue(kv.Key,out var set)){set=new HashSet<string>(StringComparer.Ordinal);unionPool[kv.Key]=set;}
+     if(kv.Value!=null)foreach(var ip in kv.Value)if(!string.IsNullOrWhiteSpace(ip))set.Add(ip);
+    }
+   }
+   ProviderProbe fresh=null;
+   foreach(var host in hosts){
+    var answers=await getSystemAnswers(host,ct)??Array.Empty<string>();
+    if(!unionPool.TryGetValue(host,out var pool)||pool.Count==0)return (bool?)null;
+    if(answers.Length==0)return false;
+    if(answers.Any(address=>!pool.Contains(address))){
+     if(answers.Any(address=>!AddressPolicy.ProtectedDestination(address)))return false;
+     if(fresh==null&&refreshProvider!=null){
+      fresh=await refreshProvider(ct);
+      if(fresh!=null&&fresh.Incomplete)return (bool?)null;
+      if(fresh!=null&&fresh.Answers!=null){
+       foreach(var fkv in fresh.Answers){
+        if(!unionPool.TryGetValue(fkv.Key,out var fset)){fset=new HashSet<string>(StringComparer.Ordinal);unionPool[fkv.Key]=fset;}
+        if(fkv.Value!=null)foreach(var ip in fkv.Value)if(!string.IsNullOrWhiteSpace(ip))fset.Add(ip);
+       }
+      }
+     }
+     if(answers.All(address=>pool.Contains(address)))continue;
+     if(!pool.Any(Wire.IsDirectGoogleIpv4)&&answers.All(a=>!Wire.IsDirectGoogleIpv4(a))&&verifyTls!=null){
+      var unseen=answers.Where(a=>!pool.Contains(a)).Distinct(StringComparer.Ordinal).ToArray();
+      bool allTlsOk=unseen.Length>0;
+      foreach(string ip in unseen){
+       bool? tlsOk;
+       try{tlsOk=await verifyTls(ip,host,ct);}
+       catch(NetworkAdmissionTimeoutException) when(!ct.IsCancellationRequested){return (bool?)null;}
+       catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}
+       catch{tlsOk=false;}
+       if(tlsOk==null)return (bool?)null;
+       if(tlsOk!=true){allTlsOk=false;break;}
+      }
+      if(allTlsOk){foreach(string ip in unseen)pool.Add(ip);continue;}
+     }
+     return false;
+    }
+   }
+   return true;
+  }
+  internal static async Task<bool> IsPrimaryAnswerConsistentWithPoolAsync(
+   string primaryHost,
+   string[] realPrimary,
+   IEnumerable<string> providerUnionPool,
+   Func<string,string,CancellationToken,Task<bool?>> verifyTls,
+   CancellationToken ct) {
+   if(realPrimary==null||realPrimary.Length==0)return true;
+   var pool=new HashSet<string>(providerUnionPool??Array.Empty<string>(),StringComparer.Ordinal);
+   if(realPrimary.Any(a=>pool.Contains(a)))return true;
+   if(pool.Count>0&&!pool.Any(Wire.IsDirectGoogleIpv4)&&realPrimary.All(a=>AddressPolicy.ProtectedDestination(a)&&!Wire.IsDirectGoogleIpv4(a))&&verifyTls!=null){
+    bool? ok;
+    try{ok=await verifyTls(realPrimary[0],primaryHost,ct);}
+    catch(NetworkAdmissionTimeoutException) when(!ct.IsCancellationRequested){return true;}
+    catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}
+    catch{ok=false;}
+    if(ok!=false)return true;
+   }
+   return false;
   }
  }
 }

@@ -45,12 +45,13 @@ namespace AGDNS {
    }
    internal Task Completion=>pump;
    // Reuse a single read-only network worker session for the entire engine run.
-   void EnsureSession(JsonElement root) {
+   void EnsureSession(JsonElement root,string operation=null) {
     lock(writeGate) {
      if(closed||Volatile.Read(ref disposed)!=0||channelCts.IsCancellationRequested)throw new IOException("ENGINE_SERVICE_CLOSED");
      if(session!=null&&!NetworkLifetime.IsCurrentSessionDead)return;
      if(session!=null){try{session.Dispose();}catch{}session=null;}
-     var scope=RequestedScope(root);
+     bool hasFlags=root.TryGetProperty("Flags",out var fl)&&fl.ValueKind==JsonValueKind.Array;
+     var scope=(operation=="tls-check"&&!hasFlags)?(Program.Core,Program.Gemini,Program.Google):RequestedScope(root);
      session=Program.InScope(scope.Core,scope.Gemini,scope.Google,()=>NetworkLifetime.OpenSession());
     }
    }
@@ -91,7 +92,7 @@ namespace AGDNS {
      if(root.ValueKind!=JsonValueKind.Object)throw new InvalidDataException("ENGINE_SERVICE_FRAME");
      if(root.TryGetProperty("Id",out var idElement)&&idElement.ValueKind==JsonValueKind.Number)id=idElement.GetInt32();
      string operation=root.TryGetProperty("Op",out var opElement)&&opElement.ValueKind==JsonValueKind.String?opElement.GetString():null;
-     if(operation=="system"||operation=="system-batch"||operation=="system-hosts"||operation=="system-hosts-batch"||operation=="network")EnsureSession(root);
+     if(operation=="system"||operation=="system-batch"||operation=="system-hosts"||operation=="system-hosts-batch"||operation=="network"||operation=="alt-extra-resolve"||operation=="tls-check")EnsureSession(root,operation);
      bool isMut=operation=="zapret-apply"||operation=="zapret-rollback"||operation=="browser-inject"||operation=="browser-rollback";
      if(isMut)Interlocked.Increment(ref activeMutations);
      try{result=Dispatch(operation,root,channelCts.Token,allowZapretMutation,allowBrowserMutation);ok=true;}
@@ -273,7 +274,57 @@ namespace AGDNS {
      bool includePlain=root.TryGetProperty("IncludePlain",out var plain)&&plain.ValueKind==JsonValueKind.True;
      return Program.InScope(core,gemini,google,()=>Program.Network(servers.Length>0?servers:null,string.IsNullOrWhiteSpace(template)?null:template,includePlain,ct).GetAwaiter().GetResult());
     }
+    case "alt-extra-resolve": {
+     var servers=Texts(root,"Servers");
+     string template=Text(root,"Template");
+     var hosts=Texts(root,"Hosts").Where(h=>!string.IsNullOrWhiteSpace(h)&&ConflictResolver.ExtraDiagnosticForeignHosts.Contains(h)).Distinct(StringComparer.OrdinalIgnoreCase).Take(6).ToArray();
+     if(servers.Length==0||string.IsNullOrWhiteSpace(template)||hosts.Length==0)return Array.Empty<object>();
+     var results=new List<object>();
+     using var live=new LiveTransport();
+     using var budget=CancellationTokenSource.CreateLinkedTokenSource(ct);
+     budget.CancelAfter(TimeSpan.FromSeconds(7));
+     var spec=new ProfileSpec{Id="alt-extra",Template=template,Servers=servers};
+     var jobs=hosts.Select(async h=>{
+      foreach(string srv in servers){
+       try{
+        var r=await live.QueryAsync(spec,srv,h,1,2800,budget.Token).ConfigureAwait(false);
+        if(r.Code!="DNS_OK"||r.Addresses==null||r.Addresses.Length==0)continue;
+        foreach(string ip in r.Addresses.Take(2)){
+         if(!AddressPolicy.ProtectedDestination(ip)||Wire.IsDirectGoogleIpv4(ip))continue;
+         string tls=await Program.Tls(ip,h,budget.Token).ConfigureAwait(false);
+         if(tls!=null&&tls.StartsWith("TLS_OK",StringComparison.Ordinal))return (object)new{Host=h,Address=ip};
+        }
+       }catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}
+       catch{}
+      }
+      return null;
+     }).ToArray();
+     foreach(var item in Task.WhenAll(jobs).GetAwaiter().GetResult())if(item!=null)results.Add(item);
+     return results.ToArray();
+    }
+    case "flush-dns":return new{Flushed=Wire.FlushResolverCache()};
     case "route":return new{RouteContext=EvidenceContext.RouteContext(Texts(root,"Servers"))};
+    case "tls-check": {
+     string host=Text(root,"Host");
+     bool hasFlags=root.TryGetProperty("Flags",out var fl)&&fl.ValueKind==JsonValueKind.Array;
+     bool allowed;
+     if(hasFlags){
+      var (core,gemini,google)=RequestedScope(root);
+      allowed=!string.IsNullOrWhiteSpace(host)&&Program.InScope(core,gemini,google,()=>Wire.IsAllowedSystemQueryHost(host));
+     }else{
+      allowed=!string.IsNullOrWhiteSpace(host)&&Wire.IsAllowedSystemQueryHost(host);
+     }
+     if(!allowed)throw new ArgumentException("domain");
+     var addrs=Texts(root,"Addresses").Where(s=>!string.IsNullOrWhiteSpace(s)).Distinct(StringComparer.Ordinal).ToArray();
+     if(addrs.Length==0||addrs.Length>6||addrs.Any(ip=>!AddressPolicy.ProtectedDestination(ip)||Wire.IsDirectGoogleIpv4(ip)))
+      return new{AllOk=false,Verified=Array.Empty<string>()};
+     var jobs=addrs.Select(async ip=>{
+      var res=await Probing.TlsAsync(ip,443,host,3500,ct).ConfigureAwait(false);
+      return (Ip:ip,Ok:res!=null&&res.Ok);
+     }).ToArray();
+     var outcomes=Task.WhenAll(jobs).GetAwaiter().GetResult();
+     return new{AllOk=outcomes.All(o=>o.Ok),Verified=outcomes.Where(o=>o.Ok).Select(o=>o.Ip).ToArray()};
+    }
     case "zapret-apply":
      case "zapret-rollback":return DispatchZapretMutation(operation,root,allowZapretMutation);
     case "browser-inject":

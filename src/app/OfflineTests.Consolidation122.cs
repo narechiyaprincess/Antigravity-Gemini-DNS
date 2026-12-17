@@ -888,20 +888,20 @@ namespace AGDNS {
     }
    }
 
-   // 2. GitHub Update System (12h default, interval clamping, ConfigFile roundtrip, ETag/304, single-flight, parsing, 403/429 backoff, dedup, UpdateDetailsDialog)
+   // 2. GitHub Update System (6h default, interval clamping, ConfigFile roundtrip, ETag/304, single-flight, parsing, 403/429 backoff, dedup, UpdateDetailsDialog)
    {
     var sDef = new AppSettings();
-    Check(UpdateChecker.EffectiveAutoCheckInterval(sDef) == TimeSpan.FromHours(12),
-     "122-UPD: EffectiveAutoCheckInterval defaults to 12h");
+    Check(UpdateChecker.EffectiveAutoCheckInterval(sDef) == TimeSpan.FromHours(6),
+     "122-UPD: EffectiveAutoCheckInterval defaults to 6h");
     sDef.UpdateCheckIntervalHours = -5;
-    Check(UpdateChecker.EffectiveAutoCheckInterval(sDef) == TimeSpan.FromHours(12),
-     "122-UPD: negative UpdateCheckIntervalHours falls back to 12h");
+    Check(UpdateChecker.EffectiveAutoCheckInterval(sDef) == TimeSpan.FromHours(6),
+     "122-UPD: negative UpdateCheckIntervalHours falls back to 6h");
     sDef.UpdateCheckIntervalHours = 999;
     Check(UpdateChecker.EffectiveAutoCheckInterval(sDef) == TimeSpan.FromHours(168),
      "122-UPD: UpdateCheckIntervalHours > 168 is clamped to 168h");
-    sDef.UpdateCheckIntervalHours = 6;
-    Check(UpdateChecker.EffectiveAutoCheckInterval(sDef) == TimeSpan.FromHours(6),
-     "122-UPD: explicit UpdateCheckIntervalHours=6 is preserved");
+    sDef.UpdateCheckIntervalHours = 12;
+    Check(UpdateChecker.EffectiveAutoCheckInterval(sDef) == TimeSpan.FromHours(12),
+     "122-UPD: explicit UpdateCheckIntervalHours=12 is preserved");
 
     // ConfigFile roundtrip preserves AnimationsEnabled & UpdateCheckIntervalHours while keeping local update cache
     var src = new AppSettings {

@@ -96,6 +96,12 @@ namespace AGDNS {
    Check(!FailoverGuard.Triggered(true,first)&&FailoverGuard.Triggered(true,second)&&!FailoverGuard.Triggered(false,second),"autonomy: a provider that fails once is not an offer; the same failure confirmed by the next check is, unless the setting is off");
    var hh=HealthyProbe(ho);var healthy=Hc(new HealthMonitor(hh,ho));
    Check(healthy.Kind==HealthKind.Healthy&&!FailoverGuard.Triggered(true,healthy),"autonomy: a working bridge is never touched by the failover");
+
+   // T-W6: ProviderSwitch.Triggers includes TARGET_TLS_FAILURE and DNS_TIMEOUT_OR_UNREACHABLE_OR_TLS_FAILURE while rejecting unsafe codes
+   Check(ProviderSwitch.IsTrigger("TARGET_TLS_FAILURE")&&ProviderSwitch.IsTrigger("TARGET_TLS_FAILURE: port 443 failed")
+    &&ProviderSwitch.IsTrigger("DNS_TIMEOUT_OR_UNREACHABLE_OR_TLS_FAILURE")
+    &&!ProviderSwitch.IsTrigger("NRPT_CONFLICT")&&!ProviderSwitch.IsTrigger("WMI_NOT_RESPONDING")&&!ProviderSwitch.IsTrigger("UAC_CANCELLED"),
+    "1.2.4.2 T-W6: ProviderSwitch.Triggers covers TARGET_TLS_FAILURE and DNS_TIMEOUT_OR_UNREACHABLE_OR_TLS_FAILURE without triggering on conflicts/WMI/UAC");
   }
  }
 }

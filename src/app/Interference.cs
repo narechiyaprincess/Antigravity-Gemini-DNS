@@ -12,11 +12,11 @@ namespace AGDNS {
  internal static class Interference {
   static readonly string[] ProxyVariables={"HTTPS_PROXY","HTTP_PROXY","ALL_PROXY","NO_PROXY","AG_LS_PROXY","CLOUD_CODE_URL"};
   static readonly string[] IdeKeys={"http.proxy","jetski.cloudCodeUrl"};
-  static readonly string[] Services={"zapret","WinDivert","WinDivert14","AmneziaVPN-service","AmneziaWGTunnel$AmneziaVPN","AmneziaVPNSplitTunnel"};
+  static readonly string[] Services={"zapret","WinDivert","WinDivert14","GoodbyeDPI","CloudflareWARP","AdGuard Service","dnscrypt-proxy","YogaDNS","AcrylicDNSProxySvc","NextDNSService","AmneziaVPN-service","AmneziaWGTunnel$AmneziaVPN","AmneziaVPNSplitTunnel"};
 
   internal static string[] Observe() {
    var signals=new List<string>();
-   foreach(string process in new[]{"winws","winws2","ag_dns","ag_unlocker","AmneziaVPN"}) {
+   foreach(string process in new[]{"winws","winws2","goodbyedpi","ciadpi","byedpi","spoofdpi","ag_dns","ag_unlocker","AmneziaVPN","sing-box","mihomo","clash","clash-verge","xray","v2ray","v2rayN","hiddify","nekobox","nekoray","throne","flclash","karing","happ","warp-svc","AdGuardSvc","dnscrypt-proxy","YogaDNS","AcrylicService","NextDNS"}) {
     try {
      var running=Process.GetProcessesByName(process);
      if(running.Length!=0)signals.Add("Process: "+process+".exe");

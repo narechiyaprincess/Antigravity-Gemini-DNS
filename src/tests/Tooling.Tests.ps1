@@ -185,4 +185,33 @@ $r=Invoke-BoundedProcess -FilePath $shell -Arguments ('-NoProfile -File "'+$pack
 $dualPortZip=Join-Path $dualOut "AGDNS-$productVersion-win-x64.zip"
 $dualSums=@(Get-Content -LiteralPath (Join-Path $dualOut 'SHA256SUMS.txt'))
 Check ($r.ExitCode -eq 0 -and $dualSums.Count -eq 2 -and $dualSums[0] -eq ((Get-FileHash -LiteralPath $dualPortZip).Hash+'  '+[IO.Path]::GetFileName($dualPortZip)) -and $dualSums[1] -eq ((Get-FileHash -LiteralPath $fakeSrcZip).Hash+'  '+[IO.Path]::GetFileName($fakeSrcZip))) 'portable package with -SourceZipPath writes exact two-line SHA256SUMS.txt'
+# U4/U5/U6: publish-update.ps1 -DryRun validates beta & CustomManifest offline with zero network calls and build.yml supports 4-part versions.
+$pubTool=(Resolve-Path (Join-Path $PSScriptRoot '..\tools\publish-update.ps1')).Path
+$betaFixture=Join-Path $scratch 'beta version fixture.exe'
+$betaVer="$productVersion-beta.1"
+Add-Type -TypeDefinition ($fixtureSource.Replace('PRODUCT_VERSION',$betaVer)) -OutputAssembly $betaFixture -OutputType ConsoleApplication
+$betaOut=Join-Path $scratch 'publish-beta-dry'
+$r=Invoke-BoundedProcess -FilePath $shell -Arguments ('-NoProfile -ExecutionPolicy Bypass -File "'+$pubTool+'" -Channel beta -ExePath "'+$betaFixture+'" -OutputDirectory "'+$betaOut+'" -DryRun -SkipVerifyScripts') -WindowsPowerShell
+$betaPlanPath=Join-Path $betaOut 'publish-plan.json'
+$betaPlan=if(Test-Path -LiteralPath $betaPlanPath){Get-Content -Raw -LiteralPath $betaPlanPath|ConvertFrom-Json}else{$null}
+$betaZip=Join-Path $betaOut "AGDNS-$betaVer-win-x64.zip"
+$betaSums=Join-Path $betaOut 'SHA256SUMS.txt'
+Check ($r.ExitCode -eq 0 -and $r.Stdout.Contains('PUBLISH_DRYRUN_PASS') -and $null -ne $betaPlan -and $betaPlan.DryRun -and $betaPlan.Channel -eq 'beta' -and $betaPlan.BetaBackend -eq 'MainRepoPrerelease' -and $betaPlan.TargetRepo -eq 'narechiyaprincess/Antigravity-Gemini-DNS' -and $betaPlan.IsPrerelease -and $betaPlan.Version -eq $betaVer -and (Test-Path -LiteralPath $betaZip) -and (Test-Path -LiteralPath $betaSums)) 'U4/U6: publish-update.ps1 -Channel beta -DryRun defaults to MainRepoPrerelease and validates ZIP + SHA256SUMS.txt offline'
+$betaRepoOut=Join-Path $scratch 'publish-beta-repo-dry'
+$r=Invoke-BoundedProcess -FilePath $shell -Arguments ('-NoProfile -ExecutionPolicy Bypass -File "'+$pubTool+'" -Channel beta -BetaBackend GitHubBetaRepo -ExePath "'+$betaFixture+'" -OutputDirectory "'+$betaRepoOut+'" -DryRun -SkipVerifyScripts') -WindowsPowerShell
+$betaRepoPlanPath=Join-Path $betaRepoOut 'publish-plan.json'
+$betaRepoPlan=if(Test-Path -LiteralPath $betaRepoPlanPath){Get-Content -Raw -LiteralPath $betaRepoPlanPath|ConvertFrom-Json}else{$null}
+Check ($r.ExitCode -eq 0 -and $r.Stdout.Contains('PUBLISH_DRYRUN_PASS') -and $null -ne $betaRepoPlan -and $betaRepoPlan.TargetRepo -eq 'narechiyaprincess/AGDNS-beta' -and $betaRepoPlan.Version -eq $betaVer) 'U4/U6: publish-update.ps1 -BetaBackend GitHubBetaRepo -DryRun targets AGDNS-beta offline'
+$customOut=Join-Path $scratch 'publish-custom-dry'
+$r=Invoke-BoundedProcess -FilePath $shell -Arguments ('-NoProfile -ExecutionPolicy Bypass -File "'+$pubTool+'" -Channel beta -BetaBackend CustomManifest -BaseDownloadUrl "https://updates.example.test/agdns/beta" -ExePath "'+$betaFixture+'" -OutputDirectory "'+$customOut+'" -DryRun -SkipVerifyScripts') -WindowsPowerShell
+$customManifest=Join-Path $customOut 'beta-manifest.json'
+$cm=if(Test-Path -LiteralPath $customManifest){Get-Content -Raw -LiteralPath $customManifest|ConvertFrom-Json}else{$null}
+Check ($r.ExitCode -eq 0 -and $r.Stdout.Contains('PUBLISH_DRYRUN_PASS') -and $null -ne $cm -and $cm.schema -eq 'agdns-beta-manifest' -and $cm.version -eq $betaVer -and $cm.sha256 -eq (Get-FileHash -LiteralPath (Join-Path $customOut "AGDNS-$betaVer-win-x64.zip")).Hash) 'U4/U6: publish-update.ps1 -BetaBackend CustomManifest -DryRun emits valid beta-manifest.json'
+$wfPath=Join-Path $PSScriptRoot '..\..\.github\workflows\build.yml'
+$wfText=Get-Content -Raw -LiteralPath $wfPath
+Check ($wfText.Contains('^\d+\.\d+\.\d+(?:\.\d+)?$') -and $wfText.Contains('^v\d+\.\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$') -and $wfText.Contains('release_version') -and $wfText.Contains('-InformationalVersion $relVer') -and $wfText.Contains('-ExpectedVersion $relVer')) 'U5: .github/workflows/build.yml accepts 4-part versions (1.2.4.2) and builds/packages prerelease tags with matching InformationalVersion'
+$rBadVer=Invoke-BoundedProcess -FilePath $shell -Arguments ('-NoProfile -ExecutionPolicy Bypass -File "'+$pubTool+'" -Channel beta -Version "1.2.4.3-beta..1" -DryRun -SkipVerifyScripts') -WindowsPowerShell
+Check ($rBadVer.ExitCode -ne 0 -and ($rBadVer.Stdout+$rBadVer.Stderr+$rBadVer.Error) -match 'INVALID_VERSION') 'U4/P1-2: publish-update.ps1 rejects empty dot-segment prerelease version (1.2.4.3-beta..1)'
+$rSign51=Invoke-BoundedProcess -FilePath $shell -Arguments ('-NoProfile -ExecutionPolicy Bypass -File "'+$pubTool+'" -Channel beta -ExePath "'+$betaFixture+'" -OutputDirectory "'+(Join-Path $scratch 'publish-sign51')+'" -SigningKeyPath "C:\nonexistent\key.pem" -DryRun -SkipVerifyScripts') -WindowsPowerShell
+Check ($rSign51.ExitCode -ne 0 -and ($rSign51.Stdout+$rSign51.Stderr+$rSign51.Error) -match 'PWSH_REQUIRED_FOR_SIGNING') 'U4/P2-8: publish-update.ps1 -SigningKeyPath fails clearly on Windows PowerShell 5.1'
 Write-Output ('TOOLING_FIXTURES_PASS '+$count+' scratch='+$scratch)

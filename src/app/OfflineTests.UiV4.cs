@@ -116,7 +116,7 @@ namespace AGDNS {
    // a row of the list: a known ping has its dot and words, an unknown one is «—» without a dot
    using(var bmp=new Bitmap(120,30))using(var g=Graphics.FromImage(bmp))using(var f=Theme.F(9.5f)) {
     g.Clear(Theme.Card);PillSelect.PaintDetail(g,f,("",Color.Empty),new Rectangle(0,0,120,30),1f,true);
-    int ink=0,green=0;for(int y=0;y<30;y++)for(int x=0;x<120;x++){var p=bmp.GetPixel(x,y);if((p.R+p.G+p.B)/3>45)ink++;if(Math.Abs(p.R-Theme.Green.R)+Math.Abs(p.G-Theme.Green.G)+Math.Abs(p.B-Theme.Green.B)<40)green++;}
+    int ink=0,green=0;for(int y=0;y<30;y++)for(int x=0;x<120;x++){var p=bmp.GetPixel(x,y);if((p.R+p.G+p.B)/3>70)ink++;if(Math.Abs(p.R-Theme.Green.R)+Math.Abs(p.G-Theme.Green.G)+Math.Abs(p.B-Theme.Green.B)<40)green++;}
     Check(ink>5&&green==0,"profile list: a row whose ping is not known shows «—» and no dot");
     g.Clear(Theme.Card);PillSelect.PaintDetail(g,f,("42 мс",Theme.Green),new Rectangle(0,0,120,30),1f,true);
     green=0;for(int y=0;y<30;y++)for(int x=0;x<120;x++){var p=bmp.GetPixel(x,y);if(Math.Abs(p.R-Theme.Green.R)+Math.Abs(p.G-Theme.Green.G)+Math.Abs(p.B-Theme.Green.B)<40)green++;}
@@ -639,6 +639,7 @@ namespace AGDNS {
 
    RunUpdateInstallTests();
    RunUpdateCheckAndUiTests();
+   RunUpdater1242RegressionTests();
   }
 
   static void RunUpdateInstallTests() {
@@ -863,10 +864,11 @@ namespace AGDNS {
    Check(UpdateChecker.ShouldAutoCheck(s,now),"update: auto-check runs when never checked");
    s.AutoCheckUpdates=false;
    Check(!UpdateChecker.ShouldAutoCheck(s,now),"update: auto-check respects AutoCheckUpdates=false");
-   s.AutoCheckUpdates=true;s.LastUpdateCheckUtc=now.AddHours(-11.5).ToString("o");
-   Check(!UpdateChecker.ShouldAutoCheck(s,now),"update: auto-check throttled within 12h default");
-   s.LastUpdateCheckUtc=now.AddHours(-12).ToString("o");
-   Check(UpdateChecker.ShouldAutoCheck(s,now),"update: auto-check runs after 12h default");
+   Check(UpdateChecker.DefaultAutoCheckIntervalHours==6,"update: default auto-check interval is 6 hours");
+   s.AutoCheckUpdates=true;s.LastUpdateCheckUtc=now.AddMinutes(-359).ToString("o");
+   Check(!UpdateChecker.ShouldAutoCheck(s,now),"update: auto-check throttled within 6h default");
+   s.LastUpdateCheckUtc=now.AddHours(-6).ToString("o");
+   Check(UpdateChecker.ShouldAutoCheck(s,now),"update: auto-check runs after 6h default");
    s.UpdateCheckIntervalHours=48;s.LastUpdateCheckUtc=now.AddHours(-25).ToString("o");
    Check(!UpdateChecker.ShouldAutoCheck(s,now),"update: explicit 48h interval respected at 25h");
    s.LastUpdateCheckUtc=now.AddHours(-48).ToString("o");
@@ -963,6 +965,638 @@ namespace AGDNS {
    }finally{L.En=en0;}
    RunT1StateSemanticsTests();
    RunUiPolishAndPoolTests();
+  }
+
+  static void RunUpdater1242RegressionTests() {
+   var now=new DateTime(2026,12,16,12,0,0,DateTimeKind.Utc);
+   static byte[] MakePe(byte marker){
+    var pe=new byte[1024];
+    pe[0]=0x4D;pe[1]=0x5A;
+    BitConverter.GetBytes(0x80).CopyTo(pe,0x3C);
+    pe[0x80]=0x50;pe[0x81]=0x45;pe[0x82]=0;pe[0x83]=0;
+    BitConverter.GetBytes((ushort)0x8664).CopyTo(pe,0x84);
+    BitConverter.GetBytes((ushort)0x00F0).CopyTo(pe,0x94);
+    BitConverter.GetBytes((ushort)0x0022).CopyTo(pe,0x96);
+    BitConverter.GetBytes((ushort)0x020B).CopyTo(pe,0x98);
+    pe[512]=marker;
+    return pe;
+   }
+   static byte[] MakeZipBytes(params (string Name,byte[] Data)[] entries){
+    using var ms=new MemoryStream();
+    using(var z=new System.IO.Compression.ZipArchive(ms,System.IO.Compression.ZipArchiveMode.Create,true)){
+     foreach(var (nm,dt) in entries){
+      var e=z.CreateEntry(nm);
+      using var s=e.Open();s.Write(dt,0,dt.Length);
+     }
+    }
+    return ms.ToArray();
+   }
+
+   // U1: 6h default + rate-limit backoff + ETag 304 Not Modified
+   {
+    var s=new AppSettings{
+     AutoCheckUpdates=true,
+     LastUpdateCheckUtc=now.AddHours(-7).ToString("o"),
+     LastUpdateRateLimitResetUtc=now.AddMinutes(20).ToString("o")
+    };
+    Check(!UpdateChecker.ShouldAutoCheck(s,now),"U1: active rate-limit backoff suppresses auto-check");
+    s.LastUpdateRateLimitResetUtc=now.AddMinutes(-1).ToString("o");
+    Check(UpdateChecker.ShouldAutoCheck(s,now),"U1: expired rate-limit backoff allows auto-check");
+
+    string seenIfNoneMatch=null;
+    var cached=new UpdateCheckResult{
+     State=UpdateState.UpdateAvailable,
+     CurrentVersion="1.2.4.1",
+     LatestVersion="1.2.4.2",
+     ReleaseUrl="https://github.com/narechiyaprincess/AGDNS/releases/tag/v1.2.4.2",
+     AssetName="AGDNS-1.2.4.2-win-x64.zip",
+     AssetUrl="https://github.com/narechiyaprincess/AGDNS/releases/download/v1.2.4.2/AGDNS-1.2.4.2-win-x64.zip",
+     ChecksumAssetName="SHA256SUMS.txt",
+     ChecksumAssetUrl="https://github.com/narechiyaprincess/AGDNS/releases/download/v1.2.4.2/SHA256SUMS.txt",
+     ETag="\"etag-stable-1242\"",
+     Channel=UpdateChecker.ChannelStable,
+     CheckedUtc=now.AddHours(-7)
+    };
+    using(var h304=new FakeUpdateHandler((req,_)=>{
+     seenIfNoneMatch=req.Headers.IfNoneMatch.FirstOrDefault()?.Tag;
+     var resp=new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.NotModified);
+     resp.Headers.ETag=new System.Net.Http.Headers.EntityTagHeaderValue("\"etag-stable-1242\"");
+     return Task.FromResult(resp);
+    })){
+     var r304=UpdateChecker.CheckAsync("1.2.4.1",System.Threading.CancellationToken.None,h304,null,"\"etag-stable-1242\"",cached,UpdateChecker.ChannelStable).GetAwaiter().GetResult();
+     Check(seenIfNoneMatch=="\"etag-stable-1242\""&&r304.State==UpdateState.UpdateAvailable&&r304.LatestVersion=="1.2.4.2"&&r304.CanSelfUpdate&&r304.CheckedUtc.HasValue&&r304.CheckedUtc.Value>cached.CheckedUtc.Value,
+      "U1: ETag 304 sends If-None-Match, refreshes CheckedUtc, and preserves cached CanSelfUpdate");
+    }
+   }
+
+   // U4: 4-part + -beta.N version ordering, allowlists, Variant A & B feeds, beta/stable merge, cache channel switch
+   {
+    Check(UpdateChecker.CompareVersions("1.2.4.1","1.2.4.2-beta.1")<0&&
+          UpdateChecker.CompareVersions("1.2.4.2-beta.1","1.2.4.2-beta.2")<0&&
+          UpdateChecker.CompareVersions("1.2.4.2-beta.2","1.2.4.2-beta.10")<0&&
+          UpdateChecker.CompareVersions("1.2.4.2-beta.10","1.2.4.2")<0&&
+          UpdateChecker.CompareVersions("1.2.4.2","1.2.4.3-beta.1")<0&&
+          UpdateChecker.IsPrereleaseVersion("1.2.4.2-beta.1")&&
+          !UpdateChecker.IsPrereleaseVersion("1.2.4.2"),
+     "U4: 4-part and -beta.N SemVer comparison ordering is strict and monotonic");
+
+    string betaReleaseUrl="https://github.com/narechiyaprincess/AGDNS-beta/releases/tag/v1.2.4.3-beta.1";
+    string betaAssetUrl="https://github.com/narechiyaprincess/AGDNS-beta/releases/download/v1.2.4.3-beta.1/AGDNS-1.2.4.3-beta.1-win-x64.zip";
+    Check(UpdateChecker.SafeReleaseUrl(betaReleaseUrl,UpdateChecker.ChannelStable)==UpdateChecker.ReleasesPageUrl&&
+          UpdateChecker.SafeDownloadUrl(betaAssetUrl,UpdateChecker.ChannelStable)==""&&
+          UpdateChecker.SafeReleaseUrl(betaReleaseUrl,UpdateChecker.ChannelBeta)==betaReleaseUrl&&
+          UpdateChecker.SafeDownloadUrl(betaAssetUrl,UpdateChecker.ChannelBeta)==betaAssetUrl&&
+          UpdateChecker.SafeDownloadUrl("http://github.com/narechiyaprincess/AGDNS-beta/releases/download/v1.2.4.3-beta.1/a.zip",UpdateChecker.ChannelBeta)==""&&
+          UpdateChecker.SafeDownloadUrl("https://evil.example/AGDNS-1.2.4.3-beta.1-win-x64.zip",UpdateChecker.ChannelBeta)=="",
+     "U4: channel-scoped URL allowlists reject beta repo on stable and reject non-HTTPS/foreign hosts on all channels");
+
+    string betaListJson=@"[{
+     ""tag_name"":""v1.2.4.3-beta.1"",
+     ""name"":""AGDNS 1.2.4.3-beta.1"",
+     ""body"":""Beta build notes"",
+     ""html_url"":""https://github.com/narechiyaprincess/AGDNS-beta/releases/tag/v1.2.4.3-beta.1"",
+     ""draft"":false,""prerelease"":true,
+     ""assets"":[
+      {""name"":""AGDNS-1.2.4.3-beta.1-win-x64.zip"",""size"":1024,""browser_download_url"":""https://github.com/narechiyaprincess/AGDNS-beta/releases/download/v1.2.4.3-beta.1/AGDNS-1.2.4.3-beta.1-win-x64.zip""},
+      {""name"":""SHA256SUMS.txt"",""size"":120,""browser_download_url"":""https://github.com/narechiyaprincess/AGDNS-beta/releases/download/v1.2.4.3-beta.1/SHA256SUMS.txt""}
+     ]
+    }]";
+    string stable1242Json=@"{
+     ""tag_name"":""v1.2.4.2"",
+     ""name"":""AGDNS 1.2.4.2"",
+     ""body"":""Stable 1.2.4.2"",
+     ""html_url"":""https://github.com/narechiyaprincess/AGDNS/releases/tag/v1.2.4.2"",
+     ""draft"":false,""prerelease"":false,
+     ""assets"":[
+      {""name"":""AGDNS-1.2.4.2-win-x64.zip"",""size"":1024,""browser_download_url"":""https://github.com/narechiyaprincess/AGDNS/releases/download/v1.2.4.2/AGDNS-1.2.4.2-win-x64.zip""},
+      {""name"":""SHA256SUMS.txt"",""size"":120,""browser_download_url"":""https://github.com/narechiyaprincess/AGDNS/releases/download/v1.2.4.2/SHA256SUMS.txt""}
+     ]
+    }";
+    string olderBetaListJson=@"[{
+     ""tag_name"":""v1.2.4.2-beta.2"",
+     ""html_url"":""https://github.com/narechiyaprincess/AGDNS-beta/releases/tag/v1.2.4.2-beta.2"",
+     ""draft"":false,""prerelease"":true,
+     ""assets"":[
+      {""name"":""AGDNS-1.2.4.2-beta.2-win-x64.zip"",""size"":1024,""browser_download_url"":""https://github.com/narechiyaprincess/AGDNS-beta/releases/download/v1.2.4.2-beta.2/AGDNS-1.2.4.2-beta.2-win-x64.zip""},
+      {""name"":""SHA256SUMS.txt"",""size"":120,""browser_download_url"":""https://github.com/narechiyaprincess/AGDNS-beta/releases/download/v1.2.4.2-beta.2/SHA256SUMS.txt""}
+     ]
+    }]";
+
+    // Beta channel picks newer beta over older stable
+    using(var hBetaNewer=new FakeUpdateHandler((req,_)=>{
+     string u=req.RequestUri.AbsoluteUri;
+     if(u.Contains("AGDNS-beta")){
+      var resp=new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=new System.Net.Http.StringContent(betaListJson)};
+      resp.Headers.ETag=new System.Net.Http.Headers.EntityTagHeaderValue("\"etag-b1\"");
+      return Task.FromResult(resp);
+     }
+     var stResp=new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=new System.Net.Http.StringContent(stable1242Json)};
+     stResp.Headers.ETag=new System.Net.Http.Headers.EntityTagHeaderValue("\"etag-s1\"");
+     return Task.FromResult(stResp);
+    })){
+     var rb=UpdateChecker.CheckAsync("1.2.4.2",System.Threading.CancellationToken.None,hBetaNewer,null,null,null,UpdateChecker.ChannelBeta).GetAwaiter().GetResult();
+     Check(rb.State==UpdateState.UpdateAvailable&&rb.LatestVersion=="1.2.4.3-beta.1"&&rb.IsBeta&&rb.Channel==UpdateChecker.ChannelBeta&&rb.CanSelfUpdate&&rb.ETag.Contains("b=\"etag-b1\"")&&rb.ETag.Contains("s=\"etag-s1\""),
+      "U4: beta channel resolves newer 1.2.4.3-beta.1 with composite ETag");
+     // Composite ETag 304 on both feeds preserves cached beta update
+     using(var hBeta304=new FakeUpdateHandler((req,_)=>Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.NotModified)))){
+      var rb304=UpdateChecker.CheckAsync("1.2.4.2",System.Threading.CancellationToken.None,hBeta304,null,rb.ETag,rb,UpdateChecker.ChannelBeta).GetAwaiter().GetResult();
+      Check(rb304.State==UpdateState.UpdateAvailable&&rb304.LatestVersion=="1.2.4.3-beta.1"&&rb304.IsBeta&&rb304.CanSelfUpdate,"U4: composite ETag 304 preserves cached beta update");
+     }
+    }
+
+    // Beta channel prefers newer stable 1.2.4.2 over older beta 1.2.4.2-beta.2
+    using(var hStableWins=new FakeUpdateHandler((req,_)=>{
+     string u=req.RequestUri.AbsoluteUri;
+     string body=u.Contains("AGDNS-beta")?olderBetaListJson:stable1242Json;
+     return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=new System.Net.Http.StringContent(body)});
+    })){
+     var rs=UpdateChecker.CheckAsync("1.2.4.2-beta.1",System.Threading.CancellationToken.None,hStableWins,null,null,null,UpdateChecker.ChannelBeta).GetAwaiter().GetResult();
+     Check(rs.State==UpdateState.UpdateAvailable&&rs.LatestVersion=="1.2.4.2"&&!rs.IsBeta&&rs.CanSelfUpdate,
+      "U4: beta user automatically receives newer final stable 1.2.4.2 over older beta");
+    }
+
+    // Beta repo 404 falls back gracefully to stable feed
+    using(var hBeta404=new FakeUpdateHandler((req,_)=>{
+     if(req.RequestUri.AbsoluteUri.Contains("AGDNS-beta"))
+      return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.NotFound));
+     return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=new System.Net.Http.StringContent(stable1242Json)});
+    })){
+     var rfb=UpdateChecker.CheckAsync("1.2.4.1",System.Threading.CancellationToken.None,hBeta404,null,null,null,UpdateChecker.ChannelBeta).GetAwaiter().GetResult();
+     Check(rfb.State==UpdateState.UpdateAvailable&&rfb.LatestVersion=="1.2.4.2"&&!rfb.IsBeta,
+      "U4: beta repo 404 gracefully falls back to stable feed");
+    }
+
+    // Variant B static manifest feed parser + fail-closed on untrusted URL
+    {
+     var staticFeed=UpdateChannelFeed.CreateStaticManifestFeed("https://narechiyaprincess.github.io/AGDNS/beta-manifest.json","https://narechiyaprincess.github.io/AGDNS/releases","narechiyaprincess.github.io","/AGDNS/");
+     string goodManifest="{\"schema\":\"agdns-beta-manifest\",\"version\":\"1.2.4.3-beta.2\",\"prerelease\":true,\"assetName\":\"AGDNS-1.2.4.3-beta.2-win-x64.zip\",\"assetUrl\":\"https://narechiyaprincess.github.io/AGDNS/AGDNS-1.2.4.3-beta.2-win-x64.zip\",\"sha256\":\""+new string('a',64)+"\",\"releaseUrl\":\"https://narechiyaprincess.github.io/AGDNS/releases/v1.2.4.3-beta.2\",\"releaseNotes\":\"Manifest beta\"}";
+     var pm=UpdateChecker.ParseStaticManifestJson(goodManifest,"1.2.4.2",now,staticFeed);
+     Check(pm.State==UpdateState.UpdateAvailable&&pm.LatestVersion=="1.2.4.3-beta.2"&&pm.IsBeta&&pm.CanSelfUpdate&&pm.AssetDigestSha256==new string('A',64),
+      "U4 Variant B: static manifest feed parses trusted beta-manifest.json");
+     string badManifest="{\"schema\":\"agdns-beta-manifest\",\"version\":\"1.2.4.3-beta.2\",\"prerelease\":true,\"assetName\":\"AGDNS-1.2.4.3-beta.2-win-x64.zip\",\"assetUrl\":\"https://evil.example/a.zip\",\"sha256\":\""+new string('a',64)+"\"}";
+     var pmBad=UpdateChecker.ParseStaticManifestJson(badManifest,"1.2.4.2",now,staticFeed);
+     Check(!pmBad.CanSelfUpdate&&string.IsNullOrEmpty(pmBad.AssetUrl),
+      "U4 Variant B: static manifest feed rejects foreign asset host");
+    }
+
+    // FromCache invalidates when saved channel differs from current settings.Channel
+    {
+     var cs=new AppSettings{
+      Channel=UpdateChecker.ChannelStable,
+      LastUpdateChannel=UpdateChecker.ChannelBeta,
+      LastUpdateCheckUtc=now.ToString("o"),
+      LastUpdateLatestVersion="1.2.4.3-beta.1",
+      LastUpdateIsPrerelease=true,
+      LastUpdateReleaseUrl=betaReleaseUrl,
+      LastUpdateAssetName="AGDNS-1.2.4.3-beta.1-win-x64.zip",
+      LastUpdateAssetUrl=betaAssetUrl
+     };
+     var fc=UpdateChecker.FromCache(cs,"1.2.4.2");
+     Check(fc.State==UpdateState.NotChecked,"U4: FromCache invalidates stale beta cache after switching back to stable");
+
+     // Stable release cached while user is on beta channel stays non-beta (no false BETA badge)
+     var csStableOnBeta=new AppSettings{
+      Channel=UpdateChecker.ChannelBeta,
+      LastUpdateChannel=UpdateChecker.ChannelBeta,
+      LastUpdateCheckUtc=now.ToString("o"),
+      LastUpdateLatestVersion="1.2.4.2",
+      LastUpdateIsPrerelease=false,
+      LastUpdateReleaseUrl="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.4.2",
+      LastUpdateAssetName="AGDNS-1.2.4.2-win-x64.zip",
+      LastUpdateAssetUrl="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.2.4.2/AGDNS-1.2.4.2-win-x64.zip"
+     };
+     var fcStable=UpdateChecker.FromCache(csStableOnBeta,"1.2.4.1");
+     Check(fcStable.State==UpdateState.UpdateAvailable&&!fcStable.IsBeta&&fcStable.Channel==UpdateChecker.ChannelStable,
+      "U4: FromCache preserves non-beta identity for a stable release cached on the beta channel");
+    }
+
+    // Main-repo Pre-Release on Beta channel (zero-setup default when AGDNS-beta returns 404) + 304 composite ETag
+    {
+     string mainRepoWithPreJson=@"[
+      {""tag_name"":""v1.2.4.3-beta.1"",""name"":""AGDNS 1.2.4.3-beta.1"",""body"":""Urgent beta fix"",""html_url"":""https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.4.3-beta.1"",""draft"":false,""prerelease"":true,""assets"":[{""name"":""AGDNS-1.2.4.3-beta.1-win-x64.zip"",""size"":1024,""browser_download_url"":""https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.2.4.3-beta.1/AGDNS-1.2.4.3-beta.1-win-x64.zip""},{""name"":""SHA256SUMS.txt"",""size"":120,""browser_download_url"":""https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.2.4.3-beta.1/SHA256SUMS.txt""}]},
+      {""tag_name"":""v1.2.4.2"",""name"":""AGDNS 1.2.4.2"",""html_url"":""https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.4.2"",""draft"":false,""prerelease"":false,""assets"":[{""name"":""AGDNS-1.2.4.2-win-x64.zip"",""size"":1024,""browser_download_url"":""https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.2.4.2/AGDNS-1.2.4.2-win-x64.zip""},{""name"":""SHA256SUMS.txt"",""size"":120,""browser_download_url"":""https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.2.4.2/SHA256SUMS.txt""}]}
+     ]";
+     using(var hMainPre=new FakeUpdateHandler((req,_)=>{
+      string u=req.RequestUri.AbsoluteUri;
+      if(u.Contains("AGDNS-beta"))return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.NotFound));
+      var r=new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=new System.Net.Http.StringContent(mainRepoWithPreJson)};
+      r.Headers.ETag=new System.Net.Http.Headers.EntityTagHeaderValue("\"etag-main-pre\"");
+      return Task.FromResult(r);
+     })){
+      var rPre=UpdateChecker.CheckAsync("1.2.4.2",System.Threading.CancellationToken.None,hMainPre,null,null,null,UpdateChecker.ChannelBeta).GetAwaiter().GetResult();
+      Check(rPre.State==UpdateState.UpdateAvailable&&rPre.LatestVersion=="1.2.4.3-beta.1"&&rPre.IsBeta&&rPre.CanSelfUpdate&&rPre.ETag.Contains("s=\"etag-main-pre\""),
+       "U4-WEB: Beta channel resolves main-repo GitHub Pre-Release even when AGDNS-beta returns 404");
+      using(var hMainPre304=new FakeUpdateHandler((req,_)=>{
+       if(req.RequestUri.AbsoluteUri.Contains("AGDNS-beta"))return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.NotFound));
+       return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.NotModified));
+      })){
+       var rPre304=UpdateChecker.CheckAsync("1.2.4.2",System.Threading.CancellationToken.None,hMainPre304,null,rPre.ETag,rPre,UpdateChecker.ChannelBeta).GetAwaiter().GetResult();
+       Check(rPre304.State==UpdateState.UpdateAvailable&&rPre304.LatestVersion=="1.2.4.3-beta.1"&&rPre304.IsBeta&&rPre304.CanSelfUpdate&&!rPre304.ETag.Contains("s=b=")&&!rPre304.ETag.Contains("b=b="),
+        "U4-WEB: Main-repo Pre-Release cache survives HTTP 304 without misattribution or nested ETag wrapping (etag="+rPre304.ETag+")");
+      }
+      // P1-1: multi-line composite beta ETag must never be emitted on Stable If-None-Match header
+      string seenIfNoneMatch=null;
+      using(var hNoLeak=new FakeUpdateHandler((req,_)=>{
+       if(req.Headers.TryGetValues("If-None-Match",out var vals))seenIfNoneMatch=string.Join(",",vals);
+       return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=new System.Net.Http.StringContent(stable1242Json)});
+      })){
+       var rNoLeak=UpdateChecker.CheckAsync("1.2.4.1",System.Threading.CancellationToken.None,hNoLeak,null,"b=\"etag-b1\"\ns=\"etag-m1\"",null,UpdateChecker.ChannelStable).GetAwaiter().GetResult();
+       Check(rNoLeak.State==UpdateState.UpdateAvailable&&seenIfNoneMatch==null,
+        "U4-ETAG: Stable feed drops multi-line composite beta ETag instead of emitting raw LF on wire");
+      }
+      // P1-1: ConfigFile.Import resets beta channel to stable and clears stale beta update cache
+      {
+       var betaLocal=new AppSettings{Channel=UpdateChecker.ChannelBeta,LastUpdateChannel=UpdateChecker.ChannelBeta,LastUpdateETag="b=\"b1\"\ns=\"m1\"",LastUpdateLatestVersion="1.2.4.3-beta.1"};
+       var imp=ConfigFile.Import("{\"Schema\":\""+ConfigFile.Schema+"\",\"Version\":1,\"Settings\":{\"Language\":\"en\"}}",betaLocal);
+       Check(imp.Ok&&imp.Applied.Channel==UpdateChecker.ChannelStable&&string.IsNullOrEmpty(imp.Applied.LastUpdateETag)&&string.IsNullOrEmpty(imp.Applied.LastUpdateLatestVersion),
+        "U4-ETAG: ConfigFile.Import clears stale beta update cache when resetting imported settings to stable");
+      }
+     }
+    }
+
+    // GitHub Web Fallback on api.github.com 403/429 (rate limit): Stable & Beta channels + security fail-closed checks
+    {
+     string digestHex=new string('b',64);
+     string expandedStableHtml="<ul><li><a href=\"/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.2.4.5/AGDNS-1.2.4.5-win-x64.zip\">AGDNS-1.2.4.5-win-x64.zip</a><span>sha256:"+digestHex+"</span><span>14.2 MB</span></li><li><a href=\"/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.2.4.5/SHA256SUMS.txt\">SHA256SUMS.txt</a><span>275 Bytes</span></li></ul>";
+     string atomStableXml="<feed><entry><updated>2026-12-16T21:00:00Z</updated><link href=\"https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.4.5\"/><title>AGDNS v1.2.4.5</title><content type=\"html\">&lt;h3&gt;Fixes&lt;/h3&gt;&lt;ul&gt;&lt;li&gt;Web fallback works&lt;/li&gt;&lt;/ul&gt;</content></entry></feed>";
+     using(var hWebStable=new FakeUpdateHandler((req,_)=>{
+      string u=req.RequestUri.AbsoluteUri;
+      if(u.StartsWith("https://api.github.com/")){
+       var r403=new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.Forbidden);
+       r403.Headers.TryAddWithoutValidation("Retry-After","120");
+       return Task.FromResult(r403);
+      }
+      if(u.EndsWith("/releases/latest")){
+       var redir=new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.Found);
+       redir.Headers.Location=new Uri("https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.4.5");
+       return Task.FromResult(redir);
+      }
+      if(u.Contains("/releases/expanded_assets/v1.2.4.5"))
+       return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=new System.Net.Http.StringContent(expandedStableHtml)});
+      if(u.EndsWith("/releases.atom"))
+       return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=new System.Net.Http.StringContent(atomStableXml)});
+      return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.NotFound));
+     })){
+      var rw=UpdateChecker.CheckAsync("1.2.4.2",System.Threading.CancellationToken.None,hWebStable,null,null,null,UpdateChecker.ChannelStable).GetAwaiter().GetResult();
+      Check(rw.State==UpdateState.UpdateAvailable&&rw.LatestVersion=="1.2.4.5"&&!rw.IsBeta&&rw.CanSelfUpdate&&
+            rw.AssetName=="AGDNS-1.2.4.5-win-x64.zip"&&rw.AssetDigestSha256==digestHex.ToUpperInvariant()&&
+            rw.ChecksumAssetName=="SHA256SUMS.txt"&&rw.ReleaseName=="AGDNS v1.2.4.5"&&
+            rw.ReleaseNotes.Contains("Web fallback works")&&rw.ETag=="",
+       "U4-WEB: Stable channel falls back to rate-limit-free github.com web endpoints on API 403");
+     }
+
+     // Beta web fallback via releases.atom + expanded_assets on API 403
+     string expandedBetaHtml="<ul><li><a href=\"/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.2.4.3-beta.1/AGDNS-1.2.4.3-beta.1-win-x64.zip\">zip</a><span>sha256:"+digestHex+"</span><span>14.3 MB</span></li><li><a href=\"/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.2.4.3-beta.1/SHA256SUMS.txt\">sums</a></li></ul>";
+     string atomBetaXml="<feed><entry><updated>2026-12-16T22:00:00Z</updated><link href=\"https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.4.3-beta.1\"/><title>AGDNS 1.2.4.3-beta.1</title><content type=\"html\">&lt;p&gt;Hotfix beta&lt;/p&gt;</content></entry><entry><updated>2026-12-16T11:00:00Z</updated><link href=\"https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.4.2\"/><title>AGDNS 1.2.4.2</title></entry></feed>";
+     using(var hWebBeta=new FakeUpdateHandler((req,_)=>{
+      string u=req.RequestUri.AbsoluteUri;
+      if(u.Contains("AGDNS-beta"))return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.NotFound));
+      if(u.StartsWith("https://api.github.com/"))return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.Forbidden));
+      if(u.EndsWith("/releases.atom"))return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=new System.Net.Http.StringContent(atomBetaXml)});
+      if(u.Contains("/releases/expanded_assets/v1.2.4.3-beta.1"))return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=new System.Net.Http.StringContent(expandedBetaHtml)});
+      return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.NotFound));
+     })){
+      var rwb=UpdateChecker.CheckAsync("1.2.4.2",System.Threading.CancellationToken.None,hWebBeta,null,"b=\"old-b\"\ns=\"old-m\"",null,UpdateChecker.ChannelBeta).GetAwaiter().GetResult();
+      Check(rwb.State==UpdateState.UpdateAvailable&&rwb.LatestVersion=="1.2.4.3-beta.1"&&rwb.IsBeta&&rwb.CanSelfUpdate&&rwb.ReleaseNotes.Contains("Hotfix beta")&&string.IsNullOrEmpty(rwb.ETag),
+       "U4-WEB: Beta channel resolves main-repo Pre-Release via releases.atom + expanded_assets on API 403 and clears stale ETags (etag="+rwb.ETag+")");
+     }
+
+     // Security: Atom DTD/XXE rejected; foreign download URL in expanded_assets rejected; unsafe web redirect preserves RATE_LIMIT
+     var dtdRes=UpdateChecker.ParseGitHubReleasesAtom("<!DOCTYPE feed [<!ENTITY xxe \"bad\">]><feed><entry><link href=\"https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.4.5\"/></entry></feed>","1.2.4.2",now,UpdateChecker.MainRepoBetaFeed,out _,out _);
+     Check(dtdRes.State==UpdateState.Error&&dtdRes.ErrorCode=="INVALID_RESPONSE","U4-WEB: Atom parser refuses <!DOCTYPE / <!ENTITY fail-closed");
+     var foreignExp=UpdateChecker.EvaluateVersions("1.2.4.2","1.2.4.5","https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.4.5",now,UpdateChecker.ChannelStable);
+     UpdateChecker.ParseExpandedAssetsHtml("<ul><li><a href=\"https://evil.example/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.2.4.5/AGDNS-1.2.4.5-win-x64.zip\">x</a></li></ul>",foreignExp,UpdateChecker.StableFeed);
+     Check(!foreignExp.CanSelfUpdate&&string.IsNullOrEmpty(foreignExp.AssetUrl),"U4-WEB: expanded_assets parser rejects foreign host download URLs");
+     using(var hBadWebRedir=new FakeUpdateHandler((req,_)=>{
+      string u=req.RequestUri.AbsoluteUri;
+      if(u.StartsWith("https://api.github.com/")){
+       var r403=new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.Forbidden);
+       r403.Headers.TryAddWithoutValidation("Retry-After","120");
+       return Task.FromResult(r403);
+      }
+      var bad=new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.Found);
+      bad.Headers.Location=new Uri("https://evil.example/releases/tag/v9.9.9");
+      return Task.FromResult(bad);
+     })){
+      var rBad=UpdateChecker.CheckAsync("1.2.4.2",System.Threading.CancellationToken.None,hBadWebRedir,null,null,null,UpdateChecker.ChannelStable).GetAwaiter().GetResult();
+      Check(rBad.State==UpdateState.Error&&rBad.ErrorCode=="RATE_LIMIT"&&!string.IsNullOrWhiteSpace(rBad.RateLimitResetUtc),
+       "U4-WEB: unsafe web fallback redirect fails closed and preserves original RATE_LIMIT");
+     }
+    }
+   }
+
+   // U3 + U4: asset.digest fallback, conflict fail-closed, bounded retry, cancellation, beta DownloadAndStageAsync, TARGET_NOT_WRITABLE save-copy without OpenUrl
+   string root=Path.Combine(Path.GetTempPath(),"agdns-u1242-test-"+Guid.NewGuid().ToString("N"));
+   Directory.CreateDirectory(root);
+   try{
+    byte[] peNew=MakePe(0x42);
+    byte[] zipNew=MakeZipBytes(("AGDNS.exe",peNew));
+    string zipSha=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(zipNew));
+    var relDigestOnly=new UpdateCheckResult{
+     State=UpdateState.UpdateAvailable,
+     CurrentVersion="1.2.4.1",
+     LatestVersion="1.2.4.2",
+     ReleaseUrl="https://github.com/narechiyaprincess/AGDNS/releases/tag/v1.2.4.2",
+     AssetName="AGDNS-1.2.4.2-win-x64.zip",
+     AssetUrl="https://github.com/narechiyaprincess/AGDNS/releases/download/v1.2.4.2/AGDNS-1.2.4.2-win-x64.zip",
+     AssetSize=zipNew.Length,
+     AssetDigestSha256=zipSha,
+     ChecksumAssetName="SHA256SUMS.txt",
+     ChecksumAssetUrl="https://github.com/narechiyaprincess/AGDNS/releases/download/v1.2.4.2/SHA256SUMS.txt",
+     Channel=UpdateChecker.ChannelStable
+    };
+
+    // 1. SHA256SUMS.txt HTTP 503 -> falls back cleanly to GitHub API asset.digest
+    using(var hFallback=new FakeUpdateHandler((req,_)=>{
+     if(req.RequestUri.AbsoluteUri.EndsWith("SHA256SUMS.txt"))
+      return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.ServiceUnavailable));
+     return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=new System.Net.Http.ByteArrayContent(zipNew)});
+    })){
+     var stFb=UpdateChecker.DownloadAndStageAsync(relDigestOnly,null,System.Threading.CancellationToken.None,hFallback,root,(_,__)=>Task.FromResult("1.2.4.2")).GetAwaiter().GetResult();
+     Check(stFb.Ok&&stFb.PackageSha256==zipSha&&File.Exists(stFb.StagedExePath),"U3: SHA256SUMS.txt unavailable falls back to verified GitHub API asset.digest");
+    }
+
+    // 2. Conflicting SHA256SUMS.txt vs asset.digest -> fail-closed CHECKSUM_MISMATCH
+    using(var hConflict=new FakeUpdateHandler((req,_)=>{
+     if(req.RequestUri.AbsoluteUri.EndsWith("SHA256SUMS.txt"))
+      return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=new System.Net.Http.StringContent(new string('F',64)+"  AGDNS-1.2.4.2-win-x64.zip")});
+     return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=new System.Net.Http.ByteArrayContent(zipNew)});
+    })){
+     var stConf=UpdateChecker.DownloadAndStageAsync(relDigestOnly,null,System.Threading.CancellationToken.None,hConflict,root,(_,__)=>Task.FromResult("1.2.4.2")).GetAwaiter().GetResult();
+     Check(!stConf.Ok&&stConf.ErrorCode=="CHECKSUM_MISMATCH","U3: conflicting SHA256SUMS.txt and asset.digest fail closed with CHECKSUM_MISMATCH");
+    }
+
+    // 3. Transient network error on first asset attempt -> bounded 1-retry succeeds
+    int zipAttempts=0;
+    using(var hRetry=new FakeUpdateHandler((req,_)=>{
+     if(req.RequestUri.AbsoluteUri.EndsWith("SHA256SUMS.txt"))
+      return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=new System.Net.Http.StringContent(zipSha+"  AGDNS-1.2.4.2-win-x64.zip")});
+     zipAttempts++;
+     if(zipAttempts==1)return Task.FromException<System.Net.Http.HttpResponseMessage>(new System.Net.Http.HttpRequestException("transient blip"));
+     return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=new System.Net.Http.ByteArrayContent(zipNew)});
+    })){
+     var stRetry=UpdateChecker.DownloadAndStageAsync(relDigestOnly,null,System.Threading.CancellationToken.None,hRetry,root,(_,__)=>Task.FromResult("1.2.4.2")).GetAwaiter().GetResult();
+     Check(stRetry.Ok&&zipAttempts==2,"U3: transient network failure recovers on bounded single retry");
+    }
+
+    // 4. CancellationToken cancels download cleanly
+    using(var cts=new System.Threading.CancellationTokenSource()){
+     cts.Cancel();
+     bool canceled=false;
+     using(var hCan=new FakeUpdateHandler((_,__)=>Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)))){
+      try{
+       UpdateChecker.DownloadAndStageAsync(relDigestOnly,null,cts.Token,hCan,root,(_,__)=>Task.FromResult("1.2.4.2")).GetAwaiter().GetResult();
+      }catch(OperationCanceledException){canceled=true;}
+     }
+     Check(canceled,"U3: DownloadAndStageAsync honors CancellationToken");
+    }
+
+    // 5. Beta package download & staging from AGDNS-beta
+    var betaRel=new UpdateCheckResult{
+     State=UpdateState.UpdateAvailable,
+     CurrentVersion="1.2.4.2",
+     LatestVersion="1.2.4.3-beta.1",
+     ReleaseUrl="https://github.com/narechiyaprincess/AGDNS-beta/releases/tag/v1.2.4.3-beta.1",
+     AssetName="AGDNS-1.2.4.3-beta.1-win-x64.zip",
+     AssetUrl="https://github.com/narechiyaprincess/AGDNS-beta/releases/download/v1.2.4.3-beta.1/AGDNS-1.2.4.3-beta.1-win-x64.zip",
+     AssetSize=zipNew.Length,
+     ChecksumAssetName="SHA256SUMS.txt",
+     ChecksumAssetUrl="https://github.com/narechiyaprincess/AGDNS-beta/releases/download/v1.2.4.3-beta.1/SHA256SUMS.txt",
+     Channel=UpdateChecker.ChannelBeta,
+     IsPrerelease=true
+    };
+    using(var hBetaDl=new FakeUpdateHandler((req,_)=>{
+     if(req.RequestUri.AbsoluteUri.EndsWith("SHA256SUMS.txt"))
+      return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=new System.Net.Http.StringContent(zipSha+"  AGDNS-1.2.4.3-beta.1-win-x64.zip")});
+     return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=new System.Net.Http.ByteArrayContent(zipNew)});
+    })){
+     var stBeta=UpdateChecker.DownloadAndStageAsync(betaRel,null,System.Threading.CancellationToken.None,hBetaDl,root,(_,__)=>Task.FromResult("1.2.4.3-beta.1"),channel:UpdateChecker.ChannelBeta).GetAwaiter().GetResult();
+     Check(stBeta.Ok&&stBeta.Version=="1.2.4.3-beta.1"&&File.Exists(stBeta.StagedExePath),"U4: beta DownloadAndStageAsync stages and verifies package from AGDNS-beta");
+    }
+
+    // 6. U2/U3: TARGET_NOT_WRITABLE downloads + verifies + saves locally with ZERO OpenUrl calls; UpdateRestartBlocked refuses cleanly
+    string lockedDir=Path.Combine(root,"locked-target");
+    string saveOutDir=Path.Combine(root,"saved-copy");
+    Directory.CreateDirectory(lockedDir);
+    Directory.CreateDirectory(saveOutDir);
+    string lockedExe=Path.Combine(lockedDir,"AGDNS.exe");
+    string savedExe=Path.Combine(saveOutDir,"AGDNS.exe");
+    File.WriteAllBytes(lockedExe,MakePe(0x11));
+    var lockedDi=new DirectoryInfo(lockedDir);
+    var origAcl=lockedDi.GetAccessControl();
+    var denyAcl=lockedDi.GetAccessControl();
+    denyAcl.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(
+     System.Security.Principal.WindowsIdentity.GetCurrent().User,
+     System.Security.AccessControl.FileSystemRights.CreateFiles|System.Security.AccessControl.FileSystemRights.WriteData,
+     System.Security.AccessControl.InheritanceFlags.None,
+     System.Security.AccessControl.PropagationFlags.None,
+     System.Security.AccessControl.AccessControlType.Deny));
+    var openedUrls=new List<string>();
+    var notices=new List<string>();
+    bool en0=L.En;
+    try{
+     lockedDi.SetAccessControl(denyAcl);
+     Check(!UpdateChecker.CanReplaceInPlace(lockedExe,out string lockedReason)&&lockedReason=="TARGET_NOT_WRITABLE",
+      "U2/U3: ACL-locked target folder reports TARGET_NOT_WRITABLE");
+     MainForm.OpenUrlHookForTest=u=>openedUrls.Add(u);
+     using var form=new MainForm(true);
+     form.Show();Application.DoEvents();
+     form.Notice=msg=>notices.Add(msg);
+     form.SetUpdateStateForTest(relDigestOnly);Application.DoEvents();
+
+     static void PumpTask(Task t){
+      var sw=System.Diagnostics.Stopwatch.StartNew();
+      while(!t.IsCompleted&&sw.ElapsedMilliseconds<15000){Application.DoEvents();System.Threading.Thread.Sleep(10);}
+      t.GetAwaiter().GetResult();
+     }
+
+     // Blocked by recovery state: refuses politely with 0 launches and 0 OpenUrl calls
+     form.SmokeState("recovery");
+     form.UpdateLaunchApplySuppressedForTest=true;
+     PumpTask(form.TriggerInstallUpdateForTestAsync());
+     Check(openedUrls.Count==0&&form.UpdateLaunchApplyCallsForTest==0&&notices.Count==1,
+      "U2: UpdateRestartBlocked (recovery) politely blocks install with zero OpenUrl and zero launch calls");
+
+     // Writable copy save on TARGET_NOT_WRITABLE without opening GitHub in browser
+     notices.Clear();
+     form.SmokeState("idle");
+     form.SetUpdateStateForTest(relDigestOnly);
+     form.UpdateCurrentExePathForTest=lockedExe;
+     form.UpdateStagingRootForTest=root;
+     form.UpdateConfirmHookForTest=_=>true;
+     form.UpdateSaveDestinationHookForTest=()=>savedExe;
+     form.UpdateVersionProbeForTest=(_,__)=>Task.FromResult("1.2.4.2");
+     using(var hSave=new FakeUpdateHandler((req,_)=>{
+      if(req.RequestUri.AbsoluteUri.EndsWith("SHA256SUMS.txt"))
+       return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=new System.Net.Http.StringContent(zipSha+"  AGDNS-1.2.4.2-win-x64.zip")});
+      return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=new System.Net.Http.ByteArrayContent(zipNew)});
+     })){
+      form.UpdateDownloadHandlerForTest=hSave;
+      PumpTask(form.TriggerInstallUpdateForTestAsync());
+      Application.DoEvents();
+     }
+     string expectedPeSha=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(peNew));
+     bool savedOk=File.Exists(savedExe);
+     string actualPeSha=savedOk?UpdateChecker.ComputeFileSha256(savedExe):"";
+     Check(openedUrls.Count==0&&savedOk&&actualPeSha==expectedPeSha&&notices.Any(n=>n.Contains(savedExe,StringComparison.OrdinalIgnoreCase)),
+      "U2/U3: TARGET_NOT_WRITABLE downloads, verifies SHA-256, and saves verified AGDNS.exe with zero OpenUrl calls (opened="+openedUrls.Count+" saved="+savedOk+" shaMatch="+(actualPeSha==expectedPeSha)+" status="+form.UpdateStatusTextForTest+" notices="+string.Join(" | ",notices)+")");
+
+     // Beta -> Stable explicit switchback admission & staging (while non-prerelease downgrade remains blocked)
+     {
+      var switchStableRel=new UpdateCheckResult{
+       State=UpdateState.AheadOfRelease,
+       CurrentVersion="1.2.4.3-beta.1",
+       LatestVersion="1.2.4.2",
+       ReleaseUrl="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.4.2",
+       AssetName="AGDNS-1.2.4.2-win-x64.zip",
+       AssetUrl="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.2.4.2/AGDNS-1.2.4.2-win-x64.zip",
+       AssetDigestSha256=zipSha,
+       Channel=UpdateChecker.ChannelStable,
+       IsPrerelease=false
+      };
+      Check(switchStableRel.CanSwitchToStable&&!switchStableRel.CanSelfUpdate&&
+            UpdateChecker.UpdateAdmissionRefusal(switchStableRel,UpdateChecker.ChannelStable)=="NO_UPDATE_AVAILABLE"&&
+            UpdateChecker.UpdateAdmissionRefusal(switchStableRel,UpdateChecker.ChannelStable,allowChannelSwitchDowngrade:true)=="",
+       "U4-SWITCH: CanSwitchToStable admits beta->stable rollback only when allowChannelSwitchDowngrade=true");
+      var nonPreDowngrade=new UpdateCheckResult{
+       State=UpdateState.AheadOfRelease,CurrentVersion="1.2.5",LatestVersion="1.2.4.2",
+       AssetName="AGDNS-1.2.4.2-win-x64.zip",AssetUrl=switchStableRel.AssetUrl,AssetDigestSha256=zipSha,Channel=UpdateChecker.ChannelStable
+      };
+      Check(!nonPreDowngrade.CanSwitchToStable&&UpdateChecker.UpdateAdmissionRefusal(nonPreDowngrade,UpdateChecker.ChannelStable,allowChannelSwitchDowngrade:true)=="NO_UPDATE_AVAILABLE",
+       "U4-SWITCH: stable->older-stable downgrade stays refused even with allowChannelSwitchDowngrade=true");
+      using(var hSw=new FakeUpdateHandler((_,__)=>Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=new System.Net.Http.ByteArrayContent(zipNew)}))){
+       var stSw=UpdateChecker.DownloadAndStageAsync(switchStableRel,null,System.Threading.CancellationToken.None,hSw,root,(_,__)=>Task.FromResult("1.2.4.2"),channel:UpdateChecker.ChannelStable,allowChannelSwitchDowngrade:true).GetAwaiter().GetResult();
+       Check(stSw.Ok&&stSw.Version=="1.2.4.2","U4-SWITCH: DownloadAndStageAsync stages verified stable build for explicit beta->stable switchback (err="+stSw.ErrorCode+")");
+       if(stSw.Ok&&Directory.Exists(stSw.StageDir))try{Directory.Delete(stSw.StageDir,true);}catch{}
+      }
+      form.SelectTab(4);Application.DoEvents();
+      form.SetUpdateStateForTest(switchStableRel);Application.DoEvents();
+      var swProbs=form.InfoLayoutProblems();
+      Check(form.UpdateInstallLinkVisibleForTest&&!form.UpdateBannerForTest.Visible&&swProbs.Count==0,
+       "U4-SWITCH: Info tab offers Switch to stable link cleanly with zero layout issues ("+string.Join("; ",swProbs)+")");
+     }
+
+     // Channel-switch race: stale in-flight stable check result is discarded after switching to beta
+     {
+      var gate=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+      string slowStableJson=@"{""tag_name"":""v1.2.4.9"",""html_url"":""https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.4.9"",""draft"":false,""prerelease"":false,""assets"":[]}";
+      using(var hRace=new FakeUpdateHandler(async(req,ct)=>{
+       await gate.Task.WaitAsync(ct);
+       return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=new System.Net.Http.StringContent(slowStableJson)};
+      })){
+       form.UpdateCheckHandlerForTest=hRace;
+       var staleTask=form.TriggerUpdateCheckForTestAsync(isManual:true);
+       Application.DoEvents();
+       form.SelectUpdateChannelForTest(1); // switches to beta & cancels stale stable check
+       Application.DoEvents();
+       gate.TrySetResult(true);
+       try{PumpTask(staleTask);}catch{}
+       Application.DoEvents();
+       form.UpdateCheckHandlerForTest=null;
+       Check(form.SettingsChannelForTest==UpdateChecker.ChannelBeta&&!form.UpdateStatusTextForTest.Contains("1.2.4.9"),
+        "U4-RACE: switching channel during an in-flight update check cancels and discards stale results (status="+form.UpdateStatusTextForTest+")");
+      }
+     }
+    }finally{
+     MainForm.OpenUrlHookForTest=null;
+     L.En=en0;
+     try{lockedDi.SetAccessControl(origAcl);}catch{}
+    }
+   }finally{try{Directory.Delete(root,true);}catch{}}
+
+   // U2 + U6: UpdateBanner UX, dismiss, BETA badge, live progress, DPI 96-192 RU/EN layout/overlap, forbidden words & SharedEnglish
+   {
+    Check(!L.SharedEnglish().Any(),"U6: Lang.cs has zero duplicate English values (L.SharedEnglish == 0)");
+    var forbiddenRx=new System.Text.RegularExpressions.Regex(@"Unlocker|проксир|прокси|[Pp]roxy");
+    bool en0=L.En;
+    try{
+     foreach(bool en in new[]{false,true}){
+      L.En=en;
+      Check(!forbiddenRx.IsMatch(AppChangelog.CurrentSummary()),"U5/U6: AppChangelog.CurrentSummary contains no forbidden words (en="+en+")");
+      foreach(var blk in AppChangelog.CurrentBlocks()){
+       Check(!forbiddenRx.IsMatch(blk.Text),"U5/U6: AppChangelog block contains no forbidden words (en="+en+")");
+      }
+      var betaAvailable=new UpdateCheckResult{
+       State=UpdateState.UpdateAvailable,
+       CurrentVersion="1.2.4.2",
+       LatestVersion="1.2.4.3-beta.1",
+       ReleaseName="AGDNS 1.2.4.3-beta.1",
+       ReleaseNotes="### Что нового\n- Автообновление в один клик\n- Канал бета-обновлений",
+       ReleaseUrl="https://github.com/narechiyaprincess/AGDNS-beta/releases/tag/v1.2.4.3-beta.1",
+       AssetName="AGDNS-1.2.4.3-beta.1-win-x64.zip",
+       AssetUrl="https://github.com/narechiyaprincess/AGDNS-beta/releases/download/v1.2.4.3-beta.1/AGDNS-1.2.4.3-beta.1-win-x64.zip",
+       ChecksumAssetName="SHA256SUMS.txt",
+       ChecksumAssetUrl="https://github.com/narechiyaprincess/AGDNS-beta/releases/download/v1.2.4.3-beta.1/SHA256SUMS.txt",
+       Channel=UpdateChecker.ChannelBeta,
+       IsPrerelease=true
+      };
+      using(var dlg=new UpdateDetailsDialog(betaAvailable,allowInstall:true)){
+       dlg.Show();Application.DoEvents();
+       foreach(Control c in dlg.Controls){
+        if(!string.IsNullOrEmpty(c.Text))Check(!forbiddenRx.IsMatch(c.Text),"U6: UpdateDetailsDialog control text has no forbidden words (en="+en+")");
+       }
+       dlg.Close();
+      }
+      using var form=new MainForm(true);
+      form.Show();Application.DoEvents();
+      form.ApplyLanguage(en);
+      form.SetUpdateStateForTest(betaAvailable);Application.DoEvents();
+      Check(form.UpdateBannerForTest.Visible&&form.UpdateBannerForTest.BetaBadgeForTest.Visible&&form.NavUpdateDotForTest,
+       "U2: UpdateBanner + BETA badge + nav dot shown on Bridge tab when CanSelfUpdate (en="+en+")");
+      form.SelectTab(4);Application.DoEvents();
+      Check(!form.UpdateBannerForTest.Visible&&!form.UpdateOpenLinkVisibleForTest&&form.UpdateInstallLinkVisibleForTest,
+       "U2: Info tab uses its dedicated Updates card without duplicate banner or competing GitHub link (en="+en+")");
+      form.SelectTab(0);Application.DoEvents();
+
+      // Dismiss hides banner while preserving Info nav dot; newer version restores banner
+      form.DismissUpdateBannerForTest();Application.DoEvents();
+      Check(!form.UpdateBannerForTest.Visible&&form.NavUpdateDotForTest,"U2: dismissing UpdateBanner hides banner but preserves Info tab dot (en="+en+")");
+      var newerBeta=new UpdateCheckResult{
+       State=UpdateState.UpdateAvailable,CurrentVersion="1.2.4.2",LatestVersion="1.2.4.3-beta.2",
+       ReleaseUrl="https://github.com/narechiyaprincess/AGDNS-beta/releases/tag/v1.2.4.3-beta.2",
+       AssetName="AGDNS-1.2.4.3-beta.2-win-x64.zip",
+       AssetUrl="https://github.com/narechiyaprincess/AGDNS-beta/releases/download/v1.2.4.3-beta.2/AGDNS-1.2.4.3-beta.2-win-x64.zip",
+       ChecksumAssetName="SHA256SUMS.txt",
+       ChecksumAssetUrl="https://github.com/narechiyaprincess/AGDNS-beta/releases/download/v1.2.4.3-beta.2/SHA256SUMS.txt",
+       Channel=UpdateChecker.ChannelBeta,IsPrerelease=true
+      };
+      form.SetUpdateStateForTest(newerBeta);Application.DoEvents();
+      Check(form.UpdateBannerForTest.Visible,"U2: newer version restores previously dismissed UpdateBanner (en="+en+")");
+
+      // Forbidden words scan on Info, Settings, and UpdateBanner
+      foreach(int tab in new[]{3,4}){
+       form.SelectTab(tab);Application.DoEvents();
+       foreach(string txt in form.AllVisibleTexts()){
+        Check(!forbiddenRx.IsMatch(txt),"U6: no forbidden words on tab "+tab+" en="+en+" («"+txt.Substring(0,Math.Min(40,txt.Length))+"»)");
+       }
+      }
+
+      // DPI matrix 96..192 with UpdateBanner visible on non-Info tabs in both available and installing states
+      foreach(int dpi in new[]{96,120,144,168,192}){
+       UiSurfaceCheck.ChangeDpi(form,dpi);
+       form.SetUpdateStateForTest(newerBeta);Application.DoEvents();
+       foreach(int tab in new[]{0,3}){
+        form.SelectTab(tab);Application.DoEvents();
+        var banProbs=form.UpdateBannerForTest.LayoutProblemsForTest();
+        Check(form.UpdateBannerForTest.Visible&&banProbs.Count==0&&form.UpdateBannerForTest.Bottom<=form.NavControl.Top,
+         "U6 DPI "+dpi+" en="+en+" tab="+tab+": UpdateBanner (available) clean"+(banProbs.Count==0?"":" — "+string.Join("; ",banProbs)));
+       }
+       var setProbs=form.SettingsLayoutProblemsForTest();
+       Check(setProbs.Length==0,"U6 DPI "+dpi+" en="+en+": Settings clean with UpdateBanner ("+string.Join("; ",setProbs)+")");
+       form.SelectTab(4);Application.DoEvents();
+       var infoProbs=form.InfoLayoutProblems();
+       Check(!form.UpdateBannerForTest.Visible&&infoProbs.Count==0,"U6 DPI "+dpi+" en="+en+": Info tab clean without duplicate UpdateBanner ("+string.Join("; ",infoProbs)+")");
+
+       form.SelectTab(0);Application.DoEvents();
+       form.SetUpdateInstallingForTest(L.F("Скачивание {0}%…",42),"1.2.4.3-beta.2 · 42%",0.42f);Application.DoEvents();
+       var instProbs=form.UpdateBannerForTest.LayoutProblemsForTest();
+       Check(form.UpdateBannerForTest.Visible&&form.UpdateBannerForTest.ProgressBarForTest.Visible&&form.UpdateBannerForTest.CancelButtonForTest.Visible&&instProbs.Count==0&&form.UpdateBannerForTest.Bottom<=form.NavControl.Top,
+        "U6 DPI "+dpi+" en="+en+": UpdateBanner (installing) clean"+(instProbs.Count==0?"":" — "+string.Join("; ",instProbs)));
+      }
+      UiSurfaceCheck.ChangeDpi(form,96);
+     }
+    }finally{L.En=en0;}
+   }
   }
   static void RunUiPolishAndPoolTests(){
    bool en0=L.En;
@@ -1317,6 +1951,21 @@ namespace AGDNS {
      using var fnt=Theme.F(9.5f,true);
      RowKit.Texts(g,"Very long localized profile title overflowing horizontal width","Subtitle line",fnt,new Rectangle(0,0,120,48),Theme.Text,Theme.Muted,1.5f);
      Check(true,"IMP-12 F-026: RowKit.Texts scales long title with k=1.5f cleanly");
+    }
+
+    // T-W7 UI: OpenBridgeDetails with active lastInstruction (e.g. RESTORE_UNCONFIRMED) opens Details panel with instructions instead of routing to Doctor
+    {
+     L.En=false;
+     using var f7=new MainForm(true);
+     f7.Show();Application.DoEvents();
+     string recJ="{\"Schema\":1,\"Owner\":\""+new string('a',32)+"\",\"Phase\":\"Restoring\",\"Rules\":[{\"Namespace\":\"daily-cloudcode-pa.googleapis.com\",\"Name\":\"{11111111-2222-3333-4444-555555555555}\"}],\"Doh\":[]}";
+     f7.PresentRecoveryRequired("restore",new AssistedResult(AssistedOutcome.RecoveryRequired,"ENGINE_TIMEOUT",true,"NONE","{\"Code\":\"ENGINE_TIMEOUT\"}"),false,recJ);
+     f7.KeyForTest(Keys.Escape);Application.DoEvents();
+     Check(!f7.DetailsVisible,"1.2.4.2 T-W7 setup: Escape closes initial recovery details panel");
+     f7.SmokeOpenBridgeDetails();
+     Check(f7.DetailsVisible&&f7.DetailsText.Contains("11111111-2222-3333-4444-555555555555")&&f7.DetailsText.Contains("1. "),
+      "1.2.4.2 T-W7 UI: clicking subtitle with lastInstruction reopens Details with readable steps and journal details instead of Doctor");
+     f7.Close();
     }
    }finally{L.En=en0;}
   }

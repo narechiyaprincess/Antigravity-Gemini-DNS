@@ -21,6 +21,7 @@ $script:FakeEffective=@()
 $script:FakeDoh=@()
 $script:FakeFwProfiles=@()
 $script:FakeFwRules=@()
+$script:FwRuleQueryCalls=0
 $script:FakeNet=$null
 $script:SysAnswers=@{}
 $script:NetCalls=0
@@ -87,9 +88,13 @@ function Get-Effective {
  foreach($e in @($script:FakeEffective)){$eff+=$e}
  return @($eff)
 }
+function Test-HasAnyAgdnsFirewallRegistryRule {
+ return (@($script:FakeFwRules | Where-Object {$_.Name -like '*AGDNS-Compat-*' -or $_.Group -eq 'AGDNS'}).Count -gt 0)
+}
 function Get-NetFirewallProfile { [CmdletBinding()] param() return @($script:FakeFwProfiles) }
 function Get-NetFirewallRule {
  [CmdletBinding()] param($Name,$Direction,$Enabled,$Action,$Group)
+ $script:FwRuleQueryCalls++
  return @($script:FakeFwRules | Where-Object {
   (!$Name -or $_.Name -eq $Name) -and
   (!$Direction -or $_.Direction -eq $Direction) -and
@@ -125,7 +130,7 @@ function Reset-All {
  if(Test-Path -LiteralPath $script:Root){Remove-Item -LiteralPath $script:Root -Recurse -Force}
  [IO.File]::WriteAllText($script:HostsFixture,"127.0.0.1 localhost`r`n::1 localhost`r`n",[Text.UTF8Encoding]::new($false))
  $script:FakeRules=@();$script:FakeEffective=@();$script:FakeDoh=@()
- $script:FakeFwProfiles=@();$script:FakeFwRules=@()
+ $script:FakeFwProfiles=@();$script:FakeFwRules=@();$script:FwRuleQueryCalls=0
  $script:NetCalls=0;$script:CacheFlushes=0;$script:SysAnswers=@{}
  $script:Targets=@('daily-cloudcode-pa.googleapis.com','cloudcode-pa.googleapis.com')
  $script:Servers=@('94.140.14.14','94.140.15.15')
@@ -839,5 +844,21 @@ try{
  $script:EngineService=$origEngSvc
  if($origSvcFn){Set-Item -Path function:Invoke-EngineService -Value $origSvcFn}
 }
+
+# T-W2b: 18-rule Invoke-Restore without conflict-backup.json and without AGDNS-Compat-* skips NetSecurity (0 Get-NetFirewallRule calls)
+Reset-All
+$script:Targets=@($script:CoreHosts)+@($script:GeminiHosts)+@($script:GoogleNamespaces)
+$ans18=@{}
+foreach($h in @(Get-Hosts $script:Targets)){$ans18[$h]=@('142.250.1.10');$script:SysAnswers[$h]=@('142.250.1.10')}
+$script:FakeNet=[pscustomobject]@{
+ Candidates=@(
+  [pscustomobject]@{Server='94.140.14.14';DohValidated=$true;PlainValidated=$false;Validated=$true;TargetAnswers=[pscustomobject]$ans18},
+  [pscustomobject]@{Server='94.140.15.15';DohValidated=$true;PlainValidated=$false;Validated=$true;TargetAnswers=[pscustomobject]$ans18}
+ )
+}
+$en18=Enable-State $true $false
+$script:FwRuleQueryCalls=0
+$rest18=Invoke-Restore
+Check ($en18.Active -and $rest18.Code -eq 'ROLLED_BACK' -and $script:FakeRules.Count -eq 0 -and $script:FakeDoh.Count -eq 0 -and $script:FwRuleQueryCalls -eq 0) '1.2.4.2 T-W2b: 18-rule Invoke-Restore without conflict-backup or AGDNS-Compat registry rules makes 0 NetSecurity calls'
 
 Write-Output ('CONFLICT_RESOLUTION_PASS '+$script:Pass)

@@ -431,6 +431,78 @@ namespace AGDNS {
      "conflict CTA records cleared and persistent status with no enable operation");
     form.ReadOnlyTestServices.Status=null;form.MutateHook=prevHook;
     form.ApplyLanguage(false);
+    // T-W3: DisableNoChangeRefusal completeness, RecoveryRequired unmasking + raw logging, and RecoveryAuthority HasOwnedDrift
+    Check(LiveAssistedBackend.DisableNoChangeRefusal(1,"{\"Code\":\"SCRIPT_STORE_FAILED\"}")
+     &&LiveAssistedBackend.DisableNoChangeRefusal(1,"{\"Code\":\"SCRIPT_TAMPERED\"}")
+     &&LiveAssistedBackend.DisableNoChangeRefusal(1,"{\"Code\":\"STATE_LOCKED_BY_OTHER_PROCESS\"}")
+     &&!LiveAssistedBackend.DisableNoChangeRefusal(1,"{\"Code\":\"OWNED_RULE_CHANGED\"}")
+     &&!LiveAssistedBackend.DisableNoChangeRefusal(1,"{\"Code\":\"STATE_CHANGED_CONCURRENTLY\"}")
+     &&!LiveAssistedBackend.DisableNoChangeRefusal(1,"{\"Code\":\"HOSTS_REPARSE_POINT\"}"),
+     "1.2.4.2 T-W3: DisableNoChangeRefusal includes pre-mutation script/lock refusals while preserving audit122-A");
+
+    using(var liveAuth=new LiveAssistedBackend()){
+     string ownerId=new string('a',32);
+     string activeJ="{\"Schema\":2,\"LeaseVersion\":1,\"LeaseManaged\":false,\"Leases\":[],\"Owner\":\""+ownerId+"\",\"Phase\":\"Active\",\"Rules\":[],\"Doh\":[]}";
+     string pendingJ="{\"Schema\":2,\"LeaseVersion\":1,\"LeaseManaged\":false,\"Leases\":[],\"Owner\":\""+ownerId+"\",\"Phase\":\"Active\",\"Rules\":[],\"Doh\":[{\"Ownership\":\"Pending\"}]}";
+     var snapHostsOnly=new AssistedSnapshot("n","r","b","Active",false,true,"{\"HasOwnedDrift\":false,\"ForeignConflict\":true,\"Journal\":"+activeJ+"}");
+     var snapOwnedDrift=new AssistedSnapshot("n","r","b","Active",false,true,"{\"HasOwnedDrift\":true,\"ForeignConflict\":true,\"Journal\":"+activeJ+"}");
+     var snapLegacyForeign=new AssistedSnapshot("n","r","b","Active",false,true,"{\"ForeignConflict\":true,\"Journal\":"+activeJ+"}");
+     var snapPendingDoh=new AssistedSnapshot("n","r","b","Active",false,false,"{\"HasOwnedDrift\":false,\"ForeignConflict\":false,\"Journal\":"+pendingJ+"}");
+     Check(liveAuth.RecoveryAuthority(snapHostsOnly)&&!liveAuth.RecoveryAuthority(snapOwnedDrift)&&!liveAuth.RecoveryAuthority(snapLegacyForeign)&&!liveAuth.RecoveryAuthority(snapPendingDoh),
+      "1.2.4.2 T-W3: RecoveryAuthority allows rollback over unrelated hosts/foreign conflict when HasOwnedDrift=false, refuses HasOwnedDrift=true, legacy ForeignConflict, and Pending DoH");
+    }
+
+    {
+     string ownerJ="{\"Schema\":1,\"Owner\":\""+new string('c',32)+"\",\"Phase\":\"Active\",\"Rules\":[{\"Namespace\":\"daily-cloudcode-pa.googleapis.com\",\"Name\":\"{11111111-2222-3333-4444-555555555555}\"}],\"Doh\":[]}";
+     var rawField=typeof(MainForm).GetField("rawLogBuffer",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic);
+     var lastCodeField=typeof(MainForm).GetField("lastCode",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic);
+     ((System.Text.StringBuilder)rawField.GetValue(form)).Clear();
+     var ownRuleOut=new AssistedResult(AssistedOutcome.RecoveryRequired,"RESTORE_UNCONFIRMED",true,"NONE","{\"State\":\"Failed (restorable)\",\"Code\":\"OWNED_RULE_CHANGED: security edited\"}");
+     form.PresentRecoveryRequired("restore",ownRuleOut,false,ownerJ);
+     string raw1=rawField.GetValue(form).ToString();
+     Check((string)lastCodeField.GetValue(form)=="OWNED_RULE_CHANGED"&&raw1.Contains("OWNED_RULE_CHANGED: security edited")&&form.DetailsText.Contains("OWNED_RULE_CHANGED")&&form.DetailsText.Contains("Причина:"),
+      "1.2.4.2 T-W3: restore OWNED_RULE_CHANGED is unmasked in UI, logged raw, and displays Причина in Details");
+
+     var scriptOut=new AssistedResult(AssistedOutcome.RecoveryRequired,"RESTORE_UNCONFIRMED",true,"NONE","{\"State\":\"Failed (restorable)\",\"Code\":\"SCRIPT_STORE_FAILED\",\"Detail\":\"BIN_DIR_UNTRUSTED\"}");
+     form.PresentRecoveryRequired("restore",scriptOut,false,ownerJ);
+     Check((string)lastCodeField.GetValue(form)=="SCRIPT_STORE_FAILED"&&rawField.GetValue(form).ToString().Contains("BIN_DIR_UNTRUSTED"),
+      "1.2.4.2 T-W3: restore SCRIPT_STORE_FAILED is unmasked in UI and preserves BIN_DIR_UNTRUSTED detail in raw log");
+
+     var prevUnconf=new AssistedResult(AssistedOutcome.RecoveryRequired,"PREVIOUS_CHILD_OR_RECOVERY_UNCONFIRMED",true,"NONE",null);
+     form.PresentRecoveryRequired("restore",prevUnconf,false,ownerJ);
+     Check((string)lastCodeField.GetValue(form)=="PREVIOUS_CHILD_OR_RECOVERY_UNCONFIRMED",
+      "1.2.4.2 T-W3: PREVIOUS_CHILD_OR_RECOVERY_UNCONFIRMED surfaces real code instead of timeout");
+
+     var realTimeout=new AssistedResult(AssistedOutcome.RecoveryRequired,"DISABLE_CHILD_UNCONFIRMED",true,"NONE","{\"Code\":\"ENGINE_TIMEOUT\"}");
+     form.PresentRecoveryRequired("restore",realTimeout,false,ownerJ);
+     Check((string)lastCodeField.GetValue(form)=="RESTORE_UNCONFIRMED"&&form.DetailsText.Contains("ENGINE_TIMEOUT"),
+      "1.2.4.2 T-W3: genuine restore timeout keeps RESTORE_UNCONFIRMED while exposing ENGINE_TIMEOUT reason");
+    }
+
+    // T-W4: Prepare() 25s budget + 7s preflight sub-budget leaves time for Bootstrap after dead pins; PrepareReader cold-start deadline; RunAdmittedAdminMutationAsync route params
+    {
+     Check(LiveAssistedBackend.PrepareBudget>=TimeSpan.FromSeconds(25)&&LiveAssistedBackend.PreflightSubBudget<=TimeSpan.FromSeconds(8)&&(LiveAssistedBackend.PrepareBudget-LiveAssistedBackend.PreflightSubBudget)>=TimeSpan.FromSeconds(17),
+      "1.2.4.2 T-W4: Prepare() budget (>=25s) and preflight sub-budget (<=8s) reserve >=17s for Bootstrap");
+     Check(LiveAssistedBackend.OneShotPrepareDeadline>=TimeSpan.FromSeconds(20)&&PrepareReader.ColdStartDeadline>=TimeSpan.FromSeconds(20)&&PrepareReader.DeadlineFor(false)==PrepareReader.ColdStartDeadline&&PrepareReader.DeadlineFor(true)==Program.GuardDeadline,
+      "1.2.4.2 T-W4: OneShotPrepareDeadline and PrepareReader cold-start deadline are >=20s while warm reads keep GuardDeadline");
+     int bootCalls=0;
+     var plan=LiveAssistedBackend.ResolvePreparedAddressesAsync(
+      "https://dns.example.test/dns-query",
+      new[]{"193.233.112.1","193.233.112.2"},
+      null,false,
+      async(pins,tmpl,ct)=>{await Task.Delay(5000,ct);return Array.Empty<string>();},
+      async(tmpl,ct)=>{bootCalls++;await Task.Delay(50,ct);return new[]{"193.233.112.44"};},
+      CancellationToken.None,
+      overallBudget:TimeSpan.FromMilliseconds(1500),
+      preflightSubBudget:TimeSpan.FromMilliseconds(120)).GetAwaiter().GetResult();
+     Check(bootCalls==1&&plan.Source=="found"&&plan.Servers!=null&&plan.Servers.Length==1&&plan.Servers[0]=="193.233.112.44",
+      "1.2.4.2 T-W4: hanging dead-pin preflight is bounded by sub-budget so Bootstrap succeeds within overall Prepare budget");
+     var runAdminM=typeof(Program).GetMethod("RunAdmittedAdminMutationAsync",System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic);
+     var runAdminParams=runAdminM?.GetParameters().Select(p=>p.Name).ToArray()??Array.Empty<string>();
+     Check(runAdminParams.Contains("expectedRevision")&&runAdminParams.Contains("expectedUntilMs")&&runAdminParams.Contains("expectedRouteContext")&&runAdminParams.Contains("expectedRouteDestinations"),
+      "1.2.4.2 T-W4: RunAdmittedAdminMutationAsync accepts expectedRevision, expectedUntilMs, expectedRouteContext, and expectedRouteDestinations");
+    }
+
     form.Close();
    }
   }

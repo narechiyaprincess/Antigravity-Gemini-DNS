@@ -14,6 +14,8 @@ namespace AGDNS {
  // both output pumps. Every capture still asks the script for fresh observations.
  internal sealed class PrepareReader : IAsyncDisposable {
   internal const int ResponseBytes=262144,ErrorBytes=65536;
+  internal static readonly TimeSpan ColdStartDeadline=TimeSpan.FromSeconds(20);
+  internal static TimeSpan DeadlineFor(bool alreadySpawned)=>alreadySpawned?Program.GuardDeadline:ColdStartDeadline;
   static int active,started,drained,requests;
   internal static int Active=>Volatile.Read(ref active);
   internal static int Started=>Volatile.Read(ref started);
@@ -43,7 +45,7 @@ namespace AGDNS {
   internal async Task<string> Capture(CancellationToken ct) {
    if(Volatile.Read(ref disposed))throw new InvalidOperationException("PREPARE_SESSION_CLOSED");
    using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct,stopping.Token);
-   deadline.CancelAfter(Program.GuardDeadline);var token=deadline.Token;
+   deadline.CancelAfter(DeadlineFor(spawned));var token=deadline.Token;
    bool entered=false;
    try {
     await serial.WaitAsync(token).ConfigureAwait(false);entered=true;

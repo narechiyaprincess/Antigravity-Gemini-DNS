@@ -199,18 +199,20 @@ namespace AGDNS {
      Check(!UpdateChecker.TryParseUpdateDescriptor(Mk(16,exp,root).Replace("\"schema\"","\"Schema\""),out _),"OX-05: case-variant descriptor field names are refused (closed schema is exact-case)");
     }
 
-    // O5-03 channel admission: Beta/unknown channel identities fail closed before any staging or network work.
+    // O5-03 channel admission: stable refuses beta/prerelease; opt-in beta admits verified beta/stable updates; unknown channel fail-closes before any network work.
     {
-     var rel=new UpdateCheckResult{State=UpdateState.UpdateAvailable,CurrentVersion="1.2.2",LatestVersion="1.3.0",AssetName="AGDNS-1.3.0-win-x64.zip",AssetUrl="https://github.com/narechiyaprincess/AGDNS/releases/download/v1.3.0/AGDNS-1.3.0-win-x64.zip",ChecksumAssetUrl="https://github.com/narechiyaprincess/AGDNS/releases/download/v1.3.0/SHA256SUMS.txt"};
-     Check(UpdateChecker.UpdateAdmissionRefusal(rel,"beta")=="BETA_READ_ONLY","O5-03: beta channel is read-only in this Stable build");
+     var rel=new UpdateCheckResult{State=UpdateState.UpdateAvailable,CurrentVersion="1.2.2",LatestVersion="1.3.0",Channel="stable",AssetName="AGDNS-1.3.0-win-x64.zip",AssetUrl="https://github.com/narechiyaprincess/AGDNS/releases/download/v1.3.0/AGDNS-1.3.0-win-x64.zip",ChecksumAssetUrl="https://github.com/narechiyaprincess/AGDNS/releases/download/v1.3.0/SHA256SUMS.txt"};
+     var betaRel=new UpdateCheckResult{State=UpdateState.UpdateAvailable,CurrentVersion="1.2.4.2",LatestVersion="1.2.4.3-beta.1",Channel="beta",IsPrerelease=true,AssetName="AGDNS-1.2.4.3-beta.1-win-x64.zip",AssetUrl="https://github.com/narechiyaprincess/AGDNS-beta/releases/download/v1.2.4.3-beta.1/AGDNS-1.2.4.3-beta.1-win-x64.zip",ChecksumAssetUrl="https://github.com/narechiyaprincess/AGDNS-beta/releases/download/v1.2.4.3-beta.1/SHA256SUMS.txt"};
+     Check(UpdateChecker.UpdateAdmissionRefusal(betaRel,"stable")=="BETA_ON_STABLE_CHANNEL","O5-03: stable channel refuses beta/prerelease updates fail-closed");
+     Check(UpdateChecker.UpdateAdmissionRefusal(betaRel,"beta")==""&&UpdateChecker.UpdateAdmissionRefusal(rel,"beta")=="","O5-03: opt-in beta channel admits beta and newer stable releases");
      Check(UpdateChecker.UpdateAdmissionRefusal(rel,"nightly")=="CHANNEL_UNKNOWN","O5-03: unknown channel identity fail-closes");
      Check(UpdateChecker.UpdateAdmissionRefusal(rel,"stable")==""&&UpdateChecker.UpdateAdmissionRefusal(rel,null)=="","O5-03: stable/default channel admits a ready release");
      Check(UpdateChecker.UpdateAdmissionRefusal(new UpdateCheckResult{State=UpdateState.UpToDate},"stable")=="NO_UPDATE_AVAILABLE","O5-03: no update available is refused");
      Check(UpdateChecker.UpdateAdmissionRefusal(new UpdateCheckResult{State=UpdateState.UpdateAvailable},"stable")=="ASSET_UNAVAILABLE","O5-03: update without a selected asset is refused");
      bool netCalled=false;
      var guardHandler=new FakeUpdateHandler((_,__)=>{netCalled=true;return System.Threading.Tasks.Task.FromException<System.Net.Http.HttpResponseMessage>(new InvalidOperationException("network must not be touched"));});
-     var refused=UpdateChecker.DownloadAndStageAsync(rel,null,System.Threading.CancellationToken.None,guardHandler,Path.Combine(Path.GetTempPath(),"agdns-o503-"+Guid.NewGuid().ToString("N")),channel:"beta").GetAwaiter().GetResult();
-     Check(!refused.Ok&&refused.ErrorCode=="BETA_READ_ONLY"&&!netCalled,"O5-03: DownloadAndStageAsync refuses beta channel before any network call");
+     var refusedBetaOnStable=UpdateChecker.DownloadAndStageAsync(betaRel,null,System.Threading.CancellationToken.None,guardHandler,Path.Combine(Path.GetTempPath(),"agdns-o503-"+Guid.NewGuid().ToString("N")),channel:"stable").GetAwaiter().GetResult();
+     Check(!refusedBetaOnStable.Ok&&refusedBetaOnStable.ErrorCode=="BETA_ON_STABLE_CHANNEL"&&!netCalled,"O5-03: DownloadAndStageAsync refuses beta artifact on stable channel before any network call");
      var refusedUnknown=UpdateChecker.DownloadAndStageAsync(rel,null,System.Threading.CancellationToken.None,guardHandler,Path.Combine(Path.GetTempPath(),"agdns-o503-"+Guid.NewGuid().ToString("N")),channel:"nightly").GetAwaiter().GetResult();
      Check(!refusedUnknown.Ok&&refusedUnknown.ErrorCode=="CHANNEL_UNKNOWN"&&!netCalled,"O5-03: DownloadAndStageAsync refuses unknown channel before any network call");
      var betaSettings=new AppSettings{Channel="beta"};

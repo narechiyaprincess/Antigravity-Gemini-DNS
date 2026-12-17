@@ -79,9 +79,9 @@ Assert-Condition ($byId['dns.bezmezhau.com'].template -eq 'https://dns.bezmezhau
 
 Assert-Condition ($byId.ContainsKey('api.magicinfo.art-8443') -and $byId['api.magicinfo.art-8443'].reserve -eq $true -and $byId['api.magicinfo.art-8443'].experimental -eq $true -and ($cat.pending | Where-Object { $_.id -eq 'router.comss.one' -and $_.reason }) -and ($cat.pending | Where-Object { $_.id -eq 'frd4wvnobp.cloudflare-gateway.com' -and $_.reason })) 'T5_C05' 'Alt-port Tier B mirrors are verified in reserve pool (experimental) while unrouted/direct-Google endpoints stay pending with recorded reasons' 'R13-CAT'
 
-$p123 = @{ 'dns.malw.link' = '179.254.166.171,164.5.224.81'; 'dns.bezmezhau.com' = '143.20.64.55,31.58.216.201'; 'sync.bezmezhau.com' = '185.236.10.189' }
+$p123 = @{ 'dns.malw.link' = '179.254.166.171,164.5.224.81'; 'dns.bezmezhau.com' = '143.20.64.55,31.58.216.201'; 'sync.bezmezhau.com' = '178.18.158.197,185.236.10.189' }
 $pinsKept = $true; foreach ($k in $p123.Keys) { if (($byId[$k].servers -join ',') -ne $p123[$k]) { $pinsKept = $false } }
-Assert-Condition $pinsKept 'T5_C06' 'P1/P6 pins are preserved and P16 carries its live-rotated 2026-12-08 pin' 'R13-CAT'
+Assert-Condition $pinsKept 'T5_C06' 'P1/P6 pins are preserved and P16 carries its live-verified dual pins' 'R13-CAT'
 
 $bootstrapped = @('dns.bezmezhau.com', 'free.pereval.top', 'sync.bezmezhau.com', 'pereval.portbuddy.tech', 'dns.dagami.ru', 'dns.magicdns.ru', 'dns.zapret.moe', 'api.magicinfo.art') | ForEach-Object { $byId[$_] }
 $provenance = $true
@@ -218,7 +218,7 @@ $scenario = @{
         (New-Prof 'flaky' $servers2 $goodTls @((Step 80 (New-A $D1 '193.233.112.67')), $timeout) @((Step 90 (New-A $D2 '193.233.112.88')), $timeout)),
         (New-Prof 'partial' $servers2 $goodTls @((Step 70 (New-A $D1 '193.233.112.67'))) @((Step 40 (New-Nx $D2)))),
         (New-Prof 'dead' @('193.233.112.69') @(@{ ok = $false }) @($timeout) @($timeout)),
-        (New-Prof 'shifty' $servers2 $goodTls @((Step 70 (New-A $D1 '193.233.112.67')), (Step 70 (New-A $D1 '193.233.112.68'))) @((Step 70 (New-A $D2 '193.233.112.88')), (Step 70 (New-A $D2 '193.233.112.89')))),
+        (New-Prof 'shifty' $servers2 $goodTls @((Step 70 (New-A $D1 '193.233.112.67')), (Step 70 (New-A $D1 '193.233.112.68'))) @((Step 70 (New-A $D2 '193.233.112.88')), (Step 70 (New-A $D2 '193.233.112.89'))) @{ '193.233.112.68' = $false; '193.233.112.89' = $false }),
         (New-Prof 'blockedtls' $servers2 $goodTls @((Step 70 (New-A $D1 '193.233.112.67'))) @((Step 70 (New-A $D2 '193.233.112.88'))) @{ $D2 = $false })
     )
 }

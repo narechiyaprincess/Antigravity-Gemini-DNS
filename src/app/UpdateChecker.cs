@@ -42,12 +42,176 @@ namespace AGDNS {
   public string ReleaseNotes="";
   public string PublishedUtc="";
   public string RateLimitResetUtc="";
+  public string Channel=UpdateChecker.ChannelStable;
+  public bool IsPrerelease;
   public bool NotModified;
   public bool FromCache;
+  public bool IsBeta=>IsPrerelease||string.Equals(Channel,UpdateChecker.ChannelBeta,StringComparison.OrdinalIgnoreCase);
   public bool CanSelfUpdate=>
    State==UpdateState.UpdateAvailable&&
    !string.IsNullOrWhiteSpace(AssetUrl)&&
    (!string.IsNullOrWhiteSpace(ChecksumAssetUrl)||!string.IsNullOrWhiteSpace(AssetDigestSha256));
+  public bool CanSwitchToStable=>
+   State==UpdateState.AheadOfRelease&&
+   !IsBeta&&
+   !string.IsNullOrWhiteSpace(CurrentVersion)&&
+   UpdateChecker.IsPrereleaseVersion(CurrentVersion)&&
+   !UpdateChecker.IsPrereleaseVersion(LatestVersion)&&
+   !string.IsNullOrWhiteSpace(AssetUrl)&&
+   (!string.IsNullOrWhiteSpace(ChecksumAssetUrl)||!string.IsNullOrWhiteSpace(AssetDigestSha256));
+ }
+
+ public enum UpdateFeedKind {
+  GitHubLatestRelease,
+  GitHubReleasesList,
+  StaticJsonManifest
+ }
+
+ public interface IUpdateFeed {
+  string Channel { get; }
+  UpdateFeedKind Kind { get; }
+  string FeedUrl { get; }
+  string ReleasePageUrl { get; }
+  bool AllowPrerelease { get; }
+  bool IsBetaOnlyRepo { get; }
+  string WebLatestUrl { get; }
+  string WebAtomUrl { get; }
+  string SafeReleaseUrl(string url);
+  string SafeDownloadUrl(string url);
+  bool IsSafeApiRedirectUri(Uri uri);
+  bool IsSafeAssetRedirectUri(Uri uri);
+ }
+
+ public sealed class UpdateChannelFeed:IUpdateFeed {
+  readonly string[] allowedHosts;
+  readonly string[] allowedReleasePaths;
+  readonly string[] allowedReleasePrefixes;
+  readonly string[] allowedDownloadPrefixes;
+  readonly string[] allowedApiHosts;
+  readonly string[] allowedApiPrefixes;
+  readonly string[] allowedRedirectHosts;
+
+  public string Channel { get; }
+  public UpdateFeedKind Kind { get; }
+  public string FeedUrl { get; }
+  public string ReleasePageUrl { get; }
+  public bool AllowPrerelease { get; }
+  public bool IsBetaOnlyRepo { get; }
+  public string WebLatestUrl { get; }
+  public string WebAtomUrl { get; }
+
+  internal UpdateChannelFeed(
+   string channel,
+   UpdateFeedKind kind,
+   string feedUrl,
+   string releasePageUrl,
+   bool allowPrerelease,
+   string[] allowedHosts,
+   string[] allowedReleasePaths,
+   string[] allowedReleasePrefixes,
+   string[] allowedDownloadPrefixes,
+   string[] allowedApiHosts,
+   string[] allowedApiPrefixes,
+   string[] allowedRedirectHosts,
+   bool isBetaOnlyRepo=false,
+   string webLatestUrl="",
+   string webAtomUrl=""
+  ) {
+   Channel=UpdateChecker.NormalizeChannel(channel);
+   Kind=kind;
+   FeedUrl=feedUrl??"";
+   ReleasePageUrl=releasePageUrl??"";
+   AllowPrerelease=allowPrerelease;
+   IsBetaOnlyRepo=isBetaOnlyRepo;
+   WebLatestUrl=webLatestUrl??"";
+   WebAtomUrl=webAtomUrl??"";
+   this.allowedHosts=allowedHosts??Array.Empty<string>();
+   this.allowedReleasePaths=allowedReleasePaths??Array.Empty<string>();
+   this.allowedReleasePrefixes=allowedReleasePrefixes??Array.Empty<string>();
+   this.allowedDownloadPrefixes=allowedDownloadPrefixes??Array.Empty<string>();
+   this.allowedApiHosts=allowedApiHosts??Array.Empty<string>();
+   this.allowedApiPrefixes=allowedApiPrefixes??Array.Empty<string>();
+   this.allowedRedirectHosts=allowedRedirectHosts??Array.Empty<string>();
+  }
+
+  public string SafeReleaseUrl(string url) {
+   if(!string.IsNullOrWhiteSpace(url)&&Uri.TryCreate(url.Trim(),UriKind.Absolute,out var uri)&&
+      uri.Scheme==Uri.UriSchemeHttps&&string.IsNullOrEmpty(uri.UserInfo)&&uri.Port==443&&
+      allowedHosts.Any(h=>uri.Host.Equals(h,StringComparison.OrdinalIgnoreCase))&&
+      (allowedReleasePaths.Any(p=>uri.AbsolutePath.Equals(p,StringComparison.OrdinalIgnoreCase))||
+       allowedReleasePrefixes.Any(p=>uri.AbsolutePath.StartsWith(p,StringComparison.OrdinalIgnoreCase))))
+    return uri.AbsoluteUri;
+   return ReleasePageUrl;
+  }
+
+  public string SafeDownloadUrl(string url) {
+   if(!string.IsNullOrWhiteSpace(url)&&Uri.TryCreate(url.Trim(),UriKind.Absolute,out var uri)&&
+      uri.Scheme==Uri.UriSchemeHttps&&string.IsNullOrEmpty(uri.UserInfo)&&uri.Port==443&&
+      allowedHosts.Any(h=>uri.Host.Equals(h,StringComparison.OrdinalIgnoreCase))&&
+      allowedDownloadPrefixes.Any(p=>uri.AbsolutePath.StartsWith(p,StringComparison.OrdinalIgnoreCase)))
+    return uri.AbsoluteUri;
+   return "";
+  }
+
+  public bool IsSafeApiRedirectUri(Uri uri) {
+   if(uri==null||!uri.IsAbsoluteUri||uri.Scheme!=Uri.UriSchemeHttps||!string.IsNullOrEmpty(uri.UserInfo)||uri.Port!=443)return false;
+   if(!allowedApiHosts.Any(h=>uri.Host.Equals(h,StringComparison.OrdinalIgnoreCase)))return false;
+   string p=uri.AbsolutePath??"";
+   return allowedApiPrefixes.Any(pref=>p.StartsWith(pref,StringComparison.OrdinalIgnoreCase));
+  }
+
+  public bool IsSafeAssetRedirectUri(Uri uri) {
+   if(uri==null||!uri.IsAbsoluteUri||uri.Scheme!=Uri.UriSchemeHttps||!string.IsNullOrEmpty(uri.UserInfo)||uri.Port!=443)return false;
+   return allowedRedirectHosts.Any(h=>uri.Host.Equals(h,StringComparison.OrdinalIgnoreCase));
+  }
+
+  // Variant B factory: pinned HTTPS static host / R2 / S3 serving beta-manifest.json + binary assets.
+  public static UpdateChannelFeed CreateStaticManifestFeed(string manifestUrl,string releasePageUrl,string allowedHost,string allowedPathPrefix="/") {
+   if(string.IsNullOrWhiteSpace(manifestUrl)||!Uri.TryCreate(manifestUrl.Trim(),UriKind.Absolute,out var mUri)||
+      mUri.Scheme!=Uri.UriSchemeHttps||!string.IsNullOrEmpty(mUri.UserInfo)||mUri.Port!=443)
+    throw new ArgumentException("Manifest URL must be a plain HTTPS (port 443) URI without userinfo.",nameof(manifestUrl));
+   string host=(allowedHost??"").Trim();
+   if(string.IsNullOrWhiteSpace(host)||!mUri.Host.Equals(host,StringComparison.OrdinalIgnoreCase))
+    throw new ArgumentException("Allowed host must match the manifest HTTPS host.",nameof(allowedHost));
+   string pref=string.IsNullOrWhiteSpace(allowedPathPrefix)?"/":allowedPathPrefix.Trim();
+   if(!pref.StartsWith("/",StringComparison.Ordinal))pref="/"+pref;
+   if(!pref.EndsWith("/",StringComparison.Ordinal))pref+="/";
+   if(!mUri.AbsolutePath.StartsWith(pref,StringComparison.OrdinalIgnoreCase)&&!mUri.AbsolutePath.Equals(pref.TrimEnd('/'),StringComparison.OrdinalIgnoreCase))
+    throw new ArgumentException("Manifest URL must live under the allowed path prefix.",nameof(manifestUrl));
+   string safeRel=string.IsNullOrWhiteSpace(releasePageUrl)?UpdateChecker.BetaReleasesPageUrl:releasePageUrl.Trim();
+   return new UpdateChannelFeed(
+    UpdateChecker.ChannelBeta,
+    UpdateFeedKind.StaticJsonManifest,
+    mUri.AbsoluteUri,
+    safeRel,
+    allowPrerelease:true,
+    allowedHosts:new[]{host},
+    allowedReleasePaths:new[]{pref.TrimEnd('/')},
+    allowedReleasePrefixes:new[]{pref},
+    allowedDownloadPrefixes:new[]{pref},
+    allowedApiHosts:new[]{host},
+    allowedApiPrefixes:new[]{pref},
+    allowedRedirectHosts:new[]{host},
+    isBetaOnlyRepo:true);
+  }
+
+  // Main-repository releases feed: sees both GitHub Pre-Releases (urgent beta hotfixes) and final Stable releases in one request.
+  public static UpdateChannelFeed CreateMainRepoPrereleaseFeed()=>new UpdateChannelFeed(
+   UpdateChecker.ChannelBeta,
+   UpdateFeedKind.GitHubReleasesList,
+   UpdateChecker.MainRepoReleasesListApiUrl,
+   UpdateChecker.ReleasesPageUrl,
+   allowPrerelease:true,
+   allowedHosts:new[]{"github.com"},
+   allowedReleasePaths:new[]{"/narechiyaprincess/Antigravity-Gemini-DNS/releases","/narechiyaprincess/AGDNS/releases"},
+   allowedReleasePrefixes:new[]{"/narechiyaprincess/Antigravity-Gemini-DNS/releases/","/narechiyaprincess/AGDNS/releases/"},
+   allowedDownloadPrefixes:new[]{"/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/","/narechiyaprincess/AGDNS/releases/download/"},
+   allowedApiHosts:new[]{"api.github.com"},
+   allowedApiPrefixes:new[]{"/repos/narechiyaprincess/Antigravity-Gemini-DNS/","/repos/narechiyaprincess/AGDNS/","/repositories/"},
+   allowedRedirectHosts:new[]{"github.com","objects.githubusercontent.com","release-assets.githubusercontent.com","github-releases.githubusercontent.com"},
+   isBetaOnlyRepo:false,
+   webLatestUrl:UpdateChecker.LatestReleaseWebUrl,
+   webAtomUrl:UpdateChecker.ReleasesAtomWebUrl);
  }
 
  public sealed class UpdateProgress {
@@ -69,16 +233,27 @@ namespace AGDNS {
  }
 
  public static class UpdateChecker {
+  public const string ChannelStable="stable";
+  public const string ChannelBeta="beta";
   public const string RepoUrl="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS";
   public const string ReleasesPageUrl="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases";
+  public const string LatestReleaseWebUrl="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/latest";
+  public const string ReleasesAtomWebUrl="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases.atom";
   public const string LatestReleaseApiUrl="https://api.github.com/repos/narechiyaprincess/Antigravity-Gemini-DNS/releases/latest";
+  public const string MainRepoReleasesListApiUrl="https://api.github.com/repos/narechiyaprincess/Antigravity-Gemini-DNS/releases?per_page=10";
+  // Optional secondary zero-commit binary-only beta repository (works alongside main-repo Pre-Releases).
+  public const string BetaRepoUrl="https://github.com/narechiyaprincess/AGDNS-beta";
+  public const string BetaReleasesPageUrl="https://github.com/narechiyaprincess/AGDNS-beta/releases";
+  public const string BetaReleasesAtomWebUrl="https://github.com/narechiyaprincess/AGDNS-beta/releases.atom";
+  public const string BetaReleasesApiUrl="https://api.github.com/repos/narechiyaprincess/AGDNS-beta/releases?per_page=10";
   public const string TelegramNewsUrl="https://t.me/sexelysium";
-  public const int DefaultAutoCheckIntervalHours=12;
+  public const int DefaultAutoCheckIntervalHours=6;
   public const int MinAutoCheckIntervalHours=1,MaxAutoCheckIntervalHours=168;
   public static readonly TimeSpan AutoCheckInterval=TimeSpan.FromHours(DefaultAutoCheckIntervalHours);
   public static readonly TimeSpan RequestTimeout=TimeSpan.FromSeconds(10);
   public static readonly TimeSpan DownloadTimeout=TimeSpan.FromMinutes(3);
-  public const int MaxResponseBytes=256*1024;
+  internal static TimeSpan DownloadRetryDelay=TimeSpan.FromMilliseconds(750);
+  public const int MaxResponseBytes=512*1024;
   public const int MaxChecksumBytes=64*1024;
   public const int MaxReleaseNotesBytes=64*1024;
   public const long MaxPackageBytes=150L*1024*1024;
@@ -94,7 +269,17 @@ namespace AGDNS {
    "/narechiyaprincess/Antigravity-Gemini-DNS/releases/",
    "/narechiyaprincess/AGDNS/releases/"
   };
+  static readonly string[] AllowedBetaReleasePathPrefixes={
+   "/narechiyaprincess/AGDNS-beta/releases/",
+   "/narechiyaprincess/Antigravity-Gemini-DNS/releases/",
+   "/narechiyaprincess/AGDNS/releases/"
+  };
   static readonly string[] AllowedDownloadPathPrefixes={
+   "/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/",
+   "/narechiyaprincess/AGDNS/releases/download/"
+  };
+  static readonly string[] AllowedBetaDownloadPathPrefixes={
+   "/narechiyaprincess/AGDNS-beta/releases/download/",
    "/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/",
    "/narechiyaprincess/AGDNS/releases/download/"
   };
@@ -104,9 +289,82 @@ namespace AGDNS {
    "release-assets.githubusercontent.com",
    "github-releases.githubusercontent.com"
   };
+
+  public static readonly UpdateChannelFeed StableFeed=new UpdateChannelFeed(
+   ChannelStable,
+   UpdateFeedKind.GitHubLatestRelease,
+   LatestReleaseApiUrl,
+   ReleasesPageUrl,
+   allowPrerelease:false,
+   allowedHosts:new[]{AllowedReleaseHost},
+   allowedReleasePaths:new[]{"/narechiyaprincess/AGDNS/releases","/narechiyaprincess/Antigravity-Gemini-DNS/releases"},
+   allowedReleasePrefixes:AllowedReleasePathPrefixes,
+   allowedDownloadPrefixes:AllowedDownloadPathPrefixes,
+   allowedApiHosts:new[]{AllowedApiHost},
+   allowedApiPrefixes:new[]{"/repos/narechiyaprincess/Antigravity-Gemini-DNS/","/repos/narechiyaprincess/AGDNS/","/repositories/"},
+   allowedRedirectHosts:AllowedRedirectHosts,
+   isBetaOnlyRepo:false,
+   webLatestUrl:LatestReleaseWebUrl,
+   webAtomUrl:ReleasesAtomWebUrl);
+
+  // Main-repository releases feed (stable + GitHub Pre-Releases) used on the Beta channel out of the box.
+  public static readonly UpdateChannelFeed MainRepoBetaFeed=UpdateChannelFeed.CreateMainRepoPrereleaseFeed();
+
+  // Optional secondary zero-commit binary-only beta repository (narechiyaprincess/AGDNS-beta).
+  // Checked alongside MainRepoBetaFeed on the Beta channel; 404 is ignored gracefully if the repo is not created.
+  public static readonly UpdateChannelFeed BetaFeed=new UpdateChannelFeed(
+   ChannelBeta,
+   UpdateFeedKind.GitHubReleasesList,
+   BetaReleasesApiUrl,
+   BetaReleasesPageUrl,
+   allowPrerelease:true,
+   allowedHosts:new[]{AllowedReleaseHost},
+   allowedReleasePaths:new[]{"/narechiyaprincess/AGDNS-beta/releases","/narechiyaprincess/AGDNS/releases","/narechiyaprincess/Antigravity-Gemini-DNS/releases"},
+   allowedReleasePrefixes:AllowedBetaReleasePathPrefixes,
+   allowedDownloadPrefixes:AllowedBetaDownloadPathPrefixes,
+   allowedApiHosts:new[]{AllowedApiHost},
+   allowedApiPrefixes:new[]{"/repos/narechiyaprincess/AGDNS-beta/","/repos/narechiyaprincess/Antigravity-Gemini-DNS/","/repos/narechiyaprincess/AGDNS/","/repositories/"},
+   allowedRedirectHosts:AllowedRedirectHosts,
+   isBetaOnlyRepo:true,
+   webLatestUrl:"",
+   webAtomUrl:BetaReleasesAtomWebUrl);
+
+  public static bool IsKnownChannel(string raw) {
+   string ch=(raw??"").Trim().ToLowerInvariant();
+   return ch==""||ch==ChannelStable||ch==ChannelBeta;
+  }
+
+  public static string NormalizeChannel(string raw) {
+   return string.Equals((raw??"").Trim(),ChannelBeta,StringComparison.OrdinalIgnoreCase)?ChannelBeta:ChannelStable;
+  }
+
+  public static IUpdateFeed FeedForChannel(string channel,IUpdateFeed betaFeedOverride=null)=>
+   NormalizeChannel(channel)==ChannelBeta?(betaFeedOverride??BetaFeed):StableFeed;
+
   static readonly Regex Sha256HexRx=new Regex("^[a-fA-F0-9]{64}$",RegexOptions.Compiled);
   static readonly Regex StageDirNameRx=new Regex("^stage-[a-f0-9]{32}$",RegexOptions.Compiled|RegexOptions.IgnoreCase);
   static readonly Regex TrailingNumRx=new Regex("^([^0-9]+)([0-9]+)$",RegexOptions.Compiled);
+  static readonly Regex PrereleaseIdentRx=new Regex("^[0-9A-Za-z-]+$",RegexOptions.Compiled);
+  static readonly TimeSpan HtmlParseTimeout=TimeSpan.FromMilliseconds(500);
+  static readonly Regex ExpandedLiRx=new Regex("<li\\b[^>]*>([\\s\\S]*?)</li>",RegexOptions.Compiled|RegexOptions.IgnoreCase,HtmlParseTimeout);
+  static readonly Regex DownloadHrefRx=new Regex("href\\s*=\\s*[\"']([^\"']+/releases/download/[^\"'#?]+)[\"']",RegexOptions.Compiled|RegexOptions.IgnoreCase,HtmlParseTimeout);
+  static readonly Regex Sha256DigestInHtmlRx=new Regex("sha256:([a-fA-F0-9]{64})",RegexOptions.Compiled|RegexOptions.IgnoreCase,HtmlParseTimeout);
+  static readonly Regex ApproxSizeInHtmlRx=new Regex(">\\s*([0-9]+(?:\\.[0-9]+)?)\\s*(Bytes|B|KB|MB|GB)\\s*<",RegexOptions.Compiled|RegexOptions.IgnoreCase,HtmlParseTimeout);
+  static readonly Regex AtomEntryRx=new Regex("<entry\\b[^>]*>([\\s\\S]*?)</entry>",RegexOptions.Compiled|RegexOptions.IgnoreCase,HtmlParseTimeout);
+  static readonly Regex AtomLinkHrefRx=new Regex("<link\\b[^>]*\\bhref\\s*=\\s*[\"']([^\"']+)[\"'][^>]*>",RegexOptions.Compiled|RegexOptions.IgnoreCase,HtmlParseTimeout);
+  static readonly Regex AtomTitleRx=new Regex("<title\\b[^>]*>([\\s\\S]*?)</title>",RegexOptions.Compiled|RegexOptions.IgnoreCase,HtmlParseTimeout);
+  static readonly Regex AtomUpdatedRx=new Regex("<updated\\b[^>]*>([\\s\\S]*?)</updated>",RegexOptions.Compiled|RegexOptions.IgnoreCase,HtmlParseTimeout);
+  static readonly Regex AtomContentRx=new Regex("<content\\b[^>]*>([\\s\\S]*?)</content>",RegexOptions.Compiled|RegexOptions.IgnoreCase,HtmlParseTimeout);
+  static readonly Regex HtmlImgRx=new Regex("<img\\b[^>]*>",RegexOptions.Compiled|RegexOptions.IgnoreCase,HtmlParseTimeout);
+  static readonly Regex HtmlHeadingRx=new Regex("<h[1-6]\\b[^>]*>([\\s\\S]*?)</h[1-6]>",RegexOptions.Compiled|RegexOptions.IgnoreCase,HtmlParseTimeout);
+  static readonly Regex HtmlLiRx=new Regex("<li\\b[^>]*>([\\s\\S]*?)</li>",RegexOptions.Compiled|RegexOptions.IgnoreCase,HtmlParseTimeout);
+  static readonly Regex HtmlAnchorRx=new Regex("<a\\b[^>]*\\bhref\\s*=\\s*[\"']([^\"']+)[\"'][^>]*>([\\s\\S]*?)</a>",RegexOptions.Compiled|RegexOptions.IgnoreCase,HtmlParseTimeout);
+  static readonly Regex HtmlBreakRx=new Regex("(?:<br\\s*/?>|</p>|</blockquote>|</div>|</tr>)",RegexOptions.Compiled|RegexOptions.IgnoreCase,HtmlParseTimeout);
+  static readonly Regex HtmlTagRx=new Regex("<[^>]+>",RegexOptions.Compiled,HtmlParseTimeout);
+  static readonly Regex MultiBlankLinesRx=new Regex("\\n{3,}",RegexOptions.Compiled,HtmlParseTimeout);
+  // In-memory 404 cache for the optional secondary AGDNS-beta repository (live traffic only; bypassed when test handlers/overrides are provided).
+  static long _defaultBetaRepoMissingUntilUtcTicks;
+  static readonly TimeSpan DefaultBetaRepoMissingTtl=TimeSpan.FromHours(1);
 
   public static string UpdatesRootDir=>Path.Combine(AppSettings.UserDataDir,"updates");
   public static string ProtectedUpdatesRootDir=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),AppIdentity.StorageName,"updates");
@@ -128,9 +386,17 @@ namespace AGDNS {
    if(dash>=0){
     prerelease=s.Substring(dash+1).Trim();
     s=s.Substring(0,dash);
+    if(string.IsNullOrEmpty(prerelease))return false;
+    string[] preSegs=prerelease.Split('.');
+    for(int i=0;i<preSegs.Length;i++){
+     if(preSegs[i].Length==0||!PrereleaseIdentRx.IsMatch(preSegs[i])){
+      parts=null;prerelease="";return false;
+     }
+    }
    }
    if(string.IsNullOrEmpty(s))return false;
    string[] segs=s.Split('.');
+   if(segs.Length<2||segs.Length>4){parts=null;prerelease="";return false;}
    parts=new int[segs.Length];
    for(int i=0;i<segs.Length;i++){
     if(segs[i].Length==0||!int.TryParse(segs[i],NumberStyles.None,CultureInfo.InvariantCulture,out int n)||n<0){
@@ -140,6 +406,8 @@ namespace AGDNS {
    }
    return true;
   }
+
+  public static bool IsPrereleaseVersion(string raw)=>TryParseVersion(raw,out _,out string pre)&&!string.IsNullOrEmpty(pre);
 
   static int ComparePrereleaseIdentifier(string a,string b) {
    bool numA=ulong.TryParse(a,NumberStyles.None,CultureInfo.InvariantCulture,out ulong na);
@@ -220,18 +488,26 @@ namespace AGDNS {
   public static UpdateCheckResult FromCache(AppSettings settings,string currentVersion) {
    string cur=NormalizeVersion(currentVersion);
    if(settings==null||string.IsNullOrWhiteSpace(settings.LastUpdateCheckUtc)||string.IsNullOrWhiteSpace(settings.LastUpdateLatestVersion))
-    return new UpdateCheckResult{State=UpdateState.NotChecked,CurrentVersion=cur};
+    return new UpdateCheckResult{State=UpdateState.NotChecked,CurrentVersion=cur,Channel=NormalizeChannel(settings?.Channel)};
+   string activeChannel=NormalizeChannel(settings.Channel);
+   string cachedChannel=string.IsNullOrWhiteSpace(settings.LastUpdateChannel)?ChannelStable:NormalizeChannel(settings.LastUpdateChannel);
+   if(!string.Equals(activeChannel,cachedChannel,StringComparison.OrdinalIgnoreCase))
+    return new UpdateCheckResult{State=UpdateState.NotChecked,CurrentVersion=cur,Channel=activeChannel};
    if(!DateTime.TryParse(settings.LastUpdateCheckUtc,CultureInfo.InvariantCulture,DateTimeStyles.RoundtripKind,out DateTime checkedUtc))
-    return new UpdateCheckResult{State=UpdateState.NotChecked,CurrentVersion=cur};
+    return new UpdateCheckResult{State=UpdateState.NotChecked,CurrentVersion=cur,Channel=activeChannel};
    if(checkedUtc.Kind!=DateTimeKind.Utc)checkedUtc=checkedUtc.ToUniversalTime();
-   var evaluated=EvaluateVersions(cur,settings.LastUpdateLatestVersion,settings.LastUpdateReleaseUrl,checkedUtc);
-   if(evaluated.State==UpdateState.Error)return new UpdateCheckResult{State=UpdateState.NotChecked,CurrentVersion=cur};
+   var evaluated=EvaluateVersions(cur,settings.LastUpdateLatestVersion,SafeReleaseUrl(settings.LastUpdateReleaseUrl,activeChannel),checkedUtc);
+   if(evaluated.State==UpdateState.Error)return new UpdateCheckResult{State=UpdateState.NotChecked,CurrentVersion=cur,Channel=activeChannel};
+   bool isPre=settings.LastUpdateIsPrerelease||IsPrereleaseVersion(evaluated.LatestVersion);
+   if(activeChannel==ChannelStable&&isPre)return new UpdateCheckResult{State=UpdateState.NotChecked,CurrentVersion=cur,Channel=activeChannel};
+   evaluated.IsPrerelease=isPre;
    evaluated.AssetName=(settings.LastUpdateAssetName??"").Trim();
-   evaluated.AssetUrl=SafeDownloadUrl(settings.LastUpdateAssetUrl);
+   evaluated.AssetUrl=SafeDownloadUrl(settings.LastUpdateAssetUrl,activeChannel);
    evaluated.AssetSize=settings.LastUpdateAssetSize>0&&settings.LastUpdateAssetSize<=MaxPackageBytes?settings.LastUpdateAssetSize:0;
    evaluated.AssetDigestSha256=NormalizeDigestSha256(settings.LastUpdateAssetDigestSha256);
    evaluated.ChecksumAssetName=(settings.LastUpdateChecksumName??"").Trim();
-   evaluated.ChecksumAssetUrl=SafeDownloadUrl(settings.LastUpdateChecksumUrl);
+   evaluated.ChecksumAssetUrl=SafeDownloadUrl(settings.LastUpdateChecksumUrl,activeChannel);
+   evaluated.Channel=(isPre||IsFromSecondaryBetaFeed(evaluated,null))?ChannelBeta:ChannelStable;
    evaluated.ETag=(settings.LastUpdateETag??"").Trim();
    evaluated.ReleaseName=(settings.LastUpdateReleaseName??"").Trim();
    evaluated.ReleaseNotes=NormalizeReleaseNotes(settings.LastUpdateReleaseNotes);
@@ -240,15 +516,16 @@ namespace AGDNS {
    return evaluated;
   }
 
-  public static UpdateCheckResult EvaluateVersions(string currentVersion,string latestTag,string releaseUrl,DateTime? checkedUtc) {
+  public static UpdateCheckResult EvaluateVersions(string currentVersion,string latestTag,string releaseUrl,DateTime? checkedUtc,string channel=null) {
    string cur=NormalizeVersion(currentVersion);
    string lat=NormalizeVersion(latestTag);
-   string url=SafeReleaseUrl(releaseUrl);
+   string url=SafeReleaseUrl(releaseUrl,channel);
    if(!TryParseVersion(cur,out _,out _)||!TryParseVersion(lat,out _,out _))
-    return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,LatestVersion=lat,ReleaseUrl=url,CheckedUtc=checkedUtc,ErrorCode="INVALID_VERSION"};
+    return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,LatestVersion=lat,ReleaseUrl=url,CheckedUtc=checkedUtc,ErrorCode="INVALID_VERSION",Channel=NormalizeChannel(channel)};
    int cmp=CompareVersions(cur,lat);
    UpdateState state=cmp<0?UpdateState.UpdateAvailable:cmp==0?UpdateState.UpToDate:UpdateState.AheadOfRelease;
-   return new UpdateCheckResult{State=state,CurrentVersion=cur,LatestVersion=lat,ReleaseUrl=url,CheckedUtc=checkedUtc};
+   bool isPre=IsPrereleaseVersion(lat);
+   return new UpdateCheckResult{State=state,CurrentVersion=cur,LatestVersion=lat,ReleaseUrl=url,CheckedUtc=checkedUtc,Channel=isPre?ChannelBeta:NormalizeChannel(channel),IsPrerelease=isPre};
   }
 
   sealed class ReleaseAssetCandidate {
@@ -270,20 +547,8 @@ namespace AGDNS {
    return low.Contains("source")||low.Contains("-src")||low.Contains("tests")||low.Contains("symbols")||low.Contains(".pdb")||low.Contains("arm64")||low.Contains("win-x86");
   }
 
-  static void PopulateReleaseAssets(JsonElement root,UpdateCheckResult result) {
-   if(result==null||!root.TryGetProperty("assets",out var assetsEl)||assetsEl.ValueKind!=JsonValueKind.Array)return;
-   var assets=new List<ReleaseAssetCandidate>();
-   foreach(var a in assetsEl.EnumerateArray()){
-    if(a.ValueKind!=JsonValueKind.Object)continue;
-    string name=a.TryGetProperty("name",out var n)&&n.ValueKind==JsonValueKind.String?(n.GetString()??"").Trim():"";
-    string dl=a.TryGetProperty("browser_download_url",out var u)&&u.ValueKind==JsonValueKind.String?(u.GetString()??"").Trim():"";
-    long size=a.TryGetProperty("size",out var sz)&&sz.ValueKind==JsonValueKind.Number&&sz.TryGetInt64(out long sv)?sv:0;
-    string digest=a.TryGetProperty("digest",out var dg)&&dg.ValueKind==JsonValueKind.String?NormalizeDigestSha256(dg.GetString()):"";
-    string safeDl=SafeDownloadUrl(dl);
-    if(string.IsNullOrEmpty(name)||string.IsNullOrEmpty(safeDl))continue;
-    assets.Add(new ReleaseAssetCandidate{Name=name,Url=safeDl,Size=size,DigestSha256=digest});
-   }
-   if(assets.Count==0)return;
+  static void SelectReleaseAssets(List<ReleaseAssetCandidate> assets,UpdateCheckResult result) {
+   if(result==null||assets==null||assets.Count==0)return;
    string exactZip="AGDNS-"+result.LatestVersion+"-win-x64.zip";
    string exactExe="AGDNS-"+result.LatestVersion+"-win-x64.exe";
    // Legacy asset names (AntigravityGeminiDns-*) stay acceptable during the rename transition: an old build
@@ -319,6 +584,185 @@ namespace AGDNS {
    }
   }
 
+  static void PopulateReleaseAssets(JsonElement root,UpdateCheckResult result,string channel=null,IUpdateFeed feed=null) {
+   if(result==null||!root.TryGetProperty("assets",out var assetsEl)||assetsEl.ValueKind!=JsonValueKind.Array)return;
+   var assets=new List<ReleaseAssetCandidate>();
+   foreach(var a in assetsEl.EnumerateArray()){
+    if(a.ValueKind!=JsonValueKind.Object)continue;
+    string name=a.TryGetProperty("name",out var n)&&n.ValueKind==JsonValueKind.String?(n.GetString()??"").Trim():"";
+    string dl=a.TryGetProperty("browser_download_url",out var u)&&u.ValueKind==JsonValueKind.String?(u.GetString()??"").Trim():"";
+    long size=a.TryGetProperty("size",out var sz)&&sz.ValueKind==JsonValueKind.Number&&sz.TryGetInt64(out long sv)?sv:0;
+    string digest=a.TryGetProperty("digest",out var dg)&&dg.ValueKind==JsonValueKind.String?NormalizeDigestSha256(dg.GetString()):"";
+    string safeDl=SafeDownloadUrl(dl,channel,feed);
+    if(string.IsNullOrEmpty(name)||string.IsNullOrEmpty(safeDl))continue;
+    assets.Add(new ReleaseAssetCandidate{Name=name,Url=safeDl,Size=size,DigestSha256=digest});
+   }
+   SelectReleaseAssets(assets,result);
+  }
+
+  static long TryParseApproxAssetSize(string htmlChunk) {
+   if(string.IsNullOrEmpty(htmlChunk))return 0;
+   try{
+    var m=ApproxSizeInHtmlRx.Match(htmlChunk);
+    if(!m.Success)return 0;
+    if(!double.TryParse(m.Groups[1].Value,NumberStyles.Float,CultureInfo.InvariantCulture,out double v)||v<=0||double.IsNaN(v)||double.IsInfinity(v))return 0;
+    string unit=m.Groups[2].Value.ToUpperInvariant();
+    double mul=unit switch{"GB"=>1024d*1024d*1024d,"MB"=>1024d*1024d,"KB"=>1024d,_=>1d};
+    double bytes=v*mul;
+    if(bytes<=0||bytes>MaxPackageBytes)return 0;
+    return (long)Math.Round(bytes);
+   }catch{return 0;}
+  }
+
+  static string ResolveGitHubDownloadHref(string rawHref) {
+   if(string.IsNullOrWhiteSpace(rawHref))return "";
+   string decoded=WebUtility.HtmlDecode(rawHref).Trim();
+   if(decoded.StartsWith("/",StringComparison.Ordinal))return "https://github.com"+decoded;
+   return decoded;
+  }
+
+  static string ExtractAssetNameFromUrl(string url) {
+   if(!Uri.TryCreate(url,UriKind.Absolute,out var uri))return "";
+   string seg=uri.AbsolutePath;
+   int slash=seg.LastIndexOf('/');
+   if(slash<0||slash>=seg.Length-1)return "";
+   try{return Uri.UnescapeDataString(seg.Substring(slash+1)).Trim();}
+   catch{return seg.Substring(slash+1).Trim();}
+  }
+
+  // Parses GitHub's /releases/expanded_assets/<tag> HTML fragment without System.Xml, enforcing the same
+  // pinned download URL allowlist and duplicate-name collision guard as the JSON API path.
+  public static void ParseExpandedAssetsHtml(string html,UpdateCheckResult result,IUpdateFeed feed=null) {
+   if(string.IsNullOrWhiteSpace(html)||result==null)return;
+   var activeFeed=feed??FeedForChannel(result.Channel);
+   var assets=new List<ReleaseAssetCandidate>();
+   try{
+    foreach(Match li in ExpandedLiRx.Matches(html)){
+     string chunk=li.Groups[1].Value;
+     var hm=DownloadHrefRx.Match(chunk);
+     if(!hm.Success)continue;
+     string fullUrl=ResolveGitHubDownloadHref(hm.Groups[1].Value);
+     string safeDl=SafeDownloadUrl(fullUrl,activeFeed.Channel,activeFeed);
+     if(string.IsNullOrEmpty(safeDl))continue;
+     string name=ExtractAssetNameFromUrl(safeDl);
+     if(string.IsNullOrEmpty(name))continue;
+     var shas=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+     foreach(Match sm in Sha256DigestInHtmlRx.Matches(chunk)){
+      string norm=NormalizeDigestSha256(sm.Groups[1].Value);
+      if(!string.IsNullOrEmpty(norm))shas.Add(norm);
+     }
+     // Accept an inline HTML digest only when every sha256: mention inside this asset row agrees.
+     string digest=shas.Count==1?shas.First():"";
+     long size=TryParseApproxAssetSize(chunk);
+     assets.Add(new ReleaseAssetCandidate{Name=name,Url=safeDl,Size=size,DigestSha256=digest});
+    }
+    if(assets.Count==0){
+     foreach(Match hm in DownloadHrefRx.Matches(html)){
+      string fullUrl=ResolveGitHubDownloadHref(hm.Groups[1].Value);
+      string safeDl=SafeDownloadUrl(fullUrl,activeFeed.Channel,activeFeed);
+      if(string.IsNullOrEmpty(safeDl))continue;
+      string name=ExtractAssetNameFromUrl(safeDl);
+      if(string.IsNullOrEmpty(name))continue;
+      assets.Add(new ReleaseAssetCandidate{Name=name,Url=safeDl});
+     }
+    }
+   }catch(RegexMatchTimeoutException){return;}
+   SelectReleaseAssets(assets,result);
+  }
+
+  static bool TryExtractTagAndRepoPrefix(Uri uri,out string repoPrefix,out string tag) {
+   repoPrefix="";tag="";
+   if(uri==null||!uri.IsAbsoluteUri)return false;
+   string path=uri.AbsolutePath??"";
+   const string marker="/releases/tag/";
+   int idx=path.IndexOf(marker,StringComparison.OrdinalIgnoreCase);
+   if(idx<=0)return false;
+   string tail=path.Substring(idx+marker.Length).Trim('/');
+   if(string.IsNullOrEmpty(tail)||tail.Contains('/'))return false;
+   try{tag=Uri.UnescapeDataString(tail).Trim();}
+   catch{tag=tail.Trim();}
+   if(string.IsNullOrEmpty(tag))return false;
+   repoPrefix=path.Substring(0,idx);
+   return true;
+  }
+
+  static string AtomHtmlToReleaseNotes(string rawAtomContent) {
+   if(string.IsNullOrWhiteSpace(rawAtomContent))return "";
+   try{
+    string html=WebUtility.HtmlDecode(rawAtomContent);
+    html=HtmlImgRx.Replace(html,"");
+    html=HtmlHeadingRx.Replace(html,m=>"\n### "+HtmlTagRx.Replace(m.Groups[1].Value,"").Trim()+"\n");
+    html=HtmlLiRx.Replace(html,m=>"\n- "+HtmlTagRx.Replace(m.Groups[1].Value,"").Trim());
+    html=HtmlAnchorRx.Replace(html,m=>{
+     string href=WebUtility.HtmlDecode(m.Groups[1].Value).Trim();
+     string text=HtmlTagRx.Replace(m.Groups[2].Value,"").Trim();
+     if(string.IsNullOrEmpty(text))return href;
+     if(string.IsNullOrEmpty(href)||text.Contains(href,StringComparison.OrdinalIgnoreCase))return text;
+     return text;
+    });
+    html=HtmlBreakRx.Replace(html,"\n");
+    string plain=WebUtility.HtmlDecode(HtmlTagRx.Replace(html,""));
+    plain=plain.Replace("\r\n","\n").Replace("\r","\n");
+    plain=MultiBlankLinesRx.Replace(plain,"\n\n");
+    return NormalizeReleaseNotes(plain);
+   }catch{return "";}
+  }
+
+  // Parses GitHub's /releases.atom feed without System.Xml (keeping Release EXE lean and rejecting DTD/XXE).
+  public static UpdateCheckResult ParseGitHubReleasesAtom(string xml,string currentVersion,DateTime utcNow,IUpdateFeed feed,out string winningTag,out string winningRepoPrefix,string exactTagFilter=null) {
+   winningTag="";winningRepoPrefix="";
+   string cur=NormalizeVersion(currentVersion);
+   var activeFeed=feed??StableFeed;
+   string normCh=activeFeed.Channel;
+   if(string.IsNullOrWhiteSpace(xml))
+    return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="INVALID_RESPONSE",Channel=normCh};
+   if(xml.IndexOf("<!DOCTYPE",StringComparison.OrdinalIgnoreCase)>=0||xml.IndexOf("<!ENTITY",StringComparison.OrdinalIgnoreCase)>=0)
+    return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="INVALID_RESPONSE",Channel=normCh};
+   UpdateCheckResult best=null;
+   try{
+    foreach(Match em in AtomEntryRx.Matches(xml)){
+     string entry=em.Groups[1].Value;
+     string matchedHref="";
+     foreach(Match lm in AtomLinkHrefRx.Matches(entry)){
+      string candidate=WebUtility.HtmlDecode(lm.Groups[1].Value).Trim();
+      if(candidate.IndexOf("/releases/tag/",StringComparison.OrdinalIgnoreCase)>=0){
+       matchedHref=candidate;
+       break;
+      }
+     }
+     if(string.IsNullOrEmpty(matchedHref))continue;
+     string safeHref=activeFeed.SafeReleaseUrl(matchedHref);
+     if(!string.Equals(safeHref,matchedHref,StringComparison.OrdinalIgnoreCase))continue;
+     if(!Uri.TryCreate(safeHref,UriKind.Absolute,out var tagUri))continue;
+     if(!TryExtractTagAndRepoPrefix(tagUri,out string repoPrefix,out string tag))continue;
+     if(!string.IsNullOrEmpty(exactTagFilter)&&!string.Equals(NormalizeVersion(tag),NormalizeVersion(exactTagFilter),StringComparison.OrdinalIgnoreCase))continue;
+     bool tagIsPre=IsPrereleaseVersion(tag);
+     if(!activeFeed.AllowPrerelease&&tagIsPre)continue;
+     var evaluated=EvaluateVersions(cur,tag,safeHref,utcNow,normCh);
+     if(evaluated.State==UpdateState.Error||string.IsNullOrWhiteSpace(evaluated.LatestVersion))continue;
+     evaluated.IsPrerelease=tagIsPre||activeFeed.IsBetaOnlyRepo;
+     evaluated.Channel=(evaluated.IsPrerelease||activeFeed.IsBetaOnlyRepo)?ChannelBeta:ChannelStable;
+     var tm=AtomTitleRx.Match(entry);
+     if(tm.Success)evaluated.ReleaseName=WebUtility.HtmlDecode(tm.Groups[1].Value).Trim();
+     var um=AtomUpdatedRx.Match(entry);
+     if(um.Success)evaluated.PublishedUtc=NormalizePublishedUtc(WebUtility.HtmlDecode(um.Groups[1].Value));
+     var cm=AtomContentRx.Match(entry);
+     if(cm.Success)evaluated.ReleaseNotes=AtomHtmlToReleaseNotes(cm.Groups[1].Value);
+     if(best==null){
+      best=evaluated;winningTag=tag;winningRepoPrefix=repoPrefix;
+      continue;
+     }
+     int cmp=CompareVersions(evaluated.LatestVersion,best.LatestVersion);
+     if(cmp>0||(cmp==0&&!evaluated.IsPrerelease&&best.IsPrerelease)){
+      best=evaluated;winningTag=tag;winningRepoPrefix=repoPrefix;
+     }
+    }
+   }catch(RegexMatchTimeoutException){
+    return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="INVALID_RESPONSE",Channel=normCh};
+   }
+   return best??new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="NO_RELEASE",Channel=normCh};
+  }
+
   static string NormalizeReleaseNotes(string raw) {
    if(string.IsNullOrEmpty(raw))return "";
    string s=raw.Replace("\r\n","\n").Replace("\r","\n").Replace("\n","\r\n").Trim();
@@ -342,57 +786,152 @@ namespace AGDNS {
    return dt.ToString("O",CultureInfo.InvariantCulture);
   }
 
-  public static UpdateCheckResult ParseGitHubReleaseJson(string json,string currentVersion,DateTime utcNow) {
+  public static UpdateCheckResult ParseGitHubReleaseJson(string json,string currentVersion,DateTime utcNow)=>
+   ParseGitHubReleaseJson(json,currentVersion,utcNow,ChannelStable,null);
+
+  public static UpdateCheckResult ParseGitHubReleaseJson(string json,string currentVersion,DateTime utcNow,string channel,IUpdateFeed feed=null) {
    string cur=NormalizeVersion(currentVersion);
+   string normCh=NormalizeChannel(channel);
+   var activeFeed=feed??FeedForChannel(normCh);
    if(string.IsNullOrWhiteSpace(json))
-    return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="INVALID_RESPONSE"};
+    return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="INVALID_RESPONSE",Channel=normCh};
    try {
     using var doc=JsonDocument.Parse(json);
     var root=doc.RootElement;
     if(root.ValueKind!=JsonValueKind.Object)
-     return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="INVALID_RESPONSE"};
-    bool isDraft=root.TryGetProperty("draft",out var d)&&d.ValueKind==JsonValueKind.True;
-    bool isPre=root.TryGetProperty("prerelease",out var p)&&p.ValueKind==JsonValueKind.True;
-    if(isDraft||isPre)
-     return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="NO_STABLE_RELEASE"};
-    string tag=root.TryGetProperty("tag_name",out var t)&&t.ValueKind==JsonValueKind.String?t.GetString():null;
-    if(string.IsNullOrWhiteSpace(tag))
-     return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="INVALID_RESPONSE"};
-    string htmlUrl=root.TryGetProperty("html_url",out var u)&&u.ValueKind==JsonValueKind.String?u.GetString():null;
-    var evaluated=EvaluateVersions(cur,tag,htmlUrl,utcNow);
-    if(evaluated.State!=UpdateState.Error){
-     PopulateReleaseAssets(root,evaluated);
-     evaluated.ReleaseName=root.TryGetProperty("name",out var nm)&&nm.ValueKind==JsonValueKind.String?(nm.GetString()??"").Trim():"";
-     evaluated.ReleaseNotes=root.TryGetProperty("body",out var bd)&&bd.ValueKind==JsonValueKind.String?NormalizeReleaseNotes(bd.GetString()):"";
-     evaluated.PublishedUtc=root.TryGetProperty("published_at",out var pa)&&pa.ValueKind==JsonValueKind.String?NormalizePublishedUtc(pa.GetString()):"";
-    }
-    return evaluated;
+     return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="INVALID_RESPONSE",Channel=normCh};
+    return ParseGitHubReleaseElement(root,cur,utcNow,normCh,activeFeed);
    }catch(JsonException){
-    return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="INVALID_RESPONSE"};
+    return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="INVALID_RESPONSE",Channel=normCh};
    }
   }
 
-  public static string SafeReleaseUrl(string url) {
-   if(!string.IsNullOrWhiteSpace(url)&&Uri.TryCreate(url.Trim(),UriKind.Absolute,out var uri)&&
-    uri.Scheme==Uri.UriSchemeHttps&&string.IsNullOrEmpty(uri.UserInfo)&&uri.Port==443&&
-    uri.Host.Equals(AllowedReleaseHost,StringComparison.OrdinalIgnoreCase)&&
-    (uri.AbsolutePath.Equals("/narechiyaprincess/AGDNS/releases",StringComparison.OrdinalIgnoreCase)||
-     uri.AbsolutePath.Equals("/narechiyaprincess/Antigravity-Gemini-DNS/releases",StringComparison.OrdinalIgnoreCase)||
-     AllowedReleasePathPrefixes.Any(p=>uri.AbsolutePath.StartsWith(p,StringComparison.OrdinalIgnoreCase))))
-    return uri.AbsoluteUri;
-   return ReleasesPageUrl;
+  static UpdateCheckResult ParseGitHubReleaseElement(JsonElement root,string cur,DateTime utcNow,string normCh,IUpdateFeed feed) {
+   bool isDraft=root.TryGetProperty("draft",out var d)&&d.ValueKind==JsonValueKind.True;
+   bool isPre=root.TryGetProperty("prerelease",out var p)&&p.ValueKind==JsonValueKind.True;
+   bool allowPre=feed!=null?feed.AllowPrerelease:(normCh==ChannelBeta);
+   if(isDraft||(!allowPre&&isPre))
+    return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="NO_STABLE_RELEASE",Channel=normCh};
+   string tag=root.TryGetProperty("tag_name",out var t)&&t.ValueKind==JsonValueKind.String?t.GetString():null;
+   if(string.IsNullOrWhiteSpace(tag))
+    return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="INVALID_RESPONSE",Channel=normCh};
+   bool tagIsPre=IsPrereleaseVersion(tag);
+   if(!allowPre&&tagIsPre)
+    return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="NO_STABLE_RELEASE",Channel=normCh};
+   string htmlUrl=root.TryGetProperty("html_url",out var u)&&u.ValueKind==JsonValueKind.String?u.GetString():null;
+   string safeHtml=feed!=null?feed.SafeReleaseUrl(htmlUrl):SafeReleaseUrl(htmlUrl,normCh);
+   var evaluated=EvaluateVersions(cur,tag,safeHtml,utcNow,normCh);
+   if(evaluated.State!=UpdateState.Error){
+    evaluated.IsPrerelease=isPre||tagIsPre;
+    evaluated.Channel=(evaluated.IsPrerelease||(feed!=null&&feed.IsBetaOnlyRepo))?ChannelBeta:ChannelStable;
+    PopulateReleaseAssets(root,evaluated,normCh,feed);
+    evaluated.ReleaseName=root.TryGetProperty("name",out var nm)&&nm.ValueKind==JsonValueKind.String?(nm.GetString()??"").Trim():"";
+    evaluated.ReleaseNotes=root.TryGetProperty("body",out var bd)&&bd.ValueKind==JsonValueKind.String?NormalizeReleaseNotes(bd.GetString()):"";
+    evaluated.PublishedUtc=root.TryGetProperty("published_at",out var pa)&&pa.ValueKind==JsonValueKind.String?NormalizePublishedUtc(pa.GetString()):"";
+   }
+   return evaluated;
   }
 
-  public static string SafeDownloadUrl(string url) {
-   if(!string.IsNullOrWhiteSpace(url)&&Uri.TryCreate(url.Trim(),UriKind.Absolute,out var uri)&&
-    uri.Scheme==Uri.UriSchemeHttps&&string.IsNullOrEmpty(uri.UserInfo)&&uri.Port==443&&
-    uri.Host.Equals(AllowedReleaseHost,StringComparison.OrdinalIgnoreCase)&&
-    AllowedDownloadPathPrefixes.Any(p=>uri.AbsolutePath.StartsWith(p,StringComparison.OrdinalIgnoreCase)))
-    return uri.AbsoluteUri;
-   return "";
+  public static UpdateCheckResult ParseGitHubReleasesArrayJson(string json,string currentVersion,DateTime utcNow,string channel=ChannelBeta,IUpdateFeed feed=null) {
+   string cur=NormalizeVersion(currentVersion);
+   string normCh=NormalizeChannel(channel);
+   var activeFeed=feed??FeedForChannel(normCh);
+   if(string.IsNullOrWhiteSpace(json))
+    return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="INVALID_RESPONSE",Channel=normCh};
+   try {
+    using var doc=JsonDocument.Parse(json);
+    var root=doc.RootElement;
+    if(root.ValueKind==JsonValueKind.Object)
+     return ParseGitHubReleaseElement(root,cur,utcNow,normCh,activeFeed);
+    if(root.ValueKind!=JsonValueKind.Array)
+     return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="INVALID_RESPONSE",Channel=normCh};
+    UpdateCheckResult best=null;
+    foreach(var item in root.EnumerateArray()){
+     if(item.ValueKind!=JsonValueKind.Object)continue;
+     var parsed=ParseGitHubReleaseElement(item,cur,utcNow,normCh,activeFeed);
+     if(parsed.State==UpdateState.Error||string.IsNullOrWhiteSpace(parsed.LatestVersion))continue;
+     if(best==null){best=parsed;continue;}
+     int cmp=CompareVersions(parsed.LatestVersion,best.LatestVersion);
+     if(cmp>0||(cmp==0&&((!parsed.IsPrerelease&&best.IsPrerelease)||(parsed.CanSelfUpdate&&!best.CanSelfUpdate))))
+      best=parsed;
+    }
+    return best??new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="NO_RELEASE",Channel=normCh};
+   }catch(JsonException){
+    return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="INVALID_RESPONSE",Channel=normCh};
+   }
   }
 
-  public static bool IsSafeAssetRedirectUri(Uri uri) {
+  public static UpdateCheckResult ParseStaticManifestJson(string json,string currentVersion,DateTime utcNow,IUpdateFeed feed) {
+   string cur=NormalizeVersion(currentVersion);
+   string normCh=feed?.Channel??ChannelBeta;
+   if(string.IsNullOrWhiteSpace(json)||feed==null)
+    return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="INVALID_RESPONSE",Channel=normCh};
+   try {
+    using var doc=JsonDocument.Parse(json);
+    var root=doc.RootElement;
+    if(root.ValueKind!=JsonValueKind.Object)
+     return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="INVALID_RESPONSE",Channel=normCh};
+    string S(string n)=>root.TryGetProperty(n,out var v)&&v.ValueKind==JsonValueKind.String?(v.GetString()??"").Trim():"";
+    string schema=S("schema");
+    if(schema!="agdns-beta-manifest"&&schema!="agdns-update-manifest")
+     return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="INVALID_RESPONSE",Channel=normCh};
+    string version=S("version");
+    if(string.IsNullOrWhiteSpace(version))
+     return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="INVALID_RESPONSE",Channel=normCh};
+    bool isPre=root.TryGetProperty("prerelease",out var pr)&&pr.ValueKind==JsonValueKind.True;
+    isPre=isPre||IsPrereleaseVersion(version)||string.Equals(S("channel"),ChannelBeta,StringComparison.OrdinalIgnoreCase);
+    if(!feed.AllowPrerelease&&isPre)
+     return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="NO_STABLE_RELEASE",Channel=normCh};
+    string relUrl=feed.SafeReleaseUrl(S("releaseUrl"));
+    var evaluated=EvaluateVersions(cur,version,relUrl,utcNow,normCh);
+    if(evaluated.State==UpdateState.Error)return evaluated;
+    evaluated.IsPrerelease=isPre;
+    evaluated.Channel=isPre?ChannelBeta:normCh;
+    string assetName=S("assetName");
+    string safeAsset=feed.SafeDownloadUrl(S("assetUrl"));
+    string sha=NormalizeDigestSha256(S("sha256"));
+    string checksumUrl=feed.SafeDownloadUrl(S("checksumUrl"));
+    string checksumName=S("checksumName");
+    long assetSize=root.TryGetProperty("assetSize",out var sz)&&sz.ValueKind==JsonValueKind.Number&&sz.TryGetInt64(out long sv)&&sv>0&&sv<=MaxPackageBytes?sv:0;
+    if(!string.IsNullOrEmpty(assetName)&&!string.IsNullOrEmpty(safeAsset)){
+     evaluated.AssetName=assetName;
+     evaluated.AssetUrl=safeAsset;
+     evaluated.AssetSize=assetSize;
+     evaluated.AssetDigestSha256=sha;
+    }
+    if(!string.IsNullOrEmpty(checksumUrl)){
+     evaluated.ChecksumAssetUrl=checksumUrl;
+     evaluated.ChecksumAssetName=string.IsNullOrEmpty(checksumName)?"SHA256SUMS.txt":checksumName;
+    }
+    evaluated.ReleaseName=S("releaseName");
+    evaluated.ReleaseNotes=NormalizeReleaseNotes(S("releaseNotes"));
+    evaluated.PublishedUtc=NormalizePublishedUtc(S("publishedUtc"));
+    return evaluated;
+   }catch(JsonException){
+    return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="INVALID_RESPONSE",Channel=normCh};
+   }
+  }
+
+  public static string SafeReleaseUrl(string url)=>SafeReleaseUrl(url,null,null);
+
+  public static string SafeReleaseUrl(string url,string channel,IUpdateFeed feed=null) {
+   if(feed!=null)return feed.SafeReleaseUrl(url);
+   string normCh=NormalizeChannel(channel);
+   return (normCh==ChannelBeta?BetaFeed:StableFeed).SafeReleaseUrl(url);
+  }
+
+  public static string SafeDownloadUrl(string url)=>SafeDownloadUrl(url,null,null);
+
+  public static string SafeDownloadUrl(string url,string channel,IUpdateFeed feed=null) {
+   if(feed!=null)return feed.SafeDownloadUrl(url);
+   string normCh=NormalizeChannel(channel);
+   return (normCh==ChannelBeta?BetaFeed:StableFeed).SafeDownloadUrl(url);
+  }
+
+  public static bool IsSafeAssetRedirectUri(Uri uri)=>IsSafeAssetRedirectUri(uri,null);
+
+  public static bool IsSafeAssetRedirectUri(Uri uri,IUpdateFeed feed) {
+   if(feed!=null)return feed.IsSafeAssetRedirectUri(uri);
    if(uri==null||!uri.IsAbsoluteUri||uri.Scheme!=Uri.UriSchemeHttps||!string.IsNullOrEmpty(uri.UserInfo)||uri.Port!=443)return false;
    return AllowedRedirectHosts.Any(h=>uri.Host.Equals(h,StringComparison.OrdinalIgnoreCase));
   }
@@ -512,7 +1051,7 @@ namespace AGDNS {
    }catch{reasonCode="INVALID_EXECUTABLE";return false;}
   }
 
-  static async Task<HttpResponseMessage> SendWithSafeRedirectsAsync(HttpClient client,string initialUrl,string userAgent,string accept,CancellationToken ct) {
+  static async Task<HttpResponseMessage> SendWithSafeRedirectsAsync(HttpClient client,string initialUrl,string userAgent,string accept,CancellationToken ct,IUpdateFeed feed=null) {
    Uri current=new Uri(initialUrl,UriKind.Absolute);
    for(int hop=0;hop<=MaxRedirects;hop++){
     using var req=new HttpRequestMessage(HttpMethod.Get,current);
@@ -525,7 +1064,7 @@ namespace AGDNS {
      resp.Dispose();
      if(loc==null)throw new InvalidOperationException("UNSAFE_REDIRECT");
      Uri next=loc.IsAbsoluteUri?loc:new Uri(current,loc);
-     if(!IsSafeAssetRedirectUri(next))throw new InvalidOperationException("UNSAFE_REDIRECT");
+     if(!IsSafeAssetRedirectUri(next,feed))throw new InvalidOperationException("UNSAFE_REDIRECT");
      current=next;
      continue;
     }
@@ -534,20 +1073,22 @@ namespace AGDNS {
    throw new InvalidOperationException("TOO_MANY_REDIRECTS");
   }
 
-  public static bool IsSafeApiRedirectUri(Uri uri) {
-   if(uri==null||!uri.IsAbsoluteUri||uri.Scheme!=Uri.UriSchemeHttps||!string.IsNullOrEmpty(uri.UserInfo)||uri.Port!=443||
-      !uri.Host.Equals(AllowedApiHost,StringComparison.OrdinalIgnoreCase))return false;
-   string p=uri.AbsolutePath??"";
-   return p.StartsWith("/repos/narechiyaprincess/Antigravity-Gemini-DNS/",StringComparison.OrdinalIgnoreCase)||
-          p.StartsWith("/repos/narechiyaprincess/AGDNS/",StringComparison.OrdinalIgnoreCase)||
-          p.StartsWith("/repositories/",StringComparison.OrdinalIgnoreCase);
+  public static bool IsSafeApiRedirectUri(Uri uri)=>IsSafeApiRedirectUri(uri,null,null);
+
+  public static bool IsSafeApiRedirectUri(Uri uri,string channel,IUpdateFeed feed=null) {
+   if(feed!=null)return feed.IsSafeApiRedirectUri(uri);
+   string normCh=NormalizeChannel(channel);
+   return (normCh==ChannelBeta?BetaFeed:StableFeed).IsSafeApiRedirectUri(uri);
   }
 
   static string ExtractETag(HttpResponseMessage resp) {
    if(resp?.Headers==null)return "";
-   if(resp.Headers.ETag!=null)return resp.Headers.ETag.ToString().Trim();
+   if(resp.Headers.ETag!=null)return SanitizeSingleFeedETag(resp.Headers.ETag.ToString());
    if(resp.Headers.TryGetValues("ETag",out var vals)){
-    foreach(string v in vals)if(!string.IsNullOrWhiteSpace(v))return v.Trim();
+    foreach(string v in vals){
+     string clean=SanitizeSingleFeedETag(v);
+     if(!string.IsNullOrEmpty(clean))return clean;
+    }
    }
    return "";
   }
@@ -574,15 +1115,28 @@ namespace AGDNS {
    return clamped.ToString("O",CultureInfo.InvariantCulture);
   }
 
-  static async Task<HttpResponseMessage> SendApiGetWithSafeRedirectsAsync(HttpClient client,string initialUrl,string userAgent,string ifNoneMatch,CancellationToken ct) {
+  static string SanitizeSingleFeedETag(string raw) {
+   if(string.IsNullOrWhiteSpace(raw))return "";
+   string s=raw.Trim();
+   if(s.StartsWith("b=",StringComparison.Ordinal)||s.StartsWith("s=",StringComparison.Ordinal))return "";
+   for(int i=0;i<s.Length;i++){
+    char c=s[i];
+    if(c<0x20||c==0x7F)return "";
+   }
+   return s;
+  }
+
+  static async Task<HttpResponseMessage> SendApiGetWithSafeRedirectsAsync(HttpClient client,string initialUrl,string userAgent,string ifNoneMatch,CancellationToken ct,IUpdateFeed feed=null) {
    Uri current=new Uri(initialUrl,UriKind.Absolute);
+   bool isGitHub=feed==null||feed.Kind!=UpdateFeedKind.StaticJsonManifest;
+   string safeETag=SanitizeSingleFeedETag(ifNoneMatch);
    for(int hop=0;hop<=MaxApiRedirects;hop++){
     using var req=new HttpRequestMessage(HttpMethod.Get,current);
     req.Headers.TryAddWithoutValidation("User-Agent",userAgent);
-    req.Headers.TryAddWithoutValidation("Accept","application/vnd.github+json");
-    req.Headers.TryAddWithoutValidation("X-GitHub-Api-Version","2022-11-28");
-    if(!string.IsNullOrWhiteSpace(ifNoneMatch))
-     req.Headers.TryAddWithoutValidation("If-None-Match",ifNoneMatch.Trim());
+    req.Headers.TryAddWithoutValidation("Accept",isGitHub?"application/vnd.github+json":"application/json");
+    if(isGitHub)req.Headers.TryAddWithoutValidation("X-GitHub-Api-Version","2022-11-28");
+    if(!string.IsNullOrEmpty(safeETag))
+     req.Headers.TryAddWithoutValidation("If-None-Match",safeETag);
     var resp=await client.SendAsync(req,HttpCompletionOption.ResponseHeadersRead,ct).ConfigureAwait(false);
     int code=(int)resp.StatusCode;
     if(code==301||code==302||code==303||code==307||code==308){
@@ -590,7 +1144,7 @@ namespace AGDNS {
      resp.Dispose();
      if(loc==null)throw new InvalidOperationException("UNSAFE_REDIRECT");
      Uri next=loc.IsAbsoluteUri?loc:new Uri(current,loc);
-     if(!IsSafeApiRedirectUri(next))throw new InvalidOperationException("UNSAFE_REDIRECT");
+     if(!IsSafeApiRedirectUri(next,feed?.Channel,feed))throw new InvalidOperationException("UNSAFE_REDIRECT");
      current=next;
      continue;
     }
@@ -605,6 +1159,27 @@ namespace AGDNS {
   }
 
   static readonly UpdateCheckFlight DefaultCheckFlight=new UpdateCheckFlight();
+  static readonly UpdateCheckFlight BetaCheckFlight=new UpdateCheckFlight();
+
+  static (string BetaETag,string StableETag) SplitChannelETags(string raw) {
+   if(string.IsNullOrWhiteSpace(raw))return (null,null);
+   string s=raw.Trim();
+   if(!s.StartsWith("b=",StringComparison.Ordinal)&&!s.Contains("\ns=",StringComparison.Ordinal))
+    return (null,s);
+   string b=null,st=null;
+   foreach(string line in s.Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries)){
+    if(line.StartsWith("b=",StringComparison.Ordinal))b=line.Substring(2).Trim();
+    else if(line.StartsWith("s=",StringComparison.Ordinal))st=line.Substring(2).Trim();
+   }
+   return (string.IsNullOrWhiteSpace(b)?null:b,string.IsNullOrWhiteSpace(st)?null:st);
+  }
+
+  static string CombineChannelETags(string betaETag,string stableETag) {
+   string b=SanitizeSingleFeedETag(betaETag);
+   string st=SanitizeSingleFeedETag(stableETag);
+   if(string.IsNullOrEmpty(b)&&string.IsNullOrEmpty(st))return "";
+   return "b="+b+"\ns="+st;
+  }
 
   public static Task<UpdateCheckResult> CheckSingleFlightAsync(
    string currentVersion,
@@ -612,13 +1187,16 @@ namespace AGDNS {
    HttpMessageHandler handlerOverride=null,
    TimeSpan? timeout=null,
    string ifNoneMatch=null,
-   UpdateCheckResult cachedOnNotModified=null
+   UpdateCheckResult cachedOnNotModified=null,
+   string channel=null,
+   IUpdateFeed betaFeedOverride=null
   ) {
-   if(handlerOverride!=null)
-    return CheckAsync(currentVersion,ct,handlerOverride,timeout,ifNoneMatch,cachedOnNotModified);
+   if(handlerOverride!=null||betaFeedOverride!=null)
+    return CheckAsync(currentVersion,ct,handlerOverride,timeout,ifNoneMatch,cachedOnNotModified,channel,betaFeedOverride);
+   var flight=NormalizeChannel(channel)==ChannelBeta?BetaCheckFlight:DefaultCheckFlight;
    return CheckDeduplicatedAsync(
-    DefaultCheckFlight,
-    token=>CheckAsync(currentVersion,token,null,timeout,ifNoneMatch,cachedOnNotModified),
+    flight,
+    token=>CheckAsync(currentVersion,token,null,timeout,ifNoneMatch,cachedOnNotModified,channel,null),
     ct);
   }
 
@@ -651,10 +1229,252 @@ namespace AGDNS {
   }
 
   public static Task<UpdateCheckResult> CheckAsync(string currentVersion,CancellationToken ct,HttpMessageHandler handlerOverride=null,TimeSpan? timeout=null)=>
-   CheckAsync(currentVersion,ct,handlerOverride,timeout,null,null);
+   CheckAsync(currentVersion,ct,handlerOverride,timeout,null,null,null,null);
 
-  public static async Task<UpdateCheckResult> CheckAsync(string currentVersion,CancellationToken ct,HttpMessageHandler handlerOverride,TimeSpan? timeout,string ifNoneMatch,UpdateCheckResult cachedOnNotModified=null) {
+  static bool IsSafeWebReleaseUri(Uri uri,IUpdateFeed feed) {
+   if(uri==null||!uri.IsAbsoluteUri||uri.Scheme!=Uri.UriSchemeHttps||!string.IsNullOrEmpty(uri.UserInfo)||uri.Port!=443)return false;
+   if(!uri.Host.Equals(AllowedReleaseHost,StringComparison.OrdinalIgnoreCase))return false;
+   if(feed==null||feed.Kind==UpdateFeedKind.StaticJsonManifest)return false;
+   string abs=uri.AbsoluteUri;
+   if(string.Equals(feed.SafeReleaseUrl(abs),abs,StringComparison.OrdinalIgnoreCase))return true;
+   string path=uri.AbsolutePath??"";
+   if(string.IsNullOrEmpty(uri.Query)&&string.IsNullOrEmpty(uri.Fragment)&&path.EndsWith("/releases.atom",StringComparison.OrdinalIgnoreCase)){
+    string baseRel="https://"+AllowedReleaseHost+path.Substring(0,path.Length-5);
+    return string.Equals(feed.SafeReleaseUrl(baseRel),baseRel,StringComparison.OrdinalIgnoreCase);
+   }
+   return false;
+  }
+
+  static async Task<(bool Ok,string Text)> ReadBoundedTextAsync(HttpResponseMessage resp,int maxBytes,CancellationToken ct) {
+   if(resp?.Content==null)return (false,"");
+   if(resp.Content.Headers.ContentLength.HasValue&&resp.Content.Headers.ContentLength.Value>maxBytes)return (false,"");
+   using var stream=await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+   using var ms=new MemoryStream();
+   var buf=new byte[8192];int read;
+   while((read=await stream.ReadAsync(buf,0,buf.Length,ct).ConfigureAwait(false))>0){
+    if(ms.Length+read>maxBytes)return (false,"");
+    ms.Write(buf,0,read);
+   }
+   return (true,Encoding.UTF8.GetString(ms.ToArray()));
+  }
+
+  static async Task<(HttpResponseMessage Resp,Uri FinalUri)> SendWebGetWithSafeRedirectsAsync(HttpClient client,string initialUrl,string userAgent,string accept,CancellationToken ct,IUpdateFeed feed,bool stopAtTagRedirect=false) {
+   if(!Uri.TryCreate(initialUrl,UriKind.Absolute,out Uri current)||!IsSafeWebReleaseUri(current,feed))
+    throw new InvalidOperationException("UNSAFE_REDIRECT");
+   for(int hop=0;hop<=MaxApiRedirects;hop++){
+    using var req=new HttpRequestMessage(HttpMethod.Get,current);
+    req.Headers.TryAddWithoutValidation("User-Agent",userAgent);
+    if(!string.IsNullOrEmpty(accept))req.Headers.TryAddWithoutValidation("Accept",accept);
+    var resp=await client.SendAsync(req,HttpCompletionOption.ResponseHeadersRead,ct).ConfigureAwait(false);
+    int code=(int)resp.StatusCode;
+    if(code==301||code==302||code==303||code==307||code==308){
+     var loc=resp.Headers.Location;
+     resp.Dispose();
+     if(loc==null)throw new InvalidOperationException("UNSAFE_REDIRECT");
+     Uri next=loc.IsAbsoluteUri?loc:new Uri(current,loc);
+     if(!IsSafeWebReleaseUri(next,feed))throw new InvalidOperationException("UNSAFE_REDIRECT");
+     current=next;
+     if(stopAtTagRedirect&&TryExtractTagAndRepoPrefix(current,out _,out _))
+      return (null,current);
+     continue;
+    }
+    return (resp,current);
+   }
+   throw new InvalidOperationException("TOO_MANY_REDIRECTS");
+  }
+
+  // Rate-limit-free GitHub web fallback (/releases/latest 302 + /releases/expanded_assets/<tag> + /releases.atom)
+  // invoked only when api.github.com returns 403/429 (RATE_LIMIT) or transient 5xx. Enforces the same
+  // pinned HTTPS host/path allowlists, prerelease admission rules, and asset collision guards as the API path.
+  static async Task<UpdateCheckResult> TryCheckViaGitHubWebFallbackAsync(HttpClient client,string cur,string userAgent,IUpdateFeed feed,CancellationToken ct) {
+   if(feed==null||feed.Kind==UpdateFeedKind.StaticJsonManifest)return null;
+   try{
+    DateTime utcNow=DateTime.UtcNow;
+    UpdateCheckResult result=null;
+    string tag="",repoPrefix="";
+    if(feed.Kind==UpdateFeedKind.GitHubLatestRelease){
+     if(string.IsNullOrWhiteSpace(feed.WebLatestUrl))return null;
+     var (latestResp,finalUri)=await SendWebGetWithSafeRedirectsAsync(client,feed.WebLatestUrl,userAgent,"text/html",ct,feed,stopAtTagRedirect:true).ConfigureAwait(false);
+     using(latestResp){
+      if(latestResp!=null&&!latestResp.IsSuccessStatusCode)return null;
+     }
+     if(!TryExtractTagAndRepoPrefix(finalUri,out repoPrefix,out tag))return null;
+     if(!feed.AllowPrerelease&&IsPrereleaseVersion(tag))return null;
+     string safeRelease=feed.SafeReleaseUrl(finalUri.AbsoluteUri);
+     if(!string.Equals(safeRelease,finalUri.AbsoluteUri,StringComparison.OrdinalIgnoreCase))return null;
+     result=EvaluateVersions(cur,tag,safeRelease,utcNow,feed.Channel);
+     if(result.State==UpdateState.Error)return null;
+     result.IsPrerelease=IsPrereleaseVersion(tag)||feed.IsBetaOnlyRepo;
+     result.Channel=(result.IsPrerelease||feed.IsBetaOnlyRepo)?ChannelBeta:ChannelStable;
+    }else{
+     if(string.IsNullOrWhiteSpace(feed.WebAtomUrl))return null;
+     var (atomResp,_)=await SendWebGetWithSafeRedirectsAsync(client,feed.WebAtomUrl,userAgent,"application/atom+xml, application/xml, text/xml",ct,feed).ConfigureAwait(false);
+     using(atomResp){
+      if(atomResp==null||!atomResp.IsSuccessStatusCode)return null;
+      var (ok,xml)=await ReadBoundedTextAsync(atomResp,MaxResponseBytes,ct).ConfigureAwait(false);
+      if(!ok)return null;
+      result=ParseGitHubReleasesAtom(xml,cur,utcNow,feed,out tag,out repoPrefix);
+      if(result==null||result.State==UpdateState.Error||string.IsNullOrEmpty(tag)||string.IsNullOrEmpty(repoPrefix))return null;
+     }
+    }
+
+    bool needAssets=result.State==UpdateState.UpdateAvailable||
+     (result.State==UpdateState.AheadOfRelease&&!result.IsBeta&&IsPrereleaseVersion(cur));
+    if(needAssets&&!string.IsNullOrEmpty(repoPrefix)&&!string.IsNullOrEmpty(tag)){
+     string expandedUrl="https://"+AllowedReleaseHost+repoPrefix+"/releases/expanded_assets/"+Uri.EscapeDataString(tag);
+     var (expResp,_)=await SendWebGetWithSafeRedirectsAsync(client,expandedUrl,userAgent,"text/html",ct,feed).ConfigureAwait(false);
+     using(expResp){
+      if(expResp!=null&&expResp.IsSuccessStatusCode){
+       var (ok,html)=await ReadBoundedTextAsync(expResp,MaxResponseBytes,ct).ConfigureAwait(false);
+       if(ok)ParseExpandedAssetsHtml(html,result,feed);
+      }
+     }
+    }
+
+    // Best-effort metadata enrichment (release title, published date, release notes) for /releases/latest fallback.
+    if(feed.Kind==UpdateFeedKind.GitHubLatestRelease&&needAssets&&!string.IsNullOrEmpty(repoPrefix)){
+     try{
+      string atomUrl="https://"+AllowedReleaseHost+repoPrefix+"/releases.atom";
+      var (metaResp,_)=await SendWebGetWithSafeRedirectsAsync(client,atomUrl,userAgent,"application/atom+xml, application/xml, text/xml",ct,feed).ConfigureAwait(false);
+      using(metaResp){
+       if(metaResp!=null&&metaResp.IsSuccessStatusCode){
+        var (ok,xml)=await ReadBoundedTextAsync(metaResp,MaxResponseBytes,ct).ConfigureAwait(false);
+        if(ok){
+         var meta=ParseGitHubReleasesAtom(xml,cur,utcNow,feed,out _,out _,exactTagFilter:tag);
+         if(meta!=null&&meta.State!=UpdateState.Error){
+          if(!string.IsNullOrEmpty(meta.ReleaseName))result.ReleaseName=meta.ReleaseName;
+          if(!string.IsNullOrEmpty(meta.PublishedUtc))result.PublishedUtc=meta.PublishedUtc;
+          if(!string.IsNullOrEmpty(meta.ReleaseNotes))result.ReleaseNotes=meta.ReleaseNotes;
+         }
+        }
+       }
+      }
+     }catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}
+     catch{}
+    }
+
+    // Clear ETag so the next check resumes normal conditional API requests once GitHub API quota recovers.
+    result.ETag="";
+    return result;
+   }catch(OperationCanceledException){
+    throw;
+   }catch{
+    return null;
+   }
+  }
+
+  static bool IsFromSecondaryBetaFeed(UpdateCheckResult cached,IUpdateFeed secondaryFeed) {
+   if(cached==null)return false;
+   string url=!string.IsNullOrWhiteSpace(cached.AssetUrl)?cached.AssetUrl:cached.ReleaseUrl;
+   if(string.IsNullOrWhiteSpace(url))return false;
+   if(secondaryFeed!=null&&secondaryFeed.Kind==UpdateFeedKind.StaticJsonManifest){
+    return !string.IsNullOrEmpty(secondaryFeed.SafeDownloadUrl(url))||
+     string.Equals(secondaryFeed.SafeReleaseUrl(url),url.Trim(),StringComparison.OrdinalIgnoreCase);
+   }
+   return url.IndexOf("/narechiyaprincess/AGDNS-beta/",StringComparison.OrdinalIgnoreCase)>=0;
+  }
+
+  static UpdateCheckResult RefreshCachedResult(string cur,UpdateCheckResult cached,string respETag,string sentETag,string channel,IUpdateFeed feed) {
+   var evaluated=EvaluateVersions(cur,cached.LatestVersion,SafeReleaseUrl(cached.ReleaseUrl,channel,feed),DateTime.UtcNow,channel);
+   string cleanResp=SanitizeSingleFeedETag(respETag);
+   string cleanSent=SanitizeSingleFeedETag(sentETag);
+   evaluated.ETag=!string.IsNullOrEmpty(cleanResp)?cleanResp:(!string.IsNullOrEmpty(cleanSent)?cleanSent:SanitizeSingleFeedETag(cached.ETag));
+   evaluated.IsPrerelease=cached.IsPrerelease||IsPrereleaseVersion(evaluated.LatestVersion);
+   evaluated.ReleaseName=(cached.ReleaseName??"").Trim();
+   evaluated.ReleaseNotes=NormalizeReleaseNotes(cached.ReleaseNotes);
+   evaluated.PublishedUtc=NormalizePublishedUtc(cached.PublishedUtc);
+   evaluated.AssetName=(cached.AssetName??"").Trim();
+   evaluated.AssetUrl=SafeDownloadUrl(cached.AssetUrl,channel,feed);
+   evaluated.AssetSize=cached.AssetSize>0&&cached.AssetSize<=MaxPackageBytes?cached.AssetSize:0;
+   evaluated.AssetDigestSha256=NormalizeDigestSha256(cached.AssetDigestSha256);
+   evaluated.ChecksumAssetName=(cached.ChecksumAssetName??"").Trim();
+   evaluated.ChecksumAssetUrl=SafeDownloadUrl(cached.ChecksumAssetUrl,channel,feed);
+   bool fromBetaOnly=(feed!=null&&feed.IsBetaOnlyRepo)||IsFromSecondaryBetaFeed(evaluated,feed);
+   evaluated.Channel=(evaluated.IsPrerelease||fromBetaOnly)?ChannelBeta:ChannelStable;
+   evaluated.NotModified=true;
+   return evaluated;
+  }
+
+  static async Task<UpdateCheckResult> CheckSingleFeedAsync(HttpClient client,string cur,string userAgent,IUpdateFeed feed,string ifNoneMatch,UpdateCheckResult cachedOnNotModified,CancellationToken ct,bool allowUnchangedSentinel=false) {
+   string sendETag=string.IsNullOrWhiteSpace(ifNoneMatch)?null:ifNoneMatch.Trim();
+   for(int attempt=0;attempt<2;attempt++){
+    using var resp=await SendApiGetWithSafeRedirectsAsync(client,feed.FeedUrl,userAgent,sendETag,ct,feed).ConfigureAwait(false);
+    if(resp.StatusCode==HttpStatusCode.NotModified){
+     bool hasValidCache=cachedOnNotModified!=null&&
+      cachedOnNotModified.State!=UpdateState.Error&&
+      cachedOnNotModified.State!=UpdateState.NotChecked&&
+      !string.IsNullOrWhiteSpace(cachedOnNotModified.LatestVersion)&&
+      TryParseVersion(cur,out _,out _)&&
+      TryParseVersion(cachedOnNotModified.LatestVersion,out _,out _);
+     if(hasValidCache)
+      return RefreshCachedResult(cur,cachedOnNotModified,ExtractETag(resp),sendETag,feed.Channel,feed);
+     if(allowUnchangedSentinel){
+      string tag=ExtractETag(resp);
+      return new UpdateCheckResult{State=UpdateState.NotChecked,CurrentVersion=cur,Channel=feed.Channel,ETag=!string.IsNullOrWhiteSpace(tag)?tag:(sendETag??""),NotModified=true};
+     }
+     if(!string.IsNullOrWhiteSpace(sendETag)&&attempt==0){
+      sendETag=null;
+      continue;
+     }
+     return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="HTTP_304",Channel=feed.Channel};
+    }
+    if(resp.StatusCode==HttpStatusCode.NotFound)
+     return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="NO_RELEASE",Channel=feed.Channel};
+    if(resp.StatusCode==HttpStatusCode.Forbidden||resp.StatusCode==(HttpStatusCode)429){
+     string resetUtc=ParseRateLimitResetUtc(resp,DateTime.UtcNow);
+     var webRes=await TryCheckViaGitHubWebFallbackAsync(client,cur,userAgent,feed,ct).ConfigureAwait(false);
+     if(webRes!=null&&webRes.State!=UpdateState.Error)return webRes;
+     return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="RATE_LIMIT",RateLimitResetUtc=resetUtc,Channel=feed.Channel};
+    }
+    if(!resp.IsSuccessStatusCode){
+     if(IsTransientHttpStatus(resp.StatusCode)){
+      var webRes=await TryCheckViaGitHubWebFallbackAsync(client,cur,userAgent,feed,ct).ConfigureAwait(false);
+      if(webRes!=null&&webRes.State!=UpdateState.Error)return webRes;
+     }
+     return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="HTTP_"+(int)resp.StatusCode,Channel=feed.Channel};
+    }
+    if(resp.Content.Headers.ContentLength.HasValue&&resp.Content.Headers.ContentLength.Value>MaxResponseBytes)
+     return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="RESPONSE_TOO_LARGE",Channel=feed.Channel};
+    using var stream=await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+    using var ms=new MemoryStream();
+    var buf=new byte[8192];int read;
+    while((read=await stream.ReadAsync(buf,0,buf.Length,ct).ConfigureAwait(false))>0){
+     if(ms.Length+read>MaxResponseBytes)return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="RESPONSE_TOO_LARGE",Channel=feed.Channel};
+     ms.Write(buf,0,read);
+    }
+    string body=Encoding.UTF8.GetString(ms.ToArray());
+    UpdateCheckResult parsed=feed.Kind switch{
+     UpdateFeedKind.GitHubReleasesList=>ParseGitHubReleasesArrayJson(body,cur,DateTime.UtcNow,feed.Channel,feed),
+     UpdateFeedKind.StaticJsonManifest=>ParseStaticManifestJson(body,cur,DateTime.UtcNow,feed),
+     _=>ParseGitHubReleaseJson(body,cur,DateTime.UtcNow,feed.Channel,feed)
+    };
+    if(parsed.State!=UpdateState.Error)parsed.ETag=ExtractETag(resp);
+    return parsed;
+   }
+   return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="UNKNOWN",Channel=feed.Channel};
+  }
+
+  static async Task<UpdateCheckResult> CheckSingleFeedSafeAsync(HttpClient client,string cur,string userAgent,IUpdateFeed feed,string ifNoneMatch,UpdateCheckResult cachedOnNotModified,CancellationToken ct,CancellationToken callerToken,bool allowUnchangedSentinel=false) {
+   try{
+    return await CheckSingleFeedAsync(client,cur,userAgent,feed,ifNoneMatch,cachedOnNotModified,ct,allowUnchangedSentinel).ConfigureAwait(false);
+   }catch(OperationCanceledException) when(callerToken.IsCancellationRequested){
+    throw;
+   }catch(OperationCanceledException){
+    return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="TIMEOUT",Channel=feed.Channel};
+   }catch(InvalidOperationException ex) when(ex.Message=="UNSAFE_REDIRECT"||ex.Message=="TOO_MANY_REDIRECTS"){
+    return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode=ex.Message,Channel=feed.Channel};
+   }catch(HttpRequestException){
+    return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="NETWORK",Channel=feed.Channel};
+   }catch{
+    return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="UNKNOWN",Channel=feed.Channel};
+   }
+  }
+
+  public static async Task<UpdateCheckResult> CheckAsync(string currentVersion,CancellationToken ct,HttpMessageHandler handlerOverride,TimeSpan? timeout,string ifNoneMatch,UpdateCheckResult cachedOnNotModified=null,string channel=null,IUpdateFeed betaFeedOverride=null) {
    string cur=NormalizeVersion(currentVersion);
+   if(!IsKnownChannel(channel))
+    return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="CHANNEL_UNKNOWN"};
+   string normCh=NormalizeChannel(channel);
    var callerToken=ct;
    using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);
    deadline.CancelAfter(timeout??RequestTimeout);
@@ -663,91 +1483,139 @@ namespace AGDNS {
    try {
     HttpMessageHandler handler=handlerOverride;
     if(handler==null){
-     ownedHandler=new HttpClientHandler{AllowAutoRedirect=false,UseCookies=false,ServerCertificateCustomValidationCallback=CertRevocation.Callback};
+     ownedHandler=new HttpClientHandler{AllowAutoRedirect=false,UseCookies=false,UseProxy=true,ServerCertificateCustomValidationCallback=CertRevocation.Callback};
      handler=ownedHandler;
     }
     using var client=new HttpClient(handler,disposeHandler:false){Timeout=Timeout.InfiniteTimeSpan};
     string userAgent="AGDNS/"+(string.IsNullOrEmpty(cur)?"1.0":cur);
-    string sendETag=string.IsNullOrWhiteSpace(ifNoneMatch)?null:ifNoneMatch.Trim();
-    for(int attempt=0;attempt<2;attempt++){
-     using var resp=await SendApiGetWithSafeRedirectsAsync(client,LatestReleaseApiUrl,userAgent,sendETag,ct).ConfigureAwait(false);
-     if(resp.StatusCode==HttpStatusCode.NotModified){
-      bool hasValidCache=cachedOnNotModified!=null&&
-       cachedOnNotModified.State!=UpdateState.Error&&
-       cachedOnNotModified.State!=UpdateState.NotChecked&&
-       !string.IsNullOrWhiteSpace(cachedOnNotModified.LatestVersion)&&
-       TryParseVersion(cur,out _,out _)&&
-       TryParseVersion(cachedOnNotModified.LatestVersion,out _,out _);
-      if(hasValidCache){
-       var evaluated=EvaluateVersions(cur,cachedOnNotModified.LatestVersion,cachedOnNotModified.ReleaseUrl,DateTime.UtcNow);
-       string respETag=ExtractETag(resp);
-       evaluated.ETag=!string.IsNullOrWhiteSpace(respETag)?respETag:(cachedOnNotModified.ETag??"").Trim();
-       if(string.IsNullOrWhiteSpace(evaluated.ETag)&&!string.IsNullOrWhiteSpace(sendETag))evaluated.ETag=sendETag;
-       evaluated.ReleaseName=(cachedOnNotModified.ReleaseName??"").Trim();
-       evaluated.ReleaseNotes=NormalizeReleaseNotes(cachedOnNotModified.ReleaseNotes);
-       evaluated.PublishedUtc=NormalizePublishedUtc(cachedOnNotModified.PublishedUtc);
-       evaluated.AssetName=(cachedOnNotModified.AssetName??"").Trim();
-       evaluated.AssetUrl=SafeDownloadUrl(cachedOnNotModified.AssetUrl);
-       evaluated.AssetSize=cachedOnNotModified.AssetSize>0&&cachedOnNotModified.AssetSize<=MaxPackageBytes?cachedOnNotModified.AssetSize:0;
-       evaluated.AssetDigestSha256=NormalizeDigestSha256(cachedOnNotModified.AssetDigestSha256);
-       evaluated.ChecksumAssetName=(cachedOnNotModified.ChecksumAssetName??"").Trim();
-       evaluated.ChecksumAssetUrl=SafeDownloadUrl(cachedOnNotModified.ChecksumAssetUrl);
-       evaluated.NotModified=true;
-       return evaluated;
-      }
-      if(!string.IsNullOrWhiteSpace(sendETag)&&attempt==0){
-       sendETag=null;
-       continue;
-      }
-      return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="HTTP_304"};
-     }
-     if(resp.StatusCode==HttpStatusCode.NotFound)
-      return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="NO_RELEASE"};
-     if(resp.StatusCode==HttpStatusCode.Forbidden||resp.StatusCode==(HttpStatusCode)429){
-      string resetUtc=ParseRateLimitResetUtc(resp,DateTime.UtcNow);
-      return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="RATE_LIMIT",RateLimitResetUtc=resetUtc};
-     }
-     if(!resp.IsSuccessStatusCode)
-      return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="HTTP_"+(int)resp.StatusCode};
-     if(resp.Content.Headers.ContentLength.HasValue&&resp.Content.Headers.ContentLength.Value>MaxResponseBytes)
-      return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="RESPONSE_TOO_LARGE"};
-     using var stream=await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-     using var ms=new MemoryStream();
-     var buf=new byte[8192];int read;
-     while((read=await stream.ReadAsync(buf,0,buf.Length,ct).ConfigureAwait(false))>0){
-      if(ms.Length+read>MaxResponseBytes)return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="RESPONSE_TOO_LARGE"};
-      ms.Write(buf,0,read);
-     }
-     string body=Encoding.UTF8.GetString(ms.ToArray());
-     var parsed=ParseGitHubReleaseJson(body,cur,DateTime.UtcNow);
-     if(parsed.State!=UpdateState.Error)parsed.ETag=ExtractETag(resp);
-     return parsed;
+    if(normCh==ChannelStable){
+     return await CheckSingleFeedAsync(client,cur,userAgent,StableFeed,ifNoneMatch,cachedOnNotModified,ct).ConfigureAwait(false);
     }
-    return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="UNKNOWN"};
+
+    // Beta channel: query the main repository releases feed (which includes GitHub Pre-Releases
+    // for zero-setup urgent beta hotfixes AND final stable releases) in parallel with the optional
+    // secondary beta feed (AGDNS-beta or custom manifest override).
+    var mainFeed=MainRepoBetaFeed;
+    var betaFeed=betaFeedOverride??BetaFeed;
+    var (betaETag,mainETag)=SplitChannelETags(ifNoneMatch);
+    bool hasUsableCache=cachedOnNotModified!=null&&
+     cachedOnNotModified.State!=UpdateState.Error&&
+     cachedOnNotModified.State!=UpdateState.NotChecked&&
+     !string.IsNullOrWhiteSpace(cachedOnNotModified.LatestVersion)&&
+     TryParseVersion(cur,out _,out _)&&
+     TryParseVersion(cachedOnNotModified.LatestVersion,out _,out _);
+    bool cacheFromSecondary=hasUsableCache&&IsFromSecondaryBetaFeed(cachedOnNotModified,betaFeed);
+    bool useLiveBetaMissingCache=handlerOverride==null&&betaFeedOverride==null;
+    bool skipSecondary=useLiveBetaMissingCache&&!cacheFromSecondary&&
+     DateTime.UtcNow.Ticks<Interlocked.Read(ref _defaultBetaRepoMissingUntilUtcTicks);
+
+    Task<UpdateCheckResult> betaTask=skipSecondary
+     ?Task.FromResult(new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="NO_RELEASE",Channel=ChannelBeta})
+     :CheckSingleFeedSafeAsync(client,cur,userAgent,betaFeed,betaETag,cacheFromSecondary?cachedOnNotModified:null,ct,callerToken,allowUnchangedSentinel:hasUsableCache&&!cacheFromSecondary);
+    Task<UpdateCheckResult> mainTask=CheckSingleFeedSafeAsync(client,cur,userAgent,mainFeed,mainETag,hasUsableCache&&!cacheFromSecondary?cachedOnNotModified:null,ct,callerToken,allowUnchangedSentinel:cacheFromSecondary);
+    await Task.WhenAll(betaTask,mainTask).ConfigureAwait(false);
+    var betaRes=betaTask.Result;
+    var mainRes=mainTask.Result;
+
+    if(useLiveBetaMissingCache&&!skipSecondary){
+     if(betaRes.State==UpdateState.Error&&betaRes.ErrorCode=="NO_RELEASE")
+      Interlocked.Exchange(ref _defaultBetaRepoMissingUntilUtcTicks,DateTime.UtcNow.Add(DefaultBetaRepoMissingTtl).Ticks);
+     else if(betaRes.State!=UpdateState.Error)
+      Interlocked.Exchange(ref _defaultBetaRepoMissingUntilUtcTicks,0);
+    }
+
+    bool IsResolved(UpdateCheckResult r)=>r.State!=UpdateState.Error&&r.State!=UpdateState.NotChecked&&!string.IsNullOrWhiteSpace(r.LatestVersion);
+    bool betaSentinel=betaRes.NotModified&&betaRes.State==UpdateState.NotChecked;
+    bool mainSentinel=mainRes.NotModified&&mainRes.State==UpdateState.NotChecked;
+    if(mainSentinel&&(!IsResolved(betaRes)||CompareVersions(betaRes.LatestVersion,cachedOnNotModified.LatestVersion)<0))
+     mainRes=await CheckSingleFeedSafeAsync(client,cur,userAgent,mainFeed,null,null,ct,callerToken).ConfigureAwait(false);
+    else if(betaSentinel&&(!IsResolved(mainRes)||CompareVersions(mainRes.LatestVersion,cachedOnNotModified.LatestVersion)<0))
+     betaRes=await CheckSingleFeedSafeAsync(client,cur,userAgent,betaFeed,null,null,ct,callerToken).ConfigureAwait(false);
+
+    static string NextFeedETag(UpdateCheckResult res,bool resolved,string prevETag){
+     if(res==null)return prevETag;
+     if(res.NotModified)return !string.IsNullOrWhiteSpace(res.ETag)?res.ETag:prevETag;
+     if(resolved)return res.ETag??""; // fresh 200 or web fallback (empty ETag intentionally clears stale cache)
+     if(res.ErrorCode=="NO_RELEASE")return "";
+     return prevETag;
+    }
+    bool betaOk=IsResolved(betaRes);
+    bool mainOk=IsResolved(mainRes);
+    string combinedETag=CombineChannelETags(
+     NextFeedETag(betaRes,betaOk,betaETag),
+     NextFeedETag(mainRes,mainOk,mainETag));
+
+    if(betaOk&&mainOk){
+     int cmp=CompareVersions(betaRes.LatestVersion,mainRes.LatestVersion);
+     UpdateCheckResult chosen;
+     if(cmp>0)chosen=betaRes;
+     else if(cmp<0)chosen=mainRes;
+     else if(!mainRes.IsBeta&&betaRes.IsBeta)chosen=mainRes;
+     else if(!betaRes.IsBeta&&mainRes.IsBeta)chosen=betaRes;
+     else chosen=(betaRes.CanSelfUpdate&&!mainRes.CanSelfUpdate)?betaRes:mainRes;
+     chosen.ETag=combinedETag;
+     chosen.NotModified=betaRes.NotModified&&mainRes.NotModified;
+     return chosen;
+    }
+    if(betaOk){
+     betaRes.ETag=combinedETag;
+     betaRes.NotModified=betaRes.NotModified&&mainRes.NotModified;
+     return betaRes;
+    }
+    if(mainOk){
+     mainRes.ETag=combinedETag;
+     mainRes.NotModified=betaRes.NotModified&&mainRes.NotModified;
+     return mainRes;
+    }
+    if(betaRes.ErrorCode=="RATE_LIMIT")return betaRes;
+    if(mainRes.ErrorCode=="RATE_LIMIT")return mainRes;
+    if(betaRes.ErrorCode=="NO_RELEASE")return mainRes;
+    return betaRes;
    }catch(OperationCanceledException) when(callerToken.IsCancellationRequested){
     throw;
    }catch(OperationCanceledException){
-    return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="TIMEOUT"};
+    return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="TIMEOUT",Channel=normCh};
    }catch(InvalidOperationException ex) when(ex.Message=="UNSAFE_REDIRECT"||ex.Message=="TOO_MANY_REDIRECTS"){
-    return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode=ex.Message};
+    return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode=ex.Message,Channel=normCh};
    }catch(HttpRequestException){
-    return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="NETWORK"};
+    return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="NETWORK",Channel=normCh};
    }catch{
-    return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="UNKNOWN"};
+    return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,ErrorCode="UNKNOWN",Channel=normCh};
    }finally{
     ownedHandler?.Dispose();
    }
   }
 
-  // O5-03 admission guard: evaluated before any network/staging work. A Beta-configured copy of this
-  // Stable build is read-only for updates; an unknown channel identity fail-closes the same way.
-  public static string UpdateAdmissionRefusal(UpdateCheckResult release,string channel) {
+  // Channel admission guard: evaluated before any network/staging work.
+  // Stable admits only non-prerelease releases (plus explicit beta->stable switchback when opted in);
+  // beta opt-in admits beta and newer stable releases; unknown channel identities always fail closed.
+  public static string UpdateAdmissionRefusal(UpdateCheckResult release,string channel)=>
+   UpdateAdmissionRefusal(release,channel,allowChannelSwitchDowngrade:false);
+
+  public static string UpdateAdmissionRefusal(UpdateCheckResult release,string channel,bool allowChannelSwitchDowngrade) {
    string ch=(channel??"").Trim().ToLowerInvariant();
-   if(ch=="beta")return "BETA_READ_ONLY";
-   if(ch!=""&&ch!="stable")return "CHANNEL_UNKNOWN";
-   if(release==null||release.State!=UpdateState.UpdateAvailable)return "NO_UPDATE_AVAILABLE";
+   if(ch!=""&&ch!=ChannelStable&&ch!=ChannelBeta)return "CHANNEL_UNKNOWN";
+   string normCh=ch==ChannelBeta?ChannelBeta:ChannelStable;
+   if(release==null)return "NO_UPDATE_AVAILABLE";
+   bool explicitBetaToStable=allowChannelSwitchDowngrade&&
+    normCh==ChannelStable&&
+    release.State==UpdateState.AheadOfRelease&&
+    !release.IsPrerelease&&
+    !IsPrereleaseVersion(release.LatestVersion)&&
+    !string.IsNullOrWhiteSpace(release.CurrentVersion)&&
+    IsPrereleaseVersion(release.CurrentVersion);
+   if(release.State!=UpdateState.UpdateAvailable&&!explicitBetaToStable)return "NO_UPDATE_AVAILABLE";
+   bool releaseIsBeta=release.IsPrerelease||
+    string.Equals(release.Channel,ChannelBeta,StringComparison.OrdinalIgnoreCase)||
+    IsPrereleaseVersion(release.LatestVersion);
+   if(normCh==ChannelStable&&releaseIsBeta)return "BETA_ON_STABLE_CHANNEL";
    if(string.IsNullOrWhiteSpace(release.AssetName))return "ASSET_UNAVAILABLE";
    return "";
+  }
+
+  static bool IsTransientHttpStatus(HttpStatusCode code) {
+   int c=(int)code;
+   return c==408||c==500||c==502||c==503||c==504;
   }
 
   public static async Task<UpdateStageResult> DownloadAndStageAsync(
@@ -758,17 +1626,30 @@ namespace AGDNS {
    string updatesRoot=null,
    Func<string,CancellationToken,Task<string>> versionProbeOverride=null,
    TimeSpan? timeout=null,
-   string channel=null
+   string channel=null,
+   IUpdateFeed feedOverride=null,
+   bool allowChannelSwitchDowngrade=false
   ) {
-   string admission=UpdateAdmissionRefusal(release,channel);
+   string admission=UpdateAdmissionRefusal(release,channel,allowChannelSwitchDowngrade);
    if(admission!="")return new UpdateStageResult{Ok=false,ErrorCode=admission};
-   if(string.IsNullOrWhiteSpace(release.LatestVersion)||!TryParseVersion(release.LatestVersion,out _,out _)||
-      (!string.IsNullOrWhiteSpace(release.CurrentVersion)&&TryParseVersion(release.CurrentVersion,out _,out _)&&CompareVersions(release.CurrentVersion,release.LatestVersion)>=0))
+   string normCh=NormalizeChannel(channel);
+   var activeFeed=feedOverride??FeedForChannel(normCh);
+   if(string.IsNullOrWhiteSpace(release.LatestVersion)||!TryParseVersion(release.LatestVersion,out _,out _))
     return new UpdateStageResult{Ok=false,ErrorCode="NO_UPDATE_AVAILABLE"};
-   string safeAssetUrl=SafeDownloadUrl(release.AssetUrl);
+   bool explicitBetaToStable=allowChannelSwitchDowngrade&&
+    normCh==ChannelStable&&
+    !string.IsNullOrWhiteSpace(release.CurrentVersion)&&
+    IsPrereleaseVersion(release.CurrentVersion)&&
+    !IsPrereleaseVersion(release.LatestVersion);
+   if(!explicitBetaToStable&&
+      !string.IsNullOrWhiteSpace(release.CurrentVersion)&&
+      TryParseVersion(release.CurrentVersion,out _,out _)&&
+      CompareVersions(release.CurrentVersion,release.LatestVersion)>=0)
+    return new UpdateStageResult{Ok=false,ErrorCode="NO_UPDATE_AVAILABLE"};
+   string safeAssetUrl=SafeDownloadUrl(release.AssetUrl,normCh,activeFeed);
    if(string.IsNullOrEmpty(safeAssetUrl)||string.IsNullOrWhiteSpace(release.AssetName))
     return new UpdateStageResult{Ok=false,ErrorCode="ASSET_UNAVAILABLE"};
-   string safeSumsUrl=string.IsNullOrWhiteSpace(release.ChecksumAssetUrl)?"":SafeDownloadUrl(release.ChecksumAssetUrl);
+   string safeSumsUrl=string.IsNullOrWhiteSpace(release.ChecksumAssetUrl)?"":SafeDownloadUrl(release.ChecksumAssetUrl,normCh,activeFeed);
    string apiDigest=NormalizeDigestSha256(release.AssetDigestSha256);
    if(string.IsNullOrEmpty(safeSumsUrl)&&string.IsNullOrEmpty(apiDigest))
     return new UpdateStageResult{Ok=false,ErrorCode="CHECKSUM_MISSING"};
@@ -802,77 +1683,125 @@ namespace AGDNS {
 
     HttpMessageHandler handler=handlerOverride;
     if(handler==null){
-     ownedHandler=new HttpClientHandler{AllowAutoRedirect=false,UseCookies=false,ServerCertificateCustomValidationCallback=CertRevocation.Callback};
+     ownedHandler=new HttpClientHandler{AllowAutoRedirect=false,UseCookies=false,UseProxy=true,ServerCertificateCustomValidationCallback=CertRevocation.Callback};
      handler=ownedHandler;
     }
     string ua="AGDNS/"+(string.IsNullOrEmpty(release.CurrentVersion)?AppInfo.Version:release.CurrentVersion);
     using var client=new HttpClient(handler,disposeHandler:false){Timeout=Timeout.InfiniteTimeSpan};
 
-    // 1. Resolve expected SHA-256 fail-closed before trusting any binary bytes.
+    // 1. Resolve expected SHA-256 fail-closed: SHA256SUMS.txt first (with 1 bounded retry),
+    //    falling back to GitHub asset.digest only when SHA256SUMS.txt is unavailable.
     string expectedSha="";
     if(!string.IsNullOrEmpty(safeSumsUrl)){
      progress?.Report(new UpdateProgress{Stage="checksum"});
-     using var sumResp=await SendWithSafeRedirectsAsync(client,safeSumsUrl,ua,"text/plain, application/octet-stream",ct).ConfigureAwait(false);
-     if(sumResp.StatusCode==HttpStatusCode.Forbidden||sumResp.StatusCode==(HttpStatusCode)429)
-      return new UpdateStageResult{Ok=false,ErrorCode="RATE_LIMIT"};
-     if(!sumResp.IsSuccessStatusCode)
-      return new UpdateStageResult{Ok=false,ErrorCode="CHECKSUM_DOWNLOAD_FAILED",Detail="HTTP_"+(int)sumResp.StatusCode};
-     if(sumResp.Content.Headers.ContentLength.HasValue&&sumResp.Content.Headers.ContentLength.Value>MaxChecksumBytes)
-      return new UpdateStageResult{Ok=false,ErrorCode="CHECKSUM_TOO_LARGE"};
-     using var sumStream=await sumResp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-     using var ms=new MemoryStream();
-     var sbuf=new byte[4096];int sr;
-     while((sr=await sumStream.ReadAsync(sbuf,0,sbuf.Length,ct).ConfigureAwait(false))>0){
-      if(ms.Length+sr>MaxChecksumBytes)return new UpdateStageResult{Ok=false,ErrorCode="CHECKSUM_TOO_LARGE"};
-      ms.Write(sbuf,0,sr);
+     string sumsErrorCode=null,sumsDetail="";
+     bool sumsResolved=false;
+     for(int attempt=0;attempt<2;attempt++){
+      if(attempt>0&&DownloadRetryDelay>TimeSpan.Zero)await Task.Delay(DownloadRetryDelay,ct).ConfigureAwait(false);
+      try{
+       using var sumResp=await SendWithSafeRedirectsAsync(client,safeSumsUrl,ua,"text/plain, application/octet-stream",ct,activeFeed).ConfigureAwait(false);
+       if(sumResp.StatusCode==HttpStatusCode.Forbidden||sumResp.StatusCode==(HttpStatusCode)429)
+        return new UpdateStageResult{Ok=false,ErrorCode="RATE_LIMIT"};
+       if(!sumResp.IsSuccessStatusCode){
+        sumsErrorCode="CHECKSUM_DOWNLOAD_FAILED";
+        sumsDetail="HTTP_"+(int)sumResp.StatusCode;
+        if(IsTransientHttpStatus(sumResp.StatusCode)&&attempt==0)continue;
+        break;
+       }
+       if(sumResp.Content.Headers.ContentLength.HasValue&&sumResp.Content.Headers.ContentLength.Value>MaxChecksumBytes)
+        return new UpdateStageResult{Ok=false,ErrorCode="CHECKSUM_TOO_LARGE"};
+       using var sumStream=await sumResp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+       using var ms=new MemoryStream();
+       var sbuf=new byte[4096];int sr;
+       while((sr=await sumStream.ReadAsync(sbuf,0,sbuf.Length,ct).ConfigureAwait(false))>0){
+        if(ms.Length+sr>MaxChecksumBytes)return new UpdateStageResult{Ok=false,ErrorCode="CHECKSUM_TOO_LARGE"};
+        ms.Write(sbuf,0,sr);
+       }
+       string sumsText=Encoding.UTF8.GetString(ms.ToArray());
+       if(!TryParseSha256Sums(sumsText,release.AssetName,out expectedSha)){
+        sumsErrorCode="CHECKSUM_MISSING";
+        break;
+       }
+       if(!string.IsNullOrEmpty(apiDigest)&&!string.Equals(expectedSha,apiDigest,StringComparison.OrdinalIgnoreCase))
+        return new UpdateStageResult{Ok=false,ErrorCode="CHECKSUM_MISMATCH"};
+       sumsResolved=true;
+       break;
+      }catch(HttpRequestException){
+       sumsErrorCode="NETWORK";
+       if(attempt==0)continue;
+      }catch(IOException){
+       sumsErrorCode="NETWORK";
+       if(attempt==0)continue;
+      }
      }
-     string sumsText=Encoding.UTF8.GetString(ms.ToArray());
-     if(!TryParseSha256Sums(sumsText,release.AssetName,out expectedSha))
-      return new UpdateStageResult{Ok=false,ErrorCode="CHECKSUM_MISSING"};
-     if(!string.IsNullOrEmpty(apiDigest)&&!string.Equals(expectedSha,apiDigest,StringComparison.OrdinalIgnoreCase))
-      return new UpdateStageResult{Ok=false,ErrorCode="CHECKSUM_MISMATCH"};
+     if(!sumsResolved){
+      if(!string.IsNullOrEmpty(apiDigest)){
+       expectedSha=apiDigest;
+      }else{
+       return new UpdateStageResult{Ok=false,ErrorCode=sumsErrorCode??"CHECKSUM_DOWNLOAD_FAILED",Detail=sumsDetail};
+      }
+     }
     }else{
      expectedSha=apiDigest;
     }
     if(string.IsNullOrEmpty(expectedSha))
      return new UpdateStageResult{Ok=false,ErrorCode="CHECKSUM_MISSING"};
 
-    // 2. Stream package download with incremental SHA-256 and bounded size.
+    // 2. Stream package download with incremental SHA-256, bounded size, and 1 safe retry on transient network faults.
     progress?.Report(new UpdateProgress{Stage="download",BytesReceived=0,TotalBytes=release.AssetSize>0?release.AssetSize:(long?)null});
-    string actualPackageSha;
-    using(var pkgResp=await SendWithSafeRedirectsAsync(client,safeAssetUrl,ua,"application/octet-stream",ct).ConfigureAwait(false)){
-     if(pkgResp.StatusCode==HttpStatusCode.Forbidden||pkgResp.StatusCode==(HttpStatusCode)429)
-      return new UpdateStageResult{Ok=false,ErrorCode="RATE_LIMIT"};
-     if(pkgResp.StatusCode==HttpStatusCode.NotFound)
-      return new UpdateStageResult{Ok=false,ErrorCode="ASSET_UNAVAILABLE"};
-     if(!pkgResp.IsSuccessStatusCode)
-      return new UpdateStageResult{Ok=false,ErrorCode="HTTP_"+(int)pkgResp.StatusCode};
-     long? totalLen=pkgResp.Content.Headers.ContentLength??(release.AssetSize>0?release.AssetSize:(long?)null);
-     if(totalLen.HasValue&&totalLen.Value>MaxPackageBytes)
-      return new UpdateStageResult{Ok=false,ErrorCode="PACKAGE_TOO_LARGE"};
-
-     using var netStream=await pkgResp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-     using var fileStream=new FileStream(partPath,FileMode.CreateNew,FileAccess.Write,FileShare.None,65536,FileOptions.WriteThrough);
-     using var hasher=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-     byte[] buf=new byte[65536];
-     long received=0;
-     int read;
-     long lastReport=0;
-     while((read=await netStream.ReadAsync(buf,0,buf.Length,ct).ConfigureAwait(false))>0){
-      received+=read;
-      if(received>MaxPackageBytes)return new UpdateStageResult{Ok=false,ErrorCode="PACKAGE_TOO_LARGE"};
-      hasher.AppendData(buf,0,read);
-      await fileStream.WriteAsync(buf,0,read,ct).ConfigureAwait(false);
-      if(received-lastReport>=131072||(totalLen.HasValue&&received>=totalLen.Value)){
-       lastReport=received;
-       progress?.Report(new UpdateProgress{Stage="download",BytesReceived=received,TotalBytes=totalLen});
-      }
+    string actualPackageSha=null;
+    for(int attempt=0;attempt<2;attempt++){
+     if(attempt>0){
+      try{if(File.Exists(partPath))File.Delete(partPath);}catch{}
+      if(DownloadRetryDelay>TimeSpan.Zero)await Task.Delay(DownloadRetryDelay,ct).ConfigureAwait(false);
+      progress?.Report(new UpdateProgress{Stage="download",BytesReceived=0,TotalBytes=release.AssetSize>0?release.AssetSize:(long?)null});
      }
-     if(pkgResp.Content.Headers.ContentLength.HasValue&&received!=pkgResp.Content.Headers.ContentLength.Value)
-      return new UpdateStageResult{Ok=false,ErrorCode="DOWNLOAD_TRUNCATED"};
-     fileStream.Flush(true);
-     actualPackageSha=Convert.ToHexString(hasher.GetHashAndReset());
+     try{
+      using var pkgResp=await SendWithSafeRedirectsAsync(client,safeAssetUrl,ua,"application/octet-stream",ct,activeFeed).ConfigureAwait(false);
+      if(pkgResp.StatusCode==HttpStatusCode.Forbidden||pkgResp.StatusCode==(HttpStatusCode)429)
+       return new UpdateStageResult{Ok=false,ErrorCode="RATE_LIMIT"};
+      if(pkgResp.StatusCode==HttpStatusCode.NotFound)
+       return new UpdateStageResult{Ok=false,ErrorCode="ASSET_UNAVAILABLE"};
+      if(!pkgResp.IsSuccessStatusCode){
+       if(IsTransientHttpStatus(pkgResp.StatusCode)&&attempt==0)continue;
+       return new UpdateStageResult{Ok=false,ErrorCode="HTTP_"+(int)pkgResp.StatusCode};
+      }
+      long? totalLen=pkgResp.Content.Headers.ContentLength??(release.AssetSize>0?release.AssetSize:(long?)null);
+      if(totalLen.HasValue&&totalLen.Value>MaxPackageBytes)
+       return new UpdateStageResult{Ok=false,ErrorCode="PACKAGE_TOO_LARGE"};
+
+      using var netStream=await pkgResp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+      using var fileStream=new FileStream(partPath,FileMode.CreateNew,FileAccess.Write,FileShare.None,65536,FileOptions.WriteThrough);
+      using var hasher=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+      byte[] buf=new byte[65536];
+      long received=0;
+      int read;
+      long lastReport=0;
+      while((read=await netStream.ReadAsync(buf,0,buf.Length,ct).ConfigureAwait(false))>0){
+       received+=read;
+       if(received>MaxPackageBytes)return new UpdateStageResult{Ok=false,ErrorCode="PACKAGE_TOO_LARGE"};
+       hasher.AppendData(buf,0,read);
+       await fileStream.WriteAsync(buf,0,read,ct).ConfigureAwait(false);
+       if(received-lastReport>=131072||(totalLen.HasValue&&received>=totalLen.Value)){
+        lastReport=received;
+        progress?.Report(new UpdateProgress{Stage="download",BytesReceived=received,TotalBytes=totalLen});
+       }
+      }
+      if(pkgResp.Content.Headers.ContentLength.HasValue&&received!=pkgResp.Content.Headers.ContentLength.Value){
+       if(attempt==0)continue;
+       return new UpdateStageResult{Ok=false,ErrorCode="DOWNLOAD_TRUNCATED"};
+      }
+      fileStream.Flush(true);
+      actualPackageSha=Convert.ToHexString(hasher.GetHashAndReset());
+      break;
+     }catch(HttpRequestException) when(attempt==0){
+      continue;
+     }catch(IOException) when(attempt==0&&!ct.IsCancellationRequested){
+      continue;
+     }
     }
+    if(string.IsNullOrEmpty(actualPackageSha))
+     return new UpdateStageResult{Ok=false,ErrorCode="NETWORK"};
 
     progress?.Report(new UpdateProgress{Stage="verify"});
     if(!string.Equals(actualPackageSha,expectedSha,StringComparison.OrdinalIgnoreCase))
@@ -1070,6 +1999,53 @@ namespace AGDNS {
     return true;
    }catch{
     errorCode="HELPER_START_FAILED";return false;
+   }
+  }
+
+  public static bool TrySaveStagedExeToDestination(UpdateStageResult staged,string destinationExePath,out string errorCode) {
+   errorCode="";
+   if(staged==null||!staged.Ok||string.IsNullOrWhiteSpace(staged.StagedExePath)||!File.Exists(staged.StagedExePath)){
+    errorCode="STAGED_MISSING";return false;
+   }
+   if(string.IsNullOrWhiteSpace(destinationExePath)||!Path.IsPathFullyQualified(destinationExePath)||
+      !destinationExePath.EndsWith(".exe",StringComparison.OrdinalIgnoreCase)){
+    errorCode="INVALID_TARGET";return false;
+   }
+   string stagedFull=Path.GetFullPath(staged.StagedExePath);
+   string destFull=Path.GetFullPath(destinationExePath);
+   string destDir=Path.GetDirectoryName(destFull);
+   if(string.IsNullOrEmpty(destDir)){errorCode="INVALID_TARGET";return false;}
+   try{
+    PatcherNativeIo.VerifyNoReparseInPath(stagedFull,allowMissingTail:false);
+    PatcherNativeIo.VerifyNoReparseInPath(destFull,allowMissingTail:true);
+   }catch{
+    errorCode="REPARSE_REJECTED";return false;
+   }
+   if(!string.Equals(ComputeFileSha256(stagedFull),staged.StagedExeSha256,StringComparison.OrdinalIgnoreCase)){
+    errorCode="STAGED_HASH_MISMATCH";return false;
+   }
+   if(!ValidatePeX64(stagedFull,out string peErr)){errorCode=peErr;return false;}
+   string tmpPath=Path.Combine(destDir,Path.GetFileName(destFull)+".save-"+Guid.NewGuid().ToString("N")+".tmp");
+   try{
+    Directory.CreateDirectory(destDir);
+    PatcherNativeIo.VerifyNoReparseInPath(destDir,allowMissingTail:false);
+    CopyFileDurable(stagedFull,tmpPath);
+    if(!string.Equals(ComputeFileSha256(tmpPath),staged.StagedExeSha256,StringComparison.OrdinalIgnoreCase)){
+     errorCode="STAGE_COPY_VERIFY_FAILED";return false;
+    }
+    if(File.Exists(destFull))File.Replace(tmpPath,destFull,null,ignoreMetadataErrors:true);
+    else File.Move(tmpPath,destFull);
+    tmpPath=null;
+    if(!string.Equals(ComputeFileSha256(destFull),staged.StagedExeSha256,StringComparison.OrdinalIgnoreCase)){
+     errorCode="POST_VERIFY_MISMATCH";return false;
+    }
+    return true;
+   }catch(UnauthorizedAccessException){
+    errorCode="TARGET_NOT_WRITABLE";return false;
+   }catch(IOException){
+    errorCode="TARGET_NOT_WRITABLE";return false;
+   }finally{
+    try{if(!string.IsNullOrEmpty(tmpPath)&&File.Exists(tmpPath))File.Delete(tmpPath);}catch{}
    }
   }
 

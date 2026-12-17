@@ -379,7 +379,7 @@ namespace AGDNS {
     }
   }
 
-  // Embedded factual offline changelog for AGDNS (1.2.4.1 and uniformly formatted previous 1.2.x releases, no GitHub access required).
+  // Embedded factual offline changelog for AGDNS (1.2.4.2 and uniformly formatted previous 1.2.x releases, no GitHub access required).
   internal static class AppChangelog {
     public const string ReleaseDateRu = "16.12.2026";
     public const string ReleaseDateEn = "2026-12-16";
@@ -388,18 +388,31 @@ namespace AGDNS {
 
     public static string CurrentSummary() {
       if (L.En) {
-        return "• Resilient patcher for Antigravity 2.41+, IDE & CLI (agy)\n" +
-               "• Process preflight, SHA-256 backups & recovery UX\n" +
-               "• Portable launch resilience & 96–192 DPI RU/EN parity";
+        return "• 6h auto-update, 1-click banner & beta channel\n" +
+               "• Fixed NRPT/DoH races & Browser Inject\n" +
+               "• SNI pools, Doctor IPv6/cloudcode-pa & recovery";
       }
-      return "• Патчер Antigravity 2.41+, IDE и CLI (agy) с fallback\n" +
-             "• Проверка процессов, SHA-256 бэкапы и диагностика\n" +
-             "• Устойчивый portable-запуск и выверка 96–192 DPI";
+      return "• Автообновление 6 ч, плашка 1 клик и бета-канал\n" +
+             "• Исправлена гонка NRPT/DoH и Browser Inject\n" +
+             "• SNI-пулы, Doctor IPv6/cloudcode-pa и откат";
     }
 
     public static IReadOnlyList<ReleaseNoteBlock> CurrentBlocks() {
       if (L.En) {
         return new[] {
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Heading, "Version 1.2.4.2 — 2026-12-16"),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "1-Click Auto-Update & Opt-In Beta Channel"),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Checks for updates every 6 hours (with ETag HTTP 304 caching plus a rate-limit-free github.com web fallback when api.github.com returns 403/429 or 5xx), and also after system resume from sleep or restoring from the tray."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Added an interactive in-window update banner with 1-click direct download and installation (no forced GitHub browser redirects), live progress bar, What's new dialog, dismiss button, and a calm tray notification when minimized."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Hardened direct downloads with SHA256SUMS.txt priority plus GitHub asset.digest fallback, bounded network retry, safe local save flow for write-protected folders, opt-in Stable / Beta channel switching (main-repo Pre-Releases out of the box plus optional AGDNS-beta mirror and explicit Beta → Stable return), and 4-part/prerelease version support in CI."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "DNS Reliability & Antigravity End-to-End Hardening"),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Fixed APPLY_FAILED_ROLLED_BACK: NRPT_NOT_EFFECTIVE race condition on connect/reconnect: Apply-State now performs bounded settle-retries for Windows Dnscache effective NRPT propagation and DoH auto-upgrade warmup, adds native Win32 DnsFlushResolverCache fallback, and supports 4-part WriterVersion values (1.2.4.2)."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Closed silent DNS bypass blind spots in Diagnostics (Doctor): detects IPv6 (AAAA) leaks bypassing the IPv4 bridge, checks real-OS resolution and TLS for cloudcode-pa.googleapis.com alongside the primary Antigravity host, flags direct-Google routing or failed secondary intermediary IPs, warns when Antigravity processes started before the bridge connected, and clarifies system PAC/HTTP_PROXY/HTTPS_PROXY overrides."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Hardened fallback & coexistence: Alternative hosts mode (AltHosts) now opportunistically resolves and pins validated Antigravity production hosts (cloudcode-pa.googleapis.com, antigravity-pa.googleapis.com, antigravity.googleapis.com, antigravity-unleash.goog, antigravity.google); Zapret exclusions include resolved intermediary IPs and core Antigravity hosts; Interference detects GoodbyeDPI/ByeDPI/sing-box/Clash/WARP/AdGuard/YogaDNS/dnscrypt; sync.bezmezhau.com carries dual verified pins, and post-connect logs warn if Antigravity is already running."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Browser Inject admission & faster restore: fixed ADMISSION_DENIED for elevated browser-inject/browser-rollback actions, raised restore/UAC budgets, skipped unnecessary NetSecurity loading when no AGDNS firewall rules exist, cached NRPT rule fingerprints per observation, and added settle-retries against stale Dnscache effective policy reads when removing owned DoH entries."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Honest recovery errors & rotating SNI pools: unmasked concrete restore failures instead of hiding them under RESTORE_UNCONFIRMED (with full diagnostic log output), refined RecoveryAuthority to check owned rule drift, capped Prepare preflight sub-budgets with direct admin execution, and added TLS-verified rotating SNI pool support across Apply-State, HealthMonitor, Doctor, Benchmark, and Windows 10 Plain DNS."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Resilient DoH/IPv6 failover & recovery UX: isolated IPv4 DoH validation from AAAA SERVFAIL/timeouts, enabled automatic provider failover on TARGET_TLS_FAILURE, added a post-UAC retry for single-IP drops on dual-IP profiles, added a Doctor warning for non-443 DoH ports on Windows 11, fixed Doctor TLS routing and subtitle click-to-instruction, and simplified recovery instructions into clear step-by-step guidance."),
+
           new ReleaseNoteBlock(ReleaseNoteBlockKind.Heading, "Version 1.2.4.1 — 2026-12-16"),
           new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Resilient Patcher for Antigravity, IDE & CLI"),
           new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Antigravity 2.40+/2.41+ (language_server.exe): complete 4-site rule (PersonalAuthValidator.Validate, checkFreeTierEligibility, unified sentinel choice, and equal-length protobuf/JSON eligibility field rename) plus an architecture-independent universal fallback rule (x64/arm64) that survives Go codegen changes across future updates."),
@@ -458,13 +471,26 @@ namespace AGDNS {
           new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Performance & Build"),
           new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Reduced portable EXE size by 61.5% with selective ReadyToRun and lower RAM usage."),
 
-          new ReleaseNoteBlock(ReleaseNoteBlockKind.Heading, "Version 1.2.0 — 2026-11-30"),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Heading, "Version 1.2.0 — 2026-12-02"),
           new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Core Features"),
           new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Added built-in client Patcher (Antigravity, IDE, CLI), GitHub self-updater, and conflict resolver."),
           new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Added partial bridge mode, ALT_HOSTS_ACTIVE fallback, and optional elevated startup.")
         };
       }
       return new[] {
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Heading, "Версия 1.2.4.2 — 16.12.2026"),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Автообновление в 1 клик и бета-канал"),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Автопроверка обновлений каждые 6 часов (с ETag HTTP 304 и резервным чтением веб-страниц github.com без лимитов API при ответах 403/429 или 5xx), а также при выходе ПК из сна и разворачивании окна из трея."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Добавлена интерактивная плашка обновления прямо в окне: прямая загрузка и установка в 1 клик без перехода на GitHub в браузере, живой прогресс-бар с отменой, «Что нового», скрытие «×» и спокойное уведомление в трее при свёрнутом окне."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Усилена прямая загрузка: приоритет SHA256SUMS.txt с резервом по GitHub asset.digest, безопасный повтор при обрыве сети, локальное сохранение проверенного AGDNS.exe для защищённых папок, opt-in переключение канала «Релиз / Бета» (GitHub Pre-Release основного репозитория из коробки, опциональное зеркало AGDNS-beta и явный возврат Бета → Релиз), а также поддержка 4-значных и prerelease-версий в CI."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Надёжность DNS-моста и полная работа Antigravity"),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Исправлена гонка APPLY_FAILED_ROLLED_BACK: NRPT_NOT_EFFECTIVE при подключении и переподключении: Apply-State выполняет ограниченные повторные проверки применения NRPT-политики и прогрева Windows DoH, добавлен нативный сброс кэша DnsFlushResolverCache и поддержка 4-значного WriterVersion (1.2.4.2)."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Закрыты слепые зоны диагностики (Doctor): выявление утечек IPv6 (AAAA) мимо IPv4-моста, реальная проверка системного резолва и TLS для cloudcode-pa.googleapis.com и основного домена Antigravity, обнаружение прямого выхода в Google или недоступного второго сервера-посредника, предупреждение о запущенном до включения моста Antigravity и явное указание влияния PAC и HTTP_PROXY/HTTPS_PROXY."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Усилена совместимость и запасной режим: AltHosts при активном Core дополнительно проверяет и закрепляет cloudcode-pa.googleapis.com, antigravity-pa.googleapis.com, antigravity.googleapis.com, antigravity-unleash.goog и antigravity.google; исключения Zapret включают адреса серверов-посредников и домены Antigravity; расширена детекция DPI/VPN/DNS-утилит (GoodbyeDPI, ByeDPI, sing-box, Clash, WARP, AdGuard, YogaDNS, dnscrypt); для sync.bezmezhau.com добавлены оба живых пина, а после подключения AGDNS предупреждает, если Antigravity нужно перезапустить."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Допуск Browser Inject и быстрый откат: исправлена ошибка ADMISSION_DENIED при запуске browser-inject и browser-rollback через UAC, увеличены таймауты отката и UAC, убрана лишняя загрузка модуля NetSecurity при отсутствии правил Firewall AGDNS, добавлено кэширование отпечатков NRPT и повторная проверка при удалении собственных записей DoH."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Честные причины отказа и ротация SNI-пулов: конкретные ошибки восстановления больше не скрываются под RESTORE_UNCONFIRMED (с записью сырого ответа в лог), RecoveryAuthority учитывает дрейф собственных правил, перераспределён бюджет Prepare с прямым выполнением под администратором, а ротирующиеся SNI-пулы подтверждаются через TLS 443 во всех пяти контурах (Apply-State, HealthMonitor, Doctor, Benchmark, Windows 10 Plain DNS)."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Устойчивость DoH/IPv6, автопереключение и понятное восстановление: проверка IPv4 DoH защищена от сбоев AAAA, добавлено автопереключение при TARGET_TLS_FAILURE, короткий повтор при разовом дропе одного из двух IP после UAC, предупреждение Doctor для нестандартных портов DoH на Windows 11, точная маршрутизация TLS в Doctor, повторное открытие инструкции по клику и переработанный пошаговый текст восстановления."),
+
         new ReleaseNoteBlock(ReleaseNoteBlockKind.Heading, "Версия 1.2.4.1 — 16.12.2026"),
         new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Устойчивый патчер для Antigravity, IDE и CLI"),
         new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Antigravity 2.40+/2.41+ (language_server.exe): полное правило из 4 участков (PersonalAuthValidator.Validate, checkFreeTierEligibility, unified sentinel choice и равнодлинное переименование protobuf/JSON-поля ineligible) плюс универсальное запасное правило без кодовых сигнатур (x64/arm64), устойчивое к будущим обновлениям."),
@@ -523,7 +549,7 @@ namespace AGDNS {
         new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Производительность и сборка"),
         new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Размер Portable EXE снижен на 61,5% за счёт тримминга и селективного ReadyToRun при меньшем расходе RAM."),
 
-        new ReleaseNoteBlock(ReleaseNoteBlockKind.Heading, "Версия 1.2.0 — 30.11.2026"),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Heading, "Версия 1.2.0 — 02.12.2026"),
         new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Основные возможности"),
         new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Встроенный патчер клиентов (Antigravity, IDE, CLI), самообновление GitHub и устранение сетевых конфликтов."),
         new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Поддержка частичного режима моста, запасного режима ALT_HOSTS_ACTIVE и повышенного автозапуска.")

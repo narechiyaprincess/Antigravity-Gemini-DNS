@@ -3,6 +3,7 @@ using System.Drawing;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace AGDNS {
@@ -40,12 +41,13 @@ namespace AGDNS {
     ToggleWindow();
    };
    tray.MouseDoubleClick+=(_,e)=>{if(e.Button==MouseButtons.Left){lastTrayClickTick=Environment.TickCount64;ShowWindow();}};
-   tray.BalloonTipClicked+=(_,__)=>{if(updateBalloonPending){updateBalloonPending=false;ShowWindow();ShowUpdateDetailsDialog();}};
+   tray.BalloonTipClicked+=(_,__)=>{if(updateBalloonPending){updateBalloonPending=false;ShowWindow();if(updateState==null||!updateState.CanSelfUpdate)ShowUpdateDetailsDialog();}};
    tray.BalloonTipClosed+=(_,__)=>{updateBalloonPending=false;};
   }
   void ToggleWindow(){if(Visible&&WindowState!=FormWindowState.Minimized)Hide();else ShowWindow();}
   public void ShowWindow(){
    if(IsDisposed||Disposing)return;
+   bool wasHiddenOrMinimized=!Visible||WindowState==FormWindowState.Minimized;
    if(WindowState==FormWindowState.Minimized)WindowState=FormWindowState.Normal;
    if(windowSession.Interactive&&!ShowWithoutActivation){
     var screens=Screen.AllScreens.Select(s=>s.WorkingArea).ToArray();
@@ -77,6 +79,7 @@ namespace AGDNS {
     }
    }
    FlushDeferredLaunchEnvironmentNotice();
+   if(wasHiddenOrMinimized&&windowSession.Interactive)_=CheckUpdatesPeriodicAsync();
   }
   internal static void Flash(PillButton b,string text,int ms=1400){
    var prev=b.Tag as Tuple<string,System.Windows.Forms.Timer>;string orig=prev?.Item1??b.Text;
@@ -188,9 +191,19 @@ namespace AGDNS {
    Motion.Configure(windowSession.Interactive,settings.AnimationsEnabled);
    try{if(IsHandleCreated&&!IsDisposed)BeginInvoke(new Action(()=>{if(!IsDisposed){UpdateButtons();Invalidate(true);}}));}catch{}
   }
+  void OnPowerModeChanged(object s,Microsoft.Win32.PowerModeChangedEventArgs e){
+   if(e.Mode!=Microsoft.Win32.PowerModes.Resume||!windowSession.Interactive||IsDisposed||Disposing)return;
+   _=Task.Run(async()=>{
+    try{
+     await Task.Delay(3000,lifeCts.Token).ConfigureAwait(false);
+     if(!IsDisposed&&!Disposing&&IsHandleCreated)BeginInvoke(new Action(()=>{if(!IsDisposed&&!Disposing)_=CheckUpdatesPeriodicAsync();}));
+    }catch{}
+   });
+  }
   protected override void Dispose(bool disposing){
    if(disposing){
     try{Microsoft.Win32.SystemEvents.UserPreferenceChanged-=OnUserPreferenceChanged;}catch{}
+    try{Microsoft.Win32.SystemEvents.PowerModeChanged-=OnPowerModeChanged;}catch{}
     try{currentCts?.Cancel();currentCts?.Dispose();}catch(ObjectDisposedException){}
     try{benchCts?.Cancel();benchCts?.Dispose();}catch(ObjectDisposedException){}
     try{patchCts?.Cancel();patchCts?.Dispose();}catch(ObjectDisposedException){}
@@ -218,11 +231,13 @@ namespace AGDNS {
   void EnterOverlayFocus(Control initialFocus){
    if(overlayFocusOrigin==null&&ActiveControl!=null&&!IsOverlayControl(ActiveControl))overlayFocusOrigin=ActiveControl;
    if(pages!=null)foreach(var p in pages)if(p!=null)p.Enabled=false;
+   if(updateBanner!=null&&updateBanner.Visible)updateBanner.Visible=false;
    if(initialFocus!=null&&initialFocus.CanFocus)initialFocus.Focus();
   }
   void LeaveOverlayFocus(){
    if(AnyOverlayVisible)return;
    if(pages!=null)foreach(var p in pages)if(p!=null)p.Enabled=true;
+   if(IsHandleCreated)FitServiceViewport(allTabs:false);
    var target=overlayFocusOrigin;overlayFocusOrigin=null;
    if(target!=null&&!target.IsDisposed&&target.Visible&&target.Enabled&&target.CanFocus)target.Focus();
   }

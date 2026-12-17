@@ -70,12 +70,24 @@ Check ((Read-State).Phase -eq 'Active') 'assisted guarded production entry appli
 Disarm-Preview;$script:Action='status';$script:TrustProxy=$false
 # A route whose validated pin subset changed after preview is not silently substituted.
 Reset-Mocks;Arm-Preview
+$savedPostUacDelay=$script:PostUacRetryDelayMs;$script:PostUacRetryDelayMs=0
 $script:OriginalNetwork=${function:Get-Network}
 function Get-Network {$n=& $script:OriginalNetwork;$n.Candidates=@($n.Candidates | Select-Object -First 1);return $n}
 Reject {Enable-State $true $false} 'ASSISTED_PROVIDER_CHANGED' 'assisted changed validated address set requires a new preview'
 Check ($script:Writes -eq 0) 'assisted provider revision refusal before mutation'
+# T-W6: A single transient drop on 1 of 2 pins right after UAC recovers on the single retry without spurious ASSISTED_PROVIDER_CHANGED.
+$script:TransientDropCalls=0
+function Get-Network {
+ $script:TransientDropCalls++
+ $n=& $script:OriginalNetwork
+ if($script:TransientDropCalls -eq 1){$n.Candidates=@($n.Candidates | Select-Object -First 1)}
+ return $n
+}
+$resPostRetry=Enable-State $true $false
+Check ($resPostRetry.Active -and $script:TransientDropCalls -ge 2) '1.2.4.2 T-W6: transient single-pin drop after UAC recovers on one retry for 2-IP profile'
 Set-Item Function:Get-Network -Value $script:OriginalNetwork
-Disarm-Preview
+$script:PostUacRetryDelayMs=$savedPostUacDelay
+Disarm-Preview;Invoke-Restore | Out-Null
 # A failure during rollback must keep a Failed journal and explicit owned recovery work.
 Reset-Mocks;$script:FailAfterRule=$true
 function Remove-DnsClientNrptRule {param($Name,[switch]$Force,$ErrorAction);throw 'SIMULATED_RESTORE_REFUSAL'}

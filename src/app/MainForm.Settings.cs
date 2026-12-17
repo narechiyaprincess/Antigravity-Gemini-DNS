@@ -24,11 +24,17 @@ namespace AGDNS {
    T(tgNotify,IconKind.Bell,L.T("Уведомления о сбоях"),"",152,divider:false);
    prevCopy.Divider=false;prevCopy.Visible=false;a.Controls.Add(prevCopy);
    prevDelete.Visible=false;
-   var b=settingsCardB=new RoundPanel{Fill=Theme.Card,Border=Theme.Divider,Radius=Theme.SurfaceRadius,Bounds=new Rectangle(pad,206,cw,254)};pg.Controls.Add(b);
+   var b=settingsCardB=new RoundPanel{Fill=Theme.Card,Border=Theme.Divider,Radius=Theme.SurfaceRadius,Bounds=new Rectangle(pad,206,cw,284)};pg.Controls.Add(b);
    b.Paint+=(_,e)=>{
-    if(langRow==null||langSel==null||!langRow.Visible)return;
-    int left=langRow.Left+(int)(26*LayoutScale),right=langSel.Right,y=langRow.Bottom-1;
-    if(right>left)using(var pen=new Pen(Theme.Divider))e.Graphics.DrawLine(pen,left,y,right,y);
+    using var pen=new Pen(Theme.Divider);
+    if(langRow!=null&&langSel!=null&&langRow.Visible){
+     int left=langRow.Left+(int)(26*LayoutScale),right=langSel.Right,y=langRow.Bottom-1;
+     if(right>left)e.Graphics.DrawLine(pen,left,y,right,y);
+    }
+    if(updateChannelRow!=null&&updateChannelSel!=null&&updateChannelRow.Visible){
+     int left=updateChannelRow.Left+(int)(26*LayoutScale),right=updateChannelSel.Right,y=updateChannelRow.Bottom-1;
+     if(right>left)e.Graphics.DrawLine(pen,left,y,right,y);
+    }
    };
    b.Controls.Add(MakeLabel(L.T("ПРОГРАММА"),Theme.Muted,Theme.FontSection(),new Rectangle(inPad,10,iw,16)));
    langRow.Icon=IconKind.Globe;langRow.ShowIconTile=false;langRow.Text=L.T("Язык");langRow.Subtitle="";langRow.Font=Theme.FontBody();langRow.Cursor=Cursors.Default;langRow.AccessibleRole=AccessibleRole.StaticText;langRow.Bounds=new Rectangle(inPad,28,iw-150,31);langRow.ShowChevron=false;langRow.Divider=false;langRow.TabStop=false;b.Controls.Add(langRow);
@@ -45,9 +51,14 @@ namespace AGDNS {
    settingsTip.SetToolTip(tgFailover,L.T("Только предложение, без переключения"));
    tgFailover.Checked=settings.AutoFailover;tgFailover.CheckedChanged+=(_,__)=>{settings.AutoFailover=tgFailover.Checked;SaveSettings();};
    tgAutoUpdate.Icon=IconKind.Download;tgAutoUpdate.ShowIconTile=false;tgAutoUpdate.Text=L.T("Проверять обновления");tgAutoUpdate.Subtitle="";tgAutoUpdate.Font=Theme.FontBody();tgAutoUpdate.Divider=true;tgAutoUpdate.Bounds=new Rectangle(inPad,183,iw,31);b.Controls.Add(tgAutoUpdate);
-   settingsTip.SetToolTip(tgAutoUpdate,L.T("При запуске и каждые 12 часов на GitHub"));
+   settingsTip.SetToolTip(tgAutoUpdate,L.T("При запуске и каждые 6 часов на GitHub"));
    tgAutoUpdate.Checked=settings.AutoCheckUpdates;tgAutoUpdate.CheckedChanged+=(_,__)=>{settings.AutoCheckUpdates=tgAutoUpdate.Checked;SaveSettings();};
-   resetSettingsRow.Icon=IconKind.Refresh;resetSettingsRow.ShowIconTile=false;resetSettingsRow.Text=L.T("Сбросить настройки по умолчанию");resetSettingsRow.Subtitle="";resetSettingsRow.Font=Theme.FontBody();resetSettingsRow.Divider=false;resetSettingsRow.ShowChevron=true;resetSettingsRow.Bounds=new Rectangle(inPad,214,iw,31);b.Controls.Add(resetSettingsRow);
+   updateChannelRow.Icon=IconKind.Layers;updateChannelRow.ShowIconTile=false;updateChannelRow.Text=L.T("Канал обновлений");updateChannelRow.Subtitle="";updateChannelRow.Font=Theme.FontBody();updateChannelRow.Cursor=Cursors.Default;updateChannelRow.AccessibleRole=AccessibleRole.StaticText;updateChannelRow.Bounds=new Rectangle(inPad,214,iw-150,31);updateChannelRow.ShowChevron=false;updateChannelRow.Divider=false;updateChannelRow.TabStop=false;b.Controls.Add(updateChannelRow);
+   updateChannelSel.Items=new[]{L.T("Релиз"),L.T("Бета")};updateChannelSel.Font=Theme.F(8.25f,true);updateChannelSel.AccessibleName=L.T("Канал обновлений");updateChannelSel.Bounds=new Rectangle(inPad+iw-142,216,142,26);b.Controls.Add(updateChannelSel);updateChannelSel.BringToFront();
+   string chTip=L.T("Стабильный канал — только проверенные релизы; Бета — ранние тестовые сборки");
+   settingsTip.SetToolTip(updateChannelRow,chTip);
+   settingsTip.SetToolTip(updateChannelSel,chTip);
+   resetSettingsRow.Icon=IconKind.Refresh;resetSettingsRow.ShowIconTile=false;resetSettingsRow.Text=L.T("Сбросить настройки по умолчанию");resetSettingsRow.Subtitle="";resetSettingsRow.Font=Theme.FontBody();resetSettingsRow.Divider=false;resetSettingsRow.ShowChevron=true;resetSettingsRow.Bounds=new Rectangle(inPad,245,iw,31);b.Controls.Add(resetSettingsRow);
    resetSettingsRow.Click+=(_,__)=>ResetSettingsToDefaults();
   }
   void UpdateCustomProfilesRow(){
@@ -111,6 +122,11 @@ namespace AGDNS {
    Motion.SetUserEnabled(settings.AnimationsEnabled);
    tgFailover.Checked=settings.AutoFailover;
    tgAutoUpdate.Checked=settings.AutoCheckUpdates;
+   updateChannelSel.SelectedIndex=settings.UpdateChannel==UpdateChecker.ChannelBeta?1:0;
+   CancelPendingUpdateCheck();
+   dismissedUpdateVersion="";lastConfirmedUpdate=null;
+   updateState=new UpdateCheckResult{State=UpdateState.NotChecked,CurrentVersion=AppInfo.Version,Channel=settings.UpdateChannel};
+   nav.UpdateAvailable=false;
    if(!bridgeActive){
     SetScope(BridgeScope.Core|BridgeScope.Ide|BridgeScope.Cli);
     int defIdx=profiles.FindIndex(p=>p.SelectionId==ProfileCatalog.BuiltIn.Default);
@@ -142,6 +158,25 @@ namespace AGDNS {
    settings.Language=want;SaveSettings();
    ApplyLanguage(want=="en");
   }
+  void OnUpdateChannelSelected(){
+   string want=updateChannelSel.SelectedIndex==1?UpdateChecker.ChannelBeta:UpdateChecker.ChannelStable;
+   if(settings.UpdateChannel==want)return;
+   if(busy||benchRunning||updateInstalling||PatchBusyOrPreflight){
+    updateChannelSel.SelectedIndex=settings.UpdateChannel==UpdateChecker.ChannelBeta?1:0;
+    return;
+   }
+   settings.Channel=want;
+   settings.ClearUpdateCache();
+   CancelPendingUpdateCheck();
+   dismissedUpdateVersion="";
+   lastConfirmedUpdate=null;
+   updateState=new UpdateCheckResult{State=UpdateState.NotChecked,CurrentVersion=AppInfo.Version,Channel=want};
+   nav.UpdateAvailable=false;
+   SaveSettings();
+   RenderUpdateState();
+   if(IsHandleCreated)FitServiceViewport();else LayoutInfo();
+   if(windowSession.Interactive)_=RunUpdateCheckAsync(isManual:true);
+  }
   internal void ApplyLanguage(bool en){
    bool keepLangFocus=langSel.Focused;
    L.En=en;
@@ -151,7 +186,11 @@ namespace AGDNS {
     SwapTexts(this,en);
     settingsTip.SetToolTip(tgAnimations,L.T("Плавные переходы окон, меню, вкладок и статусов"));
     settingsTip.SetToolTip(tgFailover,L.T("Только предложение, без переключения"));
-    settingsTip.SetToolTip(tgAutoUpdate,L.T("При запуске и каждые 12 часов на GitHub"));
+    settingsTip.SetToolTip(tgAutoUpdate,L.T("При запуске и каждые 6 часов на GitHub"));
+    string chTip=L.T("Стабильный канал — только проверенные релизы; Бета — ранние тестовые сборки");
+    settingsTip.SetToolTip(updateChannelRow,chTip);
+    settingsTip.SetToolTip(updateChannelSel,chTip);
+    updateChannelSel.AccessibleName=L.T("Канал обновлений");
     settingsTip.SetToolTip(tgElevated,elevatedInfo?.State==ElevatedStartupState.Stale?L.T("Запускаемая при входе копия в Program Files не совпадает с текущей версией. Включите переключатель для обновления с UAC."):"");
     profileCaption.Text=L.En?"DNS profile":"DNS-профиль";scopeCaption.Text=ScopeNote;scopeSel.AccessibleDescription=ScopeNote;
     BuildProfiles();int pi=profiles.FindIndex(x=>x.SelectionId==settings.Profile);profileSelect.SetSelectedSilently(pi<0?0:pi);
@@ -179,6 +218,7 @@ namespace AGDNS {
      case LinkRow r:r.Text=L.Swap(r.Text,en);r.Subtitle=L.Swap(r.Subtitle,en);break;
      case Segmented s:s.Items=s.Items.Select(x=>L.Swap(x,en)).ToArray();s.Tips=s.Tips.Select(x=>L.Swap(x,en)).ToArray();break;
      case ServicePicker:break;   // the picker is relabelled by ApplyLanguage (the browser's own name stays)
+     case UpdateBanner:break;    // the update banner is relabelled by RelabelInfoPage -> RenderUpdateState
      case Label l:l.Text=L.Swap(l.Text,en);break;
     }
     if(c.HasChildren)SwapTexts(c,en);
@@ -295,6 +335,12 @@ namespace AGDNS {
    tgFailover.Bounds=new Rectangle(inPad,yB,iwPx,hFail);yB+=hFail;
    int hUpd=RowH(tgAutoUpdate,tgAutoUpdate.Text,tgAutoUpdate.Subtitle,togTextW);
    tgAutoUpdate.Bounds=new Rectangle(inPad,yB,iwPx,hUpd);yB+=hUpd;
+   int chW=Math.Min(R(142),Math.Max(R(110),iwPx/2));
+   int chRowW=Math.Max(1,iwPx-chW-R(8));
+   int hChan=Math.Max(R(30),RowH(updateChannelRow,updateChannelRow.Text,updateChannelRow.Subtitle,chRowW-R(26)));
+   updateChannelRow.Bounds=new Rectangle(inPad,yB,chRowW,hChan);
+   updateChannelSel.Bounds=new Rectangle(inPad+iwPx-chW,yB+(hChan-R(26))/2,chW,R(26));
+   yB+=hChan;
    int hReset=R(29);
    resetSettingsRow.Bounds=new Rectangle(inPad,yB,iwPx,hReset);yB+=hReset;
    int cardBH=yB+R(5);

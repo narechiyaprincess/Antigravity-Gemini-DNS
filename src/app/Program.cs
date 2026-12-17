@@ -187,10 +187,10 @@ namespace AGDNS {
  public static partial class Program {
   // Short deadline of the unelevated CIM pre-check that runs before any UAC prompt.
   public static readonly TimeSpan GuardDeadline=TimeSpan.FromSeconds(10);
-  // enable/resolve-conflicts can validate DoH+TLS answers or re-apply policies; give them the full window.
-  public static TimeSpan Deadline(string action)=>action=="enable"||action=="resolve-conflicts"?TimeSpan.FromSeconds(150):action=="diagnose"?TimeSpan.FromSeconds(90):TimeSpan.FromSeconds(30);
-  // The window waits for the elevated child a little longer than the child's own engine deadline, so the child's timeout receipt is read instead of a bare "may still be running".
-  public static readonly TimeSpan ElevationGrace=TimeSpan.FromSeconds(15);
+  // enable/resolve-conflicts can validate DoH+TLS answers or re-apply policies; restore/rollback-conflicts can remove 18+ rules + conflict backups.
+  public static TimeSpan Deadline(string action)=>action=="enable"||action=="resolve-conflicts"?TimeSpan.FromSeconds(150):action=="diagnose"||action=="restore"||action=="rollback-conflicts"?TimeSpan.FromSeconds(90):action=="browser-inject"||action=="browser-rollback"?TimeSpan.FromSeconds(60):TimeSpan.FromSeconds(30);
+  // The window waits for the elevated child longer than the child's own engine deadline (including room for UAC approval), so the child's timeout receipt is read instead of a bare "may still be running".
+  public static readonly TimeSpan ElevationGrace=TimeSpan.FromSeconds(30);
   public static TimeSpan ElevationWait(string action)=>Deadline(action)+ElevationGrace;
   // Target domains and the default profile come from the embedded profiles.json only.
   // "Также для Gemini": the only way the target set grows. There is no way to name a host on the command line; the extra hosts come from the catalog (geminiTargets).
@@ -403,8 +403,8 @@ namespace AGDNS {
    }
    return results.FirstOrDefault(r=>r=="NETWORK_ADMISSION_TIMEOUT")??results[0];
   }
-  internal static async Task<Candidate> CheckCandidate(string ip,string template=null,bool includePlain=false,CancellationToken ct=default,IBenchTransport transport=null,Func<string[],string,CancellationToken,Task<string>> tlsProbe=null,Func<bool> ipv6Active=null) {
-   if(!NetworkLifetime.IsWorker&&transport==null&&tlsProbe==null) {
+  internal static async Task<Candidate> CheckCandidate(string ip,string template=null,bool includePlain=false,CancellationToken ct=default,IBenchTransport transport=null,Func<string[],string,CancellationToken,Task<string>> tlsProbe=null,Func<bool> ipv6Active=null,Func<string,int,string,bool,int,CancellationToken,Task<Reply>> plainProbe=null) {
+   if(!NetworkLifetime.IsWorker&&transport==null&&tlsProbe==null&&plainProbe==null) {
     using var session=NetworkLifetime.OpenSession();
     // One batch per pin. The worker runs host/type queries concurrently and preserves every existing
     // DoH/TLS verdict. The envelope covers the original DNS + TLS phases (and explicit plain diagnostics).
@@ -416,13 +416,14 @@ namespace AGDNS {
    Task<T> Track<T>(Task<T> work){owned.Add(work);return work;}
    using var live=new LiveTransport();
    transport??=live;
+   var runPlain=plainProbe??Wire.ProbeAsync;
    try {
    var spec=new ProfileSpec{Id="preflight",Template=template??DefaultTemplate,Servers=new[]{ip}};
    var tasks=new List<Task<Reply>>();
    var allHosts=Hosts.Concat(new[]{"www.microsoft.com"}).ToArray();
    foreach(string h in allHosts)foreach(int type in new[]{1,28}) {
     if(includePlain) {
-     tasks.Add(Track(Wire.ProbeAsync(h,type,ip,false,1800,ct)));tasks.Add(Track(Wire.ProbeAsync(h,type,ip,true,1800,ct)));
+     tasks.Add(Track(runPlain(h,type,ip,false,1800,ct)));tasks.Add(Track(runPlain(h,type,ip,true,1800,ct)));
     }
     tasks.Add(Track(transport.QueryAsync(spec,ip,h,type,6000,ct)));
    }
@@ -452,7 +453,8 @@ namespace AGDNS {
     }
    }
    string dt=await tlsByHost[Target];
-   bool dohAllOk=d!=null&&d.Code=="DNS_OK"&&replies.Where(r=>r.Transport.StartsWith("DoH")&&r.Host!="www.microsoft.com").All(r=>r.Type==1?r.Code=="DNS_OK":(!v6Live||r.Code=="DNS_OK"||r.Code=="DNS_NODATA"));
+   // IPv4 A/DoH validation must not be killed by AAAA SERVFAIL/REFUSED/timeout on Smart DNS providers without IPv6.
+   bool dohAllOk=d!=null&&d.Code=="DNS_OK"&&replies.Where(r=>r.Transport.StartsWith("DoH")&&r.Host!="www.microsoft.com"&&r.Type==1).All(r=>r.Code=="DNS_OK");
    bool dValid=dohAllOk&&dt.StartsWith("TLS_OK");
    var targetTls=new Dictionary<string,string>();
    var targetValidatedA=new Dictionary<string,string>();
@@ -488,8 +490,9 @@ namespace AGDNS {
     }
    }
    string[] targetAAAA=d6!=null&&d6.Addresses!=null?d6.Addresses:Array.Empty<string>();
-   string dt6="Not tested: NODATA";
-   string ipv6Status="NODATA (dual-stack clients fall back to validated IPv4)";
+   bool anyV6QueryErr=replies.Any(r=>r.Transport.StartsWith("DoH")&&r.Host!="www.microsoft.com"&&r.Type==28&&r.Code!="DNS_OK"&&r.Code!="DNS_NODATA");
+   string dt6=anyV6QueryErr?"Not tested: AAAA_UNAVAILABLE":"Not tested: NODATA";
+   string ipv6Status=anyV6QueryErr?"AAAA unavailable (dual-stack clients fall back to validated IPv4)":"NODATA (dual-stack clients fall back to validated IPv4)";
    if(anyBogusV6){
     dt6="DNS_UNEXPECTED_ANSWER: Bogon/private IPv6";
     ipv6Status="Warning: AAAA contains non-public IPv6 addresses";
@@ -511,6 +514,7 @@ namespace AGDNS {
      ipv6Status="Validated (IPv6 TLS passed)";
     }else if(v6Live){
      ipv6Status="IPV6_TARGET_TLS_FAILURE: AAAA present and host IPv6 is active, but IPv6 TLS returned "+(firstV6Fail??dt6);
+     if(dohAllOk&&hostsAnsweredPublic)targetTlsFailed=true;
      dValid=false;
     }else{
      ipv6Status="Warning: AAAA present but IPv6 TLS returned "+(firstV6Fail??dt6)+" (host IPv6 inactive/unreachable)";
@@ -530,26 +534,45 @@ namespace AGDNS {
     var plainValidatedIps=new System.Collections.Concurrent.ConcurrentDictionary<string,string>(StringComparer.OrdinalIgnoreCase);
     var prevPlainBag=validatedIpsScope.Value;validatedIpsScope.Value=plainValidatedIps;
     var plainTlsByHost=new Dictionary<string,Task<string>>();
+    var plainTcpTlsByHost=new Dictionary<string,Task<string>>();
     try {
      foreach(string host in Hosts){
       var hu=replies.FirstOrDefault(r=>r.Host==host&&r.Type==1&&r.Transport=="UDP");
+      var ht=replies.FirstOrDefault(r=>r.Host==host&&r.Type==1&&r.Transport=="TCP");
       bool hasAddrs=hu!=null&&hu.Code=="DNS_OK"&&hu.Addresses!=null&&hu.Addresses.Length>0;
       if(!hasAddrs)plainTlsByHost[host]=Track(Task.FromResult("Not tested: "+(hu?.Code??"NO_UDP_REPLY")));
       else if(!hu.Addresses.All(AddressPolicy.ProtectedDestination))plainTlsByHost[host]=Track(Task.FromResult(AnswerSanity.Code));
       else plainTlsByHost[host]=Track((tlsProbe??FirstTls)(hu.Addresses,host,ct));
+      bool hasTcpAddrs=ht!=null&&ht.Code=="DNS_OK"&&ht.Addresses!=null&&ht.Addresses.Length>0;
+      if(!hasTcpAddrs)plainTcpTlsByHost[host]=Track(Task.FromResult("Not tested: "+(ht?.Code??"NO_TCP_REPLY")));
+      else if(!ht.Addresses.All(AddressPolicy.ProtectedDestination))plainTcpTlsByHost[host]=Track(Task.FromResult(AnswerSanity.Code));
+      else if(hasAddrs&&hu.Addresses.Order().SequenceEqual(ht.Addresses.Order()))plainTcpTlsByHost[host]=plainTlsByHost[host];
+      else plainTcpTlsByHost[host]=Track((tlsProbe??FirstTls)(ht.Addresses,host,ct));
      }
     } finally { validatedIpsScope.Value=prevPlainBag; }
     pt=await plainTlsByHost[Target];
-    pValid=u!=null&&u.Code=="DNS_OK"&&tcp!=null&&tcp.Code=="DNS_OK"&&pt.StartsWith("TLS_OK")&&u.Addresses!=null&&tcp.Addresses!=null&&u.Addresses.Order().SequenceEqual(tcp.Addresses.Order())&&replies.Where(r=>(r.Transport=="UDP"||r.Transport=="TCP")&&r.Host!="www.microsoft.com").All(r=>r.Type==1?r.Code=="DNS_OK":(!v6Live||r.Code=="DNS_OK"||r.Code=="DNS_NODATA"));
-    bool same=d!=null&&u!=null&&d.Addresses!=null&&u.Addresses!=null&&d.Addresses.Order().SequenceEqual(u.Addresses.Order());
+    pValid=u!=null&&u.Code=="DNS_OK"&&tcp!=null&&tcp.Code=="DNS_OK"&&pt.StartsWith("TLS_OK")&&u.Addresses!=null&&tcp.Addresses!=null&&u.Addresses.All(AddressPolicy.ProtectedDestination)&&tcp.Addresses.All(AddressPolicy.ProtectedDestination)&&replies.Where(r=>(r.Transport=="UDP"||r.Transport=="TCP")&&r.Host!="www.microsoft.com").All(r=>r.Type!=1||r.Code=="DNS_OK");
+    bool same=true;
     foreach(string host in Hosts){
      var hd=replies.FirstOrDefault(r=>r.Host==host&&r.Type==1&&r.Transport.StartsWith("DoH"));
      var hu=replies.FirstOrDefault(r=>r.Host==host&&r.Type==1&&r.Transport=="UDP");
      var ht=replies.FirstOrDefault(r=>r.Host==host&&r.Type==1&&r.Transport=="TCP");
      string hostPlainTls=await plainTlsByHost[host];
-     bool tlsP=hu!=null&&hu.Code=="DNS_OK"&&hu.Addresses!=null&&hu.Addresses.Length>0&&hu.Addresses.All(AddressPolicy.ProtectedDestination)&&hostPlainTls.StartsWith("TLS_OK");
-     pValid&=tlsP&&ht!=null&&ht.Code=="DNS_OK"&&hu.Addresses!=null&&ht.Addresses!=null&&hu.Addresses.Order().SequenceEqual(ht.Addresses.Order());
-     same&=hd!=null&&hu!=null&&hd.Addresses!=null&&hu.Addresses!=null&&hd.Addresses.Order().SequenceEqual(hu.Addresses.Order());
+     string hostTcpTls=await plainTcpTlsByHost[host];
+     bool udpOk=hu!=null&&hu.Code=="DNS_OK"&&hu.Addresses!=null&&hu.Addresses.Length>0&&hu.Addresses.All(AddressPolicy.ProtectedDestination)&&hostPlainTls.StartsWith("TLS_OK");
+     bool tcpOk=ht!=null&&ht.Code=="DNS_OK"&&ht.Addresses!=null&&ht.Addresses.Length>0&&ht.Addresses.All(AddressPolicy.ProtectedDestination)&&hostTcpTls.StartsWith("TLS_OK");
+     bool udpTcpConsistent=udpOk&&tcpOk&&(
+      hu.Addresses.Intersect(ht.Addresses,StringComparer.Ordinal).Any()||
+      (hu.Addresses.All(a=>!Wire.IsDirectGoogleIpv4(a))&&ht.Addresses.All(a=>!Wire.IsDirectGoogleIpv4(a))));
+     pValid&=udpTcpConsistent;
+     bool dohPlainConsistent=false;
+     if(hd!=null&&hd.Addresses!=null&&hd.Addresses.Length>0&&udpOk&&tcpOk){
+      bool intersects=hd.Addresses.Intersect(hu.Addresses,StringComparer.Ordinal).Any()&&hd.Addresses.Intersect(ht.Addresses,StringComparer.Ordinal).Any();
+      bool rotatingSniPool=hd.Addresses.All(a=>AddressPolicy.ProtectedDestination(a)&&!Wire.IsDirectGoogleIpv4(a))&&
+       hu.Addresses.All(a=>!Wire.IsDirectGoogleIpv4(a))&&ht.Addresses.All(a=>!Wire.IsDirectGoogleIpv4(a));
+      dohPlainConsistent=intersects||rotatingSniPool;
+     }
+     same&=dohPlainConsistent;
     }
     if(dValid&&!same)pValid=false;
     if(pValid&&!dValid){
@@ -879,7 +902,7 @@ namespace AGDNS {
    // retain terminal metadata rather than turn an unacknowledged operation into a missing-receipt latch.
    return text;
   }
-  internal static async Task<(int Code,string Output)> RunAdmittedAdminMutationAsync(string action,bool trustProxy,bool plain,string[] servers,string template,string profileName,CancellationToken cancellationToken,bool repair=false,ConflictActionOptions conflictOptions=null,string expectedRevision=null,long? expectedUntilMs=null,BrowserActionOptions browserOptions=null) {
+  internal static async Task<(int Code,string Output)> RunAdmittedAdminMutationAsync(string action,bool trustProxy,bool plain,string[] servers,string template,string profileName,CancellationToken cancellationToken,bool repair=false,ConflictActionOptions conflictOptions=null,string expectedRevision=null,long? expectedUntilMs=null,BrowserActionOptions browserOptions=null,string expectedRouteContext=null,string[] expectedRouteDestinations=null) {
    string id=Guid.NewGuid().ToString("N");
    DateTimeOffset deadline=DateTimeOffset.UtcNow.Add(ElevationWait(action));
    string admission=EnableAdmission(action,id,deadline.ToUnixTimeMilliseconds());
@@ -894,7 +917,7 @@ namespace AGDNS {
    try{createdMainMarker=PendingElevation.EnsureMarked(id,action,deadline);ReceiptHold.Begin(id,action);}
    catch(Exception ex){ReceiptHold.ReleaseUncertain(id);if(createdMainMarker&&!File.Exists(MutationReceipt(id)))PendingElevation.Clear(id);return(MutationAdmissionRejectedExit,JsonSerializer.Serialize(new{State="Not changed",Code="DURABLE_ADMISSION_FAILED",Detail=ex.Message},JsonOptions));}
    try {
-    var result=await Engine(action,trustProxy,plain,servers,template,profileName,cancellationToken,null,repair,expectedRevision,expectedUntilMs:expectedUntilMs,notAfterMs:deadline.ToUnixTimeMilliseconds(),conflictOptions:conflictOptions,browserOptions:browserOptions).ConfigureAwait(false);
+    var result=await Engine(action,trustProxy,plain,servers,template,profileName,cancellationToken,null,repair,expectedRevision,expectedUntilMs:expectedUntilMs,notAfterMs:deadline.ToUnixTimeMilliseconds(),expectedRouteContext:expectedRouteContext,expectedRouteDestinations:expectedRouteDestinations,conflictOptions:conflictOptions,browserOptions:browserOptions).ConfigureAwait(false);
     if(action=="restore"&&result.Code==1460)result=(1,Recovery.UnconfirmedJson("ENGINE_TIMEOUT",Recovery.ReadJournal()));
     if(result.Code==MutationAdmissionRejectedExit)result=(1,result.Output);
     string output=SaveMutation(result.Output,id,result.Code);
@@ -906,8 +929,11 @@ namespace AGDNS {
      catch{ReceiptHold.ReleaseUncertain(id);}
     }else{ReceiptHold.ReleaseUncertain(id);}
     throw;
-   }catch(Exception) {
-    ReceiptHold.ReleaseUncertain(id);
+   }catch(Exception ex) {
+    if(!ReceiptHold.Uncertain&&ReceiptHold.Admitted){
+     try{SaveMutation(JsonSerializer.Serialize(new{State="Failed (restorable)",Code="ENGINE_ERROR",Detail=ex.Message},JsonOptions),id,1);}
+     catch{ReceiptHold.ReleaseUncertain(id);}
+    }else{ReceiptHold.ReleaseUncertain(id);}
     throw;
    }
   }
@@ -1716,30 +1742,40 @@ if(args.Length==1&&args[0]=="--policy-contract-test")return OfflineTests.RunPoli
       try{createdCliMarker=PendingElevation.EnsureMarked(operationId,action,notAfter.HasValue?DateTimeOffset.FromUnixTimeMilliseconds(notAfter.Value):DateTimeOffset.UtcNow.Add(ElevationWait(action)));ReceiptHold.Begin(operationId,action);}
       catch(Exception ex){ReceiptHold.ReleaseUncertain(operationId);if(createdCliMarker&&!File.Exists(MutationReceipt(operationId)))PendingElevation.Clear(operationId);Console.WriteLine(JsonSerializer.Serialize(new{State="Not changed",Code="DURABLE_ADMISSION_FAILED",Detail=ex.Message},JsonOptions));return idIndex>=0?MutationAdmissionRejectedExit:1;}
      }
-     // The requesting window stopped waiting at --not-after-ms: a late UAC approval changes nothing, and still leaves the receipt the window looks for.
-     if(notAfter!=null&&DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()>notAfter){string late=JsonSerializer.Serialize(new{State="Not changed",Code="ELEVATION_EXPIRED",Detail="approved after the requesting window stopped waiting; nothing was changed"},JsonOptions);Console.WriteLine(SaveMutation(late,operationId,1));return 1;}
-     if(needAutoIpBootstrap){
-      try{
-       var discovered=Bootstrap.PinnedAsync(netArgs.Template).GetAwaiter().GetResult();
-       if(discovered==null||discovered.Length==0){
-        string noAddr=JsonSerializer.Serialize(new{State="Not changed",Code="NO_ADDRESSES_FOR_PROFILE",Detail="No public TLS-verified IPv4 addresses discovered for "+netArgs.Template},JsonOptions);
-        if(mutation)noAddr=SaveMutation(noAddr,operationId,1);
-        Console.WriteLine(noAddr);return 1;
+     try {
+      // The requesting window stopped waiting at --not-after-ms: a late UAC approval changes nothing, and still leaves the receipt the window looks for.
+      if(notAfter!=null&&DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()>notAfter){string late=JsonSerializer.Serialize(new{State="Not changed",Code="ELEVATION_EXPIRED",Detail="approved after the requesting window stopped waiting; nothing was changed"},JsonOptions);Console.WriteLine(SaveMutation(late,operationId,1));return 1;}
+      if(needAutoIpBootstrap){
+       try{
+        var discovered=Bootstrap.PinnedAsync(netArgs.Template).GetAwaiter().GetResult();
+        if(discovered==null||discovered.Length==0){
+         string noAddr=JsonSerializer.Serialize(new{State="Not changed",Code="NO_ADDRESSES_FOR_PROFILE",Detail="No public TLS-verified IPv4 addresses discovered for "+netArgs.Template},JsonOptions);
+         if(mutation)noAddr=SaveMutation(noAddr,operationId,1);
+         Console.WriteLine(noAddr);return 1;
+        }
+        netArgs=(discovered,netArgs.Template,netArgs.Plain);
+       }catch(BootstrapTimeoutException){
+        string btErr=JsonSerializer.Serialize(new{State="Not changed",Code="BOOTSTRAP_TIMEOUT",Detail="Timed out discovering IPv4 addresses for "+netArgs.Template},JsonOptions);
+        if(mutation)btErr=SaveMutation(btErr,operationId,1);
+        Console.WriteLine(btErr);return 1;
        }
-       netArgs=(discovered,netArgs.Template,netArgs.Plain);
-      }catch(BootstrapTimeoutException){
-       string btErr=JsonSerializer.Serialize(new{State="Not changed",Code="BOOTSTRAP_TIMEOUT",Detail="Timed out discovering IPv4 addresses for "+netArgs.Template},JsonOptions);
-       if(mutation)btErr=SaveMutation(btErr,operationId,1);
-       Console.WriteLine(btErr);return 1;
       }
+      var result=Engine(action,args.Contains("--trust-proxy"),args.Contains("--plain"),netArgs.Servers,netArgs.Template,profName,default,null,args.Contains("--repair"),expectedNative,expectedUntilMs:expectedUntil,notAfterMs:notAfter,expectedRouteContext:routeExpected,expectedRouteDestinations:routeDestinations,conflictOptions:conflictOpts,browserOptions:browserOpts).GetAwaiter().GetResult();
+      if((action=="restore"||action=="browser-rollback")&&result.Code==0){try{BrowserPolicyInjector.RollbackOperaLocalState(onlyBrowserId:browserOpts?.OnlyBrowserId);}catch{}}
+      // An engine restore that ran out of time did not finish: say so with the manual steps instead of a bare timeout.
+      if(action=="restore"&&result.Code==1460)result=(1,Recovery.UnconfirmedJson("ENGINE_TIMEOUT",Recovery.ReadJournal()));
+      // The engine exit code must never impersonate the wrapper's pre-engine refusal.
+      if(mutation&&result.Code==MutationAdmissionRejectedExit)result=(1,result.Output);
+      string output=result.Output;if(action=="status")output=AppendSnapshotProjection(output);if(mutation)output=SaveMutation(output,operationId,result.Code);else SaveReport(output);Console.WriteLine(output);return result.Code;
+     }catch(Exception ex) when(mutation&&ReceiptHold.Admitted) {
+      if(!ReceiptHold.Uncertain){
+       try{
+        string errJson=SaveMutation(JsonSerializer.Serialize(new{State="Failed (restorable)",Code="ENGINE_ERROR",Detail=ex.Message},JsonOptions),operationId,1);
+        Console.WriteLine(errJson);return 1;
+       }catch{ReceiptHold.ReleaseUncertain(operationId);}
+      }else{ReceiptHold.ReleaseUncertain(operationId);}
+      throw;
      }
-     var result=Engine(action,args.Contains("--trust-proxy"),args.Contains("--plain"),netArgs.Servers,netArgs.Template,profName,default,null,args.Contains("--repair"),expectedNative,expectedUntilMs:expectedUntil,notAfterMs:notAfter,expectedRouteContext:routeExpected,expectedRouteDestinations:routeDestinations,conflictOptions:conflictOpts,browserOptions:browserOpts).GetAwaiter().GetResult();
-     if((action=="restore"||action=="browser-rollback")&&result.Code==0){try{BrowserPolicyInjector.RollbackOperaLocalState(onlyBrowserId:browserOpts?.OnlyBrowserId);}catch{}}
-     // An engine restore that ran out of time did not finish: say so with the manual steps instead of a bare timeout.
-     if(action=="restore"&&result.Code==1460)result=(1,Recovery.UnconfirmedJson("ENGINE_TIMEOUT",Recovery.ReadJournal()));
-     // The engine exit code must never impersonate the wrapper's pre-engine refusal.
-     if(mutation&&result.Code==MutationAdmissionRejectedExit)result=(1,result.Output);
-     string output=result.Output;if(action=="status")output=AppendSnapshotProjection(output);if(mutation)output=SaveMutation(output,operationId,result.Code);else SaveReport(output);Console.WriteLine(output);return result.Code;
     }
     if(args.Length>0){throw new ArgumentException("Unknown CLI command or arguments: "+string.Join(" ",args));}
     openingWindow=true;

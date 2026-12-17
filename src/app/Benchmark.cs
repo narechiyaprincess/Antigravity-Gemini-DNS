@@ -146,6 +146,7 @@ namespace AGDNS {
    public ProfileSpec Spec;public int Attempts,Successes,QueryAttempts,QuerySuccesses;public bool AnyQuery,Truncated,Cancelled;
    public readonly List<long> Warm=new List<long>(),Cold=new List<long>(),Tls=new List<long>();
    public readonly Dictionary<string,List<string>> Sets=new Dictionary<string,List<string>>();
+   public readonly Dictionary<string,HashSet<string>> ReachableIps=new Dictionary<string,HashSet<string>>(StringComparer.OrdinalIgnoreCase);
    public readonly Dictionary<string,int> DomOk=new Dictionary<string,int>(),DomTotal=new Dictionary<string,int>();
    public readonly Dictionary<string,string> DomError=new Dictionary<string,string>();
    public DomainResult[] Domains=new DomainResult[0];public bool DomainsChecked;public int TargetCount;   // hosts of the scope this measurement started with
@@ -165,9 +166,28 @@ namespace AGDNS {
    r.Samples=lat.Count<=SampleLimit?lat.ToArray():Enumerable.Range(0,SampleLimit).Select(i=>lat[(int)((long)i*(lat.Count-1)/(SampleLimit-1))]).ToArray();
    var tls=a.Tls.OrderBy(x=>x).ToList();r.TlsMs=Percentile(tls,0.5);
    var fractions=new List<double>();
-   foreach(var kv in a.Sets) {
-    if(kv.Value.Count==0)continue;
-    fractions.Add((double)kv.Value.GroupBy(x=>x).Max(g=>g.Count())/kv.Value.Count);
+   foreach(var kv in a.DomTotal) {
+    if(kv.Value<=0)continue;
+    a.Sets.TryGetValue(kv.Key,out var rounds);
+    if(rounds==null||rounds.Count==0){fractions.Add(0);continue;}
+    if(!a.DomainsChecked){
+     fractions.Add((double)rounds.Count/kv.Value);
+     continue;
+    }
+    a.ReachableIps.TryGetValue(kv.Key,out var okIps);
+    bool hasProxied=rounds.Any(set=>{
+     var parts=set.Split(',',StringSplitOptions.RemoveEmptyEntries);
+     return parts.Length>0&&parts.All(ip=>!Wire.IsDirectGoogleIpv4(ip));
+    });
+    int stableValid=0;
+    foreach(string set in rounds){
+     var parts=set.Split(',',StringSplitOptions.RemoveEmptyEntries);
+     if(parts.Length==0||okIps==null||okIps.Count==0)continue;
+     if(!parts.All(ip=>okIps.Contains(ip)))continue;
+     if(hasProxied&&parts.Any(Wire.IsDirectGoogleIpv4))continue;
+     stableValid++;
+    }
+    fractions.Add((double)stableValid/kv.Value);
    }
    r.Stability=fractions.Count==0?0:Math.Round(fractions.Average(),3);
    r.Domains=a.Domains;
@@ -381,13 +401,22 @@ namespace AGDNS {
    var domainTasks=targets.Select(async host=>{
     var dr=new DomainResult{Host=host,Ok=a.DomOk[host],Total=a.DomTotal[host],Resolved=a.DomOk[host]>0};
     if(dr.Resolved&&!budget.IsCancellationRequested) {
-     var modal=a.Sets[host].GroupBy(x=>x).OrderByDescending(g=>g.Count()).First().Key.Split(',');
-     var ips=modal.Take(4).ToArray();dr.Answers=ips.Length;
+     var distinctIps=a.Sets[host]
+      .SelectMany(s=>s.Split(',',StringSplitOptions.RemoveEmptyEntries))
+      .GroupBy(ip=>ip,StringComparer.Ordinal)
+      .OrderByDescending(g=>g.Count()).ThenBy(g=>g.Key,StringComparer.Ordinal)
+      .Select(g=>g.Key)
+      .Take(6)
+      .ToArray();
+     var ips=distinctIps;dr.Answers=ips.Length;
      try {
       // The live transport passes this deadline to the socket and TLS I/O; the wait also bounds a faulty injected transport.
       var checks=await WaitTransport(Task.WhenAll(ips.Select(ip=>t.AnswerTlsAsync(p,ip,host,o.RequestTimeoutMs,budget))),t,budget);
       bool incompleteTls=checks.Any(c=>c.Error=="NETWORK_ADMISSION_TIMEOUT");
       if(incompleteTls){Interlocked.Exchange(ref anyDomainTruncated,1);Interlocked.CompareExchange(ref domainTruncError,"NETWORK_ADMISSION_TIMEOUT",null);}
+      var okIpSet=new HashSet<string>(StringComparer.Ordinal);
+      for(int ci=0;ci<ips.Length;ci++)if(checks[ci].Ok)okIpSet.Add(ips[ci]);
+      lock(a.ReachableIps){a.ReachableIps[host]=okIpSet;}
       dr.Reachable=checks.Count(c=>c.Ok);dr.TlsOk=dr.Reachable>0;
       var okChecks=checks.Where(c=>c.Ok).ToArray();
       if(okChecks.Length>0){

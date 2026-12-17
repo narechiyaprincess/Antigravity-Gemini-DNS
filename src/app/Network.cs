@@ -23,6 +23,23 @@ namespace AGDNS {
   [StructLayout(LayoutKind.Sequential)]struct NativeRecord {public IntPtr Next,Name;public ushort Type,DataLength;public uint Flags,Ttl,Reserved;}
   [DllImport("dnsapi.dll",CharSet=CharSet.Unicode,EntryPoint="DnsQuery_W")]static extern int DnsQuery(string name,ushort type,uint options,IntPtr extra,out IntPtr records,IntPtr reserved);
   [DllImport("dnsapi.dll")]static extern void DnsRecordListFree(IntPtr records,int freeType);
+  [DllImport("dnsapi.dll",EntryPoint="DnsFlushResolverCache")]static extern bool NativeFlushResolverCache();
+  public static bool FlushResolverCache(){try{return NativeFlushResolverCache();}catch{return false;}}
+  internal static bool IsDirectGoogleIpv4(string ip){
+   if(string.IsNullOrWhiteSpace(ip)||!IPAddress.TryParse(ip,out var addr)||addr.AddressFamily!=AddressFamily.InterNetwork)return false;
+   byte[] b=addr.GetAddressBytes();
+   // Well-known Google frontend/GFE/GCP-API IPv4 ranges (used for diagnostic visibility, never blocking).
+   if(b[0]==142&&(b[1]==250||b[1]==251))return true; // 142.250.0.0/15
+   if(b[0]==172&&(b[1]==217||b[1]==253))return true; // 172.217.0.0/16, 172.253.0.0/16
+   if(b[0]==216&&b[1]==58&&b[2]>=192&&b[2]<=223)return true; // 216.58.192.0/19
+   if(b[0]==173&&b[1]==194)return true; // 173.194.0.0/16
+   if(b[0]==64&&b[1]==233&&b[2]>=160&&b[2]<=191)return true; // 64.233.160.0/19
+   if(b[0]==74&&b[1]==125)return true; // 74.125.0.0/16
+   if(b[0]==209&&b[1]==85&&b[2]>=128)return true; // 209.85.128.0/17
+   if(b[0]==108&&b[1]==177&&b[2]<128)return true; // 108.177.0.0/17
+   if(b[0]==192&&(b[1]==178||b[1]==179))return true; // 192.178.0.0/15
+   return false;
+  }
   public static object SystemQuery(string host,int type)=>SystemQueryAsync(host,type).GetAwaiter().GetResult();
   public static object SystemHostsQuery(string host,int type)=>SystemHostsQueryAsync(host,type).GetAwaiter().GetResult();
   internal static bool IsAllowedSystemQueryHost(string host)=>!string.IsNullOrWhiteSpace(host)&&(

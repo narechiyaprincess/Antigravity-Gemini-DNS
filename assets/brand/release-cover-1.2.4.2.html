@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>AGDNS 1.2.4.2 — Release Cover</title>
+<style>
+  @font-face {
+    font-family: 'AGDNS Sans';
+    src: url('../../src/app/Assets/Fonts/AGDNSSans-Regular.ttf') format('truetype');
+    font-weight: 400;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'AGDNS Sans';
+    src: url('../../src/app/Assets/Fonts/AGDNSSans-Medium.ttf') format('truetype');
+    font-weight: 500;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'AGDNS Sans';
+    src: url('../../src/app/Assets/Fonts/AGDNSSans-SemiBold.ttf') format('truetype');
+    font-weight: 600;
+    font-style: normal;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html, body {
+    width: 1024px;
+    height: 469px;
+    overflow: hidden;
+    background: #070b14;
+    font-family: 'AGDNS Sans', 'Segoe UI', sans-serif;
+    -webkit-font-smoothing: antialiased;
+    color: #eef3fb;
+  }
+
+  .canvas {
+    position: relative;
+    width: 1024px;
+    height: 469px;
+    overflow: hidden;
+    background:
+      radial-gradient(620px 440px at 8% 12%, rgba(56, 130, 246, 0.25) 0%, rgba(30, 64, 145, 0.08) 48%, transparent 74%),
+      radial-gradient(520px 420px at 96% 14%, rgba(217, 119, 46, 0.23) 0%, rgba(180, 83, 24, 0.08) 46%, transparent 72%),
+      radial-gradient(460px 320px at 56% 94%, rgba(45, 118, 232, 0.12) 0%, transparent 72%),
+      linear-gradient(128deg, #090f1d 0%, #070b15 48%, #0a101d 100%);
+  }
+
+  /* Subtle geometric rings & precision grid matching AGDNS 1.2.4 brand cover */
+  .bg-grid {
+    position: absolute;
+    inset: 0;
+    background-image:
+      linear-gradient(rgba(148, 179, 224, 0.03) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(148, 179, 224, 0.03) 1px, transparent 1px);
+    background-size: 32px 32px;
+    mask-image: radial-gradient(ellipse 85% 85% at 50% 50%, rgba(0,0,0,0.85) 35%, transparent 100%);
+    pointer-events: none;
+  }
+
+  .bg-orbits {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+
+  .layout {
+    position: relative;
+    z-index: 2;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: stretch;
+    padding: 36px 36px 26px 46px;
+    gap: 26px;
+  }
+
+  /* Left column: brand, heading, 3 factual cards, footer */
+  .left {
+    width: 468px;
+    flex: 0 0 468px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+
+  .brand-row {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+
+  .icon-box {
+    width: 44px;
+    height: 44px;
+    border-radius: 11px;
+    background: linear-gradient(145deg, #161f33 0%, #0c1220 100%);
+    border: 1px solid rgba(118, 166, 245, 0.24);
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+  }
+
+  .icon-box img {
+    width: 30px;
+    height: 30px;
+    object-fit: contain;
+    display: block;
+  }
+
+  .release-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    height: 28px;
+    padding: 0 13px;
+    border-radius: 999px;
+    background: rgba(17, 26, 44, 0.78);
+    border: 1px solid rgba(98, 152, 238, 0.28);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+    font-size: 11.5px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    color: #c7d9f7;
+  }
+
+  .release-pill .dot {
+    width: 6.5px;
+    height: 6.5px;
+    border-radius: 50%;
+    background: #34d399;
+    box-shadow: 0 0 8px rgba(52, 211, 153, 0.85);
+  }
+
+  .hero-block {
+    margin-top: 12px;
+  }
+
+  .title {
+    font-size: 38.5px;
+    font-weight: 600;
+    line-height: 1.08;
+    letter-spacing: -0.022em;
+    color: #f4f7fc;
+    white-space: nowrap;
+  }
+
+  .title .dns {
+    color: #4298ff;
+  }
+
+  .subtitle {
+    margin-top: 6px;
+    font-size: 19.5px;
+    font-weight: 500;
+    line-height: 1.24;
+    letter-spacing: -0.01em;
+    background: linear-gradient(90deg, #98c4ff 0%, #c8b8f0 55%, #f3aa64 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+
+  .cards {
+    margin-top: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .card {
+    position: relative;
+    padding: 10px 14px 10px 16px;
+    border-radius: 10px;
+    background: linear-gradient(180deg, rgba(18, 25, 42, 0.88) 0%, rgba(13, 19, 32, 0.90) 100%);
+    border: 1px solid rgba(114, 148, 206, 0.16);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+    overflow: hidden;
+  }
+
+  .card::before {
+    content: '';
+    position: absolute;
+    left: 6px;
+    top: 9px;
+    bottom: 9px;
+    width: 3px;
+    border-radius: 3px;
+  }
+
+  .card.blue::before { background: #3b9eff; box-shadow: 0 0 8px rgba(59, 158, 255, 0.55); }
+  .card.green::before { background: #34d399; box-shadow: 0 0 8px rgba(52, 211, 153, 0.50); }
+  .card.amber::before { background: #f59e0b; box-shadow: 0 0 8px rgba(245, 158, 11, 0.50); }
+
+  .card-title {
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.24;
+    color: #eef3fb;
+    letter-spacing: -0.005em;
+  }
+
+  .card-desc {
+    margin-top: 3px;
+    font-size: 11.3px;
+    font-weight: 400;
+    line-height: 1.3;
+    color: #93a7c6;
+  }
+
+  .footer {
+    margin-top: 14px;
+    font-size: 11.2px;
+    font-weight: 400;
+    letter-spacing: 0.015em;
+    color: #7d92b3;
+    white-space: nowrap;
+  }
+
+  /* Right column: two real screenshots staggered like 1.2.4 reference */
+  .right {
+    position: relative;
+    flex: 1;
+    height: 100%;
+  }
+
+  .shot {
+    position: absolute;
+    border-radius: 12px;
+    overflow: hidden;
+    background: #0d1220;
+    border: 1px solid rgba(132, 168, 224, 0.24);
+    box-shadow:
+      0 22px 48px rgba(0, 0, 0, 0.62),
+      0 4px 14px rgba(0, 0, 0, 0.42),
+      0 0 0 1px rgba(255, 255, 255, 0.04) inset;
+  }
+
+  .shot img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    image-rendering: auto;
+  }
+
+  /* Primary elevated window: Info / Updates tab */
+  .shot-primary {
+    width: 218px;
+    height: 327px;
+    left: 0;
+    top: 10px;
+    z-index: 3;
+    border-color: rgba(88, 152, 245, 0.34);
+  }
+
+  /* Secondary offset window: Bridge tab */
+  .shot-secondary {
+    width: 206px;
+    height: 309px;
+    right: 0;
+    top: 62px;
+    z-index: 2;
+    border-color: rgba(120, 158, 214, 0.22);
+    opacity: 0.96;
+  }
+</style>
+</head>
+<body>
+  <div class="canvas">
+    <div class="bg-grid"></div>
+    <svg class="bg-orbits" viewBox="0 0 1024 469" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <circle cx="882" cy="240" r="245" stroke="rgba(162,196,245,0.06)" stroke-width="1"/>
+      <circle cx="882" cy="240" r="355" stroke="rgba(245,168,94,0.05)" stroke-width="1"/>
+      <circle cx="140" cy="82" r="210" stroke="rgba(76,148,255,0.06)" stroke-width="1"/>
+    </svg>
+
+    <div class="layout">
+      <div class="left">
+        <div>
+          <div class="brand-row">
+            <div class="icon-box">
+              <img src="app-icon.png" alt="AGDNS">
+            </div>
+            <div class="release-pill">
+              <span class="dot"></span>
+              <span id="pill-text">RELEASE v1.2.4.2</span>
+            </div>
+          </div>
+
+          <div class="hero-block">
+            <h1 class="title">Antigravity-Gemini <span class="dns">DNS</span></h1>
+            <div class="subtitle" id="subtitle-text">Надёжное автообновление и бета-канал</div>
+          </div>
+
+          <div class="cards">
+            <div class="card blue">
+              <div class="card-title" id="c1-title">Автообновление в 1 клик · Бета-канал</div>
+              <div class="card-desc" id="c1-desc">Web fallback без лимитов API, проверка SHA-256 и возврат на стабильную</div>
+            </div>
+            <div class="card green">
+              <div class="card-title" id="c2-title">Надёжность DNS-моста · NRPT · Browser Inject</div>
+              <div class="card-desc" id="c2-desc">Исправлена гонка NRPT/DoH, поддержка SNI-пулов и корректный допуск UAC</div>
+            </div>
+            <div class="card amber">
+              <div class="card-title" id="c3-title">Расширенная диагностика Doctor</div>
+              <div class="card-desc" id="c3-desc">Проверки утечек IPv6, TLS cloudcode-pa, детекция DPI/VPN и полировка UI</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="footer" id="footer-text">Windows 10 (1809+) / 11 x64 · Portable EXE · SHA-256 Verified · MIT License</div>
+      </div>
+
+      <div class="right">
+        <div class="shot shot-primary">
+          <img id="img-primary" src="../screenshots/info-ru.png" alt="AGDNS Info tab">
+        </div>
+        <div class="shot shot-secondary">
+          <img id="img-secondary" src="../screenshots/bridge-ru.png" alt="AGDNS Bridge tab">
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const p = new URLSearchParams(window.location.search);
+      const isEn = (p.get('lang') || '').toLowerCase() === 'en';
+      if (isEn) {
+        document.documentElement.lang = 'en';
+        document.getElementById('subtitle-text').textContent = 'Resilient Auto-Update & Beta Channel';
+        document.getElementById('c1-title').textContent = 'One-Click Auto-Update · Beta Channel';
+        document.getElementById('c1-desc').textContent = 'GitHub web fallback without API limits, SHA-256 check & stable rollback';
+        document.getElementById('c2-title').textContent = 'DNS Bridge Reliability · NRPT · Browser Inject';
+        document.getElementById('c2-desc').textContent = 'NRPT/DoH settle fixes, rotating SNI pool checks & clean UAC admission';
+        document.getElementById('c3-title').textContent = 'Expanded Doctor Diagnostics';
+        document.getElementById('c3-desc').textContent = 'IPv6 leak & cloudcode-pa TLS checks, DPI/VPN detection & UI polish';
+        document.getElementById('img-primary').src = '../screenshots/info-en.png';
+        document.getElementById('img-secondary').src = '../screenshots/bridge-en.png';
+      }
+      if (p.get('primaryShot')) document.getElementById('img-primary').src = p.get('primaryShot');
+      if (p.get('secondaryShot')) document.getElementById('img-secondary').src = p.get('secondaryShot');
+    })();
+  </script>
+</body>
+</html>

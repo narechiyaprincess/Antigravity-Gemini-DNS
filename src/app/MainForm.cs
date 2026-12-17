@@ -29,6 +29,7 @@ namespace AGDNS {
    public DoubleBufferedPanel(){SetStyle(ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.ResizeRedraw,true);}
   }
   readonly ToastOverlay updateToast=new ToastOverlay{Visible=false};
+  readonly UpdateBanner updateBanner=new UpdateBanner{Visible=false};
   System.Windows.Forms.Timer updateTimer;
   bool updateBalloonPending;
   readonly Panel[] pages=new Panel[NavBar.Count];
@@ -43,8 +44,8 @@ namespace AGDNS {
   readonly LogoBox bigLogo=new LogoBox();
   readonly PillButton bridge=new PillButton(),checkDnsBtn=new PillButton(),switchProfileBtn=new PillButton(),diagBtn=new PillButton(),doctorBtn=new PillButton(),copyBtn=new PillButton(),clearBtn=new PillButton(),benchRun=new PillButton();
   // Scope of the bridge on the main page (Antigravity / + Gemini / all of Google) and the language switch in the settings.
-  readonly ServicePicker scopeSel=new ServicePicker();readonly Segmented langSel=new Segmented();
-  RoundPanel settingsCardA,settingsCardB;bool scopeUpdating;readonly PathLabel prevCopy=new PathLabel();readonly PillButton prevDelete=new PillButton();readonly LinkRow browserRow=new LinkRow(),customProfilesRow=new LinkRow(),langRow=new LinkRow(),resetSettingsRow=new LinkRow();
+  readonly ServicePicker scopeSel=new ServicePicker();readonly Segmented langSel=new Segmented(),updateChannelSel=new Segmented();
+  RoundPanel settingsCardA,settingsCardB;bool scopeUpdating;readonly PathLabel prevCopy=new PathLabel();readonly PillButton prevDelete=new PillButton();readonly LinkRow browserRow=new LinkRow(),customProfilesRow=new LinkRow(),langRow=new LinkRow(),updateChannelRow=new LinkRow(),resetSettingsRow=new LinkRow();
   readonly PillSelect profileSelect=new PillSelect();
   // Ping of the working bridge (shown in the profile field): measured in the background, read-only; never while an operation runs.
   SpeedResult speed;bool speedRunning;string speedKey;
@@ -58,7 +59,7 @@ namespace AGDNS {
 
   // "Подробнее": one in-window panel for provider notes, the last operation's text/action and the manual recovery steps (instead of tooltips).
   RoundPanel detailsPanel,detailsBody;TextBox detailsBox;DarkVScrollBar detailsScroll;Label detailsTitle;readonly PillButton detailsClose=new PillButton(),detailsCopy=new PillButton(),detailsResolve=new PillButton();
-  LinkLabel detailsLink;string lastCode="",lastInstruction;bool checksPassed,recoveryNeeded,altHostsActive,altHostsDrifted,hasConflictBackup;bool evidenceUncertain;long evidenceSerial;DateTime networkEvidenceUtc;
+  LinkLabel detailsLink;string lastCode="",lastInstruction,lastFailureReason;bool checksPassed,recoveryNeeded,altHostsActive,altHostsDrifted,hasConflictBackup;bool evidenceUncertain;long evidenceSerial;DateTime networkEvidenceUtc;
   readonly ToggleRow tgFailover=new ToggleRow(),tgAutoUpdate=new ToggleRow();   // «Настройки» / «Программа» (formerly in the details panel)
   readonly ToggleRow tgAutostart=new ToggleRow(),tgCloseTray=new ToggleRow(),tgQuiet=new ToggleRow(),tgNotify=new ToggleRow(),tgElevated=new ToggleRow();
   HealthOptions healthOptions;
@@ -155,7 +156,10 @@ namespace AGDNS {
    diagnosticUi=windowSession.CreateDiagnosticServices(ShowReportPreview)??throw new InvalidOperationException("UI_SESSION_DIAGNOSTIC_REQUIRED");
 
    Motion.Configure(windowSession.Interactive,settings.AnimationsEnabled);   // smoke renders and self-tests see final states; Windows "Show animations" off = no motion
-   if(windowSession.Interactive)Microsoft.Win32.SystemEvents.UserPreferenceChanged+=OnUserPreferenceChanged;
+   if(windowSession.Interactive){
+    Microsoft.Win32.SystemEvents.UserPreferenceChanged+=OnUserPreferenceChanged;
+    Microsoft.Win32.SystemEvents.PowerModeChanged+=OnPowerModeChanged;
+   }
    history=new OperationHistory(windowSession.HistoryPath);
    SuspendLayout();
    AutoScaleDimensions=new SizeF(96f,96f);AutoScaleMode=AutoScaleMode.Dpi;
@@ -175,7 +179,7 @@ namespace AGDNS {
    }
    nav.Bounds=new Rectangle(0,H-NavH,W,NavH);
    ((Control)nav).Paint+=(_,e)=>{if(!WindowsCapabilities.SupportsDwmBorderColor){using var pen=new Pen(Theme.Line,1f);e.Graphics.DrawLine(pen,0,0,0,nav.Height-1);e.Graphics.DrawLine(pen,nav.Width-1,0,nav.Width-1,nav.Height-1);e.Graphics.DrawLine(pen,0,nav.Height-1,nav.Width-1,nav.Height-1);}};
-   Controls.Add(nav);Controls.Add(updateToast);BuildChrome();
+   Controls.Add(nav);Controls.Add(updateBanner);Controls.Add(updateToast);BuildChrome();
    BuildProfiles();BuildMain(pages[TabBridge]);BuildBench(pages[TabBench]);BuildSettings(pages[TabSettings]);BuildLogs();BuildPatch(pages[TabPatch]);BuildInfo(pages[TabInfo]);BuildDetails();BuildBrowserPanel();BuildServiceStatus(pages[TabBridge]);
    RememberPageWidths();ApplyTab();
 
@@ -192,7 +196,7 @@ namespace AGDNS {
    if(windowSession.Interactive&&string.IsNullOrWhiteSpace(settings.AutostartPath)&&!UpdateChecker.UpdateAckPending)AutostartHelper.RepointIfMissing(Environment.ProcessPath);
    try{autostartUpdating=true;tgAutostart.Checked=AutostartHelper.IsEnabled(AutostartExe);}catch{tgAutostart.Checked=false;}finally{autostartUpdating=false;}
    UpdateAutostartNote();
-   tgCloseTray.Checked=settings.CloseToTray;tgQuiet.Checked=settings.StartHidden;tgNotify.Checked=settings.Notify;scopeSel.SetOn(Program.Core,Program.Gemini,Program.Cli,Program.Ide,Program.Google);langSel.SelectedIndex=L.En?1:0;
+   tgCloseTray.Checked=settings.CloseToTray;tgQuiet.Checked=settings.StartHidden;tgNotify.Checked=settings.Notify;scopeSel.SetOn(Program.Core,Program.Gemini,Program.Cli,Program.Ide,Program.Google);langSel.SelectedIndex=L.En?1:0;updateChannelSel.SelectedIndex=settings.UpdateChannel==UpdateChecker.ChannelBeta?1:0;
    tgAutostart.CheckedChanged+=(_,__)=>OnAutostartToggled();
    elevatedBackend=windowSession.CreateElevatedBackend();InitializeElevatedBackendForTests();tgElevated.CheckedChanged+=(_,__)=>OnElevatedToggled();RefreshElevatedStartup();
    tgCloseTray.CheckedChanged+=(_,__)=>{settings.CloseToTray=tgCloseTray.Checked;SaveSettings();};
@@ -200,6 +204,7 @@ namespace AGDNS {
    tgNotify.CheckedChanged+=(_,__)=>{settings.Notify=tgNotify.Checked;SaveSettings();};
    scopeSel.SelectionChanged+=(_,__)=>OnScopeSelected();
    langSel.SelectedIndexChanged+=(_,__)=>OnLanguageSelected();
+   updateChannelSel.SelectedIndexChanged+=(_,__)=>OnUpdateChannelSelected();
    benchTimer.Tick+=(_,__)=>UpdateBenchStatus();
    bench.RowClicked+=r=>InspectBenchRow(r);   // inspecting a benchmark row never mutates settings or active DNS
    if(windowSession.Interactive)LoadBenchHistory();
@@ -229,7 +234,8 @@ namespace AGDNS {
    }
    FitServiceViewport();
    int toastPad=(int)Math.Round(14*s),toastH=(int)Math.Round(34*s);
-   updateToast.SetBounds(toastPad,nav.Top-toastH-toastPad,Math.Max(1,ClientSize.Width-2*toastPad),toastH);
+   int toastAnchor=updateBanner!=null&&updateBanner.Visible?updateBanner.Top:nav.Top;
+   updateToast.SetBounds(toastPad,Math.Max(toastPad,toastAnchor-toastH-toastPad),Math.Max(1,ClientSize.Width-2*toastPad),toastH);
    if(updateToast.Visible)updateToast.BringToFront();
    if(sel==TabPatch)OnPatchTabEntered();
    if(tabClock!=null){long ms=tabClock.ElapsedMilliseconds;PerfLog.Mark("tab "+sel+" applied in "+ms+" ms");EventHandler idle=null;idle=(_,__)=>{Application.Idle-=idle;PerfLog.Mark("tab "+sel+" idle after "+tabClock.ElapsedMilliseconds+" ms");};Application.Idle+=idle;}

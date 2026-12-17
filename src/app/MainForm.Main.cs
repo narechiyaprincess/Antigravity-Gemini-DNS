@@ -24,6 +24,8 @@ namespace AGDNS {
    // O2-04: failures with a known Doctor layer open Doctor focused on that cause;
    // unmapped codes keep the plain text details path. The bridge-button conflict path
    // passes false and stays on the refreshed text details it already shows.
+   // If manual recovery instructions are active (e.g. RESTORE_UNCONFIRMED), always reopen Details with them.
+   if(!string.IsNullOrWhiteSpace(lastInstruction)){ShowDetails(null);return;}
    var focusLayer=contextualDoctor?Doctor.LayerForCode(lastCode):null;
    if(focusLayer!=null){var _=DoctorAsync(focusLayer);return;}
    string text=IsConflictCode(lastCode)?statusDetail:null;
@@ -244,6 +246,7 @@ namespace AGDNS {
    if(!string.IsNullOrEmpty(lastCode)){
     var info=CodeTable.Lookup(lastCode);
     sb.Append(L.T("\r\nПоследнее сообщение: ")+info.Text+"\r\n"+(info.Action.Contains(L.T("«Подробнее»"))?"":L.T("Что делать: ")+info.Action+"\r\n")+L.T("Код: ")+lastCode+"\r\n");
+    if(!string.IsNullOrWhiteSpace(lastFailureReason))sb.Append(L.T("Причина: ")+lastFailureReason+"\r\n");
    }
    if(!string.IsNullOrWhiteSpace(lastInstruction))sb.Append(L.T("\r\nИнструкция по ручному восстановлению:\r\n")+lastInstruction.Replace("\r\n","\n").Replace("\n","\r\n"));
    detailsBox.Text=sb.ToString();detailsBox.SelectionStart=0;detailsBox.SelectionLength=0;
@@ -592,7 +595,7 @@ namespace AGDNS {
    fixBtn.Visible=showFix;fixBtn.Enabled=bridgeActionEnabled;fixBtn.SetFill(Theme.Accent);fixBtn.ForeColor=Theme.ActionOn;
    if(trayFix!=null){trayFix.Visible=showFix;trayFix.Enabled=bridgeActionEnabled;}
    profileSelect.Enabled=!busy&&!recoveryNeeded;diagBtn.Enabled=!busy&&!reportRunning&&!doctorRunning;doctorBtn.Enabled=!busy&&!doctorRunning&&!reportRunning;reportBtn.Enabled=!busy&&!reportRunning&&!doctorRunning;tgAutostart.Enabled=!busy&&!elevatedBusy;tgElevated.Enabled=!busy&&!elevatedBusy;tgQuiet.Enabled=!busy&&!elevatedBusy&&tgAutostart.Checked;scopeSel.Busy=scopeApplying;scopeSel.Enabled=scopeApplying||(!busy&&!(needsRestore&&!isActive));
-   browserRow.Enabled=!busy&&!benchRunning&&!updateInstalling;customProfilesRow.Enabled=!busy&&!benchRunning&&!updateInstalling;langSel.Enabled=!busy&&!benchRunning&&!updateInstalling;resetSettingsRow.Enabled=!busy&&!benchRunning&&!elevatedBusy&&!updateInstalling&&!patchBusy;
+   browserRow.Enabled=!busy&&!benchRunning&&!updateInstalling;customProfilesRow.Enabled=!busy&&!benchRunning&&!updateInstalling;langSel.Enabled=!busy&&!benchRunning&&!updateInstalling;updateChannelSel.Enabled=!busy&&!benchRunning&&!updateInstalling&&!patchBusy;resetSettingsRow.Enabled=!busy&&!benchRunning&&!elevatedBusy&&!updateInstalling&&!patchBusy;
    if(!busy&&titleFn!=null)statusLabel.Text=titleFn();
    scopeCaption.Text=ScopeNote;scopeSel.AccessibleDescription=ScopeNote;
    FitServiceTypography(other);
@@ -620,9 +623,9 @@ namespace AGDNS {
    if(item!=null&&item.Servers.Length>0&&active.All(a=>item.Servers.Contains(a)))return L.T("Адреса: закреплённые");
    return L.T("Адреса: найдены ранее");
   }
-  void ShowFailure(string code,string instruction=null,bool? gemini=null,string conflictTargets=null,bool agUnlocker=false){
+  void ShowFailure(string code,string instruction=null,bool? gemini=null,string conflictTargets=null,bool agUnlocker=false,string failureReason=null){
    var info=CodeTable.Lookup(code);
-   lastCode=string.IsNullOrEmpty(info.Code)?code:info.Code;lastInstruction=instruction;
+   lastCode=string.IsNullOrEmpty(info.Code)?code:info.Code;lastInstruction=instruction;lastFailureReason=failureReason;
    bool gem=gemini??(Program.Gemini||Program.Google||!Program.EffectiveCore);
    string action=CodeTable.ActionFor(info,gem);
    Detail(()=>{
@@ -634,12 +637,23 @@ namespace AGDNS {
    if(info.Code=="RECOVERY_REQUIRED"&&!recoveryNeeded){Detail(()=>L.T(CodeTable.ProfileNotAppliedText)+"\n"+L.T(CodeTable.ProfileNotAppliedAction));}
    subLabel.Text=CompactStatusDetail;
    detailsLink.LinkColor=info.Kind==ActionKind.Details||instruction!=null?Theme.Amber:Theme.StatusInfo;
-   LogEvent(info.Title+": "+info.Text,info.Title+": "+info.Text+" "+action+" ["+lastCode+"]");
+   LogEvent(info.Title+": "+info.Text,info.Title+": "+info.Text+" "+action+" ["+lastCode+"]"+(string.IsNullOrWhiteSpace(failureReason)?"":" ("+failureReason+")"));
    if(!string.IsNullOrWhiteSpace(instruction)){Log("Что делать вручную:");LogBlock(instruction);ShowDetails(null);}
   }
   void ShowOperationFailure(string json,bool? gemini=null){
-   try{using(var doc=JsonDocument.Parse(json)){var r=doc.RootElement;string code=r.TryGetProperty("Code",out var c)&&c.ValueKind==JsonValueKind.String?c.GetString():"";string ins=r.TryGetProperty("Instruction",out var i)&&i.ValueKind==JsonValueKind.String?i.GetString():null;string det=r.TryGetProperty("Detail",out var d)&&d.ValueKind==JsonValueKind.String?d.GetString():null;if(!string.IsNullOrWhiteSpace(det))LogRawOnly("Подробности ошибки: "+det);ShowFailure(code,ins,gemini);}}
-   catch{ShowFailure("ENGINE_ERROR");}
+   try{
+    using(var doc=JsonDocument.Parse(json)){
+     var r=doc.RootElement;
+     string code=r.TryGetProperty("Code",out var c)&&c.ValueKind==JsonValueKind.String?c.GetString():"";
+     string ins=r.TryGetProperty("Instruction",out var i)&&i.ValueKind==JsonValueKind.String?i.GetString():null;
+     string det=r.TryGetProperty("Detail",out var d)&&d.ValueKind==JsonValueKind.String?d.GetString():null;
+     string reasonText=r.TryGetProperty("ReasonText",out var rt)&&rt.ValueKind==JsonValueKind.String?rt.GetString():null;
+     if(string.IsNullOrWhiteSpace(reasonText)&&r.TryGetProperty("Reason",out var rr)&&rr.ValueKind==JsonValueKind.String)
+      reasonText=Recovery.FormatReasonSummary(rr.GetString(),det);
+     if(!string.IsNullOrWhiteSpace(det))LogRawOnly("Подробности ошибки: "+det);
+     ShowFailure(code,ins,gemini,failureReason:reasonText);
+    }
+   }catch{ShowFailure("ENGINE_ERROR");}
   }
   void SetBusy(bool value)=>SetBusy(value,null);
   void SetBusy(bool value,string action){busy=value;busyAction=value?action:null;if(value){connectionOutcomeFn=null;opSerial++;checking=false;Title(()=>action=="restore"||action=="rollback"?L.T("Отключение…"):action=="repair"?L.T("Исправление моста…"):L.T("Выполняю…"));Detail(null);}UpdateDetailsText();UpdateButtons();}
@@ -677,12 +691,12 @@ namespace AGDNS {
      isActive=active;if(!active)checksPassed=false;else offer=null;   // a bridge that works needs no offer to leave it
      Detail(null);
      if(drift&&health.Code==HealthMonitor.ProviderDown){var hi=StatusInfo(health.Code);lastCode=hi.Code;}
-     else if(active){if(partialBridge)lastCode="PARTIAL_BRIDGE_ACTIVE";Title(()=>BridgeTitle);}
+     else if(active){if(partialBridge)lastCode="PARTIAL_BRIDGE_ACTIVE";lastInstruction=null;lastFailureReason=null;Title(()=>BridgeTitle);}
      else if(drift){var hi=StatusInfo(health.Code);lastCode=hi.Code;}
      else if(altHostsDrifted){var ci=StatusInfo(string.IsNullOrEmpty(code)?"HOSTS_CONFLICT":code,AssistedConflictTargets(status),Doctor.HasAgUnlockerMarker(status));lastCode=ci.Code;}
-     else if(altHostsActive){lastCode="ALT_HOSTS_ACTIVE";Title(()=>L.T("Запасной режим активен"));Detail(()=>L.T("Выбранные домены в hosts (без NRPT). Нажмите «Отключить запасной режим» для отката."));}
+     else if(altHostsActive){lastCode="ALT_HOSTS_ACTIVE";lastInstruction=null;lastFailureReason=null;Title(()=>L.T("Запасной режим активен"));Detail(()=>L.T("Выбранные домены в hosts (без NRPT). Нажмите «Отключить запасной режим» для отката."));}
      else if(recoveryNeeded){var ri=StatusInfo("RECOVERY_REQUIRED");lastCode=ri.Code;}
-     else if(hasPhase&&!needsRestore&&codeTok!="NRPT_OR_HOSTS_CONFLICT"&&codeTok!="HOSTS_CONFLICT"&&codeTok!="NRPT_GPO_CONFLICT"&&codeTok!="NRPT_CONFLICT"&&codeTok!="RECOVERY_REQUIRED"){lastCode="";Title(()=>L.T("Мост отключён"));}
+     else if(hasPhase&&!needsRestore&&codeTok!="NRPT_OR_HOSTS_CONFLICT"&&codeTok!="HOSTS_CONFLICT"&&codeTok!="NRPT_GPO_CONFLICT"&&codeTok!="NRPT_CONFLICT"&&codeTok!="RECOVERY_REQUIRED"){lastCode="";lastInstruction=null;lastFailureReason=null;Title(()=>L.T("Мост отключён"));}
      else{var ci=StatusInfo(code,AssistedConflictTargets(status),Doctor.HasAgUnlockerMarker(status));lastCode=ci.Code;}
      string pName=status.TryGetProperty("ProfileName",out var pe)&&pe.ValueKind==JsonValueKind.String?pe.GetString():null;
      string pTmpl=status.TryGetProperty("Template",out var te)&&te.ValueKind==JsonValueKind.String?te.GetString():null;

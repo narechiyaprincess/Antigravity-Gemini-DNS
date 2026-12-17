@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.4"><img src="https://img.shields.io/badge/release-v1.2.4-4D8EFF?style=for-the-badge&labelColor=0D1322" alt="Release v1.2.4"></a>
+  <a href="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.4.2"><img src="https://img.shields.io/badge/release-v1.2.4.2-4D8EFF?style=for-the-badge&labelColor=0D1322" alt="Release v1.2.4.2"></a>
   <img src="https://img.shields.io/badge/Windows-10%20(1809%2B)%20%2F%2011%20x64-1E293B?style=for-the-badge&logo=windows&logoColor=60A5FA&labelColor=0D1322" alt="Windows 10/11 x64">
   <img src="https://img.shields.io/badge/.NET%2010-Portable%20EXE-34D399?style=for-the-badge&labelColor=0D1322" alt="Portable EXE">
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/license-MIT-F58A42?style=for-the-badge&labelColor=0D1322" alt="MIT License"></a>
@@ -131,7 +131,7 @@ flowchart TD
 </p>
 <p align="center"><sub>Test tab across 17 audited DoH profiles, Settings with custom profiles & animations, and Info tab with built-in offline changelog.</sub></p>
 
-### Built-in Catalog (`2026.12.14.1`)
+### Built-in Catalog (`2026.12.16.1`)
 
 - **Primary pool (7 profiles):**
   - **5 standard (Tier A):** `dns.malw.link` *(default)*, `dns.bezmezhau.com`, `free.pereval.top`, `sync.bezmezhau.com`, `pereval.portbuddy.tech`;
@@ -202,22 +202,23 @@ Core invariants are defined in [`src/OWNERSHIP.md`](../../src/OWNERSHIP.md) (`IN
 
 > **Requirements:** Windows 11 x64 or Windows 10 x64 (`1809+`), Windows PowerShell 5.1, working CIM/WMI and `Dnscache`. **.NET 10 Windows Desktop is bundled inside the portable EXE** — no separate runtime install needed.
 
-Release [`v1.2.4`](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.4) is available as the portable `AGDNS-1.2.4-win-x64.exe` and `AGDNS-1.2.4-win-x64.zip`.
+Release [`v1.2.4.2`](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.4.2) is available as the portable `AGDNS-1.2.4.2-win-x64.exe` and `AGDNS-1.2.4.2-win-x64.zip`.
 
 ### Quick Start
 
-1. Download the EXE from the release page and compare its SHA-256 with `29E553265A686761F07EC0E5948CEAB3099DF39C1D99EF796E8C6C2D8C724B22`:
+1. Download the EXE (or ZIP) from the release page and verify its SHA-256 against the release `SHA256SUMS.txt`:
    ```powershell
-   Get-FileHash .\AGDNS-1.2.4-win-x64.exe -Algorithm SHA256
+   Get-FileHash .\AGDNS-1.2.4.2-win-x64.exe -Algorithm SHA256
    ```
-2. Place the EXE in a permanent user-writable folder such as `D:\Tools\AGDNS\`.
-3. On the **Test** tab, run a benchmark (7 primary + 10 reserve profiles, or add your own in **Settings → Custom DNS profiles**).
-4. On the **Bridge** tab, select a provider and services (`Antigravity`, `Antigravity IDE`, `CLI (agy)`, `Gemini Desktop`, `Browser`), click **Connect bridge**, and approve UAC.
-5. If **Browser** is enabled and Secure DNS is detected, click **Auto-configure** in the Browser overlay to get a green ✓. Optionally open **Patch**, run **Dry-Run**, and apply if matched.
+2. If you downloaded the ZIP, extract it to a permanent user-writable folder such as `D:\Tools\AGDNS\`.
+3. On first launch, Windows SmartScreen may show a warning because the binary is not signed with a paid Authenticode certificate: click **More info** → **Run anyway**.
+4. On the **Test** tab, run a benchmark (7 primary + 10 reserve profiles, or add your own in **Settings → Custom DNS profiles**).
+5. On the **Bridge** tab, select a provider and services (`Antigravity`, `Antigravity IDE`, `CLI (agy)`, `Gemini Desktop`, `Browser`), click **Connect bridge**, and approve UAC.
+6. If **Browser** is enabled and Secure DNS is detected, click **Auto-configure** in the Browser overlay to get a green ✓. Optionally open **Patch**, run **Dry-Run**, and apply if matched.
 
 ### Upgrading and Clean Removal
 
-- **Upgrading from `1.2.0` / `1.2.1` / `1.2.2` / `1.2.3` to `1.2.4`:** download and verify `AGDNS-1.2.4-win-x64.exe` (or update in-place from **Info** when `AGDNS-1.2.4-win-x64.zip` and `SHA256SUMS.txt` are attached). For manual replacement, disconnect the bridge in the old version, exit via tray, and replace the EXE.
+- **Upgrading from `1.2.0`–`1.2.4.1` to `1.2.4.2`:** download and verify `AGDNS-1.2.4.2-win-x64.exe` (or update in-place from **Info**). Starting with `1.2.4.2`, auto-updates check every 6 hours using `ETag` plus a rate-limit-free `github.com` web fallback (surviving GitHub API `403`/`429`), and **Settings → Update channel** lets you opt in to **Beta** ([guide (RU)](../BETA_AND_UPDATES_GUIDE.md)). If Antigravity or CLI was patched with `1.2.4`, open **Patch** and run **Restore original → Apply patch**. For manual replacement, disconnect the bridge in the old version, exit via tray, and replace the EXE.
 - **From `1.1.0`:** disconnect the bridge in `1.1.0`, wait for restore, exit via tray, and replace the EXE manually.
 - **Full removal:** click **Disconnect** (Windows DNS rules and Browser Inject policies roll back automatically) → restore patched files on **Patch** if needed → disable autostart in **Settings** → exit via tray → delete the EXE. **Never delete** `%ProgramData%\AntigravityDnsUnlocker\state.json` manually while a bridge is active.
 
@@ -227,7 +228,7 @@ Release [`v1.2.4`](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/r
 - **Unsigned EXE (`NotSigned`):** `AGDNS.exe` is not signed with a paid Authenticode certificate, so Windows SmartScreen may warn on first launch. Verify `SHA256SUMS.txt` or build reproducibly from source ([`docs/RELEASE_SIGNING_GUIDE.md`](../RELEASE_SIGNING_GUIDE.md)).
 - **Public SmartDNS providers:** free DoH availability and Google `/sorry` anti-bot challenges depend on the network and operator. Use **Settings → Custom DNS profiles** if public nodes degrade.
 - **Platform scope (Windows 10 / ARM64):** targets Windows 11 x64 and Windows 10 x64 (`1809+`); ARM64 is unsupported. Windows 10 Plain DNS and `ALT_HOSTS_ACTIVE` paths are verified by offline automated tests.
-- **Protected directories:** in-place self-update intentionally refuses read-only paths (`C:\Program Files\...`, `TARGET_NOT_WRITABLE`); replace the EXE manually.
+- **Protected directories:** when run from `C:\Program Files\...` or a read-only folder (`TARGET_NOT_WRITABLE`), self-update downloads and verifies the release SHA-256 inside AGDNS and prompts to save the verified `AGDNS.exe` to a chosen folder.
 - **Excluded components:** the test stand and experimental broker are excluded from Release EXE (`exit 3`).
 
 </details>
@@ -271,6 +272,8 @@ See [`docs/BUILD.md`](../BUILD.md) and [`docs/TESTING.md`](../TESTING.md) for pa
 
 | Version | Date | Highlights |
 | --- | --- | --- |
+| **1.2.4.2** | 2026-12-16 | 1-click auto-update (`UpdateBanner`, 6h ETag check, rate-limit-free `github.com` web fallback, verified save-copy for read-only folders), opt-in **Stable / Beta** channel (main-repo GitHub Pre-Releases + explicit Beta → Stable return), NRPT/DoH race & `Browser Inject` UAC fixes, rotating SNI pools, and expanded `Doctor` diagnostics (`IPv6`, `cloudcode-pa`) ([release notes (RU)](../v1.2.4/RELEASE_NOTES_1.2.4.2.md), [beta guide (RU)](../BETA_AND_UPDATES_GUIDE.md)). |
+| **1.2.4.1** | 2026-12-16 | Resilient patcher for **Antigravity 2.41+**, **IDE**, and **CLI (`agy` 1.5.30+)** with universal fallback rules, running-process preflight dialog before patch/restore, transparent SHA-256 backups, redacted error diagnostics, and portable launch resilience ([v1.2.4.1](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.4.1), [release notes](../v1.2.4/RELEASE_NOTES_1.2.4.1.md)). |
 | **1.2.4** | 2026-12-14 | Reversible **Browser Policy Inject** for 16 Windows browsers (Chromium HKLM, Firefox Smart Split + `CityHash64`, Opera closed-process atomic `Local State`, built-in VPN detection), **14 Google/AI NRPT suffixes**, honest green `Verified` Browser tile, embedded **`AGDNS Sans`** typography (SIL OFL 1.1), and 96–192 DPI UI polish ([v1.2.4](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.4), [release notes](../v1.2.4/RELEASE_NOTES_1.2.4.md)). |
 | **1.2.3** | 2026-12-13 | Resilient fail-closed patcher signatures for Antigravity `2.40+` & CLI (`agy`) `1.5.30+`, instant post-mutation UI refresh, progressive 230–300 MB scan, admin-mode `Google LLC` support, cross-PC discovery, and fixed GitHub updater ([v1.2.3](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.3)). |
 | **1.2.2** | 2026-12-09 | Audited 17-profile catalog (7 + 10), custom DNS/DoH profiles, L1–L5 diagnostics with `/sorry` and `HTTP 429`, CLI `1.5.25+`, Zapret WAL, redesigned Info tab with offline changelog, `0%` idle CPU ([v1.2.2](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.2), [release notes](../v1.2.2/RELEASE_NOTES_1.2.2.md)). |
@@ -287,11 +290,12 @@ See [`docs/BUILD.md`](../BUILD.md) and [`docs/TESTING.md`](../TESTING.md) for pa
 | --- | --- |
 | [Русский README](../../README.md) | [Documentation Index (RU)](../INDEX.md) |
 | [Changelog (RU)](../../CHANGELOG.md) | [Architecture & File Map (RU)](../ARCHITECTURE.md) |
-| [v1.2.4 Release Notes](../v1.2.4/RELEASE_NOTES_1.2.4.md) | [Ownership Invariants & Bridge States](../../src/OWNERSHIP.md) |
-| [Release Verification & Signing (RU)](../RELEASE_SIGNING_GUIDE.md) | [CLI, Paths & Environment (RU)](../INTERFACES.md) |
-| [Security Policy (RU)](../../SECURITY.md) | [Build (RU)](../BUILD.md) · [Testing (RU)](../TESTING.md) |
-| [Compatibility Identifiers](../COMPATIBILITY-IDENTIFIERS.md) | [Browser Inject 1.2.4 Spec (RU)](../v1.2.4/PATCH_1_2_4_BROWSER_INJECT_SPEC.md) |
-| [Attribution & Licenses](../ATTRIBUTION.md) | [Module Contracts: Assisted](../../src/ASSISTED.md) · [Catalog](../../src/CATALOG.md) · [Probes](../../src/SCENARIO-PROBES.md) |
+| [v1.2.4.2 Release Notes (RU)](../v1.2.4/RELEASE_NOTES_1.2.4.2.md) · [v1.2.4.1](../v1.2.4/RELEASE_NOTES_1.2.4.1.md) · [v1.2.4](../v1.2.4/RELEASE_NOTES_1.2.4.md) | [Ownership Invariants & Bridge States](../../src/OWNERSHIP.md) |
+| [Auto-Updates & Beta Channel (RU)](../BETA_AND_UPDATES_GUIDE.md) | [CLI, Paths & Environment (RU)](../INTERFACES.md) |
+| [Release Verification & Signing (RU)](../RELEASE_SIGNING_GUIDE.md) | [Build (RU)](../BUILD.md) · [Testing (RU)](../TESTING.md) |
+| [Security Policy (RU)](../../SECURITY.md) | [Browser Inject 1.2.4 Spec (RU)](../v1.2.4/PATCH_1_2_4_BROWSER_INJECT_SPEC.md) |
+| [Compatibility Identifiers](../COMPATIBILITY-IDENTIFIERS.md) | [Module Contracts: Assisted](../../src/ASSISTED.md) · [Catalog](../../src/CATALOG.md) · [Probes](../../src/SCENARIO-PROBES.md) |
+| [Attribution & Licenses](../ATTRIBUTION.md) | — |
 
 ---
 

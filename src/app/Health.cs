@@ -24,6 +24,7 @@ namespace AGDNS {
   public bool Incomplete; // local admission expired before at least one required check could start
   public string[] Validated=new string[0];                                   // active servers that passed DoH + TLS for both domains right now
   public Dictionary<string,string[]> Answers=new Dictionary<string,string[]>();  // per protected domain: what those servers answer
+  public Dictionary<string,string[]> AnswersV6=new Dictionary<string,string[]>(); // per protected domain: AAAA answers from those servers
  }
 
  // Everything the health check touches, so tests replace it. The live implementation reaches CIM only through Program.Engine("status") with a short deadline.
@@ -208,6 +209,14 @@ namespace AGDNS {
    var flags=Program.ScopeFlagsCovering(targets);
    return (flags.Core||flags.Gemini||flags.Google)?Program.InScopeAsync(flags.Core,flags.Gemini,flags.Google,check):check();
   }
+  bool TryOpenLiveSession(HealthTrigger trigger,CancellationToken ct,out IDisposable session,out HealthReport timeoutReport) {
+   session=null;timeoutReport=null;
+   if(!(probe is Live))return true;
+   try{session=NetworkLifetime.OpenSession();return true;}
+   catch(NetworkAdmissionTimeoutException) when(!ct.IsCancellationRequested){softCode=null;timeoutReport=R(HealthKind.Unknown,Unknown,"NETWORK_ADMISSION_TIMEOUT",trigger);return false;}
+   catch(OperationCanceledException) when(!ct.IsCancellationRequested){softCode=null;timeoutReport=R(HealthKind.Unknown,Unknown,"NETWORK_ADMISSION_TIMEOUT",trigger);return false;}
+  }
+
   // No engine, no CIM, no Windows-resolver comparison. A failure goes through the same Suspect and Drift confirmation; a success only withdraws an earlier provider failure.
   async Task<HealthReport> LightAsync(CancellationToken ct) {
    const HealthTrigger t=HealthTrigger.Light;
@@ -217,7 +226,8 @@ namespace AGDNS {
     if(!IsAltHostsActiveInBackup(backup)){softCode=null;return R(HealthKind.Off,"NOT_CONFIGURED",null,t);}
     var altEntries=ParseAltHostsApplied(backup,fromStatus:false);
     if(altEntries.Count==0)return R(HealthKind.Unknown,Unknown,"ALT_HOSTS_WITHOUT_ENTRIES",t);
-    using var altSession=probe is Live?NetworkLifetime.OpenSession():null;
+    if(!TryOpenLiveSession(t,ct,out var altSession,out var altTimeout))return altTimeout;
+    using(altSession)
     foreach(var (host,ip) in altEntries){
      bool? tlsOk=null;
      try{tlsOk=await probe.VerifyAltHostTlsAsync(ip,host,ct);}
@@ -289,7 +299,8 @@ namespace AGDNS {
     if(altEntries.Count==0)altEntries=ParseAltHostsApplied(backup,fromStatus:false);
     if(altEntries.Count==0)return R(HealthKind.Unknown,Unknown,"ALT_HOSTS_WITHOUT_ENTRIES",trigger);
     var altScope=altEntries.Select(e=>e.Host).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-    using var altSession=probe is Live?NetworkLifetime.OpenSession():null;
+    if(!TryOpenLiveSession(trigger,ct,out var altSession,out var altTimeout))return altTimeout;
+    using(altSession)
     foreach(var (host,expectedIp) in altEntries){
      bool? tlsOk=null;
      try{tlsOk=await probe.VerifyAltHostTlsAsync(expectedIp,host,ct);}
@@ -351,13 +362,16 @@ namespace AGDNS {
    var checkHosts=UnshadowedProbeHosts(probeTargets,skippedTargets,narrowerTargets,o.Targets);
    if(checkHosts.Length==0){softCode=null;return R(HealthKind.Unknown,Unknown,"NO_UNSHADOWED_TARGETS",trigger);}
    ProviderProbe freshPp=null;
-   using var netSession=probe is Live?NetworkLifetime.OpenSession():null;
+   var expectedPools=new Dictionary<string,HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+   foreach(var kv in pp.Answers)expectedPools[kv.Key]=new HashSet<string>(kv.Value??Array.Empty<string>(),StringComparer.Ordinal);
+   if(!TryOpenLiveSession(trigger,ct,out var netSession,out var netTimeout))return netTimeout;
+   using(netSession)
    foreach(string host in checkHosts) {
     string[] sys;try{sys=await InAppliedScope(scopeTargets,()=>probe.SystemAnswers(host,ct))??new string[0];}catch(NetworkAdmissionTimeoutException) when(!ct.IsCancellationRequested){softCode=null;return R(HealthKind.Unknown,Unknown,"NETWORK_ADMISSION_TIMEOUT",trigger);}catch(OperationCanceledException) when(!ct.IsCancellationRequested){softCode=null;return R(HealthKind.Unknown,Unknown,"SYSTEM_DNS_TIMEOUT",trigger);}catch(OperationCanceledException){throw;}catch{softCode=null;return R(HealthKind.Unknown,Unknown,"SYSTEM_DNS_PROBE_FAILED",trigger);}
-    pp.Answers.TryGetValue(host,out var expected);expected=expected??new string[0];
+    if(!expectedPools.TryGetValue(host,out var pool)){pool=new HashSet<string>(StringComparer.Ordinal);expectedPools[host]=pool;}
     if(sys.Length==0)return Soft(ResolverMismatch,"Windows resolver answer for "+host+" is empty",trigger,journal);
-    if(sys.Any(x=>!expected.Contains(x))) {
-     if(sys.Any(x=>!Program.PublicIp(x)))return Soft(ResolverMismatch,"Windows resolver answer for "+host+" is non-public",trigger,journal);
+    if(sys.Any(x=>!pool.Contains(x))) {
+     if(sys.Any(x=>!AddressPolicy.ProtectedDestination(x)))return Soft(ResolverMismatch,"Windows resolver answer for "+host+" is non-public",trigger,journal);
      if(freshPp==null) {
       try{freshPp=await InAppliedScope(scopeTargets,()=>probe.Provider(servers,template,plainMode,ct));}
       catch(NetworkAdmissionTimeoutException) when(!ct.IsCancellationRequested){softCode=null;return R(HealthKind.Unknown,Unknown,"NETWORK_ADMISSION_TIMEOUT",trigger);}
@@ -365,9 +379,31 @@ namespace AGDNS {
       catch{freshPp=null;}
       ct.ThrowIfCancellationRequested();
       changed=ChangedContext(journal,trigger);if(changed!=null)return changed;
+      if(freshPp!=null&&freshPp.Incomplete){softCode=null;return R(HealthKind.Unknown,Unknown,"NETWORK_ADMISSION_TIMEOUT",trigger);}
+      if(freshPp!=null&&freshPp.Answers!=null){
+       foreach(var fkv in freshPp.Answers){
+        if(!expectedPools.TryGetValue(fkv.Key,out var fp)){fp=new HashSet<string>(StringComparer.Ordinal);expectedPools[fkv.Key]=fp;}
+        if(fkv.Value!=null)foreach(var ip in fkv.Value)if(!string.IsNullOrWhiteSpace(ip))fp.Add(ip);
+       }
+      }
      }
-     string[] freshExpected=null;
-     if(freshPp!=null&&!freshPp.Incomplete&&freshPp.Answers.TryGetValue(host,out freshExpected)&&freshExpected!=null&&freshExpected.Length>0&&sys.All(x=>freshExpected.Contains(x)))continue;
+     if(sys.All(x=>pool.Contains(x)))continue;
+     // Rotating SNI pool: if provider proxies this host (non-Google pool) and Windows returned another public non-Google IP,
+     // confirm every unseen IP via TLS 443 certificate validation for this host before declaring mismatch.
+     if(pool.Count>0&&!pool.Any(Wire.IsDirectGoogleIpv4)&&sys.All(x=>!Wire.IsDirectGoogleIpv4(x))) {
+      var unseen=sys.Where(x=>!pool.Contains(x)).Distinct(StringComparer.Ordinal).ToArray();
+      bool allTlsOk=unseen.Length>0;
+      foreach(string ip in unseen){
+       bool? tlsOk;
+       try{tlsOk=await probe.VerifyAltHostTlsAsync(ip,host,ct);}
+       catch(NetworkAdmissionTimeoutException) when(!ct.IsCancellationRequested){softCode=null;return R(HealthKind.Unknown,Unknown,"NETWORK_ADMISSION_TIMEOUT",trigger);}
+       catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}
+       catch{tlsOk=false;}
+       if(tlsOk==null){softCode=null;return R(HealthKind.Unknown,Unknown,"NETWORK_ADMISSION_TIMEOUT",trigger);}
+       if(tlsOk!=true){allTlsOk=false;break;}
+      }
+      if(allTlsOk){foreach(string ip in unseen)pool.Add(ip);continue;}
+     }
      return Soft(ResolverMismatch,"Windows resolver answer for "+host+" is not from the provider",trigger,journal);
     }
    }
@@ -411,6 +447,7 @@ namespace AGDNS {
     var ok=cands.Where(Valid).ToArray();res.Validated=ok.Select(c=>c.Server).ToArray();
     res.Incomplete=cands.Any(c=>(c.Probes??Array.Empty<Reply>()).Any(p=>p.Code=="NETWORK_ADMISSION_TIMEOUT")||(c.TargetTls!=null&&c.TargetTls.Values.Any(t=>t=="NETWORK_ADMISSION_TIMEOUT")));
     foreach(string host in Program.Hosts)res.Answers[host]=ok.SelectMany(c=>c.TargetAnswers!=null&&c.TargetAnswers.TryGetValue(host,out var v)?v:new string[0]).Distinct().ToArray();
+    foreach(string host in Program.Hosts)res.AnswersV6[host]=ok.SelectMany(c=>c.TargetAnswersV6!=null&&c.TargetAnswersV6.TryGetValue(host,out var v)?v:new string[0]).Distinct().ToArray();
     foreach(string host in Program.Hosts)res.TransportDetails[host]=string.Join("; ",cands.Select(c=>c.TargetTls!=null&&c.TargetTls.TryGetValue(host,out var tls)?tls:host==Program.Target?(includePlain&&!string.IsNullOrEmpty(c.PlainTls)?c.PlainTls:c.DohTls):null).Where(x=>!string.IsNullOrEmpty(x)).Distinct());
     return res;
    }

@@ -26,7 +26,7 @@ namespace AGDNS {
    return applied==selected?null:english?selected+" is unavailable. Connected with "+applied+".":selected+" недоступен. Подключено через "+applied+".";
   }
   internal void ShowConnectionUnavailable(AssistedResult result) {
-   bool timedOut=result.Code=="CONNECTION_SELECTION_TIMEOUT";lastCode=result.Code;lastInstruction=null;
+   bool timedOut=result.Code=="CONNECTION_SELECTION_TIMEOUT";lastCode=result.Code;lastInstruction=null;lastFailureReason=null;
    if(needsRestore&&isActive&&!recoveryNeeded) {
     // Nothing was changed (both codes are no-write refusals): the bridge that worked keeps working.
     Title(()=>L.T("Мост подключён"));
@@ -68,6 +68,65 @@ namespace AGDNS {
    if(colon<=0||colon+1>=underlying.Length)return null;
    string inner=CodeTable.TokenOf(underlying.Substring(colon+1));
    return inner is "VPN_DNS_BLOCKED" or "NRPT_NOT_EFFECTIVE" or "HOSTS_CONFLICT" or "NRPT_GPO_CONFLICT" or "NRPT_CONFLICT"?inner:null;
+  }
+  static bool IsGenericRecoveryCode(string code)=>code is "" or "ENGINE_TIMEOUT" or "ELEVATION_TIMEOUT" or "DISABLE_CHILD_UNCONFIRMED" or "RESTORE_UNCONFIRMED" or "ASSISTED_OPERATION_UNCONFIRMED" or "CHILD_COMPLETION_UNCONFIRMED" or "RECOVERY_REQUIRED";
+  static bool IsNonFailureStatusCode(string code)=>code is "" or "NOT_CONFIGURED" or "ROLLED_BACK" or "ROLLED_BACK_SHARED_DOH_RETAINED" or "DNS_CONFIGURED_APPLICATION_NOT_TESTED" or "HEALTH_OK" or "CONFLICT_RESOLVED" or "CONFLICT_ROLLBACK_DONE" or "BROWSER_INJECT_APPLIED" or "BROWSER_INJECT_ROLLED_BACK";
+
+  internal static (string DisplayCode,string ReasonCode,string Detail) ExtractRecoveryFailure(string action,AssistedResult outcome) {
+   string outcomeToken=CodeTable.TokenOf(outcome?.Code);
+   string outputCode=null,outputDetail=null;
+   if(!string.IsNullOrWhiteSpace(outcome?.Output)) {
+    try {
+     using var doc=JsonDocument.Parse(outcome.Output);
+     var root=doc.RootElement;
+     if(root.ValueKind==JsonValueKind.Object) {
+      if(root.TryGetProperty("Code",out var c)&&c.ValueKind==JsonValueKind.String){
+       string raw=c.GetString();
+       string tok=CodeTable.TokenOf(raw);
+       if(!IsNonFailureStatusCode(tok))outputCode=tok;
+       int colon=raw!=null?raw.IndexOf(':'):-1;
+       if(colon>0&&colon+1<raw.Length)outputDetail=raw.Substring(colon+1).Trim();
+      }
+      if(root.TryGetProperty("Detail",out var d)&&d.ValueKind==JsonValueKind.String&&!string.IsNullOrWhiteSpace(d.GetString()))outputDetail=d.GetString().Trim();
+      else if(root.TryGetProperty("Reason",out var r)&&r.ValueKind==JsonValueKind.String&&!string.IsNullOrWhiteSpace(r.GetString())){
+       string rt=CodeTable.TokenOf(r.GetString());
+       if(string.IsNullOrEmpty(outputCode)&&!IsNonFailureStatusCode(rt))outputCode=rt;
+       if(string.IsNullOrEmpty(outputDetail))outputDetail=r.GetString().Trim();
+      }
+      if(root.TryGetProperty("ReceiptState",out var rs)&&rs.ValueKind==JsonValueKind.String&&!string.IsNullOrWhiteSpace(rs.GetString()))
+       outputDetail=string.IsNullOrEmpty(outputDetail)?("ReceiptState="+rs.GetString()):(outputDetail+"; ReceiptState="+rs.GetString());
+     }
+    }catch(JsonException) {
+     string raw=outcome.Output.Trim();
+     string tok=CodeTable.TokenOf(raw);
+     if(!string.IsNullOrEmpty(tok)&&CodeTable.Known(tok)&&!IsNonFailureStatusCode(tok))outputCode=tok;
+     outputDetail=raw.Length>200?raw.Substring(0,200):raw;
+    }
+   }
+   string reasonCode=!string.IsNullOrEmpty(outputCode)&&!IsGenericRecoveryCode(outputCode)?outputCode
+    :!string.IsNullOrEmpty(outcomeToken)&&!IsGenericRecoveryCode(outcomeToken)?outcomeToken
+    :!string.IsNullOrEmpty(outputCode)?outputCode
+    :!string.IsNullOrEmpty(outcomeToken)?outcomeToken
+    :(action=="enable"?"RECOVERY_REQUIRED":Recovery.RestoreUnconfirmed);
+   string displayCode=!IsGenericRecoveryCode(reasonCode)&&CodeTable.Known(reasonCode)
+    ?reasonCode
+    :(action=="enable"?"RECOVERY_REQUIRED":Recovery.RestoreUnconfirmed);
+   return (displayCode,reasonCode,outputDetail);
+  }
+  internal static string BuildRecoveryFailureJson(string action,AssistedResult outcome,string journalJson) {
+   var f=ExtractRecoveryFailure(action,outcome);
+   if(f.DisplayCode==Recovery.RestoreUnconfirmed)return Recovery.UnconfirmedJson(f.ReasonCode,journalJson,f.Detail);
+   if(f.DisplayCode=="RECOVERY_REQUIRED"&&action=="enable")return Recovery.ConnectUnconfirmedJson(f.ReasonCode,journalJson,f.Detail);
+   return Recovery.RecoveryFailureJson(f.DisplayCode,f.ReasonCode,f.Detail,journalJson);
+  }
+  internal void PresentRecoveryRequired(string action,AssistedResult outcome,bool geminiAtStart,string journalOverride=null) {
+   ShowJournalHint();recoveryNeeded=true;needsRestore=true;checksPassed=false;InvalidateNetworkEvidence();
+   LogRawOnly("RecoveryRequired ("+action+"): code="+(outcome?.Code??""));
+   if(!string.IsNullOrWhiteSpace(outcome?.Output))LogRawOnly("RecoveryRequired output: "+outcome.Output);
+   string journal=journalOverride??Recovery.ReadJournal();
+   string unconfirmed=BuildRecoveryFailureJson(action,outcome,journal);
+   ShowOperationFailure(unconfirmed,geminiAtStart);
+   LogBlock(unconfirmed);
   }
   internal static string AssistedDisplayCode(AssistedResult result) {
    if(result.Outcome==AssistedOutcome.RecoveredVerified)return ExtractRolledBackInnerCode(result.Output)??"ASSISTED_BASELINE_RESTORED";
@@ -248,7 +307,9 @@ namespace AGDNS {
     if(phase=="Active") {
      string writer=root.TryGetProperty("WriterVersion",out var wv)&&wv.ValueKind==JsonValueKind.String?wv.GetString():null;
      string cur=string.IsNullOrWhiteSpace(currentVersion)?AppInfo.Version:currentVersion;
-     if(!string.IsNullOrWhiteSpace(writer)&&!string.IsNullOrWhiteSpace(cur)&&Version.TryParse(writer,out var wVer)&&Version.TryParse(cur,out var cVer)&&wVer>cVer)
+     if(!string.IsNullOrWhiteSpace(writer)&&!string.IsNullOrWhiteSpace(cur)&&
+        UpdateChecker.TryParseVersion(writer,out _,out _)&&UpdateChecker.TryParseVersion(cur,out _,out _)&&
+        UpdateChecker.CompareVersions(writer,cur)>0)
       return "JOURNAL_FROM_NEWER_VERSION";
      if(root.TryGetProperty("Targets",out var tg)&&tg.ValueKind==JsonValueKind.Array) {
       var targets=tg.EnumerateArray().Where(x=>x.ValueKind==JsonValueKind.String).Select(x=>x.GetString()).Where(x=>!string.IsNullOrEmpty(x)).ToArray();
@@ -337,7 +398,7 @@ namespace AGDNS {
     }else ApplyProgress();
    };
    currentCts?.Cancel();currentCts?.Dispose();currentCts=CancellationTokenSource.CreateLinkedTokenSource(lifeCts.Token);var token=currentCts.Token;
-   lastCode="";lastInstruction=null;
+   lastCode="";lastInstruction=null;lastFailureReason=null;
    if(action=="enable"&&!needsRestore)InvalidateNetworkEvidence();
    // Capture evidenceAtStart after InvalidateNetworkEvidence so Settle preserves fresh connect verification.
    long evidenceAtStart=Volatile.Read(ref evidenceSerial);string networkAtStart=NetworkRevisionForEvidence();
@@ -408,9 +469,11 @@ namespace AGDNS {
        transitionOutcome="ALT_HOSTS_ACTIVE";
        history.Append("win10-alt-hosts","ALT_HOSTS_ACTIVE",true,p.Custom?"custom":p.Name);
        if(!IsDisposed){
+        Wire.FlushResolverCache();
         SetBusy(false);
         string directAlt=StatusFromOperation("resolve-conflicts",0,altOutcome.EngineJson);
         Present(directAlt??altOutcome.EngineJson);
+        if(Program.EffectiveCore)NotifyIfAntigravityRunningAfterConnect();
        }
        return;
       }
@@ -455,16 +518,14 @@ namespace AGDNS {
       settings.LastAddrSource=plan.Source;settings.LastAddrTime=plan.FoundUtc==default?DateTime.UtcNow.ToString("o"):plan.FoundUtc.ToString("o");
       settings.LastAddrServers=string.Join(",",plan.Servers);settings.LastAddrTemplate=p.Template;SaveSettings();
      }
-     lastCode="";lastInstruction=null;
+     lastCode="";lastInstruction=null;lastFailureReason=null;
      string okTitle=CodeTable.Known(outcome.Code)?CodeTable.Lookup(outcome.Code).Title:outcome.Code;
      LogEvent(okTitle,outcome.Code,"OK");
+     Wire.FlushResolverCache();
+     if(outcome.Outcome==AssistedOutcome.NativeVerified&&Program.EffectiveCore)NotifyIfAntigravityRunningAfterConnect();
      _=RefreshSavedBrowserStatusAsync();
     }else if(outcome.Outcome==AssistedOutcome.RecoveryRequired) {
-     ShowJournalHint();recoveryNeeded=true;needsRestore=true;checksPassed=false;InvalidateNetworkEvidence();
-     string journal=Recovery.ReadJournal();
-     string unconfirmed=action=="enable"?Recovery.ConnectUnconfirmedJson(outcome.Code,journal):Recovery.UnconfirmedJson(outcome.Code,journal);
-     ShowOperationFailure(unconfirmed,geminiAtStart);
-     LogBlock(unconfirmed);
+     PresentRecoveryRequired(action,outcome,geminiAtStart);
     }else {
      PresentUnchangedOutcome(outcome,evidenceAtStart,networkAtStart);
      string failTitle=CodeTable.Known(outcome.Code)?CodeTable.Lookup(outcome.Code).Title:outcome.Code;
@@ -495,6 +556,23 @@ namespace AGDNS {
     PerfLog.Mark("mutate "+action+" end ("+transitionOutcome+", "+transition.ElapsedMilliseconds+" ms)");if(!IsDisposed)LogRawOnly("Transition "+transitionPhase+" completed ms="+(transition.ElapsedMilliseconds-phaseStarted)+"; totalMs="+transition.ElapsedMilliseconds+" outcome="+transitionOutcome);
     if(!IsDisposed){SetBusy(false);if(action=="enable"&&healthSched!=null&&!assisted.ManualOff&&!assisted.RecoveryPending)healthSched.Trigger(HealthTrigger.Manual);}
    }
+  }
+  void NotifyIfAntigravityRunningAfterConnect() {
+   if(!windowSession.Interactive||IsDisposed)return;
+   _=Task.Run(()=>{
+    try{
+     var procs=PatcherNativeIo.FindRunningAntigravityProcesses(null,null,includeHostWide:true);
+     if(procs.Count==0||IsDisposed||!IsHandleCreated)return;
+     string names=string.Join(", ",procs.Select(x=>x.Name).Distinct(StringComparer.OrdinalIgnoreCase).Take(4));
+     BeginInvoke(new Action(()=>{
+      if(IsDisposed)return;
+      LogEvent(
+       L.F("Antigravity уже запущен ({0} проц.) — перезапустите его, чтобы сбросить старые DNS/gRPC-соединения.",procs.Count),
+       "Running Antigravity detected after connect ("+procs.Count+": "+names+") — restart Antigravity to drop stale TCP/HTTP2/gRPC/DNS sockets.",
+       "WARN");
+     }));
+    }catch{}
+   });
   }
  }
 }

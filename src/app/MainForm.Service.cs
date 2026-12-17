@@ -340,13 +340,30 @@ namespace AGDNS {
    nav.SetBounds(0,nav.Top,rect.Right,R(NavH));
    int bottom=Math.Max(100,rect.Bottom-nav.Height);
    nav.Top=bottom;nav.BringToFront();LayoutChrome(scale,rect.Right);
+   bool showBanner=ShouldShowUpdateBanner;
+   int bannerReserve=0;
+   if(updateBanner!=null){
+    if(showBanner){
+     int banW=Math.Max(1,Math.Min(rect.Right,contentWidth)-R(20));
+     int banH=updateBanner.PreferredHeight(scale);
+     int banTop=Math.Max(R(ChromeH+80),bottom-banH-R(6));
+     updateBanner.SetBounds(left+R(10),banTop,banW,banH);
+     updateBanner.LayoutChildren();
+     if(!updateBanner.Visible)updateBanner.Visible=true;
+     updateBanner.BringToFront();
+     bannerReserve=bottom-banTop+R(2);
+    }else if(updateBanner.Visible){
+     updateBanner.Visible=false;
+    }
+   }
+   int pageBottom=Math.Max(R(ChromeH+80),bottom-bannerReserve);
    int selTab=nav.Selected;
    for(int i=0;i<pages.Length;i++){
     var page=pages[i];if(page==null)continue;
     if(!allTabs&&i!=selTab&&i!=TabBridge)continue;
     page.AutoScroll=true;
     int top=R(ChromeH+(i==TabBridge?0:HeaderH));
-    int pageH=i==TabBridge?bottom-top:bottom-top-R(HeaderH);
+    int pageH=i==TabBridge?pageBottom-top:pageBottom-top-R(HeaderH);
     page.SetBounds(left,top,Math.Min(rect.Right,contentWidth),Math.Max(80,pageH));
     // Reserve the actual vertical scrollbar width so a tall secondary page
     // never acquires a second, horizontal scrollbar at its right edge.

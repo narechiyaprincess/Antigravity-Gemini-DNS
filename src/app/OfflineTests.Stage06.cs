@@ -127,12 +127,8 @@ namespace AGDNS {
       var bad=form.InfoLayoutProblems();
       Check(bad.Count==0,"Info page: every paragraph shows all its text, cards do not overlap or leave the page "+en+" @"+dpi+(bad.Count==0?"":" — "+string.Join("; ",bad)));
       float s=form.LayoutScale;int pageH=form.InfoPageClientHeightForTest;
-      bool fullHeightFit=form.Height>=(int)Math.Round(564*s)-2;
       Check(form.InfoContentBottom<=pageH||form.InfoPageScrollsForTest,"Info page: the content ends inside the page, or the page scrolls "+en+" @"+dpi);
-      if(dpi>=120){
-       if(fullHeightFit)Check(!form.InfoPageScrollsForTest&&form.InfoContentBottom<=pageH,"Info page: at 125 % and above all three cards fit without a scroll bar, both languages "+en+" @"+dpi+" (bottom "+form.InfoContentBottom+" of "+pageH+")");
-       else Check(form.InfoContentBottom<=(int)Math.Round(460*s)&&form.InfoPageScrollsForTest,"Info page: on height-clamped displays, content stays within nominal 460u page height and scrolls cleanly "+en+" @"+dpi+" (bottom "+form.InfoContentBottom+" of nominal "+(int)Math.Round(460*s)+", clamped "+pageH+")");
-      }
+      if(dpi>=120)Check(!form.InfoPageScrollsForTest&&form.InfoContentBottom<=pageH,"Info page: at 125 % and above all three cards fit without a scroll bar, both languages "+en+" @"+dpi+" (bottom "+form.InfoContentBottom+" of "+pageH+")");
       Check(form.InfoContentBottom>=pageH-(int)Math.Round(40*s)||form.InfoPageScrollsForTest,"Info page: no empty band under the last card (≤ 40 units) "+en+" @"+dpi+" (bottom "+form.InfoContentBottom+" of "+pageH+")");
      }
     }

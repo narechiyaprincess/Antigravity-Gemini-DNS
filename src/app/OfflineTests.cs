@@ -320,7 +320,8 @@ namespace AGDNS {
     Prof("flaky",sv,new object[]{new{ok=true,ms=60}},new[]{Ok(d1,80,"193.233.112.67"),Timeout()},new[]{Ok(d2,90,"193.233.112.88"),Timeout()}),
     Prof("partial",sv,new object[]{new{ok=true,ms=50}},Stable(d1,70,"193.233.112.67"),new[]{Nx(d2)}),
     Prof("dead",new[]{"193.233.112.69"},new object[]{new{ok=false}},new[]{Timeout()},new[]{Timeout()}),
-    Prof("shifty",sv,new object[]{new{ok=true,ms=45}},new[]{Ok(d1,70,"193.233.112.67"),Ok(d1,70,"193.233.112.68")},new[]{Ok(d2,70,"193.233.112.88"),Ok(d2,70,"193.233.112.89")}),
+    Prof("shifty",sv,new object[]{new{ok=true,ms=45}},new[]{Ok(d1,70,"193.233.112.67"),Ok(d1,70,"193.233.112.68")},new[]{Ok(d2,70,"193.233.112.88"),Ok(d2,70,"193.233.112.89")},new Dictionary<string,bool>{["193.233.112.68"]=false,["193.233.112.89"]=false}),
+    Prof("pool3",sv,new object[]{new{ok=true,ms=45}},new[]{Ok(d1,65,"193.233.112.11"),Ok(d1,65,"193.233.112.12"),Ok(d1,65,"193.233.112.13")},new[]{Ok(d2,65,"193.233.112.11"),Ok(d2,65,"193.233.112.12"),Ok(d2,65,"193.233.112.13")}),
     Prof("blockedtls",sv,new object[]{new{ok=true,ms=45}},Stable(d1,70,"193.233.112.67"),Stable(d2,70,"193.233.112.88"),new Dictionary<string,bool>{[d2]=false}),
    }});
    var run=Bench(scenario);
@@ -335,11 +336,12 @@ namespace AGDNS {
    {var fast=CloneMeasuredProfile(R("good"));fast.Id="fast";fast.Score=97;fast.MedianMs=50;fast.P95Ms=90;var slow=CloneMeasuredProfile(R("good"));slow.Id="slow";slow.Score=100;slow.MedianMs=86;slow.P95Ms=106;var flaky=new ProfileResult{Id="flaky",Verdict="Flaky",Selectable=false,Recommendable=false,Score=99,MedianMs=10};
     var ranked=new[]{slow,flaky,fast};Benchmark.RankForTest(ranked);
     Check(fast.Rank==1&&fast.Best&&slow.Rank==2&&flaky.Rank==3,"benchmark ranking: among profiles that passed every check the faster one is best; a failing profile stays behind whatever its latency");}
-   Check(R("shifty").Verdict=="Flaky"&&R("shifty").Stability<=0.5+1e-9&&R("shifty").Availability==1&&!R("shifty").Selectable,"benchmark: unstable answers lower stability, mark Flaky and block selection");
+   Check(R("shifty").Verdict=="Flaky"&&R("shifty").Stability<=0.5+1e-9&&R("shifty").Availability==1&&!R("shifty").Selectable,"benchmark: unstable answers with unreachable IPs lower stability, mark Flaky and block selection");
+   Check(R("pool3").Verdict=="Good"&&R("pool3").Stability==1&&R("pool3").Reach==1&&R("pool3").Selectable&&R("pool3").Recommendable,"1.2.4.2 T-W5: 3-IP rotating SNI pool with all IPs TLS-reachable earns Good, Stability=1, Selectable=true, Recommendable=true");
    Check(R("blockedtls").Verdict=="Partial"&&!R("blockedtls").Domains.Single(x=>x.Host==d2).TlsOk,"benchmark: a Google domain whose answer fails TLS makes the profile Partial");
-   Check(run.Winner=="good"&&R("good").Rank==1&&R("good").Best&&run.Results.Count(r=>r.Best)==1,"benchmark: ranking puts the best selectable profile first and highlights exactly one");
+   Check((run.Winner=="good"||run.Winner=="pool3")&&run.Results.Count(r=>r.Best)==1,"benchmark: ranking puts a healthy selectable profile first and highlights exactly one");
    Check(R("slow").Rank<R("flaky").Rank&&R("dead").Rank==run.Results.Length,"benchmark: slow-but-working outranks flaky, dead is last");
-   Check(lastRequests<=7*6*4,"benchmark: bounded request count (no flood): "+lastRequests);
+   Check(lastRequests<=8*6*4,"benchmark: bounded request count (no flood): "+lastRequests);
    // cancellation and time budget
    var slowScenario=JsonSerializer.Serialize(new{attempts=6,profiles=new object[]{Prof("tarpit",sv,new object[]{new{ok=true,ms=10,delay=400}},new object[]{new{ms=10,delay=400,packet=B64(d1,"193.233.112.67")}},new object[]{new{ms=10,delay=400,packet=B64(d2,"193.233.112.88")}})}});
    using(var cts=new CancellationTokenSource(250)) {
@@ -908,9 +910,9 @@ namespace AGDNS {
 
   // review of the 1.4 code (session 1.5): defects found by reading Enable/Apply/Restore, Recovery, Connect, MainForm
   static void RunReviewTests() {
-   // R1: a profile switch makes two preflights; the engine and the waiting window need room for them, and the window waits longer than the child's own deadline.
-   Check(Program.Deadline("enable")>=TimeSpan.FromSeconds(150)&&Program.Deadline("enable")>Program.Deadline("diagnose")&&Program.Deadline("restore")<=TimeSpan.FromSeconds(30),"review: enable has room for two preflights; restore stays short");
-   Check(new[]{"enable","restore","diagnose"}.All(a=>Program.ElevationWait(a)>Program.Deadline(a)),"review: the window waits for the elevated child longer than the child's own engine deadline");
+   // R1: a profile switch makes two preflights; restore/rollback-conflicts have room for 18+ rules; browser-inject/rollback have 60s; the window waits longer than the child's own deadline (with >=30s UAC grace).
+   Check(Program.Deadline("enable")>=TimeSpan.FromSeconds(150)&&Program.Deadline("enable")>Program.Deadline("diagnose")&&Program.Deadline("restore")>=TimeSpan.FromSeconds(90)&&Program.Deadline("rollback-conflicts")>=TimeSpan.FromSeconds(90)&&Program.Deadline("browser-inject")>=TimeSpan.FromSeconds(60)&&Program.Deadline("browser-rollback")>=TimeSpan.FromSeconds(60),"review: enable/restore/rollback-conflicts/browser-inject/browser-rollback deadlines have adequate budgets");
+   Check(new[]{"enable","restore","rollback-conflicts","browser-inject","browser-rollback","diagnose"}.All(a=>Program.ElevationWait(a)>=Program.Deadline(a)+TimeSpan.FromSeconds(30)),"review: the window waits for the elevated child at least 30s longer than the child's own engine deadline");
    // R2: the caller's cancellation is not "WMI does not answer"
    bool threw=false;
    using(var cts=new CancellationTokenSource()) {
@@ -1021,6 +1023,30 @@ namespace AGDNS {
    var pt=new FakeProbe{StatusFn=()=>(0,HealthyStatus),Prov=new ProviderProbe{Validated=new[]{"203.0.113.9"}}};foreach(string t in o.Targets){pt.Prov.Answers[t]=new[]{"198.51.100.1"};pt.Sys[t]=new[]{"192.0.2.55"};}
    var mt=new HealthMonitor(pt,o);Check(mt.CheckAsync(HealthTrigger.Manual,default).GetAwaiter().GetResult().Kind==HealthKind.Suspect,"health: Windows answering with addresses the provider did not give -> Suspect");
    var rt=Hc(mt);Check(rt.Kind==HealthKind.Drift&&rt.Code==HealthMonitor.ResolverMismatch&&!rt.CanFix,"health: the same mismatch twice -> Drift (HEALTH_RESOLVER_MISMATCH), never offered for 'Починить' (-Repair changes nothing when the addresses match)");
+   // T-W5 HealthMonitor: 3-IP rotating SNI pool (provider returns .11, Windows returns .13 with TLS OK -> Healthy; direct Google IP -> Suspect)
+   {
+    var pRot=new FakeProbe{StatusFn=()=>(0,HealthyStatus),AltTlsFn=(ip,host)=>ip=="193.233.112.13"};
+    pRot.Prov=new ProviderProbe{Validated=new[]{"193.233.112.9"}};
+    foreach(string t in o.Targets){pRot.Prov.Answers[t]=new[]{"193.233.112.11"};pRot.Sys[t]=new[]{"193.233.112.13"};}
+    var rRot=Hc(new HealthMonitor(pRot,o));
+    Check(rRot.Kind==HealthKind.Healthy&&rRot.Code==HealthMonitor.Ok,"1.2.4.2 T-W5: HealthMonitor accepts 3-IP rotating SNI pool when unseen public non-Google IP passes TLS");
+    pRot.Sys[o.Targets[0]]=new[]{"142.250.74.78"};
+    pRot.AltTlsFn=(ip,host)=>true;
+    var rGoogle=Hc(new HealthMonitor(pRot,o));
+    Check(rGoogle.Kind==HealthKind.Suspect&&rGoogle.Code==HealthMonitor.ResolverMismatch,"1.2.4.2 T-W5: HealthMonitor still flags direct Google IP bypass as mismatch");
+   }
+   // T-W5 Win10 Plain DNS: rotating 3-IP SNI pool across DoH (.11) / UDP (.12) / TCP (.13) passes pValid; direct Google hijack still fails
+   {
+    var poolTransport=new NetFixStubTransport(t=>t==1?new[]{"193.233.112.11"}:Array.Empty<string>());
+    System.Threading.Tasks.Task<Reply> RotPlain(string h,int type,string server,bool tcp,int ms,CancellationToken ct)=>
+     System.Threading.Tasks.Task.FromResult(new Reply{Code=type==1?"DNS_OK":"DNS_NODATA",Addresses=type==1?new[]{tcp?"193.233.112.13":"193.233.112.12"}:Array.Empty<string>(),Cnames=Array.Empty<string>(),Host=h,Type=type,Server=server,Transport=tcp?"TCP":"UDP",Milliseconds=5});
+    var candRot=Program.CheckCandidate("193.233.112.9","https://pool3.example.test/dns-query",includePlain:true,transport:poolTransport,tlsProbe:(_,__,___)=>System.Threading.Tasks.Task.FromResult("TLS_OK_HTTP_200"),ipv6Active:()=>false,plainProbe:RotPlain).GetAwaiter().GetResult();
+    Check(candRot.DohValidated&&candRot.PlainValidated,"1.2.4.2 T-W5: Win10 Plain DNS accepts 3-IP rotating SNI pool (DoH=.11, UDP=.12, TCP=.13) when all pass TLS");
+    System.Threading.Tasks.Task<Reply> HijackPlain(string h,int type,string server,bool tcp,int ms,CancellationToken ct)=>
+     System.Threading.Tasks.Task.FromResult(new Reply{Code=type==1?"DNS_OK":"DNS_NODATA",Addresses=type==1?new[]{"142.250.74.78"}:Array.Empty<string>(),Cnames=Array.Empty<string>(),Host=h,Type=type,Server=server,Transport=tcp?"TCP":"UDP",Milliseconds=5});
+    var candHijack=Program.CheckCandidate("193.233.112.9","https://pool3.example.test/dns-query",includePlain:true,transport:poolTransport,tlsProbe:(_,__,___)=>System.Threading.Tasks.Task.FromResult("TLS_OK_HTTP_200"),ipv6Active:()=>false,plainProbe:HijackPlain).GetAwaiter().GetResult();
+    Check(candHijack.DohValidated&&!candHijack.PlainValidated&&candHijack.PlainAssessment.Contains("DNS_UNEXPECTED_ANSWER"),"1.2.4.2 T-W5: Win10 Plain DNS still rejects direct Google IP hijack when DoH proxies");
+   }
    var pe=HealthyProbe(o);pe.Sys[o.Targets[0]]=new string[0];Check(Hc(new HealthMonitor(pe,o)).Kind==HealthKind.Suspect,"health: an empty Windows answer is not a match");
    var px=HealthyProbe(o);px.ProviderThrows=true;Check(Hc(new HealthMonitor(px,o)).Kind==HealthKind.Suspect,"health: a failing provider probe is a soft failure, not a crash");
    // the user switches the bridge off while the check runs: the automation must not call it drift

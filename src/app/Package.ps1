@@ -1,7 +1,7 @@
 ﻿param(
  [string]$ExePath=(Join-Path $PSScriptRoot '..\.work\build\AGDNS.exe'),
  [string]$OutputDirectory=(Join-Path $PSScriptRoot '..\.work\dist'),
- [string]$ReadmePath='', [string]$SourceZipPath='', [int]$TimeoutSeconds=30, [string]$CancellationFile=''
+ [string]$ReadmePath='', [string]$SourceZipPath='', [int]$TimeoutSeconds=30, [string]$CancellationFile='', [string]$ExpectedVersion=''
 )
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot '..\tools\BoundedProcess.ps1')
@@ -16,7 +16,12 @@ $receiptPath=Join-Path $OutputDirectory ('package-receipt-'+[guid]::NewGuid().To
 $receipt=[ordered]@{Status='FAIL';TimestampUtc=[DateTime]::UtcNow.ToString('o');ExePath=$ExePath;Process=$null;ZipPath=$null;ExeSHA256=$null;ZipSHA256=$null;SourceZipPath=$null;SourceZipSHA256=$null;Error=$null}
 $temp=$null
 try{
- $version=[regex]::Match((Get-Content -LiteralPath (Join-Path $PSScriptRoot 'AGDNS.csproj') -Raw),'<Version>([^<]+)</Version>').Groups[1].Value
+ if($ExpectedVersion){
+  if($ExpectedVersion -notmatch '^\d+\.\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$'){throw "Invalid ExpectedVersion: '$ExpectedVersion'"}
+  $version=$ExpectedVersion
+ }else{
+  $version=[regex]::Match((Get-Content -LiteralPath (Join-Path $PSScriptRoot 'AGDNS.csproj') -Raw),'<Version>([^<]+)</Version>').Groups[1].Value
+ }
  if(-not $version){throw 'Missing project version'}
  $ExePath=(Resolve-Path -LiteralPath $ExePath).Path
  Assert-TestStandNoReparse $ExePath

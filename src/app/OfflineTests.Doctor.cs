@@ -237,6 +237,75 @@ namespace AGDNS {
     Check(di.Readiness.State==ReadinessState.Failed&&di.ExitCode==1&&LevelOf(di,"conflicts")==DoctorLevel.Fail,
      "IMP-07: local blocking failure "+label+" stays Failed even when engine is silent");
    }
+
+   // 1.2.4.2: IPv6 (AAAA) leak, cloudcode-pa endpoint warning, stale Antigravity process warning, Fail > Warning precedence, direct-Google IP classifier, and Zapret Antigravity Core exclusions
+   var ipv6Leak=DoctorWith(i=>i.Ipv6LeakHosts=new[]{"daily-cloudcode-pa.googleapis.com -> 2a00:1450:4010:c0e::5f"});
+   Check(LevelOf(ipv6Leak,"answers")==DoctorLevel.Warning&&ipv6Leak.HasWarnings&&ipv6Leak.Layers.Single(l=>l.Id=="answers").Detail.Contains("2a00:1450"),"1.2.4.2 doctor: IPv6 AAAA leak surfaces warning on answers layer");
+
+   var ccWarn=DoctorWith(i=>i.AntigravityEndpointWarning="cloudcode-pa.googleapis.com direct Google IP");
+   Check(LevelOf(ccWarn,"answers")==DoctorLevel.Warning&&ccWarn.HasWarnings,"1.2.4.2 doctor: Antigravity endpoint warning surfaces on answers layer");
+
+   var staleProc=DoctorWith(i=>i.StaleAntigravityProcesses=new[]{"language_server.exe (PID 4242)"});
+   Check(LevelOf(staleProc,"answers")==DoctorLevel.Warning&&staleProc.HasWarnings&&staleProc.Layers.Single(l=>l.Id=="answers").Detail.Contains("4242"),"1.2.4.2 doctor: Antigravity process started before bridge surfaces restart warning");
+
+   var failOverWarn=DoctorWith(i=>{i.SystemAnswersMatch=false;i.Ipv6LeakHosts=new[]{"daily-cloudcode-pa.googleapis.com -> 2a00:1450::1"};i.StaleAntigravityProcesses=new[]{"language_server.exe (PID 1)"};});
+   Check(LevelOf(failOverWarn,"answers")==DoctorLevel.Fail&&failOverWarn.ExitCode==1,"1.2.4.2 doctor: answers Fail always takes precedence over IPv6/stale-process Warning");
+
+   var proxyHint=DoctorWith(i=>i.SystemProxy="127.0.0.1:7890");
+   Check(proxyHint.Layers.Single(l=>l.Id=="vpn").Detail.Contains("HTTP_PROXY"),"1.2.4.2 doctor: active system proxy explains direct AGDNS check vs Antigravity proxy behavior");
+
+   Check(Wire.IsDirectGoogleIpv4("142.250.74.78")&&Wire.IsDirectGoogleIpv4("172.217.113.4")&&Wire.IsDirectGoogleIpv4("172.253.148.95")&&Wire.IsDirectGoogleIpv4("64.233.162.113")&&
+    !Wire.IsDirectGoogleIpv4("46.183.16.7")&&!Wire.IsDirectGoogleIpv4("194.110.174.114")&&!Wire.IsDirectGoogleIpv4("144.31.159.147")&&!Wire.IsDirectGoogleIpv4("143.20.64.55"),
+    "1.2.4.2 wire: IsDirectGoogleIpv4 distinguishes direct Google IPs from SNI proxy IPs");
+
+   var zapCore=ConflictResolver.DesiredZapretHosts("https://free.pereval.top/dns-query",new[]{"daily-cloudcode-pa.googleapis.com","generativelanguage.googleapis.com"});
+   Check(zapCore.Contains("cloudcode-pa.googleapis.com")&&zapCore.Contains("antigravity-pa.googleapis.com")&&zapCore.Contains("antigravity-unleash.goog")&&zapCore.Contains("antigravity.google")&&zapCore.Contains("free.pereval.top"),
+    "1.2.4.2 zapret: Core-only Zapret exclusions include full Antigravity production hosts");
+
+   // T-W5 Doctor: 3-IP rotating SNI pool passes SystemAnswersMatch (union + TLS) and primary consistency check without false cache warning
+   {
+    string h1="daily-cloudcode-pa.googleapis.com",h2="generativelanguage.googleapis.com";
+    var initAns=new Dictionary<string,string[]>{{h1,new[]{"193.233.112.11"}},{h2,new[]{"193.233.112.11"}}};
+    var unionPool=new Dictionary<string,HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+    var matchRot=LiveDoctorProbe.VerifySystemAnswersWithPoolAsync(
+     new[]{h1,h2},initAns,
+     (h,_)=>System.Threading.Tasks.Task.FromResult(h==h1?new[]{"193.233.112.12"}:new[]{"193.233.112.13"}),
+     _=>System.Threading.Tasks.Task.FromResult(new ProviderProbe{Validated=new[]{"193.233.112.9"},Answers=new Dictionary<string,string[]>{{h1,new[]{"193.233.112.12"}},{h2,new[]{"193.233.112.12"}}}}),
+     (ip,h,_)=>System.Threading.Tasks.Task.FromResult<bool?>(ip=="193.233.112.13"),
+     unionPool,default).GetAwaiter().GetResult();
+    Check(matchRot==true&&unionPool[h1].Contains("193.233.112.11")&&unionPool[h1].Contains("193.233.112.12")&&unionPool[h2].Contains("193.233.112.13"),
+     "1.2.4.2 T-W5 Doctor: 3-IP rotating SNI pool passes VerifySystemAnswersWithPoolAsync via union + TLS");
+    bool primRotOk=LiveDoctorProbe.IsPrimaryAnswerConsistentWithPoolAsync(h1,new[]{"193.233.112.13"},unionPool[h1],(ip,h,_)=>System.Threading.Tasks.Task.FromResult<bool?>(ip=="193.233.112.13"),default).GetAwaiter().GetResult();
+    bool primDirectBad=LiveDoctorProbe.IsPrimaryAnswerConsistentWithPoolAsync(h1,new[]{"142.250.74.78"},unionPool[h1],(ip,h,_)=>System.Threading.Tasks.Task.FromResult<bool?>(true),default).GetAwaiter().GetResult();
+    Check(primRotOk&&!primDirectBad,"1.2.4.2 T-W5 Doctor: rotating SNI primary IP avoids false cache warning while direct Google IP triggers warning");
+    var matchAdmissionNull=LiveDoctorProbe.VerifySystemAnswersWithPoolAsync(
+     new[]{h1},initAns,
+     (_,__)=>System.Threading.Tasks.Task.FromResult(new[]{"193.233.112.99"}),
+     _=>System.Threading.Tasks.Task.FromResult(new ProviderProbe{Incomplete=false,Answers=initAns}),
+     (_,__,___)=>System.Threading.Tasks.Task.FromResult<bool?>(null),
+     null,default).GetAwaiter().GetResult();
+    var matchFreshIncomplete=LiveDoctorProbe.VerifySystemAnswersWithPoolAsync(
+     new[]{h1},initAns,
+     (_,__)=>System.Threading.Tasks.Task.FromResult(new[]{"193.233.112.99"}),
+     _=>System.Threading.Tasks.Task.FromResult(new ProviderProbe{Incomplete=true,Answers=initAns}),
+     (_,__,___)=>System.Threading.Tasks.Task.FromResult<bool?>(false),
+     null,default).GetAwaiter().GetResult();
+    bool primAdmissionNull=LiveDoctorProbe.IsPrimaryAnswerConsistentWithPoolAsync(h1,new[]{"193.233.112.99"},unionPool[h1],(_,__,___)=>System.Threading.Tasks.Task.FromResult<bool?>(null),default).GetAwaiter().GetResult();
+    Check(matchAdmissionNull==null&&matchFreshIncomplete==null&&primAdmissionNull,
+     "1.2.4.2 T-W5 Doctor: NETWORK_ADMISSION_TIMEOUT / Incomplete refresh returns Skipped (null) instead of false Fail or cache warning");
+    Check(MainForm.DetectPreConnectAutoHealReason("{\"Phase\":\"Active\",\"WriterVersion\":\"1.2.4.3-beta.1\",\"Targets\":[\"daily-cloudcode-pa.googleapis.com\",\"generativelanguage.googleapis.com\"]}","1.2.4.2")=="JOURNAL_FROM_NEWER_VERSION"&&
+          MainForm.DetectPreConnectAutoHealReason("{\"Phase\":\"Active\",\"WriterVersion\":\"1.2.4.2-beta.1\",\"Targets\":[\"daily-cloudcode-pa.googleapis.com\",\"generativelanguage.googleapis.com\"]}","1.2.4.2")==null,
+     "1.2.4.2 pre-connect: DetectPreConnectAutoHealReason compares prerelease beta WriterVersion using SemVer");
+   }
+
+   // T-W6/W7 Doctor: TARGET_TLS_FAILURE routes to IdTls (while TARGET_IN_USE stays IdPatcher) + non-443 DoH port warning
+   Check(Doctor.LayerForCode("TARGET_TLS_FAILURE")==Doctor.IdTls&&Doctor.LayerForCode("TARGET_IN_USE")==Doctor.IdPatcher,
+    "1.2.4.2 T-W7 Doctor: TARGET_TLS_FAILURE routes to IdTls while TARGET_IN_USE stays IdPatcher");
+   var non443=DoctorWith(i=>i.Template="https://dns.example.test:8443/dns-query");
+   var non443Layer=non443.Layers.Single(l=>l.Id==Doctor.IdProvider);
+   Check(non443Layer.Level==DoctorLevel.Warning&&non443Layer.Detail.Contains(":8443")&&non443Layer.Detail.Contains("Windows 11")
+    &&LevelOf(DoctorWith(i=>i.Template="https://dns.example.test/dns-query"),Doctor.IdProvider)==DoctorLevel.Ok,
+    "1.2.4.2 T-W6 Doctor: non-443 DoH port triggers Windows 11 auto-upgrade warning on provider layer while 443 stays Ok");
   }
  }
 }

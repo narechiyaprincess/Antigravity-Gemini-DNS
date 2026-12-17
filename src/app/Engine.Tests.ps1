@@ -387,4 +387,77 @@ Reject {Restore-PreviousProfile $prevCopy 'SIMULATED_NEW_FAILURE'} 'RECOVERY_REQ
 Check ($script:CacheFlushRuleCounts.Count -gt $flushesBefore) 'HF2-NET-08: failed Restore-PreviousProfile flushes Windows DNS resolver cache'
 $script:BadNetwork=$false
 
+# 1.2.4.2: Apply-State transient Dnscache settle-retry (Get-Effective lag + DoH warmup Get-SystemAnswers lag) + 4-part WriterVersion
+Reset-Mocks
+$savedEffDelay=$script:ApplyEffectiveRetryDelayMs;$savedAnsDelay=$script:ApplyAnswerRetryDelayMs
+$script:ApplyEffectiveRetryDelayMs=0;$script:ApplyAnswerRetryDelayMs=0
+$origGetEff1242=${function:Get-Effective};$script:EffLagCalls=0
+function Get-Effective {
+ $script:EffLagCalls++
+ if($script:EffLagCalls -eq 2){return @()}
+ return @(& $origGetEff1242)
+}
+$resEffLag=Enable-State $true $false
+Check ($resEffLag.Active -and $resEffLag.State -eq 'DNS active' -and $script:EffLagCalls -ge 3) '1.2.4.2: Apply-State retries transient Get-Effective propagation lag instead of rolling back NRPT_NOT_EFFECTIVE'
+function Get-Effective { & $origGetEff1242 }
+
+Reset-Mocks
+$origGetAns1242=${function:Get-SystemAnswers};$script:AnsLagCalls=0
+function Get-SystemAnswers([string]$Domain,[string]$Type='A') {
+ $script:AnsLagCalls++
+ if($script:AnsLagCalls -le 2){return @()}
+ return @(& $origGetAns1242 $Domain $Type)
+}
+$resAnsLag=Enable-State $true $false
+Check ($resAnsLag.Active -and $resAnsLag.State -eq 'DNS active' -and $script:AnsLagCalls -gt 2) '1.2.4.2: Apply-State retries transient DoH warmup empty answers with cache flush before failing NRPT_NOT_EFFECTIVE'
+function Get-SystemAnswers([string]$Domain,[string]$Type='A') { & $origGetAns1242 $Domain $Type }
+$script:ApplyEffectiveRetryDelayMs=$savedEffDelay;$script:ApplyAnswerRetryDelayMs=$savedAnsDelay
+
+$savedWv=$script:WriterVersion
+$script:WriterVersion='1.2.4.2'
+Check (!(Test-NewerWriter ([pscustomobject]@{WriterVersion='1.2.4.1'})) -and !(Test-NewerWriter ([pscustomobject]@{WriterVersion='1.2.4'})) -and !(Test-NewerWriter ([pscustomobject]@{WriterVersion='1.2.4.2'})) -and (Test-NewerWriter ([pscustomobject]@{WriterVersion='1.2.4.3'})) -and (Test-NewerWriter ([pscustomobject]@{WriterVersion='1.3.0'}))) '1.2.4.2: Test-NewerWriter supports 4-part versions (1.2.4.2 vs 1.2.4.1/1.2.4/1.2.4.3/1.3.0)'
+$script:WriterVersion=$savedWv
+
+# T-W2a: Restore-State settle-retry on async Get-Effective lag prevents Owned DoH leak into Relinquished/Shared
+Reset-Mocks
+$savedRestEffDelay=$script:RestoreEffectiveRetryDelayMs
+$script:RestoreEffectiveRetryDelayMs=0
+Enable-State $true $false | Out-Null
+$staleEffCopy=@($script:FakeRules | Select-Object Namespace,NameServers)
+$origGetEffRest=${function:Get-Effective};$script:RestEffLagCalls=0
+function Get-Effective {
+ $script:RestEffLagCalls++
+ if($script:RestEffLagCalls -le 2){return @($staleEffCopy)}
+ return @(& $origGetEffRest)
+}
+$restLagRes=Restore-State (Read-State)
+function Get-Effective { & $origGetEffRest }
+$script:RestoreEffectiveRetryDelayMs=$savedRestEffDelay
+$restLagJournal=Read-State
+Check ($restLagRes.Code -eq 'ROLLED_BACK' -and @($script:FakeDoh).Count -eq 0 -and @($restLagJournal.Doh | Where-Object {$_.Ownership -eq 'Relinquished'}).Count -eq 0 -and $script:RestEffLagCalls -eq 3) '1.2.4.2 T-W2a: Restore-State retries async Get-Effective lag and removes Owned DoH cleanly without Relinquished leak'
+
+# T-W5: 3-IP rotating SNI pool (198.51.100.11 -> .12 -> .13) passes Apply-State via union + TLS check while direct Google / bogus IP still fail
+Reset-Mocks
+$savedAnsDelayW5=$script:ApplyAnswerRetryDelayMs;$script:ApplyAnswerRetryDelayMs=0
+$origNetW5=${function:Get-Network};$origSysW5=${function:Get-SystemAnswers};$origTlsW5=${function:Test-RotatingPoolTls}
+$script:RotNetCall=0;$script:RotTlsCalls=0
+function Get-Network {
+ $script:RotNetCall++
+ $ip=if($script:RotNetCall -eq 1){'198.51.100.11'}else{'198.51.100.12'}
+ $ans=@{'daily-cloudcode-pa.googleapis.com'=@($ip);'generativelanguage.googleapis.com'=@($ip)}
+ return [pscustomobject]@{Candidates=@(foreach($s in $script:Servers){[pscustomobject]@{Server=$s;DohValidated=$true;PlainValidated=$true;TargetA=@($ip);TargetAnswers=[pscustomobject]$ans}})}
+}
+function Get-SystemAnswers([string]$Domain,[string]$Type='A') { return @('198.51.100.13') }
+function Test-RotatingPoolTls([string]$HostName,[string[]]$Addresses) { $script:RotTlsCalls++; return (@($Addresses | Where-Object {$_ -in @('198.51.100.11','198.51.100.12','198.51.100.13')}).Count -eq @($Addresses).Count) }
+$rotApply=Enable-State $true $false
+Check ($rotApply.Active -and $rotApply.State -eq 'DNS active' -and $script:RotTlsCalls -ge 1) '1.2.4.2 T-W5: 3-IP rotating SNI pool passes Apply-State when Windows rotates to TLS-verified 3rd IP'
+Restore-State (Read-State) | Out-Null
+# Direct Google IP bypass must NOT be accepted by rotating-pool TLS fallback
+function Get-SystemAnswers([string]$Domain,[string]$Type='A') { return @('142.250.74.78') }
+Reject {Enable-State $true $false} 'NRPT_NOT_EFFECTIVE' '1.2.4.2 T-W5: direct Google IP bypass still fails NRPT_NOT_EFFECTIVE even with rotating-pool TLS enabled'
+function Get-Network { & $origNetW5 }
+function Get-SystemAnswers([string]$Domain,[string]$Type='A') { & $origSysW5 $Domain $Type }
+function Test-RotatingPoolTls([string]$HostName,[string[]]$Addresses) { & $origTlsW5 $HostName $Addresses }
+$script:ApplyAnswerRetryDelayMs=$savedAnsDelayW5
+
 Write-Output ('ENGINE_OFFLINE_PASS '+$script:Tests)

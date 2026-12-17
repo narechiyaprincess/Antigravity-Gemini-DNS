@@ -138,6 +138,10 @@ namespace AGDNS {
    if(changelogSummaryLabel.Bottom>changelogOpenRow.Top)bad.Add("changelog summary overlaps open row");
    if(changelogOpenRow.Right>page.ClientSize.Width)bad.Add("changelogOpenRow leaves page width");
    if(changelogOpenRow.Bottom>githubLinkRow.Top)bad.Add("changelog open row overlaps GitHub row");
+   if(infoLinksDividerY>0){
+    int divY=infoLinksDividerY+sy;
+    if(divY<=changelogOpenRow.Bottom||divY>=githubLinkRow.Top)bad.Add("infoLinksDividerY touches/overlaps row: "+divY+" vs ("+changelogOpenRow.Bottom+","+githubLinkRow.Top+")");
+   }
    if(githubLinkRow!=null&&newsLinkRow!=null&&githubLinkRow.Bottom>newsLinkRow.Top)bad.Add("link rows overlap");
    if(infoAuthorLabel!=null&&newsLinkRow!=null&&infoAuthorLabel.Top<newsLinkRow.Bottom)bad.Add("author overlaps link rows");
    if(HasNestedScrollOnInfoTabForTest)bad.Add("nested scroll control present on Info tab");
@@ -357,6 +361,7 @@ namespace AGDNS {
    }
    CheckCtrl("settingsCardA",settingsCardA);CheckCtrl("settingsCardB",settingsCardB);
    CheckCtrl("langRow",langRow);CheckCtrl("langSel",langSel);
+   CheckCtrl("updateChannelRow",updateChannelRow);CheckCtrl("updateChannelSel",updateChannelSel);
    CheckCtrl("tgAutostart",tgAutostart);CheckCtrl("tgElevated",tgElevated);CheckCtrl("tgQuiet",tgQuiet);
    CheckCtrl("tgCloseTray",tgCloseTray);CheckCtrl("tgNotify",tgNotify);CheckCtrl("tgFailover",tgFailover);CheckCtrl("tgAnimations",tgAnimations);CheckCtrl("tgAutoUpdate",tgAutoUpdate);
    CheckCtrl("browserRow",browserRow);CheckCtrl("customProfilesRow",customProfilesRow);
@@ -368,6 +373,7 @@ namespace AGDNS {
     if(ra.IntersectsWith(rb))probs.Add($"{aName}_Intersects_{bName}:{ra}&{rb}");
    }
    CheckOverlap("langRow",langRow,"langSel",langSel);
+   CheckOverlap("updateChannelRow",updateChannelRow,"updateChannelSel",updateChannelSel);
    return probs.ToArray();
   }
   internal string[] LogsLayoutProblemsForTest(){
@@ -394,7 +400,7 @@ namespace AGDNS {
    SmokeState("idle");
    var errs=new System.Collections.Generic.List<string>();
    bool origQuiet=settings.StartHidden,origTray=settings.CloseToTray,origNotify=settings.Notify,origFail=settings.AutoFailover,origAnim=settings.AnimationsEnabled,origUpd=settings.AutoCheckUpdates,origEn=L.En;
-   string origLang=settings.Language,origBrowser=settings.Browser;
+   string origLang=settings.Language,origBrowser=settings.Browser,origChan=settings.Channel;
    try{
     tgQuiet.Checked=!origQuiet;if(settings.StartHidden!=!origQuiet)errs.Add("StartHidden.Toggle");
     tgCloseTray.Checked=!origTray;if(settings.CloseToTray!=!origTray)errs.Add("CloseToTray.Toggle");
@@ -402,16 +408,20 @@ namespace AGDNS {
     tgFailover.Checked=!origFail;if(settings.AutoFailover!=!origFail)errs.Add("AutoFailover.Toggle");
     tgAnimations.Checked=!origAnim;if(settings.AnimationsEnabled!=!origAnim||Motion.UserEnabled!=!origAnim)errs.Add("Animations.Toggle");
     tgAutoUpdate.Checked=!origUpd;if(settings.AutoCheckUpdates!=!origUpd)errs.Add("AutoCheckUpdates.Toggle");
+    settings.LastUpdateETag="\"etag-before-switch\"";settings.LastUpdateLatestVersion="1.2.4.2";
+    updateChannelSel.ClickForTest(1);if(settings.Channel!=UpdateChecker.ChannelBeta||!string.IsNullOrEmpty(settings.LastUpdateETag)||!string.IsNullOrEmpty(settings.LastUpdateLatestVersion))errs.Add("Channel.Beta");
+    updateChannelSel.ClickForTest(0);if(settings.Channel!=UpdateChecker.ChannelStable)errs.Add("Channel.Stable");
     langSel.ClickForTest(1);if(!L.En||settings.Language!="en")errs.Add("Lang.En");
     langSel.ClickForTest(0);if(L.En||settings.Language!="ru")errs.Add("Lang.Ru");
     settings.Browser="chrome";UpdateBrowserRow();
     if(string.IsNullOrWhiteSpace(browserRow.RightValue))errs.Add("Browser.Set");
    }finally{
     settings.StartHidden=origQuiet;settings.CloseToTray=origTray;settings.Notify=origNotify;settings.AutoFailover=origFail;settings.AnimationsEnabled=origAnim;settings.AutoCheckUpdates=origUpd;
-    settings.Browser=origBrowser;settings.Language=origLang;
+    settings.Browser=origBrowser;settings.Language=origLang;settings.Channel=origChan;
     tgQuiet.Checked=origQuiet;tgCloseTray.Checked=origTray;tgNotify.Checked=origNotify;tgFailover.Checked=origFail;tgAnimations.Checked=origAnim;tgAutoUpdate.Checked=origUpd;
     Motion.SetUserEnabled(origAnim);
     langSel.SelectedIndex=origLang=="en"?1:0;
+    updateChannelSel.SelectedIndex=settings.UpdateChannel==UpdateChecker.ChannelBeta?1:0;
     ApplyLanguage(origEn);UpdateBrowserRow();
    }
    return errs.ToArray();

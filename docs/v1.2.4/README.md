@@ -15,6 +15,9 @@
 
 | Документ | Назначение |
 | --- | --- |
+| [RELEASE_NOTES_1.2.4.2.md](RELEASE_NOTES_1.2.4.2.md) | Заметки к релизу **1.2.4.2** (автообновление в 1 клик + GitHub Web Fallback, бета-канал, фиксы NRPT/DoH/Browser Inject/SNI-пулов и Doctor). |
+| [RELEASE_NOTES_1.2.4.1.md](RELEASE_NOTES_1.2.4.1.md) | Заметки к релизу **1.2.4.1** (патчер Antigravity 2.41+/IDE/CLI, предпроверка процессов, устойчивость portable-запуска). |
+| [RELEASE_NOTES_1.2.4.md](RELEASE_NOTES_1.2.4.md) | Заметки к релизу **1.2.4** (Browser Policy Inject, 14 зон Google/AI, `AGDNS Sans`). |
 | [BROWSER_DNS_RESEARCH.md](BROWSER_DNS_RESEARCH.md) | Полное исследование механизмов DNS/DoH/TRR/DNSCrypt/QUIC/ECH, реестровых политик и `Local State` / `policies.json` для **Chrome, Edge, Firefox, Opera/GX, Brave, Yandex** и 8 дополнительных браузеров; разбор 7 корневых причин сбоев в текущей `1.2.4`; сравнение 5 архитектурных подходов к «инжекту». |
 | [GOOGLE_DOMAINS_CATALOG.md](GOOGLE_DOMAINS_CATALOG.md) | Подтверждённая карта всех доменов и NRPT-суффиксов для `Core (Antigravity)`, `Gemini Desktop` и `Браузер (Google)`: результаты живых DoH-проб (`A`, `AAAA`, `HTTPS` Type 65) на `free.pereval.top` и `dns.bezmezhau.com`, сверка с `pereval`/`malw.link`/`v2fly`/`itdoginfo`, правила NRPT с ведущей точкой и список сознательно исключённых зон. |
 | [PATCH_1_2_4_BROWSER_INJECT_SPEC.md](PATCH_1_2_4_BROWSER_INJECT_SPEC.md) | Готовое техническое задание и план реализации для следующего таска: карта правок по файлам (`Browsers.cs`, `Engine.ps1`, `profiles.json`, `MainForm.Browser.cs`, `MainForm.Main.cs`, `Doctor.cs`, `ConflictResolver.cs`), контракты владения и отката (`browser-policy-backup.json` без нарушения `JC-1`), границы Visual Design Freeze и матрица приёмочных тестов. |

@@ -47,6 +47,8 @@ namespace AGDNS {
     if(st.TryGetProperty(field,out var value)&&value.ValueKind!=JsonValueKind.String&&value.ValueKind!=JsonValueKind.Null)
      return Fail("BAD_SETTINGS",L.T("Неверный тип значения в файле: ")+field);
    var next=Clone(current);
+   if(current!=null&&!string.Equals(next.Channel,current.Channel,StringComparison.OrdinalIgnoreCase))
+    next.ClearUpdateCache();
    string lang=Str(st,"Language");
    if(lang!=null){if(lang!="ru"&&lang!="en")return Fail("BAD_LANGUAGE",L.T("Неизвестный язык в файле."));next.Language=lang;}
    foreach(var flag in new[]{"Notify","CloseToTray","StartHidden","Core","Gemini","Ide","Cli","Google","AutoFailover","AnimationsEnabled","AutoCheckUpdates"}){
@@ -107,7 +109,8 @@ namespace AGDNS {
    LastUpdateAssetName=c.LastUpdateAssetName,LastUpdateAssetUrl=c.LastUpdateAssetUrl,LastUpdateAssetSize=c.LastUpdateAssetSize,
    LastUpdateAssetDigestSha256=c.LastUpdateAssetDigestSha256,LastUpdateChecksumName=c.LastUpdateChecksumName,LastUpdateChecksumUrl=c.LastUpdateChecksumUrl,
    LastUpdateETag=c.LastUpdateETag,LastUpdateReleaseName=c.LastUpdateReleaseName,LastUpdateReleaseNotes=c.LastUpdateReleaseNotes,
-   LastUpdatePublishedUtc=c.LastUpdatePublishedUtc,LastUpdateRateLimitResetUtc=c.LastUpdateRateLimitResetUtc,LastNotifiedUpdateVersion=c.LastNotifiedUpdateVersion,
+   LastUpdatePublishedUtc=c.LastUpdatePublishedUtc,LastUpdateRateLimitResetUtc=c.LastUpdateRateLimitResetUtc,
+   LastUpdateChannel=c.LastUpdateChannel,LastUpdateIsPrerelease=c.LastUpdateIsPrerelease,LastNotifiedUpdateVersion=c.LastNotifiedUpdateVersion,
    AutostartPath=c.AutostartPath,StaleElevatedNotifiedVersion=c.StaleElevatedNotifiedVersion,
    PatchAntigravityPath=c.PatchAntigravityPath,PatchIdePath=c.PatchIdePath,PatchCliPath=c.PatchCliPath};
  }

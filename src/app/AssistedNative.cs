@@ -95,16 +95,19 @@ namespace AGDNS {
     catch(FormatException e)when(e.Message=="ASSISTED_NETWORK_CHANGED"&&attempt<3){await Task.Delay(1000,token);}
    }
   }
+  internal static readonly TimeSpan PrepareBudget=TimeSpan.FromSeconds(25);
+  internal static readonly TimeSpan PreflightSubBudget=TimeSpan.FromSeconds(7);
+  internal static readonly TimeSpan OneShotPrepareDeadline=TimeSpan.FromSeconds(25);
   async Task<AssistedSnapshot> CaptureOnce(AssistedRequest request,CancellationToken token) {
    Validate(request);string network=Network();
    bool ownershipOnly=request.Mode==AssistedMode.Disable||request.Mode==AssistedMode.Observe;
    // Elevated UI and callers outside the coordinator retain the ordinary
-   // one-shot reader. Only this RunSingle's non-admin scope can own a session.
+   // one-shot reader with a cold-start-safe deadline. Only this RunSingle's non-admin scope can own a session.
    (int Code,string Output) result;
    if(observationScope!=null&&!Program.IsAdmin()) {
     try{result=(0,await observationScope.Capture(request,token));}
     catch{await observationScope.Invalidate();throw;}
-   }else result=await Program.Engine("prepare",false,false,ownershipOnly?null:request.Servers.ToArray(),ownershipOnly?null:request.Template,ownershipOnly?null:ProfileName(request),token,Program.GuardDeadline);
+   }else result=await Program.Engine("prepare",false,false,ownershipOnly?null:request.Servers.ToArray(),ownershipOnly?null:request.Template,ownershipOnly?null:ProfileName(request),token,OneShotPrepareDeadline);
    if(result.Code!=0||result.Output.Length>262144)throw new FormatException(result.Code==1460?Recovery.WmiNotResponding:"ASSISTED_NATIVE_PREPARE_FAILED");
    using var doc=JsonDocument.Parse(result.Output);var root=doc.RootElement;string revision=Text(root,"Revision"),baseline=Text(root,"Baseline"),phase=Text(root,"Phase");
    if(network!=Network()||network.StartsWith("unknown:",StringComparison.Ordinal)) {
@@ -127,6 +130,35 @@ namespace AGDNS {
    bool redirect=receipt.Signals.Any(s=>s.Layer=="http"&&s.Detail.Contains("REDIRECT_NOT_FOLLOWED",StringComparison.Ordinal));
    return Proof(passed&&!redirect,"TRANSPORT_ONLY",before,redirect?"CAPTIVE_PORTAL_OR_NETWORK_UNCERTAIN":passed?"IPV4_TRANSPORT_ONLY_APPLICATION_UNKNOWN":"DIRECT_TRANSPORT_UNCONFIRMED",receipt.Path);
   }
+  internal static async Task<AddressPlan> ResolvePreparedAddressesAsync(
+   string template,string[] pinnedServers,SavedAddr saved,bool usePlain,
+   Func<string[],string,CancellationToken,Task<string[]>> runPreflight,
+   Func<string,CancellationToken,Task<string[]>> runBootstrap,
+   CancellationToken token,TimeSpan? overallBudget=null,TimeSpan? preflightSubBudget=null) {
+   using var budget=CancellationTokenSource.CreateLinkedTokenSource(token);
+   budget.CancelAfter(overallBudget??PrepareBudget);
+   var subLimit=preflightSubBudget??PreflightSubBudget;
+   var preflightDeadlineUtc=DateTime.UtcNow+subLimit;
+   async Task<string[]> BoundedPreflight(string[] pins,string tmpl) {
+    var remaining=preflightDeadlineUtc-DateTime.UtcNow;
+    if(remaining<=TimeSpan.Zero)return Array.Empty<string>();
+    using var subCts=CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
+    subCts.CancelAfter(remaining);
+    try {
+     return await runPreflight(pins,tmpl,subCts.Token);
+    }catch(OperationCanceledException) when(!budget.IsCancellationRequested){
+     // Dead pinned/saved servers timed out within sub-budget: advance to Bootstrap with remaining overall budget intact.
+     return Array.Empty<string>();
+    }
+   }
+   try {
+    var task=AddressResolver.ResolveAsync(template,pinnedServers,BoundedPreflight,tmpl=>runBootstrap(tmpl,budget.Token),saved:saved);
+    return await AwaitPreparedAddresses(task,budget.Token);
+   }catch(OperationCanceledException) when(!token.IsCancellationRequested){
+    // Internal candidate budget expiry is a no-write provider timeout, not user cancellation — let RunCandidates advance to the next candidate.
+    throw new FormatException(usePlain?"BOOTSTRAP_TIMEOUT":"DOH_NO_VALIDATED_ENDPOINT");
+   }
+  }
   public async Task<AssistedPrepared> Prepare(AssistedRequest request,AssistedSnapshot before,CancellationToken token) {
    Progress?.Invoke("prepare");Validate(request);DateTimeOffset observed=DateTimeOffset.UtcNow;
    bool usePlain=!SnapshotDohSupported(before);
@@ -138,22 +170,18 @@ namespace AGDNS {
     lock(routeCandidatesGate)routeCandidates.AddRange(observedCandidates);
    }
    var saved=SavedFor(request.Template);
-   using var budget=CancellationTokenSource.CreateLinkedTokenSource(token);budget.CancelAfter(TimeSpan.FromSeconds(10));
-   try {
-    var task=AddressResolver.ResolveAsync(request.Template,request.Servers.ToArray(),async(pins,template)=>{
-     var candidates=await Program.NetworkCandidates(pins,template,usePlain,budget.Token);RecordRouteCandidates(candidates);alive=candidates.Where(c=>usePlain?c.PlainValidated:c.DohValidated).Select(c=>c.Server).ToArray();return alive;
-    },async template=>{
-     var found=await Bootstrap.PinnedAsync(template,budget.Token,new LiveBootstrapNet{CandidatesObserved=RecordRouteCandidates});
+   AddressPlan=await ResolvePreparedAddressesAsync(request.Template,request.Servers.ToArray(),saved,usePlain,
+    async(pins,template,ct)=>{
+     var candidates=await Program.NetworkCandidates(pins,template,usePlain,ct);RecordRouteCandidates(candidates);
+     alive=candidates.Where(c=>usePlain?c.PlainValidated:c.DohValidated).Select(c=>c.Server).ToArray();return alive;
+    },
+    async(template,ct)=>{
+     var found=await Bootstrap.PinnedAsync(template,ct,new LiveBootstrapNet{CandidatesObserved=RecordRouteCandidates});
      if(!usePlain||found==null||found.Length==0)return found;
-     var plainCands=await Program.NetworkCandidates(found,template,true,budget.Token);
+     var plainCands=await Program.NetworkCandidates(found,template,true,ct);
      RecordRouteCandidates(plainCands);
      return plainCands.Where(c=>c.PlainValidated).Select(c=>c.Server).ToArray();
-    },saved:saved);
-    AddressPlan=await AwaitPreparedAddresses(task,budget.Token);
-   }catch(OperationCanceledException) when(!token.IsCancellationRequested){
-    // Internal candidate budget expiry is a no-write provider timeout, not user cancellation — let RunCandidates advance to the next candidate.
-    throw new FormatException(usePlain?"BOOTSTRAP_TIMEOUT":"DOH_NO_VALIDATED_ENDPOINT");
-   }
+    },token);
    if(AddressPlan.Error!=null)throw new FormatException(AddressPlan.Error);
    var pins=(AddressPlan.Source=="pinned"?AddressPlan.Servers.Where(alive.Contains):AddressPlan.Servers).ToImmutableArray();
    if(pins.Length==0||pins.Any(s=>!System.Net.IPAddress.TryParse(s,out var ip)||!ScenarioDestination.Public(ip)))throw new FormatException("ASSISTED_NO_PUBLIC_VALIDATED_PINS");
@@ -250,7 +278,7 @@ namespace AGDNS {
     "JOURNAL_FROM_NEWER_VERSION","ELEVATION_EXPIRED","HOSTS_CONFLICT","NRPT_GPO_CONFLICT","NRPT_CONFLICT",
     "OWNED_RULE_CHANGED","RESTORE_BEFORE_SCOPE_UPGRADE","CONFLICT_BACKUP_REPARSE_POINT","STATE_PATH_REPARSE_POINT",
     "STATE_DIR_UNTRUSTED","HOSTS_REPARSE_POINT","STATE_INVALID","STATE_LOCKED_BY_OTHER_PROCESS","STATE_CHANGED_CONCURRENTLY",
-    "DNS_TIMEOUT_OR_UNREACHABLE_OR_TLS_FAILURE"
+    "SCRIPT_STORE_FAILED","SCRIPT_TAMPERED","DNS_TIMEOUT_OR_UNREACHABLE_OR_TLS_FAILURE"
    }.Contains(value,StringComparer.Ordinal);}catch{return false;}
   }
   internal static bool DisableNoChangeRefusal(int code,string output) {
@@ -262,7 +290,8 @@ namespace AGDNS {
     "ASSISTED_NETWORK_CHANGED","ASSISTED_SCOPE_CHANGED","ASSISTED_SNAPSHOT_LIMIT",
     "ADMIN_REQUIRED","OPERATION_IN_PROGRESS","OPERATION_LOCK_ACL_FAILED",
     "JOURNAL_FROM_NEWER_VERSION","ELEVATION_EXPIRED","CONFLICT_BACKUP_REPARSE_POINT",
-    "STATE_PATH_REPARSE_POINT","STATE_DIR_UNTRUSTED","STATE_INVALID"
+    "STATE_PATH_REPARSE_POINT","STATE_DIR_UNTRUSTED","STATE_INVALID",
+    "SCRIPT_STORE_FAILED","SCRIPT_TAMPERED","STATE_LOCKED_BY_OTHER_PROCESS"
    }.Contains(value,StringComparer.Ordinal);}catch{return false;}
   }
   static bool Quiescent(int code,string output)=>code!=1460&&!output.Contains("NO_MATCHING_OPERATION_RECEIPT",StringComparison.Ordinal);
@@ -282,7 +311,13 @@ namespace AGDNS {
    try {
     lastApplied=default;
     bool usePlain=lastPreparedPlain&&!SnapshotDohSupported(prepared.Before);
-    var result=await Program.Elevate("enable",true,usePlain,provider.Bootstrap.ToArray(),provider.EndpointIdentity,ProfileName(prepared.Request),token,prepared.Request.Repair,()=>launched=true,prepared.Before.Revision,prepared.ExpiresUtc.ToUnixTimeMilliseconds(),expectedRouteContext:prepared.RouteContext,expectedRouteDestinations:prepared.RouteDestinations.ToArray());
+    (int Code,string Output) result;
+    if(Program.IsAdmin()){
+     token.ThrowIfCancellationRequested();launched=true;
+     result=await Program.RunAdmittedAdminMutationAsync("enable",true,usePlain,provider.Bootstrap.ToArray(),provider.EndpointIdentity,ProfileName(prepared.Request),token,prepared.Request.Repair,expectedRevision:prepared.Before.Revision,expectedUntilMs:prepared.ExpiresUtc.ToUnixTimeMilliseconds(),expectedRouteContext:prepared.RouteContext,expectedRouteDestinations:prepared.RouteDestinations.ToArray());
+    }else{
+     result=await Program.Elevate("enable",true,usePlain,provider.Bootstrap.ToArray(),provider.EndpointIdentity,ProfileName(prepared.Request),token,prepared.Request.Repair,()=>launched=true,prepared.Before.Revision,prepared.ExpiresUtc.ToUnixTimeMilliseconds(),expectedRouteContext:prepared.RouteContext,expectedRouteDestinations:prepared.RouteDestinations.ToArray());
+    }
     if(result.Code==0)lastApplied=(prepared,result.Output);
     return new(result.Code,result.Output,Quiescent(result.Code,result.Output),launched&&!NoChangeRefusal(result.Code,result.Output));
    }catch(OperationCanceledException) when(!launched){return new(995,"{\"Code\":\"CANCELLED_BEFORE_ELEVATION\"}",true,false);}
@@ -308,7 +343,13 @@ namespace AGDNS {
   public async Task<AssistedChild> Disable(AssistedRequest request,AssistedSnapshot before,CancellationToken token) {
    Progress?.Invoke("disable");Validate(request with{Mode=AssistedMode.Disable});bool launched=false;
    try {
-    var result=await Program.Elevate("restore",false,false,null,null,null,token,false,()=>launched=true,before.Revision,DateTimeOffset.UtcNow.AddMinutes(5).ToUnixTimeMilliseconds());
+    (int Code,string Output) result;
+    if(Program.IsAdmin()){
+     token.ThrowIfCancellationRequested();launched=true;
+     result=await Program.RunAdmittedAdminMutationAsync("restore",false,false,null,null,null,token,expectedRevision:before.Revision,expectedUntilMs:DateTimeOffset.UtcNow.AddMinutes(5).ToUnixTimeMilliseconds());
+    }else{
+     result=await Program.Elevate("restore",false,false,null,null,null,token,false,()=>launched=true,before.Revision,DateTimeOffset.UtcNow.AddMinutes(5).ToUnixTimeMilliseconds());
+    }
     return new(result.Code,result.Output,Quiescent(result.Code,result.Output),launched&&!DisableNoChangeRefusal(result.Code,result.Output));
    }catch(OperationCanceledException) when(!launched){return new(995,"{\"Code\":\"CANCELLED_BEFORE_ELEVATION\"}",true,false);}
   }
@@ -357,7 +398,20 @@ namespace AGDNS {
   public Task<bool> RecoveryQuiescent(CancellationToken token){token.ThrowIfCancellationRequested();return Task.FromResult(Recovery.ReleaseCompletedChildren()&&PendingElevation.Reconciliable());}
   public PendingElevation.State PersistedUncertainty()=>PendingElevation.Inspect();
   public void ClearPersistedUncertainty()=>PendingElevation.ClearResolved();
-  public bool RecoveryAuthority(AssistedSnapshot current)=>current!=null&&!current.ForeignConflict&&Recovery.RetryJournalSafe(current);
+  internal static bool SnapshotHasOwnedDrift(AssistedSnapshot current) {
+   if(current==null)return true;
+   if(!string.IsNullOrWhiteSpace(current.Output)) {
+    try {
+     using var doc=JsonDocument.Parse(current.Output);
+     var root=doc.RootElement;
+     if(root.ValueKind==JsonValueKind.Object&&root.TryGetProperty("HasOwnedDrift",out var prop)&&(prop.ValueKind==JsonValueKind.True||prop.ValueKind==JsonValueKind.False))
+      return prop.GetBoolean();
+    }catch{}
+   }
+   // Backward-compatible fail-closed fallback when an older snapshot lacks HasOwnedDrift.
+   return current.ForeignConflict;
+  }
+  public bool RecoveryAuthority(AssistedSnapshot current)=>current!=null&&!SnapshotHasOwnedDrift(current)&&Recovery.RetryJournalSafe(current);
   public void Dispose()=>epoch.Dispose();
  }
 }

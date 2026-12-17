@@ -36,12 +36,15 @@ namespace AGDNS {
   public bool AutoFailover;   // off by default: a confirmed provider failure is offered, never switched by itself
   public bool AnimationsEnabled=true;
   public bool AutoCheckUpdates=true;
-  public string Channel="stable";   // local machine channel identity (never exported via ConfigFile); this Stable build refuses beta/unknown channels fail-closed
+  public string Channel=UpdateChecker.ChannelStable;   // local machine channel identity ("stable" or "beta"; never exported via ConfigFile)
+  [System.Text.Json.Serialization.JsonIgnore]public string UpdateChannel{get=>UpdateChecker.NormalizeChannel(Channel);set=>Channel=UpdateChecker.NormalizeChannel(value);}
   public int UpdateCheckIntervalHours=0;
   public string LastUpdateCheckUtc="",LastUpdateLatestVersion="",LastUpdateReleaseUrl="";
   public string LastUpdateAssetName="",LastUpdateAssetUrl="",LastUpdateAssetDigestSha256="",LastUpdateChecksumName="",LastUpdateChecksumUrl="";
   public long LastUpdateAssetSize;
   public string LastUpdateETag="",LastUpdateReleaseName="",LastUpdateReleaseNotes="",LastUpdatePublishedUtc="",LastUpdateRateLimitResetUtc="";
+  public string LastUpdateChannel="";
+  public bool LastUpdateIsPrerelease;
   public string LastNotifiedUpdateVersion="";
   public string PatchAntigravityPath="",PatchIdePath="",PatchCliPath="";
   public string StaleElevatedNotifiedVersion="";
@@ -99,6 +102,9 @@ namespace AGDNS {
    ide??=Core;cli??=Core;
    if(!EffectiveCore&&!Gemini&&!Google)Core=true;
    if(Language!="ru"&&Language!="en")Language="ru";
+   if(string.IsNullOrWhiteSpace(Channel))Channel=UpdateChecker.ChannelStable;
+   else if(string.Equals(Channel.Trim(),UpdateChecker.ChannelStable,StringComparison.OrdinalIgnoreCase))Channel=UpdateChecker.ChannelStable;
+   else if(string.Equals(Channel.Trim(),UpdateChecker.ChannelBeta,StringComparison.OrdinalIgnoreCase))Channel=UpdateChecker.ChannelBeta;
    if(ProfileIdentityVersion<1){if(!string.IsNullOrWhiteSpace(CustomTemplate)&&string.Equals((Profile??"").Trim(),(CustomName??"").Trim(),StringComparison.OrdinalIgnoreCase))Profile=CustomProfileId;ProfileIdentityVersion=1;}
    if(Profile==CustomProfileId&&!MainForm.TryParseCustom(CustomName,CustomServers,CustomTemplate,out _,out _,out _,out _))Profile=ProfileCatalog.BuiltIn.Default;
    if(Profile!=CustomProfileId&&ProfileCatalog.BuiltIn.Find(Profile??"")==null&&!(CustomProfileStore.IsCustomId(Profile)&&CustomProfileStore.Find(Profile)!=null))Profile=ProfileCatalog.BuiltIn.Default;
@@ -111,11 +117,8 @@ namespace AGDNS {
    LastAddrSource="";LastAddrTime="";LastAddrServers="";LastAddrTemplate="";
    SavedAddrs=new List<SavedAddr>();Pool=new List<PoolEntry>();
    SettingsVersion=SettingsRecovery.CurrentVersion;ProfileIdentityVersion=1;
-   AutoFailover=false;AnimationsEnabled=true;AutoCheckUpdates=true;UpdateCheckIntervalHours=0;
-   LastUpdateCheckUtc="";LastUpdateLatestVersion="";LastUpdateReleaseUrl="";
-   LastUpdateAssetName="";LastUpdateAssetUrl="";LastUpdateAssetSize=0;LastUpdateAssetDigestSha256="";LastUpdateChecksumName="";LastUpdateChecksumUrl="";
-   LastUpdateETag="";LastUpdateReleaseName="";LastUpdateReleaseNotes="";LastUpdatePublishedUtc="";LastUpdateRateLimitResetUtc="";
-   LastNotifiedUpdateVersion="";
+   AutoFailover=false;AnimationsEnabled=true;AutoCheckUpdates=true;Channel=UpdateChecker.ChannelStable;UpdateCheckIntervalHours=0;
+   ClearUpdateCache();
    PatchAntigravityPath="";PatchIdePath="";PatchCliPath="";
    StaleElevatedNotifiedVersion="";
    if(!preserveActiveBridgeScope){
@@ -125,6 +128,13 @@ namespace AGDNS {
     bool keepCustom=CustomProfileStore.IsCustomId(preserveProfile)&&CustomProfileStore.Find(preserveProfile)!=null;
     Profile=!string.IsNullOrWhiteSpace(preserveProfile)&&(ProfileCatalog.BuiltIn.Find(preserveProfile)!=null||keepCustom)?preserveProfile:ProfileCatalog.BuiltIn.Default;
    }
+  }
+  public void ClearUpdateCache(){
+   LastUpdateCheckUtc="";LastUpdateLatestVersion="";LastUpdateReleaseUrl="";
+   LastUpdateAssetName="";LastUpdateAssetUrl="";LastUpdateAssetSize=0;LastUpdateAssetDigestSha256="";LastUpdateChecksumName="";LastUpdateChecksumUrl="";
+   LastUpdateETag="";LastUpdateReleaseName="";LastUpdateReleaseNotes="";LastUpdatePublishedUtc="";LastUpdateRateLimitResetUtc="";
+   LastUpdateChannel="";LastUpdateIsPrerelease=false;
+   LastNotifiedUpdateVersion="";
   }
   public static void ClearLocalUserCache(string userDataDir){
    if(string.IsNullOrWhiteSpace(userDataDir)||!Directory.Exists(userDataDir))return;

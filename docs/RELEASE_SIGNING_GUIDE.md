@@ -1,6 +1,6 @@
 # Руководство по подписи, целостности и доверию релизов AGDNS
 
-Документ описывает модель доверия, подтверждение авторства в Git, проверку целостности релизных артефактов и статус цифровой подписи Windows Authenticode для **AGDNS (AGDNS)**.
+Документ описывает модель доверия, подтверждение авторства в Git, проверку целостности релизных артефактов и статус цифровой подписи Windows Authenticode для **AGDNS**.
 
 ---
 
@@ -8,13 +8,13 @@
 
 Разные механизмы решают разные задачи — ни один из них не подменяет остальные:
 
-| Уровень | Механизм | Что подтверждает | Чего НЕ подтверждает | Статус в `1.2.2` |
+| Уровень | Механизм | Что подтверждает | Чего НЕ подтверждает | Статус в `1.2.4.2` |
 |---|---|---|---|---|
 | **1. Целостность файла** | `SHA256SUMS.txt` (SHA-256) | Бинарная целостность скачанного архива относительно опубликованной контрольной суммы (защита от обрыва загрузки и случайных искажений). | **Не подтверждает авторство**, если злоумышленник скомпрометировал сам хост и подменил одновременно и архив, и `SHA256SUMS.txt`. | **Активно** (2-строчный канонический `SHA256SUMS.txt` + автопроверка в `UpdateChecker`). |
 | **2. Авторство исходного кода** | Подписанные коммиты и аннотированные теги Git (SSH / GPG, статус `Verified` на GitHub) | Что конкретный коммит и тег `v1.2.2` созданы владельцем ключа подписи. | Само по себе не доказывает, что загруженный бинарник собран именно из этого тега без модификаций. | **Готово к включению владельцем** (рекомендуется SSH signing, §2). |
 | **3. Происхождение сборки (Provenance)** | GitHub Artifact Attestations (`actions/attest-build-provenance`, SLSA / Sigstore OIDC) | Криптографически связывает релизные ZIP и `SHA256SUMS.txt` с точным коммитом, тегом и workflow `.github/workflows/build.yml` на GitHub Actions. | Не снимает предупреждение Windows SmartScreen при первом запуске EXE. | **Подготовлено в `.github/workflows/build.yml`** (активируется автоматически при пуше тега `v*` на GitHub). |
 | **4. Воспроизводимость** | Детерминированная сборка (`Deterministic=true`, `PathMap`, `global.json`) | Любой пользователь может собрать EXE из `AGDNS-1.2.2-src.zip` и получить побайтово идентичный SHA-256 EXE при той же полосе .NET SDK. | Не заменяет доверие Windows к издателю. | **Подтверждено** (2× чистая сборка: дерево исходников и распакованный `src.zip`). |
-| **5. Издатель Windows** | Authenticode Code Signing (`signtool` + доверенный сертификат ЦС) | Подтверждает личность издателя на уровне ОС Windows и репутацию SmartScreen. | — | **Отсутствует (`NotSigned`)** — явно задокументированное ограничение `1.2.2` (§5). |
+| **5. Издатель Windows** | Authenticode Code Signing (`signtool` + доверенный сертификат ЦС) | Подтверждает личность издателя на уровне ОС Windows и репутацию SmartScreen. | — | **Отсутствует (`NotSigned`)** — явно задокументированное ограничение (§5). |
 
 ---
 
@@ -81,14 +81,14 @@
 powershell -NoProfile -ExecutionPolicy Bypass -File .\src\app\Build.ps1 -OutputDirectory .\dist\build
 
 # 2. Чистый архив исходников (без .work, donors, _local, бинарников и секретов)
-powershell -NoProfile -ExecutionPolicy Bypass -File .\src\tools\package-source.ps1 -OutputPath .\dist\AGDNS-1.2.2-src.zip
+powershell -NoProfile -ExecutionPolicy Bypass -File .\src\tools\package-source.ps1 -OutputPath .\dist\AGDNS-1.2.4.2-src.zip
 
-# 3. Портативный ZIP (EXE + README.md + MIT LICENSE + 4 .NET notices) и канонический 2-строчный SHA256SUMS.txt
+# 3. Портативный ZIP (EXE + README.md + MIT LICENSE + 5 notice-файлов: AGDNS-SANS-OFL.txt и 4 .NET notices) и канонический 2-строчный SHA256SUMS.txt
 powershell -NoProfile -ExecutionPolicy Bypass -File .\src\app\Package.ps1 `
   -ExePath .\dist\build\AGDNS.exe `
   -OutputDirectory .\dist `
   -ReadmePath .\README.md `
-  -SourceZipPath .\dist\AGDNS-1.2.2-src.zip
+  -SourceZipPath .\dist\AGDNS-1.2.4.2-src.zip
 ```
 
 `Package.ps1` дополнительно перепроверяет `--version` EXE против `<Version>` в `src/app/AGDNS.csproj` и независимо сверяет SHA-256 бинарника внутри созданного ZIP-архива.
@@ -181,4 +181,26 @@ Get-AuthenticodeSignature .\AGDNS.exe | Select-Object Status, StatusMessage
 
 - В репозитории и в `AGDNS-1.2.2-src.zip` запрещено хранить `.pfx`, `.p12`, `.key`, `.pem`, `.env*`, токены GitHub, локальные пути пользователей и приватные конфиги.
 - Скрипт `src/tools/package-source.ps1` автоматически блокирует упаковку при обнаружении секретосодержащих расширений или бинарных файлов.
-- Автоматическое обновление (`UpdateChecker.cs`) сохраняет строгий fail-closed контур: HTTPS allowlist (`api.github.com`, `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`), проверку отзыва TLS-сертификатов (`CertRevocation.Callback`), SHA-256 (`SHA256SUMS.txt` + API `digest`), PE32+ x64, `--version`, защиту от reparse points и защиту от downgrade.
+- Автоматическое обновление (`UpdateChecker.cs`) сохраняет строгий fail-closed контур: HTTPS allowlist (`api.github.com`, `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`, `github-releases.githubusercontent.com`), резервный `github.com` web fallback при `403`/`429`/`5xx`, проверку отзыва TLS-сертификатов (`CertRevocation.Callback`), SHA-256 (`SHA256SUMS.txt` + API `digest`), PE32+ x64, `--version`, защиту от reparse points и защиту от downgrade (кроме явного возврата Бета → Релиз).
+
+---
+
+## 7. Zero-commit публикация обновлений (`stable` и `beta`)
+
+Для локальной публикации сборок без ручной загрузки архивов в браузере и без коммитов сырого кода в основную ветку используется `src/tools/publish-update.ps1`:
+
+- **Бета-канал (по умолчанию — `MainRepoPrerelease`, GitHub Pre-Release в `narechiyaprincess/Antigravity-Gemini-DNS`, без создания нового репозитория):**
+  1. Соберите, проверьте и посмотрите план в безопасном офлайн-режиме (`-DryRun`, без сетевых запросов и без правки `AGDNS.csproj`):
+     ```powershell
+     powershell -NoProfile -ExecutionPolicy Bypass -File .\src\tools\publish-update.ps1 -Channel beta -Build -Version 1.2.4.3-beta.1 -Notes "Срочный фикс" -DryRun
+     ```
+  2. Для фактической публикации (через `gh auth login` или переменную окружения `GITHUB_TOKEN`, без локальных `git commit` / `git push`):
+     ```powershell
+     powershell -NoProfile -ExecutionPolicy Bypass -File .\src\tools\publish-update.ps1 -Channel beta -Build -Version 1.2.4.3-beta.1 -Notes "Срочный фикс"
+     ```
+- **Альтернативные бэкенды (`-BetaBackend`):**
+  - `MainRepoPrerelease` *(по умолчанию)* — GitHub Pre-Release в основном репозитории `narechiyaprincess/Antigravity-Gemini-DNS` (`UpdateChannelFeed.CreateMainRepoPrereleaseFeed`).
+  - `GitHubBetaRepo` — отдельный binary-only репозиторий `narechiyaprincess/AGDNS-beta` (проверяется параллельно; `404` игнорируется и кэшируется на 1 час в памяти).
+  - `CustomManifest` — генерация `beta-manifest.json` + ZIP + `SHA256SUMS.txt` для собственного HTTPS-хостинга / Cloudflare R2 / S3 (`UpdateChannelFeed.CreateStaticManifestFeed`).
+- Подробное руководство по автообновлениям, нумерации SemVer, возврату на стабильную и выпуску бета-хотфиксов см. в [`docs/BETA_AND_UPDATES_GUIDE.md`](BETA_AND_UPDATES_GUIDE.md).
+- **Стабильный канал (`-Channel stable`):** по умолчанию создаёт Draft-релиз с `AGDNS-<ver>-win-x64.zip`, `AGDNS-<ver>-src.zip` и 2-строчным `SHA256SUMS.txt` (опционально можно передать `-SigningKeyPath` на внешний ECDSA P-256 ключ вне репозитория для генерации подписанного `update-descriptor.json`).
