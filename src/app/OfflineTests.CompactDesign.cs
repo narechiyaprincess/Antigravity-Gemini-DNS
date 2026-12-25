@@ -167,6 +167,70 @@ namespace AGDNS {
    double Light(Color c){double C(byte v){double n=v/255d;return n<=.04045?n/12.92:Math.Pow((n+.055)/1.055,2.4);}return .2126*C(c.R)+.7152*C(c.G)+.0722*C(c.B);}
    double Contrast(Color a,Color b)=>(Math.Max(Light(a),Light(b))+.05)/(Math.Min(Light(a),Light(b))+.05);
    Check(Contrast(Theme.Text,Theme.Bg)>=7&&Contrast(Theme.Muted,Theme.Card)>=4.5,"compact theme: tonal surfaces preserve text and muted contrast");
+   // Typography DPI scaling & Beta copy consistency across dialogs/overlays (RU/EN, 96 -> 192 DPI).
+   bool prevLang=L.En;
+   try{
+    L.En=false;Check(DoctorPresentation.NameOf(Doctor.IdPatcher)=="Патчер","doctor: IdPatcher localized in RU");
+    L.En=true;Check(DoctorPresentation.NameOf(Doctor.IdPatcher)=="Patcher","doctor: IdPatcher localized in EN");
+    L.En=false;
+    using(var form=new MainForm(true)){
+     form.Show();Application.DoEvents();
+     form.OpenBetaForTest();
+     var probs=new List<string>();
+     foreach(bool en in new[]{false,true}){
+      form.ApplyLanguage(en);
+      foreach(bool betaOn in new[]{false,true}){
+       form.BetaFeaturesToggleForTest.Checked=betaOn;
+       foreach(int dpi in new[]{96,120,144,168,192}){
+        UiSurfaceCheck.ChangeDpi(form,dpi);
+        foreach(var p in form.BetaLayoutProblemsForTest())probs.Add((en?"en ":"ru ")+(betaOn?"on ":"off ")+dpi+": "+p);
+       }
+       if(!betaOn&&form.BetaProxyDirectVisibleForTest)probs.Add((en?"en ":"ru ")+"off: betaProxyDirectLabel must stay hidden while beta is disabled");
+       if(betaOn&&!form.BetaProxyDirectVisibleForTest)probs.Add((en?"en ":"ru ")+"on: betaProxyDirectLabel must be visible without upstream or local DNS relay");
+      }
+      form.BetaFeaturesToggleForTest.Checked=false;
+     }
+     UiSurfaceCheck.ChangeDpi(form,96);
+     Check(probs.Count==0,"ui-polish: Beta settings layout fits cleanly at 96-192 DPI RU/EN (OFF and ON)"+(probs.Count==0?"":" — "+string.Join("; ",probs.Take(6))));
+    }
+    var scan=new ConflictScanReport{Items=Array.Empty<ConflictItem>()};
+    var upd=new UpdateCheckResult{State=UpdateState.UpdateAvailable,CurrentVersion="1.2.4",LatestVersion="1.2.5",ReleaseName="AGDNS 1.2.5",ReleaseNotes="### Notes\n- Test"};
+    var dialogs=new (string Name,CompactDialog Dlg,Control Probe)[]{
+     ("CustomProfilesForm",new CustomProfilesForm(System.IO.Path.Combine(System.IO.Path.GetTempPath(),"agdns-font-test-"+Guid.NewGuid().ToString("N")+".json")),null),
+     ("ConflictResolveForm",new ConflictResolveForm(scan),null),
+     ("ProviderConsentForm",new ProviderConsentForm("Title","Detail"),null),
+     ("ReportPreviewForm",new ReportPreviewForm("Report body"),null),
+     ("UpdateDetailsDialog",new UpdateDetailsDialog(upd,true),null),
+     ("BetaWorkspaceForm",new BetaWorkspaceForm(new AppSettings{BetaFeaturesEnabled=true},null,null),null)
+    };
+    Control FirstText(Control root){
+     foreach(Control c in root.Controls){
+      if(c is Label l&&l.Font!=null&&l.Font.FontFamily.Name.StartsWith("AGDNS Sans",StringComparison.OrdinalIgnoreCase))return l;
+      if(c.HasChildren){var n=FirstText(c);if(n!=null)return n;}
+     }
+     return null;
+    }
+    string FaceOf(Font f)=>f.FontFamily.Name.EndsWith("SemiBold",StringComparison.OrdinalIgnoreCase)?"SemiBold":f.FontFamily.Name.EndsWith("Medium",StringComparison.OrdinalIgnoreCase)?"Medium":f.Italic?"Italic":"Regular";
+    float Px(Font f)=>f.Unit==GraphicsUnit.Pixel?f.Size:f.SizeInPoints*96f/72f;
+    try{
+     foreach(var (name,dlg,_) in dialogs){
+      dlg.PrepareForCapture();dlg.Show();Application.DoEvents();
+      var lbl=FirstText(dlg);
+      Check(lbl!=null,"ui-polish: "+name+" contains AGDNS Sans label");
+      if(lbl==null)continue;
+      using(var g=dlg.CreateGraphics()){UiSurfaceCheck.VerifyEmbeddedFace(g,lbl.Font,FaceOf(lbl.Font));}
+      Check(true,"ui-polish: "+name+" GDI font matches embedded "+FaceOf(lbl.Font));
+      UiSurfaceCheck.ChangeDpi(dlg,96);Application.DoEvents();
+      float px96=Px(lbl.Font);
+      UiSurfaceCheck.ChangeDpi(dlg,192);Application.DoEvents();
+      float px192=Px(lbl.Font);
+      Check(px192>=px96*1.85f&&px192<=px96*2.15f,$"ui-polish: {name} scales AGDNS Sans linearly 96->192 DPI ({px96:0.0}px -> {px192:0.0}px)");
+      dlg.Close();
+     }
+    }finally{
+     foreach(var (_,dlg,_) in dialogs)if(!dlg.IsDisposed)dlg.Dispose();
+    }
+   }finally{L.En=prevLang;}
   }
  }
 }

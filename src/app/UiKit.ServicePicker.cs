@@ -33,14 +33,14 @@ namespace AGDNS {
    public override AccessibleRole Role=>AccessibleRole.PageTab;
    public override AccessibleObject Parent=>owner.AccessibilityObject;
    public override AccessibleStates State=>AccessibleStates.Selectable|(owner.Enabled&&!owner.Busy?AccessibleStates.None:AccessibleStates.Unavailable)|(owner.sel==index?AccessibleStates.Selected:AccessibleStates.None)|(owner.Focused&&owner.sel==index?AccessibleStates.Focused:AccessibleStates.None);
-   public override Rectangle Bounds=>owner.RectangleToScreen(owner.ClientRectangle);
+   public override Rectangle Bounds=>owner.RectangleToScreen(Rectangle.Round(owner.PillRect(index)));
    public override void Select(AccessibleSelection flags){if(owner.Enabled&&!owner.Busy){owner.SelectedIndex=index;owner.SelectedIndexChanged?.Invoke(owner,EventArgs.Empty);}}
    public override void DoDefaultAction()=>Select(AccessibleSelection.TakeSelection);
   }
   public Segmented(){AccessibleRole=AccessibleRole.PageTabList;Cursor=Cursors.Hand;Font=Theme.F(8.5f,true);pos=new Anim(this,0f,200);busyPulse=new BusyPulse(this);}
   [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public string[] Items{get=>items;set{items=value??new string[0];AccessibilityNotifyClients(AccessibleEvents.NameChange,-1);AccessibilityNotifyClients(AccessibleEvents.ValueChange,-1);Invalidate();}}
   [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public string[] Tips{get=>tips;set{tips=value??new string[0];}}
-  [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public int SelectedIndex{get=>sel;set{if(value<0||value>=items.Length)return;sel=value;pos.To(value);AccessibilityNotifyClients(AccessibleEvents.Selection,-1);AccessibilityNotifyClients(AccessibleEvents.ValueChange,-1);}}
+  [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public int SelectedIndex{get=>sel;set{if(value<0||value>=items.Length||value==sel)return;sel=value;pos.To(value);AccessibilityNotifyClients(AccessibleEvents.Selection,-1);AccessibilityNotifyClients(AccessibleEvents.ValueChange,-1);}}
   int At(int x)=>items.Length==0?-1:Math.Max(0,Math.Min(items.Length-1,x*items.Length/Math.Max(1,Width)));
   protected override void OnMouseMove(MouseEventArgs e){
    base.OnMouseMove(e);

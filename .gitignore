@@ -67,3 +67,11 @@ __pycache__/
 # Personal working notes and internal process history (kept locally, not published)
 /vault/
 /docs/history/
+
+# Local secrets and signing keys
+*.key
+*.pem
+*.pfx
+*.p12
+.env
+.env.*

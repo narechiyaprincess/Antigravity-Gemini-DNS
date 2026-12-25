@@ -11,6 +11,7 @@ namespace AGDNS {
 
  internal sealed partial class PillSelect:Surface{
   public int HeaderHeight;
+  internal bool StaticValue;
   public bool AccentBorder;   // the card of the chosen profile: its outline is the accent colour, not the neutral line
   public readonly List<string> Items=new List<string>();int sel;ContextMenuStrip menu;ProfileDropdownList dropdownList;readonly Anim hoverA,chevronA;
   internal Color CurrentFill=>Theme.Mix(Theme.Field,Theme.Soft,Enabled?hoverA.Value:0f);
@@ -50,11 +51,19 @@ namespace AGDNS {
    public override AccessibleRole Role=>AccessibleRole.ListItem;
    public override AccessibleObject Parent=>owner.AccessibilityObject;
    public override AccessibleStates State=>AccessibleStates.Selectable|(owner.Enabled?AccessibleStates.None:AccessibleStates.Unavailable)|(owner.sel==index?AccessibleStates.Selected:AccessibleStates.None)|(owner.Focused&&owner.sel==index?AccessibleStates.Focused:AccessibleStates.None);
-   public override Rectangle Bounds=>owner.RectangleToScreen(owner.ClientRectangle);
+   public override Rectangle Bounds{
+    get{
+     if(owner.dropdownList!=null&&!owner.dropdownList.IsDisposed&&owner.dropdownList.Visible){
+      var r=owner.dropdownList.ItemBoundsScreen(index);
+      if(!r.IsEmpty)return r;
+     }
+     return owner.RectangleToScreen(owner.ClientRectangle);
+    }
+   }
    public override void Select(AccessibleSelection flags){if(owner.Enabled){owner.SelectedIndex=index;}}
    public override void DoDefaultAction()=>Select(AccessibleSelection.TakeSelection);
   }
-  public PillSelect(){Cursor=Cursors.Hand;Font=Theme.F(10);AccessibleRole=AccessibleRole.ComboBox;hoverA=new Anim(this,0f,Theme.HoverMs);chevronA=new Anim(this,0f,160);}
+  public PillSelect(){Cursor=Cursors.Hand;Font=Theme.F(Theme.ActionPt);AccessibleRole=AccessibleRole.ComboBox;hoverA=new Anim(this,0f,Theme.HoverMs);chevronA=new Anim(this,0f,160);}
   protected override bool IsInputKey(Keys key)=>key==Keys.Space||key==Keys.Enter||key==Keys.Down||key==Keys.Up||base.IsInputKey(key);
   protected override void OnKeyDown(KeyEventArgs e){if(e.KeyCode==Keys.Space||e.KeyCode==Keys.Enter||e.KeyCode==Keys.Down){OnClick(EventArgs.Empty);e.Handled=true;}base.OnKeyDown(e);}
   // Windows reports a leave when the pointer passes onto a child window (the board of the card), although it is still on the card: such a leave is not one.
@@ -334,9 +343,27 @@ namespace AGDNS {
     g.SetClip(new Rectangle(1,clipTop,Math.Max(1,Width-2),Math.Max(1,clipBot-clipTop)));
 
     bool hasDetail=owner.Detail!=null;
-    int colW=hasDetail?(int)Math.Round((owner.ShowSignalMeter?DetailW:64)*k):0;
-    int pad=(int)Math.Round(16*k);
     int count=DisplayCount;
+    var df=Theme.CachedPaintFont(Theme.RowTitlePt,k);
+    int colW=0;
+    if(hasDetail){
+     int sigReserve=owner.ShowSignalMeter?(int)Math.Ceiling(SignalW(k)+5*k):0;
+     for(int d=0;d<count;d++){
+      int idx=ItemIndexAt(d);
+      if(idx<0||idx>=owner.Items.Count)continue;
+      var det=owner.DetailOf(idx);
+      if(string.IsNullOrEmpty(det.text)&&!owner.ShowSignalMeter)continue;
+      string dt=Shown(det.text);
+      if(owner.ShowSignalMeter&&dt.Length>0&&char.IsDigit(dt[0]))dt="TCP · "+dt;
+      int dw=TextRenderer.MeasureText(g,dt,df,Size.Empty,Flags).Width+((owner.ShowSignalMeter&&det.dot!=Color.Empty&&!string.IsNullOrEmpty(det.text))?sigReserve:0);
+      if(dw>colW)colW=dw;
+     }
+     int maxColW=(int)Math.Round((owner.ShowSignalMeter?DetailW:64)*k);
+     if(colW>maxColW)colW=maxColW;
+    }
+    int pad=(int)Math.Round(16*k);
+    int rightPad=(int)Math.Round(12*k);
+    int colGap=hasDetail?(int)Math.Round(8*k):0;
     for(int d=0;d<count;d++){
      float rowTop=clipTop+RowTopInContent(d)-scrollPx;
      if(rowTop+RowH<=clipTop||rowTop>=clipBot)continue;
@@ -354,20 +381,20 @@ namespace AGDNS {
      }
      var (name,tag)=SplitLabel(owner.Items[idx]);
      int ry=(int)Math.Round(rowTop),rh=(int)Math.Round(RowH);
-     var nf=Theme.CachedPaintFont(9.5f,k,current);
-     int room=Math.Max(1,(int)rowW-colW-(hasDetail?3:2)*pad);
+     var nf=Theme.CachedPaintFont(Theme.RowTitlePt,k,current);
+     int room=Math.Max(1,(int)rowW-pad-(hasDetail?colW+rightPad+colGap:pad));
      int nw=Math.Min(room,TextRenderer.MeasureText(g,name,nf,Size.Empty,Flags).Width);
-     if(tag.Length>0){var tf=Theme.CachedPaintFont(7f,k,true);nw=Math.Min(nw,room-TextRenderer.MeasureText(g,tag,tf,Size.Empty,Flags).Width-(int)(20*k));}
+     if(tag.Length>0){var tf=Theme.CachedPaintFont(7f,k,true);nw=Math.Max(1,Math.Min(nw,room-TextRenderer.MeasureText(g,tag,tf,Size.Empty,Flags).Width-(int)Math.Ceiling(20*k)));}
      TextRenderer.DrawText(g,name,nf,new Rectangle(pad,ry,Math.Max(1,nw),rh),current?Color.White:Theme.Text,clipFlags|TextFormatFlags.EndEllipsis);
      if(tag.Length>0)PaintTag(g,tag,new RectangleF(pad+nw+8*k,ry,0,rh),TagTint(tag),k);
-     if(hasDetail)PaintDetail(g,Theme.CachedPaintFont(9.5f,k),owner.DetailOf(idx),new Rectangle((int)rowW-colW-(int)(12*k),ry,colW,rh),k,owner.ShowSignalMeter,owner.ShowSignalMeter);
+     if(hasDetail)PaintDetail(g,df,owner.DetailOf(idx),new Rectangle((int)rowW-colW-rightPad,ry,colW,rh),k,owner.ShowSignalMeter,owner.ShowSignalMeter);
     }
 
     if(ReserveExpanded){
      float secY=clipTop+SectionTopInContent-scrollPx,secH=SectionHeaderH;
      if(secY+secH>clipTop&&secY<clipBot){
       using(var pen=new Pen(Theme.Divider,k))g.DrawLine(pen,12*k,secY+1*k,rowW-12*k,secY+1*k);
-      var sf=Theme.CachedPaintFont(7.5f,k,true);
+      var sf=Theme.CachedPaintFont(Theme.MicroPt,k,true);
       TextRenderer.DrawText(g,L.T("РЕЗЕРВНЫЙ ПУЛ"),sf,new Rectangle(pad,(int)(secY+2*k),Math.Max(1,(int)(rowW-2*pad)),(int)(secH-2*k)),Theme.Muted,clipFlags);
      }
     }
@@ -386,7 +413,7 @@ namespace AGDNS {
      if(togHot)using(var path=Theme.Round(tr,Theme.RadiusSm*k))using(var b=new SolidBrush(Theme.RowHover))g.FillPath(b,path);
      if(focusedSlot==-3)using(var path=Theme.Round(tr,Theme.RadiusSm*k))using(var p=new Pen(Theme.Focus,k))g.DrawPath(p,path);
      string toggleText=(ReserveExpanded?L.T("Скрыть резервный пул"):L.T("Резервный пул"))+" ("+reserveIdx.Count+")";
-     var tf=Theme.CachedPaintFont(8.25f,k,true);
+     var tf=Theme.CachedPaintFont(Theme.SecondaryPt,k,true);
      Color togInk=togHot?Theme.StatusInfo:Theme.Muted;
      int tw=TextRenderer.MeasureText(g,toggleText,tf,Size.Empty,Flags).Width;
      float chevGap=6*k,chevR=3.5f*k,groupW=chevR*2+chevGap+tw;
@@ -407,6 +434,17 @@ namespace AGDNS {
     int h=(int)Math.Round(RowH);
     int w=Math.Max(1,(int)Math.Round(Width-(NeedsScroll?12*scale:0f)));
     return new Rectangle(Location.X,Location.Y+y,w,h);
+   }
+   internal Rectangle ItemBoundsScreen(int itemIndex){
+    if(!IsHandleCreated)return Rectangle.Empty;
+    int d=DisplayIndexOfItem(itemIndex);
+    if(d<0)return Rectangle.Empty;
+    var rb=RowBoundsInHost(d);
+    if(rb.IsEmpty)return Rectangle.Empty;
+    var local=new Rectangle(rb.X-Location.X,rb.Y-Location.Y,rb.Width,rb.Height);
+    var view=new Rectangle(0,ViewportTop,Math.Max(1,Width),Math.Max(1,ViewportBottom-ViewportTop));
+    var vis=Rectangle.Intersect(local,view);
+    return vis.IsEmpty?Rectangle.Empty:RectangleToScreen(vis);
    }
 #if TESTS
    internal void TriggerReserveToggleForTest(){if(HasReserve)onToggleReserve?.Invoke();}
@@ -566,7 +604,7 @@ namespace AGDNS {
    g.SmoothingMode=old;
    TextRenderer.DrawText(g,tag,f,Rectangle.Round(r),Theme.Mix(tint,Color.White,.15f),Flags|TextFormatFlags.HorizontalCenter|TextFormatFlags.PreserveGraphicsClipping);
   }
-  internal static Color TagTint(string tag)=>tag.StartsWith("эксп",StringComparison.Ordinal)||tag.StartsWith("exp",StringComparison.OrdinalIgnoreCase)||tag.IndexOf("другой",StringComparison.Ordinal)>=0||tag.IndexOf("other",StringComparison.Ordinal)>=0||tag.IndexOf("не на",StringComparison.Ordinal)>=0||tag.IndexOf("not on",StringComparison.Ordinal)>=0?Theme.Amber:tag.IndexOf("на мосте",StringComparison.Ordinal)>=0||tag.IndexOf("on bridge",StringComparison.Ordinal)>=0?Theme.Green:Theme.AccentHover;
+  internal static Color TagTint(string tag)=>tag.StartsWith("эксп",StringComparison.OrdinalIgnoreCase)||tag.StartsWith("exp",StringComparison.OrdinalIgnoreCase)||tag.IndexOf("другой",StringComparison.OrdinalIgnoreCase)>=0||tag.IndexOf("other",StringComparison.OrdinalIgnoreCase)>=0||tag.IndexOf("не на",StringComparison.OrdinalIgnoreCase)>=0||tag.IndexOf("not on",StringComparison.OrdinalIgnoreCase)>=0?Theme.Amber:tag.IndexOf("на мосте",StringComparison.OrdinalIgnoreCase)>=0||tag.IndexOf("on bridge",StringComparison.OrdinalIgnoreCase)>=0?Theme.Green:Theme.AccentHover;
   static bool RoundPopup(IntPtr handle)=>WindowsCapabilities.ApplyPopupChrome(handle,Theme.Line);
   protected override void OnPaint(PaintEventArgs e){
    var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;float k=K;
@@ -578,7 +616,7 @@ namespace AGDNS {
    bool activeOnBridge=!string.IsNullOrEmpty(hTag)&&(hTag.IndexOf("на мосте",StringComparison.OrdinalIgnoreCase)>=0||hTag.IndexOf("on bridge",StringComparison.OrdinalIgnoreCase)>=0);
    Color borderCol=Focused?Theme.Focus:activeOnBridge?Theme.Mix(Theme.Line,Theme.Green,.55f+.25f*lift):AccentBorder?Theme.Mix(Theme.Line,Theme.Accent,.8f+.2f*lift):Theme.Mix(Theme.Line,Theme.BorderStrong,lift);
    using(var p=Theme.Round(new RectangleF(0,0,Width-1,Height-1),Theme.RadiusCtrl*k))using(var b=new SolidBrush(Theme.Mix(Theme.Field,Theme.Soft,lift)))using(var pen=new Pen(borderCol,(activeOnBridge||AccentBorder)?1.3f*k:1f)){g.FillPath(b,p);g.DrawPath(pen,p);}
-   int chevron=(int)(36*k),pad=(int)(14*k),detailW=0,tagW=0,rightReserve=chevron;
+   int chevron=(int)((StaticValue?14:36)*k),pad=(int)(14*k),detailW=0,tagW=0,rightReserve=chevron;
    if(HeaderHeight>0){float tile=26*k;PaintServerTile(g,new RectangleF(12*k,(titleHeight-tile)/2f,tile,tile),k);pad=(int)(12*k+tile+10*k);}
    var tf=Theme.CachedPaintFont(7f,k,true);
    var df=Theme.CachedPaintFont(HeaderStatus!=null?7.5f:9f,k);
@@ -604,8 +642,9 @@ namespace AGDNS {
      TextRenderer.DrawText(g,d.text,df,new Rectangle(sx+(int)(10*k),0,Math.Max(1,Width-rightReserve-sx-(int)(10*k)),titleHeight),d.dot,Flags|TextFormatFlags.EndEllipsis);
     }
    }
-   TextRenderer.DrawText(g,t,Font,new Rectangle(pad,0,Math.Max(0,Width-pad-rightReserve-(detailW>0?detailW+(int)(10*k):0)),titleHeight),Enabled?Theme.Text:Theme.Muted,Flags|TextFormatFlags.EndEllipsis);
+   TextRenderer.DrawText(g,t,Font,new Rectangle(pad,0,Math.Max(0,Width-pad-rightReserve-(detailW>0?detailW+(int)(10*k):0)),titleHeight),Enabled||StaticValue?Theme.Text:Theme.Muted,Flags|TextFormatFlags.EndEllipsis);
    if(HeaderHeight>0&&titleHeight<Height)using(var pen=new Pen(Theme.Divider,k))g.DrawLine(pen,12*k,titleHeight,Width-12*k,titleHeight);   // the header and the board below are one card, divided by a hairline
+   if(StaticValue)return;
    var chevState=g.Save();
    g.TranslateTransform(Width-20*k,titleHeight/2f);
    g.RotateTransform(180f*chevronA.Value);

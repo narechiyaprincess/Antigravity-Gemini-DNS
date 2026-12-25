@@ -25,12 +25,60 @@ namespace AGDNS {
    string applied=outcome.Attempts.Last().Profile;
    return applied==selected?null:english?selected+" is unavailable. Connected with "+applied+".":selected+" недоступен. Подключено через "+applied+".";
   }
+  internal static string MaskAttemptTailIps(string tail) {
+   if(string.IsNullOrEmpty(tail))return tail;
+   string s=System.Text.RegularExpressions.Regex.Replace(
+    tail,
+    @"(?<![0-9A-Za-z:])\[?(?=[0-9A-Fa-f:.]{0,45}:[0-9A-Fa-f:.]{0,45}:)[0-9A-Fa-f:][0-9A-Fa-f:.]{1,45}(?:%[0-9A-Za-z_.-]{1,64})?\]?(?![0-9A-Za-z:])",
+    m=>{
+     string raw=m.Value.Trim('[',']');
+     string addr=raw.Split('%',2)[0];
+     return System.Net.IPAddress.TryParse(addr,out var ip)&&ip.AddressFamily==System.Net.Sockets.AddressFamily.InterNetworkV6?"pin":m.Value;
+    });
+   s=System.Text.RegularExpressions.Regex.Replace(
+    s,
+    @"(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?![\d.])",
+    "pin");
+   return s;
+  }
+  internal static string[] FormatAttemptReasons(ImmutableArray<AssistedAttempt> attempts) {
+   if(attempts.IsDefaultOrEmpty)return null;
+   var list=new System.Collections.Generic.List<string>();
+   foreach(var a in attempts.Take(4)) {
+    bool isCust=CustomProfileStore.IsCustomId(a.Profile)||a.Profile==AppSettings.CustomProfileId;
+    string safeProf=isCust?"custom":(string.IsNullOrWhiteSpace(a.Profile)?"unknown":a.Profile);
+    string codeToken=CodeTable.TokenOf(a.Code);
+    if(string.IsNullOrWhiteSpace(codeToken))codeToken="UNKNOWN";
+    string extra=null;
+    if(!string.IsNullOrWhiteSpace(a.Detail)) {
+     int colon=a.Detail.IndexOf(':');
+     if(colon>0&&colon+1<a.Detail.Length) {
+      string tail=a.Detail.Substring(colon+1).Trim();
+      if(tail.Length>0&&!tail.StartsWith("{",StringComparison.Ordinal)) {
+       extra=isCust?MaskAttemptTailIps(tail):tail;
+      }
+     }
+    }
+    string entry=safeProf+":"+codeToken+(string.IsNullOrEmpty(extra)?"":" ("+extra+")");
+    if(entry.Length>160)entry=entry.Substring(0,160);
+    list.Add(entry);
+   }
+   return list.Count==0?null:list.ToArray();
+  }
   internal void ShowConnectionUnavailable(AssistedResult result) {
-   bool timedOut=result.Code=="CONNECTION_SELECTION_TIMEOUT";lastCode=result.Code;lastInstruction=null;lastFailureReason=null;
+   bool timedOut=result.Code=="CONNECTION_SELECTION_TIMEOUT";lastCode=result.Code;lastInstruction=null;
+   var attemptReasons=FormatAttemptReasons(result.Attempts);
+   lastFailureReason=attemptReasons!=null&&attemptReasons.Length>0?string.Join("; ",attemptReasons):null;
    if(needsRestore&&isActive&&!recoveryNeeded) {
     // Nothing was changed (both codes are no-write refusals): the bridge that worked keeps working.
-    Title(()=>L.T("Мост подключён"));
-    Detail(()=>L.En?"Could not switch the profile; the current bridge stays connected.":"Не удалось переключить профиль; текущий мост остался подключён.");
+    Title(()=>BridgeTitle);
+    Detail(()=>timedOut?(L.En?"Check timed out. Previous DNS retained.":"Время проверки истекло. Остался прежний DNS.")
+      :(L.En?"Switch failed. Previous DNS retained.":"Смена не удалась. Остался прежний DNS."));
+    if(!result.Attempts.IsDefaultOrEmpty&&result.Attempts.Length==1&&CodeTable.Known(result.Attempts[0].Code)){
+     var reason=result.Attempts[0].Code;
+     string detailLine=attemptReasons!=null&&attemptReasons.Length>0?attemptReasons[0]:reason;
+     LogEvent(CodeTable.Lookup(reason).Title,"DNS switch refused: "+detailLine,"WARN");
+    }
     UpdateDetailsText();UpdateButtons();return;
    }
    Title(()=>needsRestore?(L.En?"Bridge needs repair":"Мост требует исправления"):L.T("Мост отключён"));
@@ -268,7 +316,8 @@ namespace AGDNS {
   bool CanRepairWithoutPrompt(){bool? allowed=null;OverrideRepairPrivilegeForTests(ref allowed);return allowed??Program.IsAdmin();}
   internal async Task<bool> AutoRepairAsync(HealthReport r){
    var now=DateTime.UtcNow;autoRepairs.RemoveAll(t=>now-t>TimeSpan.FromHours(1));
-   if(!MutationAvailable||busy||failoverOfferRunning||FailoverGuard.Triggered(settings.AutoFailover,r)||!known||!needsRestore||recoveryNeeded||offer!=null||trustRevokedWhileActive||assisted!=null&&(assisted.ManualOff||assisted.RecoveryPending))return false;
+   if(r==null||!r.CanFix||!AllowsAutomaticAction(r))return false;
+   if(!MutationAvailable||busy||scopeApplying||benchRunning||failoverOfferRunning||FailoverGuard.Triggered(settings.AutoFailover,r)||!known||!needsRestore||recoveryNeeded||offer!=null||trustRevokedWhileActive||assisted!=null&&(assisted.ManualOff||assisted.RecoveryPending))return false;
    if(scopePendingApply||windowSession.Interactive&&!CanRepairSelectedScope(ReadRecoveryJournal()))return false;
    if(!CanRepairWithoutPrompt()||autoRepairs.Count>=3||autoRepairs.Count>0&&now-autoRepairs[^1]<TimeSpan.FromMinutes(5))return false;
    if(windowSession.Interactive){
@@ -372,6 +421,11 @@ namespace AGDNS {
    }
    return resetDone&&outcome!=null?outcome with{Changed=true}:outcome;
   }
+  internal static bool CanTryHostsFallback(bool nativeDoh,bool restorePending,bool cancelled,AssistedOutcome result,string code,string[] targets,bool authorized)=>
+   !nativeDoh&&!restorePending&&!cancelled&&authorized&&result==AssistedOutcome.Refused&&
+   (code=="ALL_PROVIDERS_UNAVAILABLE"||code=="DOH_NO_VALIDATED_ENDPOINT"||code=="DNS_TIMEOUT_OR_UNREACHABLE_OR_TLS_FAILURE"||code=="BOOTSTRAP_NO_ADDRESS"||code=="BOOTSTRAP_TIMEOUT")&&
+   targets.Any(t=>!t.StartsWith(".",StringComparison.Ordinal));
+
   async Task MutateCore(string action,bool repair,bool allowFallback) {
    bool handled=false;Task work=null;OverrideMutationForTests(action,repair,ref handled,ref work);
    if(handled){await work;return;}
@@ -384,26 +438,27 @@ namespace AGDNS {
    string transitionPhase="snapshot",transitionOutcome="interrupted";
    long phaseStarted=0;
    EnsureAssisted();
+   currentCts?.Cancel();currentCts?.Dispose();currentCts=CancellationTokenSource.CreateLinkedTokenSource(lifeCts.Token);var token=currentCts.Token;
+   var operationCts=currentCts;
    assistedBackend.Progress=phase=>{
     if(IsDisposed)return;
     long elapsed=transition.ElapsedMilliseconds;
     void ApplyProgress(){
-     if(IsDisposed)return;
+     if(IsDisposed||!busy||!ReferenceEquals(operationCts,currentCts)||token.IsCancellationRequested)return;
      LogRawOnly("Transition "+transitionPhase+" completed ms="+(elapsed-phaseStarted));
      transitionPhase=phase;phaseStarted=elapsed;
-     Title(()=>phase=="apply"?L.T("Подключение…"):phase=="disable"?L.T("Отключение…"):phase=="recover"?L.T("Исправление моста…"):phase=="verify"?L.T("Проверка маршрута…"):L.T("Проверка DNS…"));
+     ProgressTitle(()=>phase=="apply"?L.T("Подключение…"):phase=="disable"?L.T("Отключение…"):phase=="recover"?L.T("Исправление моста…"):phase=="verify"?L.T("Проверка маршрута…"):L.T("Проверка DNS…"));
     }
     if(!OnUiThread){
      try{if(IsHandleCreated&&!IsDisposed)BeginInvoke(new Action(ApplyProgress));}catch(Exception ex) when(ex is InvalidOperationException||ex is ObjectDisposedException){}
     }else ApplyProgress();
    };
-   currentCts?.Cancel();currentCts?.Dispose();currentCts=CancellationTokenSource.CreateLinkedTokenSource(lifeCts.Token);var token=currentCts.Token;
    lastCode="";lastInstruction=null;lastFailureReason=null;
    if(action=="enable"&&!needsRestore)InvalidateNetworkEvidence();
    // Capture evidenceAtStart after InvalidateNetworkEvidence so Settle preserves fresh connect verification.
    long evidenceAtStart=Volatile.Read(ref evidenceSerial);string networkAtStart=NetworkRevisionForEvidence();
    SetBusy(true,action=="restore"?"restore":repair?"repair":"enable");offer=null;serviceReport=null;
-   Title(()=>action=="restore"?L.T("Отключение…"):repair?L.T("Исправление моста…"):L.T("Подключение…"));
+   ProgressTitle(()=>action=="restore"?L.T("Отключение…"):repair?L.T("Исправление моста…"):L.T("Подключение…"));
    Log(action=="restore"?L.T("Отключение моста…"):repair?L.T("Починка моста: ")+p.Name:L.T("Подключение: ")+p.Name);
    if(action=="enable")LogRawOnly("Validating selected endpoint for current network (no full benchmark).");
    try {
@@ -426,7 +481,7 @@ namespace AGDNS {
        opCt=>assisted.RunCandidates(requests,(preview,ct)=>Task.FromResult(!ct.IsCancellationRequested&&Permit(preview)&&AssistedTrust(preview,ct)),
         candidate=>Permit()&&ConnectionTrust.Covers(candidate),(candidate,index)=>{
          appliedProfile=candidate.Profile;
-         if(index>0){LogEvent(L.F("Резервный профиль: {0}",candidate.Profile),"Fallback: "+candidate.Profile,"DNS");Title(()=>L.T("Профиль недоступен. Проверяю другой…"));}
+         if(index>0){LogEvent(L.F("Резервный профиль: {0}",candidate.Profile),"Fallback: "+candidate.Profile,"DNS");ProgressTitle(()=>L.T("Профиль недоступен. Проверяю другой…"));}
         },opCt),
        opCt=>assisted.Run(request with{Mode=AssistedMode.Disable},null,opCt),
        (ms,ct)=>Task.Delay(ms,ct),
@@ -435,16 +490,16 @@ namespace AGDNS {
         if(stage=="heal-reset"){
          busyAction="repair";
          LogEvent(L.T("Обнаружен конфликт прежнего состояния моста — сбрасываю и переподключаю…"),"Self-heal restore before enable: "+code,"DNS");
-         Title(()=>L.T("Сброс прежнего состояния…"));
+         ProgressTitle(()=>L.T("Сброс прежнего состояния…"));
          UpdateDetailsText();UpdateButtons();
         }else if(stage=="heal-reconnect"){
          busyAction=repair?"repair":"enable";
          LogEvent(L.T("Прежнее состояние очищено, подключаю мост заново…"),"Self-heal restore verified; reconnecting bridge.","OK");
-         Title(()=>L.T("Подключение…"));
+         ProgressTitle(()=>L.T("Подключение…"));
          UpdateDetailsText();UpdateButtons();
         }else if(stage=="transient-retry"){
          LogEvent(L.T("Условия сети обновились — повторяю проверку…"),"Transient context retry: "+code,"DNS");
-         Title(()=>L.T("Проверка DNS…"));
+         ProgressTitle(()=>L.T("Проверка DNS…"));
          UpdateDetailsText();UpdateButtons();
         }
        },token);
@@ -455,27 +510,26 @@ namespace AGDNS {
      // Windows 10 automatic compatibility cascade: if OS lacks native DoH and Plain DNS port 53 was blocked/unavailable,
      // automatically try DoH+TLS-validated scoped hosts fallback (exact hosts only, no manual compat toggle required).
      string win10FailCode=CodeTable.TokenOf(AssistedCoordinator.FailureCode(outcome)??outcome.Code);
-     if(!WindowsCapabilities.NativeDohSupported&&!needsRestore&&!token.IsCancellationRequested&&
-        outcome.Outcome==AssistedOutcome.Refused&&
-        (win10FailCode=="ALL_PROVIDERS_UNAVAILABLE"||win10FailCode=="DOH_NO_VALIDATED_ENDPOINT"||win10FailCode=="DNS_TIMEOUT_OR_UNREACHABLE_OR_TLS_FAILURE"||win10FailCode=="BOOTSTRAP_NO_ADDRESS"||win10FailCode=="BOOTSTRAP_TIMEOUT")&&
-        Program.Targets.Any(t=>!t.StartsWith(".",StringComparison.Ordinal))&&
-        permission==true){
+     if(CanTryHostsFallback(WindowsCapabilities.NativeDohSupported,needsRestore,token.IsCancellationRequested,
+        outcome.Outcome,win10FailCode,Program.Targets,permission==true)){
       Log("Windows 10: NRPT Plain DNS недоступен (порт 53 заблокирован или не поддерживается провайдером); пробую автоматический запасной режим hosts (DoH + TLS)...");
-      Title(()=>L.En?"Windows 10 fallback (hosts + DoH)...":"Режим Windows 10 (hosts + DoH)…");
+      ProgressTitle(()=>L.En?"Windows 10 fallback (hosts + DoH)...":"Режим Windows 10 (hosts + DoH)…");
       var altPlan=new ConflictResolutionPlan{EnableAltHosts=true};
       var altOutcome=await ConflictResolver.ExecuteAsync(altPlan,null,p.Servers,p.Template,token,p.Custom?null:p.Name);
-      LogEvent(L.T("Запасной режим hosts (Windows 10): ")+(altOutcome.Ok?L.T("активирован"):L.T("не удалось")),"Windows 10 AltHosts fallback: "+(altOutcome.Code??"UNKNOWN"),altOutcome.Ok?"OK":"WARN");
+      LogEvent(L.T("Запасной режим hosts (Windows 10): ")+(altOutcome.Ok?L.T("активирован"):L.T("не удалось")),"Windows 10 AltHosts fallback: "+(altOutcome.Code??"UNKNOWN")+(string.IsNullOrWhiteSpace(altOutcome.Message)?"":": "+altOutcome.Message),altOutcome.Ok?"OK":"WARN");
       if(altOutcome.Ok&&altOutcome.AltHostsActive){
        transitionOutcome="ALT_HOSTS_ACTIVE";
        history.Append("win10-alt-hosts","ALT_HOSTS_ACTIVE",true,p.Custom?"custom":p.Name);
        if(!IsDisposed){
         Wire.FlushResolverCache();
-        SetBusy(false);
         string directAlt=StatusFromOperation("resolve-conflicts",0,altOutcome.EngineJson);
         Present(directAlt??altOutcome.EngineJson);
         if(Program.EffectiveCore)NotifyIfAntigravityRunningAfterConnect();
        }
        return;
+      }else{
+       history.Append("win10-alt-hosts",altOutcome.Code??"ALT_HOSTS_FAILED",false,p.Custom?"custom":p.Name);
+       if(!string.IsNullOrWhiteSpace(altOutcome.Message))LogRawOnly("AltHosts fallback detail: "+altOutcome.Message);
       }
      }
     }else outcome=await assisted.Run(request,null,token);
@@ -484,20 +538,10 @@ namespace AGDNS {
     if(!outcome.Attempts.IsDefaultOrEmpty)foreach(var attempt in outcome.Attempts){bool isCust=CustomProfileStore.IsCustomId(attempt.Profile)||attempt.Profile==AppSettings.CustomProfileId;string safeProf=isCust?"custom":attempt.Profile;LogRawOnly("Connect candidate "+safeProf+": "+attempt.Code);if(!string.IsNullOrWhiteSpace(attempt.Detail)&&!isCust)LogRawOnly(attempt.Detail);}
     bool verified=outcome.Outcome==AssistedOutcome.NativeVerified||outcome.Outcome==AssistedOutcome.DisabledVerified;
     if(verified&&assistedBackend.LastSnapshot!=null) {
-     if(action=="restore"){
-      try{
-       var opRb=await Task.Run(()=>{
-        var ub=BrowserPolicyInjector.ReadUserBackup();
-        return ub!=null&&ub.OperaEntries.Count>0?BrowserPolicyInjector.RollbackOperaLocalState():null;
-       });
-       if(opRb!=null&&!IsDisposed){
-        LogEvent(L.T("Откат браузера: ")+CodeTable.Lookup(opRb.Code).Title,"Opera Local State rollback: "+opRb.Code+" "+(opRb.Detail??""),opRb.Ok?"OK":"WARN");
-       }
-      }catch{}
-      if(!IsDisposed){
-       var postInj=BrowserPolicyInjector.InspectStatus();
-       browserPendingRestart=postInj.PendingRestartBrowserIds.Length>0;
-      }
+     BrowserInjectResult userRestore=null;
+     if(windowSession.Interactive&&(action=="restore"||Program.BrowserScopeRemoved(outcome.Output))){
+      userRestore=await Task.Run(Program.RestoreUserBrowser);
+      if(IsDisposed)return;
      }
      using var snapshot=JsonDocument.Parse(assistedBackend.LastSnapshot.Output);
      using var operation=JsonDocument.Parse(string.IsNullOrWhiteSpace(outcome.Output)?"{}":outcome.Output);
@@ -510,7 +554,12 @@ namespace AGDNS {
       UpdateSummary();
      }
      if(outcome.Outcome==AssistedOutcome.DisabledVerified||outcome.Outcome==AssistedOutcome.NativeVerified)trustRevokedWhileActive=false;
-     if(outcome.Outcome==AssistedOutcome.DisabledVerified){try{await Task.Run(()=>ConflictResolver.RollbackUserBackup(onlyRestoreOnDisconnect:true));}catch{}}
+     bool userBackupOk=true;string userBackupErr=null;
+     if(outcome.Outcome==AssistedOutcome.DisabledVerified){
+      if(action=="restore")autoReserveRuntime.Stop();
+      try{userBackupOk=await Task.Run(()=>ConflictResolver.RollbackUserBackup(onlyRestoreOnDisconnect:true));}
+      catch(Exception ex){userBackupOk=false;userBackupErr=ex.GetType().Name+": "+ex.Message;}
+     }
      ConnectionOutcome(()=>ConnectionReplacementNote(outcome,DisplayProfile(request.Profile),L.En)?.Replace(AppSettings.CustomProfileId,settings.CustomName));
      if(outcome.Outcome==AssistedOutcome.NativeVerified&&assistedBackend.AddressPlan!=null) {
       var plan=assistedBackend.AddressPlan;
@@ -520,7 +569,15 @@ namespace AGDNS {
      }
      lastCode="";lastInstruction=null;lastFailureReason=null;
      string okTitle=CodeTable.Known(outcome.Code)?CodeTable.Lookup(outcome.Code).Title:outcome.Code;
-     LogEvent(okTitle,outcome.Code,"OK");
+     bool browserWarn=userRestore!=null&&(!userRestore.Ok||userRestore.RequiresClose||userRestore.DriftedKeysRetained.Length>0);
+     if(browserWarn||!userBackupOk){
+      string warning=FormatDisconnectRollbackWarning(browserWarn,!userBackupOk,L.En);
+      string detail="DNS: "+outcome.Code
+       +(browserWarn?" / Browser: "+userRestore.Code:"")
+       +(!userBackupOk?" / UserBackup: "+(userBackupErr??"RollbackUserBackup returned false"):"");
+      LogEvent(warning,detail,"WARN");
+      Detail(()=>warning);Notify(warning);
+     }else LogEvent(okTitle,outcome.Code,"OK");
      Wire.FlushResolverCache();
      if(outcome.Outcome==AssistedOutcome.NativeVerified&&Program.EffectiveCore)NotifyIfAntigravityRunningAfterConnect();
      _=RefreshSavedBrowserStatusAsync();
@@ -548,24 +605,39 @@ namespace AGDNS {
      }
     }
     if(outcome.Outcome==AssistedOutcome.DisabledVerified)Title(()=>L.T("Мост отключён"));
-    history.Append(repair?"repair":action,outcome.Code,verified,p.Custom?"custom":p.Name);
-   }catch(Exception e)when(!(e is OperationCanceledException)&&!IsDisposed&&IsHandleCreated){
+    history.Append(repair?"repair":action,outcome.Code,verified,p.Custom?"custom":p.Name,reasons:!verified?FormatAttemptReasons(outcome.Attempts):null);
+   }catch(OperationCanceledException)when(!IsDisposed){
+    InvalidateNetworkEvidence();ScheduleStatusResync();
+    Detail(()=>L.T("Операция отменена"));
+   }catch(Exception e)when(!IsDisposed&&IsHandleCreated){
     // Windows may already have been changed: once busy is cleared, read the real state back instead of keeping the state from before the operation.
     Log("Операция прервана ошибкой: "+e.GetType().Name);BeginInvoke(new Action(()=>{_=RefreshStatus();}));throw;
    }finally {
+    assistedBackend.Progress=null;
     PerfLog.Mark("mutate "+action+" end ("+transitionOutcome+", "+transition.ElapsedMilliseconds+" ms)");if(!IsDisposed)LogRawOnly("Transition "+transitionPhase+" completed ms="+(transition.ElapsedMilliseconds-phaseStarted)+"; totalMs="+transition.ElapsedMilliseconds+" outcome="+transitionOutcome);
-    if(!IsDisposed){SetBusy(false);if(action=="enable"&&healthSched!=null&&!assisted.ManualOff&&!assisted.RecoveryPending)healthSched.Trigger(HealthTrigger.Manual);}
+    if(!IsDisposed){SetBusy(false);if(action=="enable"&&!altHostsActive&&healthSched!=null&&!assisted.ManualOff&&!assisted.RecoveryPending)healthSched.Trigger(HealthTrigger.Manual);}
    }
   }
+  int restartHintSerial=-1;
+  DateTime restartHintUntil;
+  internal static string FormatDisconnectRollbackWarning(bool browserWarn,bool userBackupWarn,bool english) {
+   if(browserWarn&&userBackupWarn)return english?"Browser and user settings rollback incomplete. Check browser and proxy/Zapret settings.":"Откат браузера и пользовательских настроек не завершён. Проверьте настройки браузера и прокси/Zapret.";
+   if(browserWarn)return english?"Browser rollback incomplete. Check browser settings.":"Откат браузера не завершён. Проверьте настройки браузера.";
+   return english?"User settings rollback incomplete. Check proxy/Zapret settings and conflict-user-backup.json.":"Откат пользовательских настроек не завершён. Проверьте настройки прокси/Zapret и conflict-user-backup.json.";
+  }
+  static string RestartHint()=>L.En?"Restart Antigravity to use the new DNS":"Перезапустите Antigravity для смены DNS";
   void NotifyIfAntigravityRunningAfterConnect() {
    if(!windowSession.Interactive||IsDisposed)return;
+   int serial=opSerial;
    _=Task.Run(()=>{
     try{
      var procs=PatcherNativeIo.FindRunningAntigravityProcesses(null,null,includeHostWide:true);
      if(procs.Count==0||IsDisposed||!IsHandleCreated)return;
      string names=string.Join(", ",procs.Select(x=>x.Name).Distinct(StringComparer.OrdinalIgnoreCase).Take(4));
      BeginInvoke(new Action(()=>{
-      if(IsDisposed)return;
+      if(IsDisposed||serial!=opSerial||(!isActive&&!altHostsActive))return;
+      restartHintSerial=serial;restartHintUntil=DateTime.UtcNow.AddMinutes(2);
+      UpdateDetailsText();Notify(RestartHint());
       LogEvent(
        L.F("Antigravity уже запущен ({0} проц.) — перезапустите его, чтобы сбросить старые DNS/gRPC-соединения.",procs.Count),
        "Running Antigravity detected after connect ("+procs.Count+": "+names+") — restart Antigravity to drop stale TCP/HTTP2/gRPC/DNS sockets.",

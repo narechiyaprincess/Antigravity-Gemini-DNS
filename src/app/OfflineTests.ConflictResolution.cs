@@ -44,11 +44,11 @@ namespace AGDNS {
      Proxy=new ProxyState{WinInetEnabled=true,ProxyServer="127.0.0.1:59999",IsLoopback=true,LoopbackReachable=false}
     };
     var report=ConflictResolver.Scan(blockedInput);
-    Check(report.HasBlocking&&report.HasGpoBlock&&report.HasAltHostsCandidate&&report.CanResolveStale&&report.CanResolveNrpt&&!report.CanResolveFirewall&&report.CanResolveProxy&&report.Items.Any(i=>i.Id=="firewall-explicit-block"&&i.Severity==ConflictSeverity.HardPolicy),
+    Check(report.HasBlocking&&report.HasGpoBlock&&!report.HasAltHostsCandidate&&report.CanResolveStale&&report.CanResolveNrpt&&!report.CanResolveFirewall&&report.CanResolveProxy&&report.Items.Any(i=>i.Id=="firewall-explicit-block"&&i.Severity==ConflictSeverity.HardPolicy),
      "conflict scan: flags GPO, AG Unlocker, explicit Firewall block as HardPolicy (never auto-disabled), Amnezia KillSwitch, and dead local proxy");
     var def=ConflictResolver.DefaultPlan(report);
-    Check(def.ResolveStale&&def.ResolveNrpt&&!def.ResolveFirewall&&def.CleanDeadProxy&&def.EnableAltHosts&&!def.PermanentCleanup,
-     "default plan enables safe targeted fixes + AltHosts for GPO without attempting to disable explicit firewall block rules");
+    Check(def.ResolveStale&&def.ResolveNrpt&&!def.ResolveFirewall&&def.CleanDeadProxy&&!def.EnableAltHosts&&!def.PermanentCleanup,
+     "default plan enables safe targeted fixes without AltHosts for GPO without attempting to disable explicit firewall block rules");
 
     var defaultBlockReport=ConflictResolver.Scan(new ConflictScanInput{
      Targets=new[]{"daily-cloudcode-pa.googleapis.com"},
@@ -609,7 +609,7 @@ namespace AGDNS {
           LiveAssistedBackend.SnapshotDohSupported(new AssistedSnapshot("net","rev","base","Absent",false,false,"{}")),
      "rc1-02: LiveAssistedBackend.SnapshotDohSupported detects explicit DohSupported=false while staying compatible with legacy snapshots");
     {
-     var cands=new[]{new Candidate{Server="193.233.112.67",PlainValidated=true,DohTlsV6="TLS_OK_HTTP_404",TargetAnswers=new Dictionary<string,string[]>{{"daily-cloudcode-pa.googleapis.com",new[]{"142.250.74.78"}}},TargetAAAA=Array.Empty<string>(),TargetAnswersV6=new Dictionary<string,string[]>{{"daily-cloudcode-pa.googleapis.com",new[]{"2a12:bec4::2"}}}}};
+     var cands=new[]{new Candidate{Server="193.233.112.67",PlainValidated=true,DohTlsV6="TLS_OK_HTTP_404",TargetAnswers=new Dictionary<string,string[]>{{"daily-cloudcode-pa.googleapis.com",new[]{"142.250.74.78"}}},TargetValidatedAddresses=new Dictionary<string,string[]>{{"daily-cloudcode-pa.googleapis.com",new[]{"142.250.74.78"}}},TargetAAAA=Array.Empty<string>(),TargetAnswersV6=new Dictionary<string,string[]>{{"daily-cloudcode-pa.googleapis.com",new[]{"2a12:bec4::2"}}},TargetValidatedAddressesV6=new Dictionary<string,string[]>{{"daily-cloudcode-pa.googleapis.com",new[]{"2a12:bec4::2"}}}}};
      var dests=LiveAssistedBackend.PreparedRouteDestinations(new[]{"193.233.112.67"},cands,usePlain:true);
      Check(dests.Contains("193.233.112.67")&&dests.Contains("142.250.74.78")&&dests.Contains("2a12:bec4::2"),
       "rc1-02: PreparedRouteDestinations includes IPv6 TargetAnswersV6 fallback and plain DNS pins");

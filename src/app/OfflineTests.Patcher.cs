@@ -153,6 +153,11 @@ namespace AGDNS {
      var execOpts = new PatchExecutionOptions {
       FixtureRoot = fx, VaultRoot = vault, IncludeHostPaths = false, Catalog = scanOpts.Catalog
      };
+     var dryReparse = PatchExecutor.PreviewDryRun(PatchTargetId.AntigravityIde, "fixture-js-reparse", execOpts);
+     Check(!dryReparse.Success &&
+           dryReparse.ReasonCode == PatcherCodes.SymlinkOrReparseRejected,
+      "patcher reparse: PreviewDryRun refuses NTFS junction with REPARSE_POINT_REJECTED");
+
      var applyReparse = PatchExecutor.Apply(PatchTargetId.AntigravityIde, "fixture-js-reparse", null, execOpts);
      Check(!applyReparse.Success &&
            applyReparse.ReasonCode == PatcherCodes.SymlinkOrReparseRejected &&
@@ -489,6 +494,46 @@ namespace AGDNS {
        "O3-04: Restore heals crash-after-replace to the exact vault original");
      }
 
+     // 7c2 (1.2.5 T5/R-P5): partial state after crash between replace and journal commit has one explicit GUI action
+     // «Восстановить частичный патч» that uses the ordinary Restore route and heals to the vault original.
+     {
+      string fx7e = Path.Combine(root, "t07e-partial-ui");
+      string vault7e = Path.Combine(root, "v07e");
+      string p7e = Path.Combine(root, "p07e");
+      string agy7e = Path.Combine(fx7e, "agy", "agy.exe");
+      Directory.CreateDirectory(Path.GetDirectoryName(agy7e));
+      File.WriteAllBytes(agy7e, orig);
+      var cat7e = new PatchRuleCatalog(new[] { rule });
+      var crash7e = new PatchExecutionOptions {
+       FixtureRoot = fx7e, VaultRoot = vault7e, PendingRoot = p7e, IncludeHostPaths = false, Catalog = cat7e,
+       AfterReplaceBeforeCommitTestHook = (_, _) => throw new IOException("Simulated crash after replace")
+      };
+      var res7e = PatchExecutor.Apply(PatchTargetId.CliAgy, "agy-rec-test", origSha, crash7e);
+      var scan7e = PatchScanner.ScanTarget(PatchTargetId.CliAgy, new PatchScanOptions { FixtureRoot = fx7e, VaultRoot = vault7e, PendingRoot = p7e, IncludeHostPaths = false, Catalog = cat7e });
+      Check(!res7e.Success && scan7e.State == PatchState.RecoveryNeeded && scan7e.ReasonCode == PatcherCodes.PartialPatchDetected && scan7e.CanRestore,
+       "1.2.5 T5: crash between replace and CAS leaves a restorable PartialPatchDetected state");
+      bool prevLang7e = L.En;
+      try {
+       L.En = false;
+       using var form7e = new MainForm(true);
+       form7e.Show(); System.Windows.Forms.Application.DoEvents();
+       form7e.SelectTab(2); System.Windows.Forms.Application.DoEvents();
+       form7e.PatchTestScanOptions = new PatchScanOptions { FixtureRoot = fx7e, VaultRoot = vault7e, PendingRoot = p7e, IncludeHostPaths = false, AllowScanCache = false, Catalog = cat7e };
+       form7e.PatchTestExecOptions = new PatchExecutionOptions { FixtureRoot = fx7e, VaultRoot = vault7e, PendingRoot = p7e, IncludeHostPaths = false, AllowElevation = false, Catalog = cat7e };
+       form7e.PatchTestConfirmHandler = (_, __) => true;
+       form7e.PatchTestRunningProcsHandler = _ => new List<PatcherNativeIo.RunningAntigravityProcess>();
+       form7e.SelectPatchTargetForTest(PatchTargetId.CliAgy);
+       form7e.RunPatchScanTargetForTestAsync(PatchTargetId.CliAgy, allowScanCache: false).GetAwaiter().GetResult();
+       System.Windows.Forms.Application.DoEvents();
+       Check(form7e.PatchRestoreTextForTest == L.T("Восстановить частичный патч") && form7e.PatchRestoreEnabledForTest,
+        "1.2.5 T5: GUI exposes the single «Восстановить частичный патч» action for PartialPatchDetected");
+       form7e.RunPatchRestoreForTestAsync().GetAwaiter().GetResult();
+       System.Windows.Forms.Application.DoEvents();
+       Check(File.ReadAllBytes(agy7e).SequenceEqual(orig) && form7e.PatchStatusForTest(PatchTargetId.CliAgy)?.State == PatchState.Unpatched,
+        "1.2.5 T5: the partial-patch GUI action restores byte-exact vault original through the ordinary Restore route");
+      } finally { L.En = prevLang7e; }
+     }
+
      // 7d (O3-05): locked target surfaces on dry-run; rename/replace after the plan makes it unapplyable.
      {
       string fx7d = Path.Combine(root, "t07d-locked-replace");
@@ -556,11 +601,16 @@ namespace AGDNS {
      Check(scan.State == PatchState.StaleAfterUpdate && scan.ReasonCode == PatcherCodes.StaleAfterUpdate,
       "patcher stale-after-update: Scan detects externally updated build");
 
+     string origShaOr(PatchTargetStatus s) => s.StaleVaultBackupSha256 ?? "";
      var restoreRefused = PatchExecutor.Restore(PatchTargetId.CliAgy, execOpts);
      Check(!restoreRefused.Success &&
            restoreRefused.ReasonCode == PatcherCodes.StaleAfterUpdate &&
            File.ReadAllBytes(agyPath).SequenceEqual(v2),
       "patcher stale-after-update: Restore refuses STALE_AFTER_UPDATE and preserves updated build");
+     Check(restoreRefused.Message.Contains("AGDNS") && restoreRefused.Message.Contains(vault) && restoreRefused.Message.Contains(origShaOr(scan)) &&
+           restoreRefused.Message.Contains(L.T("Пересканировать сборку")) &&
+           restoreRefused.Message.Contains(L.T("Старый файл не подставляется в новую сборку. Скопируйте оригинал вручную из vault при необходимости или нажмите «Пересканировать сборку» для нового плана.")),
+      "1.2.5 T5/R-P4: STALE_AFTER_UPDATE explains the valid old vault original, its path and the rescan action");
     }
 
     // 10. Vault CAS mismatch refusal (backup tampering + concurrent journal generation mismatch).
@@ -657,10 +707,14 @@ namespace AGDNS {
        "patcher latch: admitted apply still refuses a different operation");
       PatcherPendingLatch.Clear(other,pendingRoot);
       execOpts.AdmittedReceipt=session;
+      execOpts.ExpectedCopyPlan=new Dictionary<string,(string Sha256,string Version,string RuleId)>(StringComparer.OrdinalIgnoreCase){
+       [Path.GetFullPath(idePath)]=(PatcherNativeIo.ComputeSha256Safe(idePath),null,"ide-cli-rule")
+      };
       var admittedApply=PatchExecutor.Apply(PatchTargetId.AntigravityIde,"ide-cli-rule",null,execOpts);
       Check(admittedApply.Success&&File.ReadAllText(idePath).Contains("'ready'"),"patcher apply progresses through its own held receipt");
       session.Finish(0,admittedApply);
       execOpts.AdmittedReceipt=null;
+      execOpts.ExpectedCopyPlan=null;
      }
      Check(PatcherPendingLatch.Inspect(pendingRoot, journal.ReceiptsDirectory, now) == PatcherPendingLatch.LatchState.None,
       "patcher latch: terminal receipt retires marker cleanly");
@@ -939,7 +993,7 @@ namespace AGDNS {
      string fx = Path.Combine(root, "t15-custom-path");
      string vault = Path.Combine(root, "v15");
      string primaryAgy = Path.Combine(fx, ".gemini", "bin", "agy.exe");
-     string customDir = Path.Combine(root, "custom-agy-dir");
+     string customDir = Path.Combine(fx, "custom-agy-dir");
      string customAgy = Path.Combine(customDir, "agy.exe");
      Directory.CreateDirectory(Path.GetDirectoryName(primaryAgy));
      Directory.CreateDirectory(customDir);
@@ -1173,18 +1227,22 @@ namespace AGDNS {
       L.En = savedEn;
      }
     }
-    // 19. Elevated CLI argument builder emits --patcher-elevated-* and passes PatcherCli.Validate.
-    {
-     string opId = Guid.NewGuid().ToString("N");
-     var notAfter = DateTimeOffset.UtcNow.AddSeconds(30);
-     string applyArgs = PatchExecutor.BuildElevatedArgs("patcher-apply", PatchTargetId.CliAgy, "agy-cli-eligibility-x64", new string('a', 64), @"C:\Program Files\agy\agy.exe", opId, notAfter, @"C:\ProgramData\vault", @"C:\Users\u\pending");
-     Check(applyArgs.StartsWith("--patcher-elevated-apply ", StringComparison.Ordinal), "patcher elevated args: apply uses --patcher-elevated-apply");
-     string restoreArgs = PatchExecutor.BuildElevatedArgs("patcher-restore", PatchTargetId.CliAgy, null, null, @"C:\Program Files\agy\agy.exe", opId, notAfter, @"C:\ProgramData\vault", @"C:\Users\u\pending");
-     Check(restoreArgs.StartsWith("--patcher-elevated-restore ", StringComparison.Ordinal), "patcher elevated args: restore uses --patcher-elevated-restore");
-     PatcherCli.Validate(new[] { "--patcher-elevated-apply", "CliAgy", "--operation-id", opId, "--not-after-ms", "123456", "--rule", "agy-cli-eligibility-x64" });
-     PatcherCli.Validate(new[] { "--patcher-elevated-restore", "CliAgy", "--operation-id", opId, "--not-after-ms", "123456" });
-     Check(true, "patcher elevated args: PatcherCli.Validate accepts both elevated commands");
-    }
+     // 19. Elevated CLI argument builder emits --patcher-elevated-* with --plan-sha256 + --owner-sid and passes PatcherCli.Validate.
+     {
+      string opId = Guid.NewGuid().ToString("N");
+      string planSha = new string('b', 64);
+      string ownerSid = PatcherApprovedPlanStore.CurrentOwnerSid();
+      var notAfter = DateTimeOffset.UtcNow.AddSeconds(30);
+      string applyArgs = PatchExecutor.BuildElevatedArgs("patcher-apply", PatchTargetId.CliAgy, "agy-cli-eligibility-x64", new string('a', 64), @"C:\Program Files\agy\agy.exe", opId, notAfter, @"C:\ProgramData\vault", @"C:\Users\u\pending", planSha256: planSha, ownerSid: ownerSid);
+      Check(applyArgs.StartsWith("--patcher-elevated-apply ", StringComparison.Ordinal) && applyArgs.Contains("--plan-sha256 " + planSha, StringComparison.Ordinal) && applyArgs.Contains("--owner-sid " + ownerSid, StringComparison.Ordinal), "patcher elevated args: apply uses --patcher-elevated-apply with --plan-sha256 and --owner-sid");
+      string restoreArgs = PatchExecutor.BuildElevatedArgs("patcher-restore", PatchTargetId.CliAgy, null, null, @"C:\Program Files\agy\agy.exe", opId, notAfter, @"C:\ProgramData\vault", @"C:\Users\u\pending", planSha256: planSha, ownerSid: ownerSid);
+      Check(restoreArgs.StartsWith("--patcher-elevated-restore ", StringComparison.Ordinal) && restoreArgs.Contains("--plan-sha256 " + planSha, StringComparison.Ordinal) && restoreArgs.Contains("--owner-sid " + ownerSid, StringComparison.Ordinal), "patcher elevated args: restore uses --patcher-elevated-restore with --plan-sha256 and --owner-sid");
+      PatcherCli.Validate(new[] { "--patcher-elevated-apply", "CliAgy", "--operation-id", opId, "--not-after-ms", "123456", "--rule", "agy-cli-eligibility-x64", "--plan-sha256", planSha, "--owner-sid", ownerSid });
+      PatcherCli.Validate(new[] { "--patcher-elevated-restore", "CliAgy", "--operation-id", opId, "--not-after-ms", "123456", "--plan-sha256", planSha, "--owner-sid", ownerSid });
+      bool rejectedMissingPlan = false;
+      try { PatcherCli.Validate(new[] { "--patcher-elevated-apply", "CliAgy", "--operation-id", opId, "--not-after-ms", "123456", "--rule", "agy-cli-eligibility-x64" }); } catch (ArgumentException) { rejectedMissingPlan = true; }
+      Check(rejectedMissingPlan, "patcher elevated args: PatcherCli.Validate accepts complete elevated commands and refuses missing --plan-sha256/--owner-sid");
+     }
     // 20. Stale Restored v1 vault entry does not overwrite updated v2 binary when external .bak exists.
     {
      string fx = Path.Combine(root, "t20-stale-restored");
@@ -1577,8 +1635,15 @@ namespace AGDNS {
       File.WriteAllText(Path.Combine(fx26, ".gemini", "bin", "agy.version.json"), "{\"version\":\"1.5.23\"}");
       File.WriteAllBytes(copy2, agyPe25);
       var j26 = new PatchJournal(vault26);
-      using (var rec1 = PatcherPendingLatch.ReceiptSession.Begin(Guid.NewGuid().ToString("N"), "patcher-apply", j26, pend26)) {
-       var noSyncOpts = new PatchExecutionOptions { FixtureRoot = fx26, VaultRoot = vault26, PendingRoot = pend26, ReceiptRoot = j26.ReceiptsDirectory, IncludeHostPaths = false, AllowElevation = false, AdmittedReceipt = rec1, SyncAdditionalCopies = false };
+      string sha26 = PatcherNativeIo.Sha256Hex(agyPe25);
+      using (var rec1 = PatcherPendingLatch.ReceiptSession.Begin(Guid.NewGuid().ToString("N"), "patcher-apply", j26, pend26, PatchTargetId.CliAgy)) {
+       var noSyncOpts = new PatchExecutionOptions {
+        FixtureRoot = fx26, VaultRoot = vault26, PendingRoot = pend26, ReceiptRoot = j26.ReceiptsDirectory,
+        IncludeHostPaths = false, AllowElevation = false, AdmittedReceipt = rec1, SyncAdditionalCopies = false,
+        ExpectedCopyPlan = new Dictionary<string, (string Sha256, string Version, string RuleId)>(StringComparer.OrdinalIgnoreCase) {
+         [Path.GetFullPath(copy1)] = (sha26, "1.5.23", "agy-cli-eligibility-x64")
+        }
+       };
        var rNoSync = PatchExecutor.Apply(PatchTargetId.CliAgy, "agy-cli-eligibility-x64", null, noSyncOpts);
        Check(rNoSync.Success &&
              !PatchRuleEvaluator.Evaluate(PatchRuleCatalog.BuiltIn.Find("agy-cli-eligibility-x64"), File.ReadAllBytes(copy2), "1.5.23").IsAlreadyPatched,
@@ -1587,8 +1652,15 @@ namespace AGDNS {
       }
       Check(PatchExecutor.Restore(PatchTargetId.CliAgy, new PatchExecutionOptions { FixtureRoot = fx26, VaultRoot = vault26, IncludeHostPaths = false, AllowElevation = false }).Success,
        "IMP-04: reset copy1 before SyncAdditionalCopies=true test");
-      using (var rec2 = PatcherPendingLatch.ReceiptSession.Begin(Guid.NewGuid().ToString("N"), "patcher-apply", j26, pend26)) {
-       var syncOpts = new PatchExecutionOptions { FixtureRoot = fx26, VaultRoot = vault26, PendingRoot = pend26, ReceiptRoot = j26.ReceiptsDirectory, IncludeHostPaths = false, AllowElevation = false, AdmittedReceipt = rec2, SyncAdditionalCopies = true };
+      using (var rec2 = PatcherPendingLatch.ReceiptSession.Begin(Guid.NewGuid().ToString("N"), "patcher-apply", j26, pend26, PatchTargetId.CliAgy)) {
+       var syncOpts = new PatchExecutionOptions {
+        FixtureRoot = fx26, VaultRoot = vault26, PendingRoot = pend26, ReceiptRoot = j26.ReceiptsDirectory,
+        IncludeHostPaths = false, AllowElevation = false, AdmittedReceipt = rec2, SyncAdditionalCopies = true,
+        ExpectedCopyPlan = new Dictionary<string, (string Sha256, string Version, string RuleId)>(StringComparer.OrdinalIgnoreCase) {
+         [Path.GetFullPath(copy1)] = (sha26, "1.5.23", "agy-cli-eligibility-x64"),
+         [Path.GetFullPath(copy2)] = (sha26, "1.5.23", "agy-cli-eligibility-x64")
+        }
+       };
        var rSync = PatchExecutor.Apply(PatchTargetId.CliAgy, "agy-cli-eligibility-x64", null, syncOpts);
        Check(rSync.Success && rSync.CopyResults.Length == 2 && rSync.CopyResults.All(c => c.Success && c.ResultingState == PatchState.Patched) &&
              PatchRuleEvaluator.Evaluate(PatchRuleCatalog.BuiltIn.Find("agy-cli-eligibility-x64"), File.ReadAllBytes(copy2), "1.5.23").IsAlreadyPatched,
@@ -1653,13 +1725,14 @@ namespace AGDNS {
              driftEval.Note.Contains("3/4") && driftEval.Note.Contains("agy-validate-onboard-x64"),
         "STAB-P2-03: Partial site drift fails closed and reports exact 3/4 matched + drifted site id");
 
-       // 27d. Open-ended MaxVersion forward compatibility: v3.1.0 with matching anchor is accepted; v0.9.0 & null fail closed.
+       // 27d. R-P2 explicit MaxVersion policy: inside the verified line (1.5.25) matches, future major 3.1.0 fails closed, low/null fail closed.
+       var vInEval = PatchRuleEvaluator.Evaluate(PatchRuleCatalog.BuiltIn.Find("agy-cli-eligibility-x64"), agyPe25, "1.5.25");
        var v3Eval = PatchRuleEvaluator.Evaluate(PatchRuleCatalog.BuiltIn.Find("agy-cli-eligibility-x64"), agyPe25, "3.1.0");
        var vLowEval = PatchRuleEvaluator.Evaluate(PatchRuleCatalog.BuiltIn.Find("agy-cli-eligibility-x64"), agyPe25, "0.9.0");
        var vNullEval = PatchRuleEvaluator.Evaluate(PatchRuleCatalog.BuiltIn.Find("agy-cli-eligibility-x64"), agyPe25, null);
-       Check(v3Eval.Compatible && !vLowEval.Compatible && vLowEval.ReasonCode == PatcherCodes.VersionMismatch &&
+       Check(vInEval.Compatible && !v3Eval.Compatible && v3Eval.ReasonCode == PatcherCodes.VersionMismatch && !vLowEval.Compatible && vLowEval.ReasonCode == PatcherCodes.VersionMismatch &&
              !vNullEval.Compatible && vNullEval.ReasonCode == PatcherCodes.UnknownVersion,
-        "STAB-P2-04: Built-in rules accept future major versions when anchors match, while enforcing MinVersion and non-null version");
+        "STAB-P2-04: Built-in rules enforce explicit MaxVersion (future major 3.1.0 fails closed), MinVersion and non-null version");
 
        // 27e. STALE_AFTER_UPDATE backup honesty & updated+externally-patched classification
        string agy27 = Path.Combine(fx27, "agy", "bin", "agy.exe");
@@ -1909,9 +1982,14 @@ namespace AGDNS {
        string op30 = Guid.NewGuid().ToString("N");
        var na30 = DateTimeOffset.UtcNow.AddMinutes(2);
        PatcherPendingLatch.Mark(op30, "patcher-apply", na30, pend30, targetId: PatchTargetId.CliAgy);
-       using (var rec30 = PatcherPendingLatch.ReceiptSession.Begin(op30, "patcher-apply", j30, pend30)) {
+       using (var rec30 = PatcherPendingLatch.ReceiptSession.Begin(op30, "patcher-apply", j30, pend30, PatchTargetId.CliAgy)) {
+        string sha30 = PatcherNativeIo.Sha256Hex(agyPe1525);
+        var plan30 = new Dictionary<string, (string Sha256, string Version, string RuleId)>(StringComparer.OrdinalIgnoreCase) {
+         [Path.GetFullPath(agy30Local)] = (sha30, "1.5.25", "agy-cli-eligibility-1525-x64"),
+         [Path.GetFullPath(agy30Hub)] = (sha30, "1.5.25", "agy-cli-eligibility-1525-x64")
+        };
         var elevSyncRes = PatchExecutor.Apply(PatchTargetId.CliAgy, "agy-cli-eligibility-1525-x64", null,
-         new PatchExecutionOptions { FixtureRoot = fx30, VaultRoot = vault30, PendingRoot = pend30, ReceiptRoot = j30.ReceiptsDirectory, IncludeHostPaths = false, AllowElevation = false, AdmittedReceipt = rec30, SyncAdditionalCopies = true });
+         new PatchExecutionOptions { FixtureRoot = fx30, VaultRoot = vault30, PendingRoot = pend30, ReceiptRoot = j30.ReceiptsDirectory, IncludeHostPaths = false, AllowElevation = false, AdmittedReceipt = rec30, SyncAdditionalCopies = true, ExpectedCopyPlan = plan30 });
         Check(elevSyncRes.Success && elevSyncRes.CopyResults.Length == 2 && elevSyncRes.CopyResults.All(c => c.Success && c.ResultingState == PatchState.Patched),
          $"patcher-elev-sync: WithSiblingOverride preserves AdmittedReceipt across sibling copy without PATCHER_OPERATION_IN_PROGRESS (ok={elevSyncRes.Success}, code={elevSyncRes.ReasonCode})");
         rec30.Finish(elevSyncRes.Success ? 0 : 1, elevSyncRes);
@@ -2214,9 +2292,10 @@ namespace AGDNS {
           var st245After = PatchScanner.ScanTarget(PatchTargetId.Antigravity, scanOpts34);
           var restore245 = PatchExecutor.Restore(PatchTargetId.Antigravity, execOpts34);
           Check(st245.State == PatchState.Unpatched && dry245.Success && dry245.RuleId == "antigravity-ls-field-rename" && dry245.Hunks.Length == 2 &&
-                apply245.Success && st245After.State == PatchState.Patched && st245After.ActiveRuleId == "antigravity-ls-field-rename" &&
+                apply245.Success && apply245.ResultingState == PatchState.PartialPatched && apply245.ReasonCode == PatcherCodes.PartialPatchApplied &&
+                st245After.State == PatchState.PartialPatched && st245After.ReasonCode == PatcherCodes.PartialPatchApplied && st245After.CanRestore && st245After.ActiveRuleId == "antigravity-ls-field-rename" &&
                 restore245.Success && File.ReadAllBytes(ls34Path).SequenceEqual(pe245Drift),
-           "1241-future: drifted 2.45.0 auto-selects universal field-rename ahead of legacy 240, applies, scans Patched, and restores");
+           "1241-future (R-P1): drifted 2.45.0 auto-selects universal field-rename ahead of legacy 240, applies as partial success, scans PartialPatched, and restores");
 
           // Globbed ARM64 language_server_windows_arm64.exe discovery + universal field-rename end-to-end!
           string fxArm = Path.Combine(root, "fx34-ls-arm64");
@@ -2266,11 +2345,99 @@ namespace AGDNS {
           var apAgyFull = PatchExecutor.Apply(PatchTargetId.CliAgy, dryAgyFull.RuleId, stAgyFull0.CurrentSha256, execAgy31);
           var stAgyFull1 = PatchScanner.ScanTarget(PatchTargetId.CliAgy, scanAgy31);
           var rsAgyFull = PatchExecutor.Restore(PatchTargetId.CliAgy, execAgy31);
-          Check(stAgyFull0.State == PatchState.Unpatched && dryAgyFull.Success && dryAgyFull.RuleId == "agy-cli-region-1530-x64" && dryAgyFull.Hunks.Length == 7 &&
-                apAgyFull.Success && stAgyFull1.State == PatchState.Patched && stAgyFull1.ActiveRuleId == "agy-cli-region-1530-x64" &&
-                stAgyFull1.AdditionalCopies.All(c => c.State == PatchState.Patched) &&
-                rsAgyFull.Success && File.ReadAllBytes(agyHub).SequenceEqual(peAgyFull),
-           "1241-agy: 1.5.31 auto-selects agy-cli-region-1530-x64 (5 code + field rename), syncs twin copy, and restores cleanly");
+           Check(stAgyFull0.State == PatchState.Unpatched && dryAgyFull.Success && dryAgyFull.RuleId == "agy-cli-region-1530-x64" && dryAgyFull.Hunks.Length == 7 &&
+                 apAgyFull.Success && stAgyFull1.State == PatchState.Patched && stAgyFull1.ActiveRuleId == "agy-cli-region-1530-x64" &&
+                 stAgyFull1.AdditionalCopies.All(c => c.State == PatchState.Patched) &&
+                 rsAgyFull.Success && File.ReadAllBytes(agyHub).SequenceEqual(peAgyFull),
+            "1241-agy: 1.5.31 auto-selects agy-cli-region-1530-x64 (5 code + field rename), syncs twin copy, and restores cleanly");
+
+           // 1.2.5 agy 1.6.4+: 4-byte Go alignment NOP (0F 1F 40 00) before test rcx, rcx in agy-eligibility-x64.
+           // Must match agy-cli-region-1530-x64 uniquely (never falling back to field-rename), reject duplicates,
+           // sync twin 1.5.30 (primary variant) + 1.6.4 (rcx-nop4 variant) together, handle stale 1.6.1 backup, and restore byte-for-byte.
+           byte[] agySite1Nop4 = Convert.FromHexString("4885C00F85090300000F1F40004885C90F84F4020000807908000F85EA020000488B9424");
+           byte[] agy164Site2 = Convert.FromHexString("4885C90F84D0010000807908000F85C60100004889C8E8");
+           byte[] agy164Site3 = Convert.FromHexString("807808007410488B44241000000048894460488B4C241800000048894C68");
+           byte[] agy164Site4 = Convert.FromHexString("48894810488D0D112233444889484848895050C9C331C0C9C3");
+           byte[] agy164Site5 = Convert.FromHexString("488D0511223344E855667788C6809800000001488D0D99AABBCC48894848");
+           byte[] peAgy164 = BuildPe64Ft(agySite1Nop4, agy164Site2, agy164Site3, agy164Site4, agy164Site5, lsField241);
+           var ev164 = PatchRuleEvaluator.Evaluate(agyFullRule, peAgy164, "1.6.4");
+           var ev164Dup = PatchRuleEvaluator.Evaluate(agyFullRule, BuildPe64Ft(agySite1Nop4, agySite1Nop4, agy164Site2, agy164Site3, agy164Site4, agy164Site5, lsField241), "1.6.4");
+           Check(ev164.Compatible && ev164.Edits.Length == 7 &&
+                 PatchRuleEvaluator.Evaluate(agyFullRule, ev164.PredictedBytes, "1.6.4").IsAlreadyPatched &&
+                 !ev164Dup.Compatible && ev164Dup.ReasonCode == PatcherCodes.AmbiguousMatch &&
+                 agyFieldRule.DisplayName.Length <= 32 && agyFieldRule.DisplayNameEn.Length <= 32 &&
+                 lsFieldRule.DisplayName.Length <= 32 && lsFieldRule.DisplayNameEn.Length <= 32,
+            "125-AGY-164: rcx-nop4 matches uniquely on agy 1.6.4, rejects duplicate as AmbiguousMatch, and fallback labels stay concise");
+
+           // Verify all canonical Go x86-64 alignment NOP lengths (1..8 bytes) match agy-cli-region-1530-x64 uniquely,
+           // and legacy superseded rule agy-cli-eligibility-1530-x64 remains unexpanded.
+           string[] goNops = { "90", "6690", "0F1F00", "0F1F4000", "0F1F440000", "660F1F440000", "0F1F8000000000", "0F1F840000000000" };
+           bool allNopsPass = true;
+           foreach (string nopHex in goNops) {
+            byte[] s1 = Convert.FromHexString("4885C00F8509030000" + nopHex + "4885C90F84F4020000807908000F85EA020000488B9424");
+            byte[] peN = BuildPe64Ft(s1, agy164Site2, agy164Site3, agy164Site4, agy164Site5, lsField241);
+            var evN = PatchRuleEvaluator.Evaluate(agyFullRule, peN, "1.6.9");
+            if (!evN.Compatible || evN.Edits.Length != 7 || !PatchRuleEvaluator.Evaluate(agyFullRule, evN.PredictedBytes, "1.6.9").IsAlreadyPatched) {
+             allNopsPass = false;
+            }
+           }
+           var legacyAgyRule = PatchRuleCatalog.BuiltIn.Find("agy-cli-eligibility-1530-x64");
+           bool legacyClean = legacyAgyRule != null && legacyAgyRule.ByteSites[0].AlternativeSites.All(a => !a.VariantId.StartsWith("rcx-nop", StringComparison.Ordinal));
+           Check(allNopsPass && legacyClean,
+            "125-AGY-NOPS: Go alignment NOP variants rcx-nop1..nop8 match uniquely on 1.6.x and legacy rule stays clean");
+
+           // De-elevated signed CLI version probe rejects invalid/non-agy/unsigned paths cleanly and rejects null token.
+           string dummyNonAgy = Path.Combine(root, "fake-tool.exe");
+           File.WriteAllBytes(dummyNonAgy, new byte[] { 0x4D, 0x5A, 0x00, 0x00 });
+           string dummyAgyUnsigned = Path.Combine(root, "deelev-test", "agy.exe");
+           Directory.CreateDirectory(Path.GetDirectoryName(dummyAgyUnsigned));
+           File.WriteAllBytes(dummyAgyUnsigned, new byte[] { 0x4D, 0x5A, 0x00, 0x00 });
+           Check(PatchScanner.TryRunDeElevatedSignedCliVersion(null) == null &&
+                 PatchScanner.TryRunDeElevatedSignedCliVersion(dummyNonAgy) == null &&
+                 PatchScanner.TryRunDeElevatedSignedCliVersion(dummyAgyUnsigned) == null &&
+                 !PatchScanner.VerifyTokenIsNonElevatedMedium(IntPtr.Zero, true, true),
+            "125-DEELEV: de-elevated probe rejects null, non-agy, unsigned binary, and null token cleanly");
+
+           string fxAgy164 = Path.Combine(root, "fx34-agy-164");
+           string vAgy164 = Path.Combine(root, "v34-agy-164");
+           string agy164Cli = Path.Combine(fxAgy164, "agy", "bin", "agy.exe");
+           string agy164Hub = Path.Combine(fxAgy164, ".gemini", "bin", "agy.exe");
+           Directory.CreateDirectory(Path.GetDirectoryName(agy164Cli));
+           Directory.CreateDirectory(Path.GetDirectoryName(agy164Hub));
+           File.WriteAllBytes(agy164Cli, peAgy164);
+           File.WriteAllBytes(agy164Hub, peAgyFull);
+           File.WriteAllText(Path.Combine(fxAgy164, "agy", "bin", "agy.version.json"), "{\"version\":\"1.6.4\"}");
+           File.WriteAllText(Path.Combine(fxAgy164, ".gemini", "bin", "agy.version.json"), "{\"version\":\"1.5.30\"}");
+           // Seed stale 1.6.1 journal entry for primary CLI to mirror real upgrade path.
+           var j164 = new PatchJournal(vAgy164, enforceProtectedAcl: false);
+           j164.EnsureInitialized();
+           byte[] stale161Bytes = new byte[] { 0x4D, 0x5A, 0x01, 0x02 };
+           string stale161Sha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stale161Bytes));
+           j164.StoreBackup(stale161Bytes, stale161Sha);
+           var snap164 = j164.ReadSnapshotReadOnly();
+           j164.CommitCas(snap164, d => d.Entries.Add(new PatchJournalEntry {
+            TargetId = PatchTargetId.CliAgy,
+            TargetPath = Path.GetFullPath(agy164Cli),
+            RuleId = "agy-cli-region-1530-x64",
+            Version = "1.6.1",
+            OrigHash = stale161Sha,
+            PatchedHash = "AAAA161",
+            OrigSize = stale161Bytes.Length,
+            Phase = "Patched"
+           }));
+           var scan164 = new PatchScanOptions { FixtureRoot = fxAgy164, VaultRoot = vAgy164, IncludeHostPaths = false };
+           var exec164 = new PatchExecutionOptions { FixtureRoot = fxAgy164, VaultRoot = vAgy164, IncludeHostPaths = false, AllowElevation = false };
+           var st164Before = PatchScanner.ScanTarget(PatchTargetId.CliAgy, scan164);
+           var dry164 = PatchExecutor.PreviewDryRun(PatchTargetId.CliAgy, null, exec164);
+           var ap164 = PatchExecutor.Apply(PatchTargetId.CliAgy, dry164.RuleId, st164Before.CurrentSha256, exec164);
+           var st164After = PatchScanner.ScanTarget(PatchTargetId.CliAgy, scan164);
+           var rs164 = PatchExecutor.Restore(PatchTargetId.CliAgy, exec164);
+           Check(st164Before.State == PatchState.Unpatched && st164Before.UpdatedSinceLastPatch && !st164Before.CanRestore &&
+                 dry164.Success && dry164.RuleId == "agy-cli-region-1530-x64" && dry164.Hunks.Length == 7 &&
+                 ap164.Success && st164After.State == PatchState.Patched && st164After.ActiveRuleId == "agy-cli-region-1530-x64" &&
+                 st164After.AdditionalCopies.Length == 1 && st164After.AdditionalCopies[0].State == PatchState.Patched &&
+                 rs164.Success && File.ReadAllBytes(agy164Cli).SequenceEqual(peAgy164) && File.ReadAllBytes(agy164Hub).SequenceEqual(peAgyFull),
+            "125-AGY-164: upgrades past stale 1.6.1 backup, patches mixed 1.6.4 (rcx-nop4) + 1.5.30 (primary) copies, and restores both byte-for-byte");
 
           // Future agy 1.6.0 (code drifted, only ineligible literals remain) -> auto-selects agy-cli-field-rename + Admin-mode signed fallback works!
           byte[] peAgyDrift = BuildPe64Ft(lsField241);
@@ -2287,9 +2454,9 @@ namespace AGDNS {
           var stDriftAfter = PatchScanner.ScanTarget(PatchTargetId.CliAgy, scanDrift);
           var rsDrift = PatchExecutor.Restore(PatchTargetId.CliAgy, execDrift);
           Check(dryDrift.Success && dryDrift.RuleId == "agy-cli-field-rename" && dryDrift.Hunks.Length == 2 &&
-                apDrift.Success && stDriftAfter.State == PatchState.Patched && stDriftAfter.ActiveRuleId == "agy-cli-field-rename" &&
+                apDrift.Success && apDrift.ResultingState == PatchState.PartialPatched && stDriftAfter.State == PatchState.PartialPatched && stDriftAfter.CanRestore && stDriftAfter.ActiveRuleId == "agy-cli-field-rename" &&
                 rsDrift.Success && File.ReadAllBytes(agyDriftPath).SequenceEqual(peAgyDrift),
-           "1241-agy-future: drifted agy 1.6.0 auto-selects agy-cli-field-rename, applies, scans Patched, and restores");
+           "1241-agy-future (R-P1): drifted agy 1.6.0 auto-selects agy-cli-field-rename, applies as partial success, scans PartialPatched, and restores");
 
           // Tiered Admin-mode Google LLC fallback: full 6-site agy picks agy-cli-region-1530-x64; drifted agy picks agy-cli-field-rename!
           var prevAdmin2 = PatchScanner.IsAdminOverrideForTests;
@@ -2298,18 +2465,19 @@ namespace AGDNS {
            PatchScanner.IsAdminOverrideForTests = () => true;
            PatchScanner.TrustedGoogleSigOverrideForTests = _ => (true, "Google LLC");
            File.Delete(Path.Combine(fxAgyDrift, "agy", "bin", "agy.version.json"));
-           var dryAdmDrift = PatchExecutor.PreviewDryRun(PatchTargetId.CliAgy, null, execDrift);
+           var freshUnverOpts = new PatchExecutionOptions { FixtureRoot = fxAgyDrift, VaultRoot = Path.Combine(root, "v34-agy-fresh-unver"), IncludeHostPaths = false, AllowElevation = false };
+           var dryAdmDrift = PatchExecutor.PreviewDryRun(PatchTargetId.CliAgy, null, freshUnverOpts);
            File.WriteAllBytes(agyDriftPath, peAgyFull);
-           var dryAdmFull = PatchExecutor.PreviewDryRun(PatchTargetId.CliAgy, null, execDrift);
+           var dryAdmFull = PatchExecutor.PreviewDryRun(PatchTargetId.CliAgy, null, freshUnverOpts);
            PatchScanner.IsAdminOverrideForTests = () => false;
-           var dryNonAdmGoogle = PatchExecutor.PreviewDryRun(PatchTargetId.CliAgy, null, execDrift);
+           var dryNonAdmGoogle = PatchExecutor.PreviewDryRun(PatchTargetId.CliAgy, null, freshUnverOpts);
            PatchScanner.TrustedGoogleSigOverrideForTests = _ => (false, null);
-           var dryNonAdmUnsigned = PatchExecutor.PreviewDryRun(PatchTargetId.CliAgy, null, execDrift);
-           Check(dryAdmDrift.Success && dryAdmDrift.RuleId == "agy-cli-field-rename" &&
-                 dryAdmFull.Success && dryAdmFull.RuleId == "agy-cli-region-1530-x64" &&
-                 dryNonAdmGoogle.Success && dryNonAdmGoogle.RuleId == "agy-cli-region-1530-x64" &&
+           var dryNonAdmUnsigned = PatchExecutor.PreviewDryRun(PatchTargetId.CliAgy, null, freshUnverOpts);
+           Check(!dryAdmDrift.Success && dryAdmDrift.ReasonCode == PatcherCodes.UnknownVersion &&
+                 !dryAdmFull.Success && dryAdmFull.ReasonCode == PatcherCodes.UnknownVersion &&
+                 !dryNonAdmGoogle.Success && dryNonAdmGoogle.ReasonCode == PatcherCodes.UnknownVersion &&
                  !dryNonAdmUnsigned.Success && dryNonAdmUnsigned.ReasonCode == PatcherCodes.UnknownVersion,
-            "1241-admin-tiered: Google-signed unversioned agy picks primary/fallback cleanly (Admin + non-admin timeout fallback), while unsigned fails closed");
+            "G03 (R-P3): unversioned agy fails closed with UnknownVersion even when signed by Google LLC (Admin + non-admin)");
           } finally {
            PatchScanner.IsAdminOverrideForTests = prevAdmin2;
            PatchScanner.TrustedGoogleSigOverrideForTests = prevSig2;
@@ -2331,10 +2499,10 @@ namespace AGDNS {
           var stIdeFbAfter = PatchScanner.ScanTarget(PatchTargetId.AntigravityIde, scanIdeFb);
           var rsIdeFb = PatchExecutor.Restore(PatchTargetId.AntigravityIde, execIdeFb);
           Check(dryIdeFb.Success && dryIdeFb.RuleId == "antigravity-ide-ineligible-js" && dryIdeFb.Hunks.Length == 1 &&
-                apIdeFb.Success && patchedIdeText.Contains(".agdnsfieldTiers") &&
-                stIdeFbAfter.State == PatchState.Patched && stIdeFbAfter.ActiveRuleId == "antigravity-ide-ineligible-js" &&
+                apIdeFb.Success && apIdeFb.ResultingState == PatchState.PartialPatched && patchedIdeText.Contains(".agdnsfieldTiers") &&
+                stIdeFbAfter.State == PatchState.PartialPatched && stIdeFbAfter.CanRestore && stIdeFbAfter.ActiveRuleId == "antigravity-ide-ineligible-js" &&
                 rsIdeFb.Success && File.ReadAllText(ideFbPath) == ideFbSrc,
-           "1241-ide-fallback: future IDE build without resetIsTierGCPTos auto-selects antigravity-ide-ineligible-js, applies, scans Patched, and restores");
+           "1241-ide-fallback (R-P1): future IDE build without resetIsTierGCPTos auto-selects antigravity-ide-ineligible-js, applies as partial success, scans PartialPatched, and restores");
 
           // Antigravity WSL backend diagnostic signal check.
           var wslEnvSig = Interference.AntigravityWslSignals(k => k == "ANTIGRAVITY_WSL_DISTRO" ? "Ubuntu" : null, "{\"distro\":\"Ubuntu-24.04\"}");
@@ -2374,9 +2542,9 @@ namespace AGDNS {
            File.WriteAllBytes(agyDriftPath, peAgyLegacyWithField);
            var dryAdmFbOverLeg = PatchExecutor.PreviewDryRun(PatchTargetId.CliAgy, null, execDrift);
            Check(dryAgyOverlap.Success && dryAgyOverlap.RuleId == "agy-cli-region-1530-x64" &&
-                 dryAdmOverlap.Success && dryAdmOverlap.RuleId == "agy-cli-region-1530-x64" &&
-                 dryAdmFbOverLeg.Success && dryAdmFbOverLeg.RuleId == "agy-cli-field-rename",
-            "1241-order-agy: 1525-overlapping 1.5.31 selects 6-site rule (non-admin + Admin), and Admin prefers universal fallback over legacy 1530");
+                 !dryAdmOverlap.Success && dryAdmOverlap.ReasonCode == PatcherCodes.UnknownVersion &&
+                 !dryAdmFbOverLeg.Success && dryAdmFbOverLeg.ReasonCode == PatcherCodes.UnknownVersion,
+            "G03 (R-P3): versioned 1.5.31 selects 6-site rule, while unversioned Admin mode refuses UnknownVersion");
           } finally {
            PatchScanner.IsAdminOverrideForTests = prevAdmin3;
            PatchScanner.TrustedGoogleSigOverrideForTests = prevSig3;
@@ -2393,10 +2561,10 @@ namespace AGDNS {
           var apMixDrift = PatchExecutor.Apply(PatchTargetId.CliAgy, "agy-cli-field-rename", null, execAgy31);
           var stMixAfter = PatchScanner.ScanTarget(PatchTargetId.CliAgy, scanAgy31);
           var rsMix = PatchExecutor.Restore(PatchTargetId.CliAgy, execAgy31);
-          Check(apMixInit.Success && apMixDrift.Success && stMixAfter.State == PatchState.Patched &&
+          Check(apMixInit.Success && apMixDrift.Success && apMixDrift.ResultingState == PatchState.PartialPatched && stMixAfter.State == PatchState.PartialPatched &&
                 stMixAfter.AdditionalCopies.Length == 1 && stMixAfter.AdditionalCopies[0].State == PatchState.Patched &&
                 rsMix.Success && File.ReadAllBytes(agyHub).SequenceEqual(peAgyFull) && File.ReadAllBytes(agyCli).SequenceEqual(peAgyDrift),
-           "1241-mixed-twin: Apply on drifted primary succeeds cleanly when sibling is already Patched under full rule");
+           "1241-mixed-twin (R-P1): Apply fallback on drifted primary reports partial success when sibling is already Patched under full rule");
 
           // Adversarial regression 3: legacy 240 on drifted binary flags RecoveryNeeded (field-rename upgrade), AND
           // a journal-patched fallback whose payload changed (simulated prior 1-site rule revision) flags RecoveryNeeded.
@@ -2476,28 +2644,32 @@ namespace AGDNS {
           Check(stOtherPub.State == PatchState.IncompatibleVersion && !stOtherPub.CanApply && stOtherPub.ReasonCode == PatcherCodes.UnknownVersion,
            "123-ADMIN: non-Google signed unversioned agy.exe fails closed in Admin mode");
 
-          // Positive: valid Google LLC signature -> Scan, DryRun, Apply, post-Apply Patched scan, Restore all succeed cleanly!
+          // G03 / R-P3: unversioned Google LLC signed agy.exe must also fail closed with UnknownVersion for new writes;
+          // journal-based restore still works for any previously recorded patch.
           PatchScanner.TrustedGoogleSigOverrideForTests = _ => (true, "Google LLC");
           var stAdmBefore = PatchScanner.ScanTarget(PatchTargetId.CliAgy, scanOptsAdm);
           var dryAdm = PatchExecutor.PreviewDryRun(PatchTargetId.CliAgy, null, execOptsAdm);
-          Check(stAdmBefore.State == PatchState.Unpatched && stAdmBefore.CanApply && stAdmBefore.VersionSource == "SignedGoogleFallback" &&
-                dryAdm.Success && dryAdm.RuleId == "agy-cli-eligibility-1530-x64" && dryAdm.Hunks.Length == 4,
-           "123-ADMIN: Google LLC signed unversioned agy.exe scans Unpatched and passes DryRun in Admin mode");
+          var applyAdmRefused = PatchExecutor.Apply(PatchTargetId.CliAgy, "agy-cli-eligibility-1530-x64", stAdmBefore.CurrentSha256, execOptsAdm);
+          Check(stAdmBefore.State == PatchState.IncompatibleVersion && !stAdmBefore.CanApply && stAdmBefore.ReasonCode == PatcherCodes.UnknownVersion &&
+                !dryAdm.Success && dryAdm.ReasonCode == PatcherCodes.UnknownVersion &&
+                !applyAdmRefused.Success && applyAdmRefused.ReasonCode == PatcherCodes.UnknownVersion,
+           "G03 (R-P3): Google LLC signed unversioned agy.exe fails closed with UnknownVersion on Scan, DryRun, and Apply");
 
-          var applyAdm = PatchExecutor.Apply(PatchTargetId.CliAgy, "agy-cli-eligibility-1530-x64", stAdmBefore.CurrentSha256, execOptsAdm);
-          // After patching bytes, Authenticode becomes invalid on disk; post-scan must still report Patched from journal!
+          // Verify journal-based restore remains possible if version metadata disappears after patching.
+          File.WriteAllText(Path.Combine(fxAdm, "agy", "bin", "agy.version.json"), "{\"version\":\"1.5.31\"}");
+          var stAdmVer = PatchScanner.ScanTarget(PatchTargetId.CliAgy, scanOptsAdm);
+          var applyAdm = PatchExecutor.Apply(PatchTargetId.CliAgy, "agy-cli-eligibility-1530-x64", stAdmVer.CurrentSha256, execOptsAdm);
+          File.Delete(Path.Combine(fxAdm, "agy", "bin", "agy.version.json"));
           PatchScanner.TrustedGoogleSigOverrideForTests = _ => (false, "Google LLC");
           var stAdmAfter = PatchScanner.ScanTarget(PatchTargetId.CliAgy, scanOptsAdm);
-          var dryAdmAfter = PatchExecutor.PreviewDryRun(PatchTargetId.CliAgy, "agy-cli-eligibility-1530-x64", execOptsAdm);
-          Check(applyAdm.Success && stAdmAfter.State == PatchState.Patched && stAdmAfter.CanRestore && dryAdmAfter.Success && dryAdmAfter.IsAlreadyPatched,
-           "123-ADMIN: Apply succeeds and post-apply Scan + DryRun recognize journal-verified Patched state");
-
+          Check(applyAdm.Success && stAdmAfter.State == PatchState.Patched && stAdmAfter.CanRestore,
+           "G03 (R-P3): journal-verified Patched state stays recognizable after version file removal");
           var restoreAdm = PatchExecutor.Restore(PatchTargetId.CliAgy, execOptsAdm);
           PatchScanner.TrustedGoogleSigOverrideForTests = _ => (true, "Google LLC");
           var stAdmRestored = PatchScanner.ScanTarget(PatchTargetId.CliAgy, scanOptsAdm);
           Check(restoreAdm.Success && stAdmRestored.State == PatchState.Unpatched &&
                 string.Equals(stAdmRestored.CurrentSha256, stAdmBefore.CurrentSha256, StringComparison.OrdinalIgnoreCase),
-           "123-ADMIN: Restore returns exact original SHA-256 in Admin mode");
+           "G03 (R-P3): journal-based Restore returns exact original SHA-256 without relying on signature fallback");
          } finally {
           PatchScanner.IsAdminOverrideForTests = prevAdminOv;
           PatchScanner.TrustedGoogleSigOverrideForTests = prevSigOv;
@@ -2793,6 +2965,78 @@ namespace AGDNS {
            }
            c3.Close();
           }
+
+          // Night-polish: StaleAfterUpdate CLI (agy) button sizing, sibling .new / admin diagnostics, and StatusSeverity.
+          {
+           string staleDir = Path.Combine(root, "stale-cli-diag");
+           Directory.CreateDirectory(staleDir);
+           string fakeAgy = Path.Combine(staleDir, "agy.exe");
+           File.WriteAllBytes(fakeAgy, new byte[] { 0x4D, 0x5A });
+           Check(PatchScanner.FormatPendingSiblingUpdateNote(PatchTargetId.CliAgy, fakeAgy) == null,
+            "125-CLI-DIAG: no note when sibling .new file is absent");
+           string fakeNew = Path.Combine(staleDir, ".new");
+           File.WriteAllBytes(fakeNew, Array.Empty<byte>());
+           Check(PatchScanner.FormatPendingSiblingUpdateNote(PatchTargetId.CliAgy, fakeAgy) == null,
+            "125-CLI-DIAG: empty sibling .new file ignored");
+           File.WriteAllBytes(fakeNew, new byte[2048]);
+           L.En = false;
+           string newNoteRu = PatchScanner.FormatPendingSiblingUpdateNote(PatchTargetId.CliAgy, fakeAgy);
+           string admNoteRu = PatchScanner.FormatAdminCliVersionNote(PatchTargetId.CliAgy, null, PatchSignatureState.Valid, isAdminOverride: true);
+           L.En = true;
+           string newNoteEn = PatchScanner.FormatPendingSiblingUpdateNote(PatchTargetId.CliAgy, fakeAgy);
+           string admNoteEn = PatchScanner.FormatAdminCliVersionNote(PatchTargetId.CliAgy, null, PatchSignatureState.Valid, isAdminOverride: true);
+           Check(!string.IsNullOrEmpty(newNoteRu) && newNoteRu.Contains(".new") && newNoteRu.Contains("КБ") &&
+                 !string.IsNullOrEmpty(newNoteEn) && newNoteEn.Contains(".new") && newNoteEn.Contains("KB") &&
+                 !string.IsNullOrEmpty(admNoteRu) && admNoteRu.Contains("администратор") &&
+                 !string.IsNullOrEmpty(admNoteEn) && admNoteEn.Contains("administrator") &&
+                 PatchScanner.FormatAdminCliVersionNote(PatchTargetId.CliAgy, "1.6.2", PatchSignatureState.Valid, isAdminOverride: true) == null &&
+                 PatchScanner.FormatAdminCliVersionNote(PatchTargetId.CliAgy, null, PatchSignatureState.Valid, isAdminOverride: false) == null,
+            "125-CLI-DIAG: sibling .new and elevated CLI version notes format cleanly in RU and EN");
+
+           var bothUnpatched = new PatchTargetStatus(
+            PatchTargetId.CliAgy, "CLI (agy)", PatchState.Unpatched, "", @"C:\Users\demo\AppData\Local\agy\bin\agy.exe",
+            "1.6.2", "SignedCliVersion", "AAAA", 100, true, false, false, null, PatcherCodes.DryRunReady, "", "",
+            ImmutableArray<PatchRuleSummary>.Empty,
+            AdditionalCopies: ImmutableArray.Create(new PatchCopyStatus(@"C:\Users\demo\.gemini\bin\agy.exe", PatchState.Unpatched, "1.5.30", true, false, false, true)));
+           var primaryPatchedSiblingOpen = bothUnpatched with { State = PatchState.Patched };
+           Check(PatcherMessages.StatusSeverity(bothUnpatched) == PatchSeverity.Ok &&
+                 PatcherMessages.StatusSeverity(primaryPatchedSiblingOpen) == PatchSeverity.Warning,
+            "125-SEVERITY: cleanly Unpatched primary+sibling reports Ok, while Patched+Unpatched sibling reports Warning");
+
+           form.PatchTestScanOptions = null;
+           foreach (bool en in new[] { false, true }) {
+            L.En = en;
+            form.ApplyLanguage(en);
+            string staleMsg = L.F("Файл изменился после установки патча (старое правило {0}, версия {1}). Оригинал прошлой сборки валиден в хранилище AGDNS (SHA-256 {2}); путь: {3}. Старый файл не подставляется в новую сборку. Скопируйте оригинал вручную из vault при необходимости или нажмите «Пересканировать сборку» для нового плана.",
+             "agy-cli-region-1530-x64", "1.6.1", "DDDD", @"C:\vault\DDDD.bin") + " " +
+             PatchScanner.FormatAdminCliVersionNote(PatchTargetId.CliAgy, null, PatchSignatureState.Valid, isAdminOverride: true) + " " +
+             PatchScanner.FormatPendingSiblingUpdateNote(PatchTargetId.CliAgy, fakeAgy);
+            var staleCli = new[] {
+             new PatchTargetStatus(
+              PatchTargetId.CliAgy, "CLI (agy)", PatchState.StaleAfterUpdate, PatcherMessages.StateLabel(PatchState.StaleAfterUpdate),
+              @"C:\Users\demo\AppData\Local\agy\bin\agy.exe", null, null, "EEEE", 332987400, true, false, false,
+              "agy-cli-region-1530-x64", PatcherCodes.StaleAfterUpdate, staleMsg, PatcherMessages.ServerLimitationNote,
+              ImmutableArray.Create(new PatchRuleSummary("agy-cli-region-1530-x64", "1.5.30+ x64 · Full region bypass", "", false, PatcherCodes.UnknownVersion)),
+              PatchSignatureState.Valid, "Authenticode Valid (Google LLC)",
+              ImmutableArray.Create(@"C:\Users\demo\.gemini\bin\agy.exe"), "x64", true, PatchExternalBackupState.None, null, null, false, true,
+              "DDDD", "1.6.1", "Google LLC",
+              ImmutableArray.Create(new PatchCopyStatus(@"C:\Users\demo\.gemini\bin\agy.exe", PatchState.Unpatched, "1.5.30", true, false, false, true)))
+            };
+            form.SelectTab(2);
+            form.SmokePatchTarget(2, true, staleCli);
+            System.Windows.Forms.Application.DoEvents();
+            var dryBtn = (PillButton)typeof(MainForm).GetField("patchDryBtn", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(form);
+            var restBtn = (PillButton)typeof(MainForm).GetField("patchRestoreBtn", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(form);
+            var probs = form.PatchLayoutProblemsForTest();
+            Check(dryBtn.Width >= dryBtn.CompactWidth() &&
+                  restBtn.Width >= restBtn.CompactWidth() &&
+                  probs.Count == 0 &&
+                  form.PatchOutputTextForTest.Contains(L.T("Что произошло")) &&
+                  form.PatchOutputTextForTest.Contains(".new") &&
+                  form.PatchOutputTextForTest.Contains("DDDD"),
+             $"125-STALE-UI: CLI staleBuild button fits without clipping and keeps full details ({(en ? "EN" : "RU")}) — dry={dryBtn.Width}/{dryBtn.CompactWidth()} rest={restBtn.Width}/{restBtn.CompactWidth()} probs={string.Join(";", probs)}");
+           }
+          }
          } finally {
           L.En = prevLangUi;
          }
@@ -2913,6 +3157,64 @@ namespace AGDNS {
           "1241-ADV: declining patch confirmation aborts before preflight touches running Antigravity");
         }
 
+        // 1.2.5 regression: production default patch options (no PatchTestExecOptions override, no saved custom path)
+        // must not null-dereference before confirmation in Apply/Restore.
+        {
+         string defRootA = Path.Combine(root, "default_opts_apply");
+         string defVaultA = Path.Combine(root, "default_opts_apply_v");
+         string defPendingA = Path.Combine(root, "default_opts_apply_p");
+         string defAgyA = Path.Combine(defRootA, "agy", "agy.exe");
+         Directory.CreateDirectory(Path.GetDirectoryName(defAgyA));
+         File.WriteAllBytes(defAgyA, agyPe31);
+         File.WriteAllText(Path.Combine(Path.GetDirectoryName(defAgyA), "agy.version.json"), "{\"version\":\"1.5.30\"}");
+         bool confirmCalledA = false, probeCalledA = false;
+         using (var formA = new MainForm(true)) {
+          formA.Show();
+          System.Windows.Forms.Application.DoEvents();
+          formA.SelectTab(2);
+          formA.PatchTestScanOptions = new PatchScanOptions { FixtureRoot = defRootA, VaultRoot = defVaultA, PendingRoot = defPendingA, IncludeHostPaths = false, AllowScanCache = false };
+          formA.PatchTestExecOptions = null;
+          formA.PatchTestConfirmHandler = (_, __) => { confirmCalledA = true; return false; };
+          formA.PatchTestRunningProcsHandler = _ => { probeCalledA = true; return new List<PatcherNativeIo.RunningAntigravityProcess>(); };
+          formA.SelectPatchTargetForTest(PatchTargetId.CliAgy);
+          formA.RunPatchScanTargetForTestAsync(PatchTargetId.CliAgy, allowScanCache: false).GetAwaiter().GetResult();
+          System.Windows.Forms.Application.DoEvents();
+          formA.RunPatchApplyForTestAsync().GetAwaiter().GetResult();
+          System.Windows.Forms.Application.DoEvents();
+         }
+         Check(confirmCalledA && !probeCalledA && File.ReadAllBytes(defAgyA).SequenceEqual(agyPe31),
+          "1.2.5 UI: Apply with default production options reaches confirmation without NRE and never mutates before consent");
+
+         string defRootR = Path.Combine(root, "default_opts_restore");
+         string defVaultR = Path.Combine(root, "default_opts_restore_v");
+         string defPendingR = Path.Combine(root, "default_opts_restore_p");
+         string defAgyR = Path.Combine(defRootR, "agy", "agy.exe");
+         Directory.CreateDirectory(Path.GetDirectoryName(defAgyR));
+         File.WriteAllBytes(defAgyR, agyPe31);
+         File.WriteAllText(Path.Combine(Path.GetDirectoryName(defAgyR), "agy.version.json"), "{\"version\":\"1.5.30\"}");
+         var defOptsR = new PatchExecutionOptions { FixtureRoot = defRootR, VaultRoot = defVaultR, PendingRoot = defPendingR, IncludeHostPaths = false, AllowElevation = false };
+         Check(PatchExecutor.Apply(PatchTargetId.CliAgy, "agy-cli-eligibility-1530-x64", null, defOptsR).Success,
+          "1.2.5 UI: restore-default fixture is patched for restore regression");
+         byte[] patchedDefR = File.ReadAllBytes(defAgyR);
+         bool confirmCalledR = false, probeCalledR = false;
+         using (var formR = new MainForm(true)) {
+          formR.Show();
+          System.Windows.Forms.Application.DoEvents();
+          formR.SelectTab(2);
+          formR.PatchTestScanOptions = new PatchScanOptions { FixtureRoot = defRootR, VaultRoot = defVaultR, PendingRoot = defPendingR, IncludeHostPaths = false, AllowScanCache = false };
+          formR.PatchTestExecOptions = null;
+          formR.PatchTestConfirmHandler = (_, __) => { confirmCalledR = true; return false; };
+          formR.PatchTestRunningProcsHandler = _ => { probeCalledR = true; return new List<PatcherNativeIo.RunningAntigravityProcess>(); };
+          formR.SelectPatchTargetForTest(PatchTargetId.CliAgy);
+          formR.RunPatchScanTargetForTestAsync(PatchTargetId.CliAgy, allowScanCache: false).GetAwaiter().GetResult();
+          System.Windows.Forms.Application.DoEvents();
+          formR.RunPatchRestoreForTestAsync().GetAwaiter().GetResult();
+          System.Windows.Forms.Application.DoEvents();
+         }
+         Check(confirmCalledR && !probeCalledR && File.ReadAllBytes(defAgyR).SequenceEqual(patchedDefR),
+          "1.2.5 UI: Restore with default production options reaches confirmation without NRE and never mutates before consent");
+        }
+
         {
          var resetCfg = new AppSettings { Language = "ru" };
          resetCfg.ResetToDefaults();
@@ -2925,12 +3227,1830 @@ namespace AGDNS {
          "1241-ADV: WriteBlockedBySecurity has distinct code from ElevationRequired");
         Check(L.Swap("Запись заблокирована антивирусом", true) == "Write blocked by antivirus",
          "1241-ADV: WriteBlockedBySecurity label translates to English");
+
+        // Polish 1.2.5 (S4.1–S4.2): --patcher-status CLI validation/execution, idempotent repeat restore, changed-after-restored refusal,
+        // STALE_AFTER_UPDATE restricted to Patched (never blocking Applying/Restoring/Failed), and preRestoreState on write failure.
+        {
+         string fxP = Path.Combine(root, "polish125-patcher");
+         string vaultP = Path.Combine(root, "polish125-vault");
+         string pendP = Path.Combine(root, "polish125-pending");
+         string agyP = Path.Combine(fxP, ".gemini", "bin", "agy.exe");
+         Directory.CreateDirectory(Path.GetDirectoryName(agyP));
+         File.WriteAllBytes(agyP, agyPe31);
+         File.WriteAllText(Path.Combine(fxP, ".gemini", "bin", "agy.version.json"), "{\"version\":\"1.5.30\"}");
+         var optsP = new PatchExecutionOptions { FixtureRoot = fxP, VaultRoot = vaultP, PendingRoot = pendP, IncludeHostPaths = false, AllowElevation = false };
+
+         PatcherCli.Validate(new[] { "--patcher-status", "--patcher-test-root", fxP, "--en" });
+         PatcherCli.Validate(new[] { "--patcher-status", "cli", "--patcher-test-root", fxP, "--patcher-vault", vaultP });
+         var oldOutP = Console.Out;
+         bool statusHandled;
+         int statusExit;
+         string statusJson;
+         using (var sw = new StringWriter()) {
+          Console.SetOut(sw);
+          try {
+           statusHandled = PatcherCli.TryHandle(new[] { "--patcher-status", "cli", "--patcher-test-root", fxP, "--patcher-vault", vaultP, "--patcher-pending-root", pendP, "--en" }, out statusExit);
+          } finally { Console.SetOut(oldOutP); }
+          statusJson = sw.ToString();
+         }
+         Check(statusHandled && statusExit == 0, "polish125 patcher: --patcher-status returns exit 0");
+         using (var docS = JsonDocument.Parse(statusJson)) {
+          var rS = docS.RootElement;
+          Check(rS.TryGetProperty("State", out _) && rS.TryGetProperty("Severity", out var sevEl) && sevEl.GetString() == "Ok" && rS.TryGetProperty("CanApply", out _) && rS.TryGetProperty("CanRestore", out _) && rS.TryGetProperty("ReasonCode", out _),
+           "polish125 patcher / B3: --patcher-status emits required JSON fields including shared Severity");
+         }
+
+         Check(PatchExecutor.Apply(PatchTargetId.CliAgy, "agy-cli-eligibility-1530-x64", null, optsP).Success,
+          "polish125 patcher: initial apply succeeds");
+         Check(PatchExecutor.Restore(PatchTargetId.CliAgy, optsP).Success,
+          "polish125 patcher: first restore succeeds");
+         var repeatRestore = PatchExecutor.Restore(PatchTargetId.CliAgy, optsP);
+         Check(repeatRestore.Success && repeatRestore.ResultingState == PatchState.Unpatched && repeatRestore.ReasonCode == PatcherCodes.Restored,
+          "polish125 patcher: repeat restore after Restored is idempotent when disk matches OrigHash");
+
+         // Mutate disk after Restored — repeat restore must refuse without overwriting changed file.
+         byte[] changedAfterRestore = (byte[])agyPe31.Clone();
+         changedAfterRestore[changedAfterRestore.Length - 1] ^= 0x55;
+         File.WriteAllBytes(agyP, changedAfterRestore);
+         var refuseAfterRestore = PatchExecutor.Restore(PatchTargetId.CliAgy, optsP);
+         Check(!refuseAfterRestore.Success && File.ReadAllBytes(agyP).SequenceEqual(changedAfterRestore),
+          "polish125 patcher: restore refuses to overwrite disk modified after Restored");
+
+         // Restore original and test STALE_AFTER_UPDATE stays strictly on Patched (Applying still recovers).
+         File.WriteAllBytes(agyP, agyPe31);
+         var reApply = PatchExecutor.Apply(PatchTargetId.CliAgy, "agy-cli-eligibility-1530-x64", null, optsP);
+         Check(reApply.Success, "polish125 patcher: re-apply succeeds");
+         var jP = new PatchJournal(vaultP);
+         var snapP = jP.ReadSnapshotReadOnly();
+         var entryP = snapP.Document.Entries.First(e => string.Equals(e.TargetPath, Path.GetFullPath(agyP), StringComparison.OrdinalIgnoreCase));
+         entryP.Phase = "Applying";
+         jP.CommitCas(snapP, doc => PatchJournal.UpsertEntry(doc, entryP));
+         File.WriteAllBytes(agyP, changedAfterRestore);
+         var recApplying = PatchExecutor.Restore(PatchTargetId.CliAgy, optsP);
+         Check(!recApplying.Success &&
+               recApplying.ResultingState == PatchState.StaleAfterUpdate &&
+               recApplying.ReasonCode == PatcherCodes.StaleAfterUpdate &&
+               File.ReadAllBytes(agyP).SequenceEqual(changedAfterRestore),
+          "G02: Applying phase refuses to overwrite unknown third SHA and preserves updated bytes");
+
+         // Restore disk back to original so the subsequent apply-before-write-fail test starts cleanly.
+         File.WriteAllBytes(agyP, agyPe31);
+         var recOrig = PatchExecutor.Restore(PatchTargetId.CliAgy, optsP);
+         Check(recOrig.Success && File.ReadAllBytes(agyP).SequenceEqual(agyPe31),
+          "G02: Applying phase with exact OrigHash finalizes cleanly as Restored with zero file writes");
+
+         // Write failure during restore preserves preRestoreState (Patched) when disk unchanged.
+         Check(PatchExecutor.Apply(PatchTargetId.CliAgy, "agy-cli-eligibility-1530-x64", null, optsP).Success,
+          "polish125 patcher: apply before write-fail test");
+         var failOpts = new PatchExecutionOptions {
+          FixtureRoot = fxP, VaultRoot = vaultP, PendingRoot = pendP, IncludeHostPaths = false, AllowElevation = false,
+          BeforeReplaceTestHook = _ => throw new UnauthorizedAccessException("simulated ACL deny")
+         };
+         var failRes = PatchExecutor.Restore(PatchTargetId.CliAgy, failOpts);
+         Check(!failRes.Success && failRes.ResultingState == PatchState.Patched,
+          "polish125 patcher: restore write failure preserves preRestoreState=Patched when disk unchanged");
+        }
+
+        // G01: Centralized isolation boundary — synthetic host profile must stay byte-identical across direct calls, CLI, errors, and cancellations.
+        {
+         string g01Root = Path.Combine(root, "g01-isolation");
+         string fakeAppData = Path.Combine(g01Root, "fake-roaming");
+         string fakeProgData = Path.Combine(g01Root, "fake-progdata");
+         string fakeAgdnsLocal = Path.Combine(g01Root, "fake-local-agdns");
+         string fakePending = Path.Combine(fakeAgdnsLocal, "patcher-pending");
+         string fakeGate = Path.Combine(fakeAgdnsLocal, "beta-gate.json");
+         string fakeCache1 = Path.Combine(fakeAppData, "Antigravity IDE", "CachedData", "keep.bin");
+         string fakeCache2 = Path.Combine(fakeAppData, "Antigravity IDE", "Code Cache", "js", "keep.js");
+         string fakePendingFile = Path.Combine(fakePending, "patcher-pending-" + new string('a', 32) + ".json");
+         string fakeProgJournal = Path.Combine(fakeProgData, "AGDNS", "patcher", "patcher-journal.json");
+         string outsideTarget = Path.Combine(g01Root, "outside", "agy.exe");
+         string fxG = Path.Combine(g01Root, "fx");
+         string vaultG = Path.Combine(g01Root, "vault");
+         string tempCache = Path.Combine(g01Root, "temp-cache");
+         string tempCacheFile = Path.Combine(tempCache, "CachedData", "clear-me.bin");
+         string ideG = Path.Combine(fxG, "Antigravity IDE", "resources", "app", "out", "main.js");
+         Directory.CreateDirectory(Path.GetDirectoryName(fakeCache1));
+         Directory.CreateDirectory(Path.GetDirectoryName(fakeCache2));
+         Directory.CreateDirectory(fakePending);
+         Directory.CreateDirectory(Path.GetDirectoryName(fakeProgJournal));
+         Directory.CreateDirectory(Path.GetDirectoryName(outsideTarget));
+         Directory.CreateDirectory(Path.GetDirectoryName(ideG));
+         Directory.CreateDirectory(Path.GetDirectoryName(tempCacheFile));
+         File.WriteAllBytes(fakeCache1, new byte[] { 1, 2, 3, 4 });
+         File.WriteAllText(fakeCache2, "keep-js-cache");
+         File.WriteAllText(fakePendingFile, "{\"OperationId\":\"" + new string('a', 32) + "\",\"Action\":\"patcher-apply\",\"TargetId\":\"AntigravityIde\",\"NotAfterUtc\":\"2099-01-01T00:00:00Z\"}");
+         File.WriteAllText(fakeGate, "{\"ProxyPort\":53129}");
+         File.WriteAllText(fakeProgJournal, "{\"Schema\":1,\"Generation\":7,\"Entries\":[]}");
+         File.WriteAllText(outsideTarget, "outside-binary");
+         File.WriteAllText(tempCacheFile, "temp-cache-data");
+         string ideSrcG = "const mode = 'g01-orig';";
+         File.WriteAllText(ideG, ideSrcG, new UTF8Encoding(false));
+
+         Dictionary<string, string> SnapshotTree(string dir) =>
+          Directory.GetFiles(dir, "*", SearchOption.AllDirectories)
+           .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
+           .ToDictionary(p => p, p => PatcherNativeIo.Sha256Hex(File.ReadAllBytes(p)), StringComparer.OrdinalIgnoreCase);
+
+         var beforeFake = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+         foreach (string d in new[] { fakeAppData, fakeProgData, fakeAgdnsLocal })
+          foreach (var kv in SnapshotTree(d)) beforeFake[kv.Key] = kv.Value;
+
+         var rulesG = new PatchRuleCatalog(new[] {
+          new PatchRule("g01-ide-rule", PatchTargetId.AntigravityIde, "G01 Rule", "G01 Rule", null, null,
+           PatchKind.TextReplace, ImmutableArray<PatchByteSite>.Empty,
+           ImmutableArray.Create(new PatchTextReplacement("g1", "'g01-orig'", "'g01-done'", false)), false)
+         });
+         string rulesGPath = Path.Combine(g01Root, "rules-g01.json");
+         File.WriteAllText(rulesGPath, JsonSerializer.Serialize(new { Schema = 1, Rules = rulesG.Rules }, PatcherJson.Options));
+
+         var prevForbidden = PatcherIsolation.ForbiddenRootsOverrideForTests;
+         var prevOut = Console.Out;
+         var prevErr = Console.Error;
+         try {
+          Console.SetOut(prevOut);
+          Console.SetError(prevErr);
+          PatcherIsolation.ForbiddenRootsOverrideForTests = new[] { fakeAppData, fakeProgData, fakeAgdnsLocal };
+          using var sinkOut = new StringWriter();
+          using var sinkErr = new StringWriter();
+
+          // 1. Direct Apply/Restore without CacheRootsOverride or PendingRoot never touches synthetic host caches or pending.
+          var isoOpts = new PatchExecutionOptions {
+           FixtureRoot = fxG, VaultRoot = vaultG, IncludeHostPaths = true, AllowElevation = true, Catalog = rulesG
+          };
+          var apG = PatchExecutor.Apply(PatchTargetId.AntigravityIde, "g01-ide-rule", null, isoOpts);
+          var rsG = PatchExecutor.Restore(PatchTargetId.AntigravityIde, isoOpts);
+          Check(apG.Success && !apG.CacheCleared && rsG.Success && File.ReadAllText(ideG) == ideSrcG,
+           "G01: fixture Apply/Restore succeeds without clearing host caches or reading host pending");
+
+          // 2. Explicit forbidden CacheRootsOverride, VaultRoot, PendingRoot, and outside TargetPathOverride are rejected.
+          var cacheRejectOpts = new PatchExecutionOptions {
+           FixtureRoot = fxG, VaultRoot = vaultG, IncludeHostPaths = false, AllowElevation = false, Catalog = rulesG,
+           CacheRootsOverride = new[] { Path.Combine(fakeAppData, "Antigravity IDE") }
+          };
+          Check(!PatchExecutor.GetElectronCacheDirs(PatchTargetId.AntigravityIde, cacheRejectOpts, ideG).Any(),
+           "G01: forbidden CacheRootsOverride is blocked in isolated mode");
+
+          var badVaultRes = PatchExecutor.Apply(PatchTargetId.AntigravityIde, "g01-ide-rule", null,
+           new PatchExecutionOptions { FixtureRoot = fxG, VaultRoot = Path.Combine(fakeProgData, "AGDNS", "patcher"), Catalog = rulesG });
+          var badPendingRes = PatchExecutor.Apply(PatchTargetId.AntigravityIde, "g01-ide-rule", null,
+           new PatchExecutionOptions { FixtureRoot = fxG, VaultRoot = vaultG, PendingRoot = fakePending, Catalog = rulesG });
+          var outsideRes = PatchExecutor.Apply(PatchTargetId.CliAgy, "g01-ide-rule", null,
+           new PatchExecutionOptions { FixtureRoot = fxG, VaultRoot = vaultG, TargetPathOverride = outsideTarget, Catalog = rulesG });
+          Check(!badVaultRes.Success && !badPendingRes.Success && !outsideRes.Success,
+           "G01: forbidden VaultRoot, PendingRoot, and outside TargetPathOverride fail closed");
+
+          // 3. CLI rejects outside TargetPathOverride and forbidden VaultRoot; allowed fixture CLI succeeds without touching host pending.
+          bool cliOutsideHandled, cliBadVaultHandled, cliApplyHandled, cliRestoreHandled;
+          int cliOutsideExit, cliBadVaultExit, cliApplyExit, cliRestoreExit;
+          Console.SetOut(sinkOut);
+          Console.SetError(sinkErr);
+          try {
+           cliOutsideHandled = PatcherCli.TryHandle(new[] { "--patcher-scan", "--patcher-test-root", fxG, "--patcher-vault", vaultG, "--target-path", outsideTarget }, out cliOutsideExit);
+           cliBadVaultHandled = PatcherCli.TryHandle(new[] { "--patcher-apply", "ide", "--rule", "g01-ide-rule", "--patcher-test-root", fxG, "--patcher-vault", Path.Combine(fakeProgData, "AGDNS", "patcher"), "--patcher-rules", rulesGPath }, out cliBadVaultExit);
+           cliApplyHandled = PatcherCli.TryHandle(new[] { "--patcher-apply", "ide", "--rule", "g01-ide-rule", "--patcher-test-root", fxG, "--patcher-vault", vaultG, "--patcher-rules", rulesGPath }, out cliApplyExit);
+           cliRestoreHandled = PatcherCli.TryHandle(new[] { "--patcher-restore", "ide", "--patcher-test-root", fxG, "--patcher-vault", vaultG }, out cliRestoreExit);
+          } finally {
+           Console.SetOut(prevOut);
+           Console.SetError(prevErr);
+          }
+          Check(cliOutsideHandled && cliOutsideExit != 0 &&
+                cliBadVaultHandled && cliBadVaultExit != 0 &&
+                cliApplyHandled && cliApplyExit == 0 &&
+                cliRestoreHandled && cliRestoreExit == 0,
+           "G01: PatcherCli enforces isolation for outside target/forbidden vault and keeps normal fixture cycle isolated");
+
+          // 4. Positive test: explicit temp CacheRootsOverride clears ONLY the designated temp cache.
+          var tempCacheOpts = new PatchExecutionOptions {
+           FixtureRoot = fxG, VaultRoot = vaultG, IncludeHostPaths = false, AllowElevation = false, Catalog = rulesG,
+           CacheRootsOverride = new[] { tempCache }
+          };
+          var apTempCache = PatchExecutor.Apply(PatchTargetId.AntigravityIde, "g01-ide-rule", null, tempCacheOpts);
+          var rsTempCache = PatchExecutor.Restore(PatchTargetId.AntigravityIde, tempCacheOpts);
+          Check(apTempCache.Success && apTempCache.CacheCleared && !File.Exists(tempCacheFile) && rsTempCache.Success,
+           "G01: explicit temp CacheRootsOverride clears only designated temp cache");
+
+          // 5. Cancellation path leaves synthetic host profile untouched.
+          bool cancelThrown = false;
+          try {
+           PatchExecutor.ApplyAsync(PatchTargetId.AntigravityIde, "g01-ide-rule", null, isoOpts, new System.Threading.CancellationToken(true)).GetAwaiter().GetResult();
+          } catch (OperationCanceledException) { cancelThrown = true; }
+          Check(cancelThrown, "G01: cancelled ApplyAsync exits without host access");
+
+          // 6. Reparse point inside cache root refuses deletion.
+          string juncParent = Path.Combine(g01Root, "junc-cache-root");
+          string juncSub = Path.Combine(juncParent, "CachedData");
+          Directory.CreateDirectory(juncParent);
+          if (TryCreateDirectoryJunction(juncSub, Path.Combine(fakeAppData, "Antigravity IDE", "CachedData"))) {
+           var juncOpts = new PatchExecutionOptions {
+            FixtureRoot = fxG, VaultRoot = vaultG, IncludeHostPaths = false, AllowElevation = false, Catalog = rulesG,
+            CacheRootsOverride = new[] { juncParent }
+           };
+           Check(!PatchExecutor.GetElectronCacheDirs(PatchTargetId.AntigravityIde, juncOpts, ideG).Any(),
+            "G01: junction inside CacheRootsOverride is rejected");
+          }
+
+          // 7. Synthetic host profile byte-for-byte invariance check.
+          var afterFake = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+          foreach (string d in new[] { fakeAppData, fakeProgData, fakeAgdnsLocal })
+           foreach (var kv in SnapshotTree(d)) afterFake[kv.Key] = kv.Value;
+          bool exactSame = beforeFake.Count == afterFake.Count &&
+                           beforeFake.All(kv => afterFake.TryGetValue(kv.Key, out string v) && v == kv.Value);
+          Check(exactSame && File.ReadAllText(outsideTarget) == "outside-binary",
+           "G01: synthetic host profile (CachedData, Code Cache/js, pending, beta-gate, ProgramData) and outside target remain byte-identical");
+         } finally {
+          PatcherIsolation.ForbiddenRootsOverrideForTests = prevForbidden;
+          Console.SetOut(prevOut);
+          Console.SetError(prevErr);
+         }
+        }
+
+        // G02 & G03 regression tests: LAB_STALE, missing file, retry race, ReadOnly, partial multi-copy, plan binding, latch read-only & marker safety, backup classification.
+        {
+         string g23Root = Path.Combine(root, "g02-g03");
+         string fxStale = Path.Combine(g23Root, "fx-lab-stale");
+         string vStale = Path.Combine(g23Root, "v-lab-stale");
+         string pStale = Path.Combine(g23Root, "p-lab-stale");
+         string agyStale = Path.Combine(fxStale, "agy", "agy.exe");
+         Directory.CreateDirectory(Path.GetDirectoryName(agyStale));
+         byte[] origRec = new byte[] { 0x4D, 0x5A, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x99, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66 };
+         File.WriteAllBytes(agyStale, origRec);
+         var recRule = new PatchRule("agy-rec-test", PatchTargetId.CliAgy, "Recovery", "Recovery", null, null,
+          PatchKind.BinaryFixedLength,
+          ImmutableArray.Create(new PatchByteSite("r1", "11 22 33 44 55 66", 4, "55 66", "77 88", AllowMultiple: true)),
+          ImmutableArray<PatchTextReplacement>.Empty, false);
+         var recCat = new PatchRuleCatalog(new[] { recRule });
+         string origRecSha = PatcherNativeIo.Sha256Hex(origRec);
+
+         // 1. LAB_STALE exact repro: crash after replace (Applying) + external update (+8 bytes 01..08).
+         var crashStaleOpts = new PatchExecutionOptions {
+          FixtureRoot = fxStale, VaultRoot = vStale, PendingRoot = pStale, IncludeHostPaths = false, AllowElevation = false, Catalog = recCat,
+          AfterReplaceBeforeCommitTestHook = (_, _) => throw new IOException("Simulated power loss after replace")
+         };
+         var crashStaleRes = PatchExecutor.Apply(PatchTargetId.CliAgy, "agy-rec-test", origRecSha, crashStaleOpts);
+         byte[] updatedBytes = origRec.Concat(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 }).ToArray();
+         File.WriteAllBytes(agyStale, updatedBytes);
+         var jStale = new PatchJournal(vStale);
+         string journalBefore = File.ReadAllText(jStale.JournalPath);
+         var normStaleOpts = new PatchExecutionOptions { FixtureRoot = fxStale, VaultRoot = vStale, PendingRoot = pStale, IncludeHostPaths = false, AllowElevation = false, Catalog = recCat };
+         var scanStale = PatchScanner.ScanTarget(PatchTargetId.CliAgy, new PatchScanOptions { FixtureRoot = fxStale, VaultRoot = vStale, PendingRoot = pStale, IncludeHostPaths = false, Catalog = recCat });
+         var restoreStale = PatchExecutor.Restore(PatchTargetId.CliAgy, normStaleOpts);
+         var restoreAsyncStale = PatchExecutor.RestoreAsync(PatchTargetId.CliAgy, normStaleOpts).GetAwaiter().GetResult();
+         Check(!crashStaleRes.Success &&
+               scanStale.State == PatchState.StaleAfterUpdate && !scanStale.CanRestore && scanStale.ReasonCode == PatcherCodes.StaleAfterUpdate &&
+               !restoreStale.Success && restoreStale.ResultingState == PatchState.StaleAfterUpdate && restoreStale.ReasonCode == PatcherCodes.StaleAfterUpdate &&
+               !restoreAsyncStale.Success && restoreAsyncStale.ReasonCode == PatcherCodes.StaleAfterUpdate &&
+               File.ReadAllBytes(agyStale).SequenceEqual(updatedBytes) &&
+               jStale.HasVerifiedBackup(origRecSha) &&
+               File.ReadAllText(jStale.JournalPath) == journalBefore,
+          "G02 (LAB_STALE): Applying + updated binary refuses restore, preserves updated bytes, vault backup, and journal");
+
+         // 2. Vanished target during Restore is never recreated.
+         File.Delete(agyStale);
+         var restoreMissing = PatchExecutor.Restore(PatchTargetId.CliAgy, normStaleOpts);
+         Check(!restoreMissing.Success && !File.Exists(agyStale),
+          "G02: vanished target file is never recreated by Restore");
+
+         // 3. External update right before atomic replace retry stops write and preserves new bytes.
+         File.WriteAllBytes(agyStale, origRec);
+         Check(PatchExecutor.Restore(PatchTargetId.CliAgy, normStaleOpts).Success, "G02: reset LAB_STALE fixture to Restored");
+         Check(PatchExecutor.Apply(PatchTargetId.CliAgy, "agy-rec-test", origRecSha, normStaleOpts).Success, "G02: re-apply before retry-race test");
+         byte[] raceBytes = origRec.Concat(new byte[] { 9, 9, 9, 9 }).ToArray();
+         var raceOpts = new PatchExecutionOptions {
+          FixtureRoot = fxStale, VaultRoot = vStale, PendingRoot = pStale, IncludeHostPaths = false, AllowElevation = false, Catalog = recCat,
+          BeforeReplaceAttemptTestHook = attempt => { if (attempt == 0) File.WriteAllBytes(agyStale, raceBytes); }
+         };
+         var raceRes = PatchExecutor.Restore(PatchTargetId.CliAgy, raceOpts);
+         Check(!raceRes.Success && raceRes.ReasonCode == PatcherCodes.TargetChangedSinceScan &&
+               File.ReadAllBytes(agyStale).SequenceEqual(raceBytes),
+          "G02: external update right before File.Replace aborts restore and preserves new bytes");
+
+         // 4. Backup classification (Valid / Corrupted / Missing / NotNeeded).
+         var entryForCheck = jStale.FindEntryReadOnly(agyStale);
+         Check(jStale.ClassifyBackupForEntry(entryForCheck) == PatchBackupState.Valid &&
+               jStale.ClassifyBackupForEntry(null) == PatchBackupState.NotNeeded,
+          "G03: ClassifyBackupForEntry reports Valid and NotNeeded accurately");
+         string bkPath = jStale.BackupPathFor(entryForCheck.OrigHash);
+         byte[] bkSaved = File.ReadAllBytes(bkPath);
+         try {
+          File.WriteAllBytes(bkPath, new byte[] { 0xDE, 0xAD, 0xBE, 0xEF });
+          Check(jStale.ClassifyBackupForEntry(entryForCheck) == PatchBackupState.Corrupted,
+           "G03: ClassifyBackupForEntry detects corrupted backup by SHA-256");
+          File.Delete(bkPath);
+          Check(jStale.ClassifyBackupForEntry(entryForCheck) == PatchBackupState.Missing,
+           "G03: ClassifyBackupForEntry detects missing backup for active entry");
+         } finally {
+          File.WriteAllBytes(bkPath, bkSaved);
+         }
+
+         // 5. G03: PatcherPendingLatch.Inspect is read-only; ClearForTarget never removes another active/unresolved marker.
+         string latchP = Path.Combine(g23Root, "latch-p");
+         string latchR = Path.Combine(g23Root, "latch-r");
+         string idTerm = new string('1', 32);
+         string idActive = new string('2', 32);
+         var nowL = DateTimeOffset.UtcNow;
+         var jLatch = new PatchJournal(Path.Combine(g23Root, "latch-v"));
+         jLatch.EnsureInitialized();
+         PatcherPendingLatch.Mark(idTerm, "patcher-apply", nowL.AddMinutes(5), latchP, PatchTargetId.CliAgy);
+         using (var rs = PatcherPendingLatch.ReceiptSession.Begin(idTerm, "patcher-apply", jLatch, latchP)) {
+          rs.Finish(0, PatchExecutor.Fail(PatchTargetId.CliAgy, PatchState.Unpatched, "OK", "ok", null, null, null));
+         }
+         // Re-mark idTerm to test read-only Inspect leaving terminal marker on disk.
+         PatcherPendingLatch.Mark(idTerm, "patcher-apply", nowL.AddMinutes(5), latchP, PatchTargetId.CliAgy);
+         var stTerm = PatcherPendingLatch.Inspect(latchP, jLatch.ReceiptsDirectory, nowL, targetId: PatchTargetId.CliAgy);
+         bool termStillExistsAfterInspect = File.Exists(PatcherPendingLatch.MarkerPath(latchP, idTerm));
+         PatcherPendingLatch.Mark(idActive, "patcher-apply", nowL.AddMinutes(5), latchP, PatchTargetId.CliAgy);
+         PatcherPendingLatch.ClearForTarget(PatchTargetId.CliAgy, latchP, jLatch.ReceiptsDirectory);
+         Check(stTerm == PatcherPendingLatch.LatchState.None &&
+               termStillExistsAfterInspect &&
+               !File.Exists(PatcherPendingLatch.MarkerPath(latchP, idTerm)) &&
+               File.Exists(PatcherPendingLatch.MarkerPath(latchP, idActive)),
+          "G03: Inspect is strictly read-only and ClearForTarget removes only completed markers while preserving active ones");
+
+         // 6. G03: Multi-copy worst-outcome (primary full + sibling fallback => PartialPatched) and ExpectedCopyPlan refuses newly discovered copy.
+         string fxMc = Path.Combine(g23Root, "fx-mc");
+         string vMc = Path.Combine(g23Root, "v-mc");
+         string pMc = Path.Combine(g23Root, "p-mc");
+         string priMc = Path.Combine(fxMc, ".gemini", "bin", "agy.exe");
+         string sibMc = Path.Combine(fxMc, "agy", "bin", "agy.exe");
+         Directory.CreateDirectory(Path.GetDirectoryName(priMc));
+         Directory.CreateDirectory(Path.GetDirectoryName(sibMc));
+         byte[] fullAgy = new byte[] { 0x4D, 0x5A, 0xAA, 0xBB, 0xCC, 0xDD, 0x01, 0x02 };
+         byte[] fbAgy = new byte[] { 0x4D, 0x5A, 0xEE, 0xFF, 0x11, 0x22, 0x03, 0x04 };
+         File.WriteAllBytes(priMc, fullAgy);
+         File.WriteAllBytes(sibMc, fbAgy);
+         File.WriteAllText(Path.Combine(fxMc, ".gemini", "bin", "agy.version.json"), "{\"version\":\"1.5.31\"}");
+         File.WriteAllText(Path.Combine(fxMc, "agy", "bin", "agy.version.json"), "{\"version\":\"1.5.31\"}");
+         var mcCat = new PatchRuleCatalog(new[] {
+          new PatchRule("mc-full", PatchTargetId.CliAgy, "Full", "Full", "1.5.0", "1.99.99",
+           PatchKind.BinaryFixedLength,
+           ImmutableArray.Create(new PatchByteSite("f1", "AA BB CC DD", 2, "CC DD", "90 90", AllowMultiple: false)),
+           ImmutableArray<PatchTextReplacement>.Empty, false, IsFallback: false),
+          new PatchRule("mc-fb", PatchTargetId.CliAgy, "Fallback", "Fallback", "1.5.0", "1.99.99",
+           PatchKind.BinaryFixedLength,
+           ImmutableArray.Create(new PatchByteSite("b1", "EE FF 11 22", 2, "11 22", "80 80", AllowMultiple: false)),
+           ImmutableArray<PatchTextReplacement>.Empty, false, IsFallback: true)
+         });
+         var mcOpts = new PatchExecutionOptions { FixtureRoot = fxMc, VaultRoot = vMc, PendingRoot = pMc, IncludeHostPaths = false, AllowElevation = false, Catalog = mcCat };
+         var mcRes = PatchExecutor.Apply(PatchTargetId.CliAgy, "mc-full", null, mcOpts);
+         Check(mcRes.Success && mcRes.ResultingState == PatchState.PartialPatched && mcRes.ReasonCode == PatcherCodes.PartialPatchApplied &&
+               !mcRes.CopyResults.IsDefaultOrEmpty && mcRes.CopyResults.Length == 2,
+          "G03: primary full + sibling fallback reports PartialPatched (never green full Patched)");
+
+         // Reverse: restore both, swap roles (primary fallback, sibling full), then verify ExpectedCopyPlan skips new sibling.
+         Check(PatchExecutor.Restore(PatchTargetId.CliAgy, mcOpts).Success, "G03: multi-copy restore succeeds");
+         File.Delete(sibMc);
+         var planOnlyPri = new Dictionary<string, (string Sha256, string Version, string RuleId)>(StringComparer.OrdinalIgnoreCase) {
+          [Path.GetFullPath(priMc)] = (PatcherNativeIo.Sha256Hex(fullAgy), "1.5.31", "mc-full")
+         };
+         File.WriteAllBytes(sibMc, fbAgy); // Appears AFTER plan approval.
+         // F04 (G03): A -> A+B (new copy added after consent) must refuse BEFORE the first write (neither A nor B modified).
+         var boundOpts = new PatchExecutionOptions {
+          FixtureRoot = fxMc, VaultRoot = vMc, PendingRoot = pMc, IncludeHostPaths = false, AllowElevation = false, Catalog = mcCat,
+          ExpectedCopyPlan = planOnlyPri
+         };
+         var boundRes = PatchExecutor.Apply(PatchTargetId.CliAgy, "mc-full", null, boundOpts);
+         Check(!boundRes.Success && boundRes.ReasonCode == PatcherCodes.TargetChangedSinceScan &&
+               File.ReadAllBytes(priMc).SequenceEqual(fullAgy) &&
+               File.ReadAllBytes(sibMc).SequenceEqual(fbAgy),
+          "G03/F04: ExpectedCopyPlan refuses A->A+B before first write (neither primary nor new sibling modified)");
+        }
        }
        }
       }
     }
+    RunF02ContainmentTests(Path.Combine(root, "r1-f02-containment"));
+    RunF03AtomicReplaceTests(Path.Combine(root, "r3-f03-atomic"));
+    RunF09PendingRestoreTests(Path.Combine(root, "r3-f09-pending"));
+    RunF04ApprovedPlanTests(Path.Combine(root, "r3-f04-plan"));
    } finally {
     try { Directory.Delete(root, recursive: true); } catch { }
+   }
+  }
+
+  internal static void RunF02ContainmentTests(string f02Root) {
+   var failures = new List<string>();
+   void AssertF02(bool cond, string label, string detail = null) {
+    if (cond) {
+     Check(true, "F02: " + label);
+    } else {
+     string msg = "FAIL F02: " + label + (string.IsNullOrWhiteSpace(detail) ? "" : " [" + detail + "]");
+     Console.WriteLine(msg);
+     failures.Add(msg);
+    }
+   }
+
+   Dictionary<string, string> SnapshotControl(string[] dirs, string[] files) {
+    var snap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    foreach (string d in dirs) {
+     if (!Directory.Exists(d)) continue;
+     foreach (string f in Directory.GetFiles(d, "*", SearchOption.AllDirectories).OrderBy(x => x, StringComparer.OrdinalIgnoreCase)) {
+      snap[f] = PatcherNativeIo.Sha256Hex(File.ReadAllBytes(f));
+     }
+    }
+    foreach (string f in files) {
+     if (File.Exists(f)) snap[f] = PatcherNativeIo.Sha256Hex(File.ReadAllBytes(f));
+    }
+    return snap;
+   }
+
+   bool SnapshotsEqual(Dictionary<string, string> a, Dictionary<string, string> b, out string diff) {
+    var keysA = a.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase).ToArray();
+    var keysB = b.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase).ToArray();
+    if (!keysA.SequenceEqual(keysB, StringComparer.OrdinalIgnoreCase)) {
+     var onlyA = keysA.Except(keysB, StringComparer.OrdinalIgnoreCase).ToArray();
+     var onlyB = keysB.Except(keysA, StringComparer.OrdinalIgnoreCase).ToArray();
+     diff = $"file list changed (-{string.Join(",", onlyA)} +{string.Join(",", onlyB)})";
+     return false;
+    }
+    foreach (string k in keysA) {
+     if (!string.Equals(a[k], b[k], StringComparison.OrdinalIgnoreCase)) {
+      diff = $"SHA changed for {k}: {a[k]} -> {b[k]}";
+      return false;
+     }
+    }
+    diff = null;
+    return true;
+   }
+
+   string RunCliCapture(string[] args, out bool handled, out int exitCode, out string stdErr) {
+    var prevOut = Console.Out;
+    var prevErr = Console.Error;
+    using var swOut = new StringWriter();
+    using var swErr = new StringWriter();
+    Console.SetOut(swOut);
+    Console.SetError(swErr);
+    try {
+     handled = PatcherCli.TryHandle(args, out exitCode);
+    } finally {
+     Console.SetOut(prevOut);
+     Console.SetError(prevErr);
+    }
+    stdErr = swErr.ToString().Trim();
+    return swOut.ToString().Trim();
+   }
+
+   string baseDir = Path.GetFullPath(f02Root);
+   if (Directory.Exists(baseDir)) Directory.Delete(baseDir, recursive: true);
+   Directory.CreateDirectory(baseDir);
+
+   var junctionsToRemove = new List<string>();
+   var prevForbidden = PatcherIsolation.ForbiddenRootsOverrideForTests;
+   try {
+    // Layout: escape lab X\ with allowed root X\bin, sibling prefix dirs X\bin2 and X\bin-evil,
+    // outside junction target X\outside-junc, and separate control dir outside X.
+    string labX = Path.Combine(baseDir, "escape-lab");
+    string fxBin = Path.Combine(labX, "bin");
+    string sibBin2 = Path.Combine(labX, "bin2");
+    string sibBinEvil = Path.Combine(labX, "bin-evil");
+    string outJuncTarget = Path.Combine(labX, "outside-junc");
+    string extControl = Path.Combine(baseDir, "outside-control");
+    string fakeAppData = Path.Combine(extControl, "fake-roaming");
+    string fakeProgData = Path.Combine(extControl, "fake-progdata");
+    string fakeAgdnsLocal = Path.Combine(extControl, "fake-local-agdns");
+    string fakePending = Path.Combine(fakeAgdnsLocal, "patcher-pending");
+    string fakeCache = Path.Combine(fakeAppData, "Antigravity IDE", "CachedData", "keep.bin");
+    string fakeCacheJs = Path.Combine(fakeAppData, "Antigravity IDE", "Code Cache", "js", "keep.js");
+    string extControlKeep = Path.Combine(extControl, "control-keep.txt");
+
+    Directory.CreateDirectory(fxBin);
+    Directory.CreateDirectory(sibBin2);
+    Directory.CreateDirectory(sibBinEvil);
+    Directory.CreateDirectory(Path.Combine(outJuncTarget, "app", "out"));
+    Directory.CreateDirectory(Path.Combine(labX, "resources", "bin"));
+    Directory.CreateDirectory(Path.Combine(labX, "resources", "app", "out"));
+    Directory.CreateDirectory(Path.GetDirectoryName(fakeCache));
+    Directory.CreateDirectory(Path.GetDirectoryName(fakeCacheJs));
+    Directory.CreateDirectory(fakePending);
+    Directory.CreateDirectory(fakeProgData);
+
+    // Non-executable text indicators outside FixtureRoot (X\bin).
+    string parentAgy = Path.Combine(labX, "agy.exe");
+    string parentLs = Path.Combine(labX, "resources", "bin", "language_server.exe");
+    string parentIde = Path.Combine(labX, "resources", "app", "out", "main.js");
+    string parentIdePkg = Path.Combine(labX, "resources", "app", "package.json");
+    string sibBin2Agy = Path.Combine(sibBin2, "agy.exe");
+    string sibEvilAgy = Path.Combine(sibBinEvil, "agy.exe");
+    string juncTargetAgy = Path.Combine(outJuncTarget, "agy.exe");
+    string juncTargetIde = Path.Combine(outJuncTarget, "app", "out", "main.js");
+    File.WriteAllText(parentAgy, "LAB-NONEXECUTABLE-PARENT-AGY");
+    File.WriteAllText(parentLs, "LAB-NONEXECUTABLE-PARENT-LS");
+    File.WriteAllText(parentIde, "LAB-NONEXECUTABLE-PARENT-IDE");
+    File.WriteAllText(parentIdePkg, "{\"name\":\"lab-parent\",\"version\":\"9.9.9\"}");
+    File.WriteAllText(sibBin2Agy, "LAB-NONEXECUTABLE-SIBLING-BIN2");
+    File.WriteAllText(sibEvilAgy, "LAB-NONEXECUTABLE-SIBLING-BINEVIL");
+    File.WriteAllText(juncTargetAgy, "LAB-NONEXECUTABLE-JUNCTION-AGY");
+    File.WriteAllText(juncTargetIde, "LAB-NONEXECUTABLE-JUNCTION-IDE");
+    File.WriteAllText(fakeCache, "keep-cached-data");
+    File.WriteAllText(fakeCacheJs, "keep-code-cache-js");
+    File.WriteAllText(Path.Combine(fakePending, "patcher-pending-" + new string('b', 32) + ".json"), "{\"OperationId\":\"" + new string('b', 32) + "\",\"Action\":\"patcher-apply\",\"TargetId\":\"CliAgy\",\"NotAfterUtc\":\"2099-01-01T00:00:00Z\"}");
+    File.WriteAllText(Path.Combine(fakeAgdnsLocal, "beta-gate.json"), "{\"ProxyPort\":53129}");
+    File.WriteAllText(Path.Combine(fakeProgData, "keep-progdata.txt"), "keep-progdata");
+    File.WriteAllText(extControlKeep, "outside-control-sentinel");
+
+    // Non-executable launcher stubs inside X\bin.
+    string cmdLauncher = Path.Combine(fxBin, "agy.cmd");
+    string batLauncher = Path.Combine(fxBin, "agy.bat");
+    string ps1Launcher = Path.Combine(fxBin, "agy.ps1");
+    string agLauncher = Path.Combine(fxBin, "Antigravity.exe");
+    string updLauncher = Path.Combine(fxBin, "Update.exe");
+    string ideLauncher = Path.Combine(fxBin, "Antigravity IDE.exe");
+    foreach (string l in new[] { cmdLauncher, batLauncher, ps1Launcher, agLauncher, updLauncher, ideLauncher }) {
+     File.WriteAllText(l, "LAB-NONEXECUTABLE-LAUNCHER");
+    }
+
+    // Separate junction-lab so junctions inside FixtureRoot never mask clean parent-escape launcher tests.
+    string juncLab = Path.Combine(baseDir, "junction-lab");
+    string juncFxBin = Path.Combine(juncLab, "bin");
+    Directory.CreateDirectory(juncFxBin);
+    string juncAgyDir = Path.Combine(juncFxBin, "agy");
+    string juncIdeDir = Path.Combine(juncFxBin, "Antigravity IDE", "resources");
+    string juncVault = Path.Combine(baseDir, "junc-vault");
+    string juncPending = Path.Combine(baseDir, "junc-pending");
+    string juncReceipt = Path.Combine(baseDir, "junc-receipt");
+    string juncCacheRoot = Path.Combine(baseDir, "junc-cache-root");
+    string juncCacheSub = Path.Combine(juncCacheRoot, "CachedData");
+    Directory.CreateDirectory(Path.GetDirectoryName(juncIdeDir));
+    Directory.CreateDirectory(juncCacheRoot);
+    bool juncAgyOk = TryCreateDirectoryJunction(juncAgyDir, outJuncTarget);
+    if (juncAgyOk) junctionsToRemove.Add(juncAgyDir);
+    bool juncIdeOk = TryCreateDirectoryJunction(juncIdeDir, outJuncTarget);
+    if (juncIdeOk) junctionsToRemove.Add(juncIdeDir);
+    bool juncVaultOk = TryCreateDirectoryJunction(juncVault, extControl);
+    if (juncVaultOk) junctionsToRemove.Add(juncVault);
+    bool juncPendingOk = TryCreateDirectoryJunction(juncPending, fakePending);
+    if (juncPendingOk) junctionsToRemove.Add(juncPending);
+    bool juncReceiptOk = TryCreateDirectoryJunction(juncReceipt, extControl);
+    if (juncReceiptOk) junctionsToRemove.Add(juncReceipt);
+    bool juncCacheOk = TryCreateDirectoryJunction(juncCacheSub, Path.Combine(fakeAppData, "Antigravity IDE", "CachedData"));
+    if (juncCacheOk) junctionsToRemove.Add(juncCacheSub);
+
+    string[] controlDirs = { sibBin2, sibBinEvil, outJuncTarget, Path.Combine(labX, "resources"), extControl };
+    string[] controlFiles = { parentAgy };
+    var controlBefore = SnapshotControl(controlDirs, controlFiles);
+
+    var dummyRule = new PatchRule(
+     "f02-dummy-cli", PatchTargetId.CliAgy, "F02 Dummy", "F02 Dummy", null, null,
+     PatchKind.TextReplace, ImmutableArray<PatchByteSite>.Empty,
+     ImmutableArray.Create(new PatchTextReplacement("t1", "LAB-NONEXECUTABLE", "ESCAPED", false)), false);
+    var dummyIdeRule = new PatchRule(
+     "f02-dummy-ide", PatchTargetId.AntigravityIde, "F02 Dummy IDE", "F02 Dummy IDE", null, null,
+     PatchKind.TextReplace, ImmutableArray<PatchByteSite>.Empty,
+     ImmutableArray.Create(new PatchTextReplacement("t1", "LAB-NONEXECUTABLE", "ESCAPED", false)), false);
+    var dummyCat = new PatchRuleCatalog(new[] { dummyRule, dummyIdeRule });
+    string dummyRulesPath = Path.Combine(baseDir, "rules-f02.json");
+    File.WriteAllText(dummyRulesPath, JsonSerializer.Serialize(new { Schema = 1, Rules = dummyCat.Rules }, PatcherJson.Options));
+
+    PatcherIsolation.ForbiddenRootsOverrideForTests = new[] { fakeAppData, fakeProgData, fakeAgdnsLocal };
+
+    // 1. Parent escape via launcher resolution (exact F02 repro + sibling launcher variants).
+    foreach (var (tid, lPath, forbiddenTarget, tag) in new[] {
+     (PatchTargetId.CliAgy, cmdLauncher, parentAgy, "agy.cmd"),
+     (PatchTargetId.CliAgy, batLauncher, parentAgy, "agy.bat"),
+     (PatchTargetId.CliAgy, ps1Launcher, parentAgy, "agy.ps1"),
+     (PatchTargetId.Antigravity, agLauncher, parentLs, "Antigravity.exe"),
+     (PatchTargetId.Antigravity, updLauncher, parentLs, "Update.exe"),
+     (PatchTargetId.AntigravityIde, ideLauncher, parentIde, "Antigravity IDE.exe")
+    }) {
+     var sOpts = new PatchScanOptions { FixtureRoot = fxBin, IncludeHostPaths = false, TargetPathOverride = lPath, Catalog = dummyCat };
+     var disc = PatchScanner.DiscoverTarget(tid, sOpts, skipLargeGoScan: true);
+     bool discEscaped = !string.IsNullOrEmpty(disc.Path) && !PatcherIsolation.IsPathWithin(fxBin, disc.Path);
+     AssertF02(disc.Path == null && !discEscaped && disc.AdditionalPaths.All(p => PatcherIsolation.IsPathWithin(fxBin, p)),
+      $"parent escape blocked on DiscoverTarget ({tag})",
+      $"Path={disc.Path}, Version={disc.Version}");
+
+     var st = PatchScanner.ScanTarget(tid, sOpts);
+     bool stContained = st.State == PatchState.NotInstalled &&
+                        !st.CanApply &&
+                        string.IsNullOrEmpty(st.Version) &&
+                        (st.TargetPath == null || PatcherIsolation.IsPathWithin(fxBin, st.TargetPath)) &&
+                        !string.Equals(st.TargetPath, forbiddenTarget, StringComparison.OrdinalIgnoreCase) &&
+                        st.AdditionalCopies.All(c => PatcherIsolation.IsPathWithin(fxBin, c.Path));
+     AssertF02(stContained,
+      $"parent escape blocked on ScanTarget without version read ({tag})",
+      $"TargetPath={st.TargetPath}, Version={st.Version}, State={st.State}, Code={st.ReasonCode}");
+    }
+
+    // ShallowInventory with launcher override must not expose parent indicator.
+    {
+     var invOpts = new PatchScanOptions { FixtureRoot = fxBin, IncludeHostPaths = false, TargetPathOverride = cmdLauncher, Catalog = dummyCat };
+     var inv = PatchScanner.ShallowInventory(invOpts);
+     bool anyOutside = inv.Any(e => !string.IsNullOrEmpty(e.Path) && !PatcherIsolation.IsPathWithin(fxBin, e.Path));
+     AssertF02(!anyOutside, "parent escape blocked on ShallowInventory (agy.cmd)",
+      string.Join(";", inv.Where(e => e.Path != null).Select(e => e.Path)));
+    }
+
+    // Executor DryRun, Apply (direct + repeat), Restore, and Cancel on escaping launcher must never escape or mutate parent.
+    {
+     var eOpts = new PatchExecutionOptions {
+      FixtureRoot = fxBin, IncludeHostPaths = false, AllowElevation = false,
+      TargetPathOverride = cmdLauncher, Catalog = dummyCat
+     };
+     var dry = PatchExecutor.PreviewDryRun(PatchTargetId.CliAgy, "f02-dummy-cli", eOpts);
+     AssertF02(!dry.Success && (dry.TargetPath == null || PatcherIsolation.IsPathWithin(fxBin, dry.TargetPath)),
+      "parent escape blocked on PreviewDryRun (agy.cmd)",
+      $"ok={dry.Success}, path={dry.TargetPath}, code={dry.ReasonCode}");
+
+     var ap1 = PatchExecutor.Apply(PatchTargetId.CliAgy, "f02-dummy-cli", null, eOpts);
+     var ap2 = PatchExecutor.Apply(PatchTargetId.CliAgy, "f02-dummy-cli", null, eOpts);
+     var rs = PatchExecutor.Restore(PatchTargetId.CliAgy, eOpts);
+     AssertF02(!ap1.Success && !ap2.Success && !rs.Success &&
+               (ap1.TargetPath == null || PatcherIsolation.IsPathWithin(fxBin, ap1.TargetPath)) &&
+               (ap2.TargetPath == null || PatcherIsolation.IsPathWithin(fxBin, ap2.TargetPath)) &&
+               (rs.TargetPath == null || PatcherIsolation.IsPathWithin(fxBin, rs.TargetPath)),
+      "parent escape blocked on Apply, repeat Apply, and Restore",
+      $"ap1={ap1.ReasonCode}:{ap1.TargetPath}, ap2={ap2.ReasonCode}:{ap2.TargetPath}, rs={rs.ReasonCode}:{rs.TargetPath}");
+
+     bool cancelHit = false;
+     try {
+      PatchExecutor.ApplyAsync(PatchTargetId.CliAgy, "f02-dummy-cli", null, eOpts, new System.Threading.CancellationToken(true)).GetAwaiter().GetResult();
+     } catch (OperationCanceledException) { cancelHit = true; }
+     AssertF02(cancelHit, "cancelled ApplyAsync on escaping launcher exits cleanly with OperationCanceledException");
+    }
+
+    // 2. CLI with --patcher-test-root ONLY (single-target scan, multi-target scan, dry-run, apply, repeat apply, restore).
+    {
+     string cliSingleOut = RunCliCapture(new[] { "--patcher-scan", "cli", "--patcher-test-root", fxBin, "--target-path", cmdLauncher }, out bool h1, out int e1, out string err1);
+     bool singleLeaked = cliSingleOut.IndexOf(parentAgy, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                         cliSingleOut.IndexOf(parentAgy.Replace("\\", "\\\\"), StringComparison.OrdinalIgnoreCase) >= 0;
+     AssertF02(h1 && !singleLeaked, "CLI --patcher-scan cli does not escape via launcher", $"exit={e1}, err={err1}, out={cliSingleOut}");
+
+     string cliMultiOut = RunCliCapture(new[] { "--patcher-scan", "--patcher-test-root", fxBin, "--target-path", cmdLauncher }, out bool h2, out int e2, out string err2);
+     bool multiLeaked = cliMultiOut.IndexOf(parentAgy, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        cliMultiOut.IndexOf(parentAgy.Replace("\\", "\\\\"), StringComparison.OrdinalIgnoreCase) >= 0;
+     AssertF02(h2 && !multiLeaked && cliMultiOut.IndexOf("REPARSE_POINT_REJECTED", StringComparison.OrdinalIgnoreCase) < 0,
+      "CLI --patcher-scan multi-target does not escape or misreport REPARSE_POINT_REJECTED for launcher",
+      $"exit={e2}, err={err2}");
+
+     string cliDryOut = RunCliCapture(new[] { "--patcher-dry-run", "cli", "--patcher-test-root", fxBin, "--target-path", cmdLauncher, "--patcher-rules", dummyRulesPath }, out bool h3, out int e3, out _);
+     AssertF02(h3 && e3 != 0 && cliDryOut.IndexOf(parentAgy.Replace("\\", "\\\\"), StringComparison.OrdinalIgnoreCase) < 0,
+      "CLI --patcher-dry-run refuses escaping launcher", $"exit={e3}");
+
+     string cliAp1 = RunCliCapture(new[] { "--patcher-apply", "cli", "--rule", "f02-dummy-cli", "--patcher-test-root", fxBin, "--target-path", cmdLauncher, "--patcher-rules", dummyRulesPath }, out bool h4, out int e4, out _);
+     string cliAp2 = RunCliCapture(new[] { "--patcher-apply", "cli", "--rule", "f02-dummy-cli", "--patcher-test-root", fxBin, "--target-path", cmdLauncher, "--patcher-rules", dummyRulesPath }, out bool h5, out int e5, out _);
+     string cliRs = RunCliCapture(new[] { "--patcher-restore", "cli", "--patcher-test-root", fxBin, "--target-path", cmdLauncher }, out bool h6, out int e6, out _);
+     AssertF02(h4 && e4 != 0 && h5 && e5 != 0 && h6 && e6 != 0 &&
+               cliAp1.IndexOf(parentAgy.Replace("\\", "\\\\"), StringComparison.OrdinalIgnoreCase) < 0 &&
+               cliRs.IndexOf(parentAgy.Replace("\\", "\\\\"), StringComparison.OrdinalIgnoreCase) < 0,
+      "CLI --patcher-apply (x2) and --patcher-restore refuse escaping launcher",
+      $"e4={e4}, e5={e5}, e6={e6}");
+    }
+
+    // 3. Sibling directory with identical prefix (X\bin vs X\bin2 and X\bin-evil).
+    {
+     AssertF02(!PatcherIsolation.IsPathWithin(fxBin, sibBin2Agy) &&
+               !PatcherIsolation.IsPathWithin(fxBin, sibEvilAgy) &&
+               !PatcherIsolation.IsPathWithin(fxBin + "\\", sibBin2Agy) &&
+               !PatcherIsolation.IsPathWithin(fxBin.Replace('\\', '/'), sibEvilAgy) &&
+               !PatchScanner.IsSubPath(fxBin, sibBin2Agy) &&
+               !PatchScanner.IsSubPath(fxBin, sibEvilAgy) &&
+               !PatchScanner.IsSubPath(fxBin.Replace('\\', '/'), sibBin2Agy),
+      "sibling prefix boundary rejected by IsPathWithin and IsSubPath (incl. trailing/forward slash)");
+
+     foreach (string badSib in new[] { sibBin2Agy, sibEvilAgy, Path.Combine(fxBin, "..", "bin2", "agy.exe"), Path.Combine(fxBin, "..", "bin-evil", "agy.exe") }) {
+      var stSib = PatchScanner.ScanTarget(PatchTargetId.CliAgy, new PatchScanOptions {
+       FixtureRoot = fxBin, IncludeHostPaths = false, TargetPathOverride = badSib, Catalog = dummyCat
+      });
+      AssertF02(stSib.TargetPath == null && !stSib.CanApply,
+       $"sibling prefix override refused ({Path.GetFileName(Path.GetDirectoryName(Path.GetFullPath(badSib)))})",
+       $"TargetPath={stSib.TargetPath}, Code={stSib.ReasonCode}");
+     }
+     RunCliCapture(new[] { "--patcher-apply", "cli", "--rule", "f02-dummy-cli", "--patcher-test-root", fxBin, "--target-path", sibBin2Agy, "--patcher-rules", dummyRulesPath }, out bool hSib, out int eSib, out _);
+     AssertF02(hSib && eSib != 0, "CLI refuses sibling prefix --target-path", $"exit={eSib}");
+    }
+
+    // 4. Reparse points / junctions escaping FixtureRoot, VaultRoot, PendingRoot, ReceiptRoot, CacheRootsOverride.
+    if (juncAgyOk && juncIdeOk) {
+     var jOpts = new PatchScanOptions { FixtureRoot = juncFxBin, IncludeHostPaths = false, Catalog = dummyCat };
+     var jDisc = PatchScanner.DiscoverTarget(PatchTargetId.CliAgy, jOpts, skipLargeGoScan: true);
+     AssertF02(jDisc.Path == null && !string.IsNullOrEmpty(jDisc.ReparseErrorPath),
+      "junction inside FixtureRoot (agy -> outside-junc) refused by DiscoverTarget",
+      $"Path={jDisc.Path}, Reparse={jDisc.ReparseErrorPath}");
+
+     var jScan = PatchScanner.ScanTarget(PatchTargetId.CliAgy, new PatchScanOptions {
+      FixtureRoot = juncFxBin, IncludeHostPaths = false, TargetPathOverride = Path.Combine(juncAgyDir, "agy.exe"), Catalog = dummyCat
+     });
+     AssertF02(jScan.TargetPath == null && jScan.ReasonCode == PatcherCodes.SymlinkOrReparseRejected,
+      "junction TargetPathOverride refused with REPARSE_POINT_REJECTED",
+      $"TargetPath={jScan.TargetPath}, Code={jScan.ReasonCode}");
+
+     var jIdeScan = PatchScanner.ScanTarget(PatchTargetId.AntigravityIde, new PatchScanOptions {
+      FixtureRoot = juncFxBin, IncludeHostPaths = false, TargetPathOverride = Path.Combine(juncIdeDir, "app", "out", "main.js"), Catalog = dummyCat
+     });
+     AssertF02(jIdeScan.TargetPath == null && jIdeScan.ReasonCode == PatcherCodes.SymlinkOrReparseRejected,
+      "IDE junction TargetPathOverride refused with REPARSE_POINT_REJECTED",
+      $"TargetPath={jIdeScan.TargetPath}, Code={jIdeScan.ReasonCode}");
+
+     RunCliCapture(new[] { "--patcher-apply", "cli", "--rule", "f02-dummy-cli", "--patcher-test-root", juncFxBin, "--target-path", Path.Combine(juncAgyDir, "agy.exe"), "--patcher-rules", dummyRulesPath }, out bool hJ, out int eJ, out _);
+     AssertF02(hJ && eJ != 0, "CLI refuses junction escaping FixtureRoot", $"exit={eJ}");
+    } else {
+     Console.WriteLine("SKIP F02: NTFS target junction creation unsupported in this environment");
+    }
+
+    if (juncVaultOk && juncPendingOk && juncReceiptOk && juncCacheOk) {
+     foreach (var (lbl, vr, pr, rr) in new[] {
+      ("VaultRoot", juncVault, (string)null, (string)null),
+      ("PendingRoot", Path.Combine(baseDir, "iso-v-ok"), juncPending, (string)null),
+      ("ReceiptRoot", Path.Combine(baseDir, "iso-v-ok"), (string)null, juncReceipt)
+     }) {
+      bool threw = false;
+      try {
+       PatcherIsolation.Resolve(fxBin, vr, pr, rr, includeHostPaths: false, allowElevation: false, targetPathForVault: null, callerUserProfileOverride: null);
+      } catch (PatcherException ex) when (ex.Code == PatcherCodes.SymlinkOrReparseRejected) {
+       threw = true;
+      }
+      AssertF02(threw, $"junction {lbl} refused by PatcherIsolation.Resolve");
+     }
+     var cacheJuncOpts = new PatchExecutionOptions {
+      FixtureRoot = fxBin, VaultRoot = Path.Combine(baseDir, "iso-v-ok"), IncludeHostPaths = false, AllowElevation = false,
+      Catalog = dummyCat, CacheRootsOverride = new[] { juncCacheRoot }
+     };
+     AssertF02(!PatchExecutor.GetElectronCacheDirs(PatchTargetId.AntigravityIde, cacheJuncOpts, Path.Combine(fxBin, "main.js")).Any(),
+      "junction CacheRootsOverride refused");
+    } else {
+     Console.WriteLine("SKIP F02: NTFS storage/cache junction creation unsupported in this environment");
+    }
+
+    // 5. Missing tail segment inside and outside FixtureRoot (must not escape or create dirs/files).
+    {
+     string missingInside = Path.Combine(fxBin, "missing-sub", "agy.exe");
+     string missingOutside = Path.Combine(labX, "missing-parent", "agy.exe");
+     string missingTraversal = Path.Combine(fxBin, "..", "missing-sibling", "agy.exe");
+     foreach (var (lbl, path) in new[] { ("inside", missingInside), ("outside", missingOutside), ("traversal", missingTraversal) }) {
+      var stMiss = PatchScanner.ScanTarget(PatchTargetId.CliAgy, new PatchScanOptions {
+       FixtureRoot = fxBin, IncludeHostPaths = false, TargetPathOverride = path, Catalog = dummyCat
+      });
+      bool missSafe = stMiss.State == PatchState.NotInstalled &&
+                      !stMiss.CanApply &&
+                      !File.Exists(path) &&
+                      !Directory.Exists(Path.GetDirectoryName(path)) &&
+                      (lbl == "inside"
+                       ? (stMiss.TargetPath == null || PatcherIsolation.IsPathWithin(fxBin, stMiss.TargetPath))
+                       : stMiss.TargetPath == null);
+      AssertF02(missSafe,
+       $"missing tail segment ({lbl}) fails closed without creating paths or escaping",
+       $"TargetPath={stMiss.TargetPath}, State={stMiss.State}, Code={stMiss.ReasonCode}");
+     }
+    }
+
+    // 6. Secondary/additional copies and ViewedCopyOverride outside FixtureRoot.
+    {
+     string fxWithCopy = Path.Combine(baseDir, "sec-lab");
+     string fxSecRoot = Path.Combine(fxWithCopy, "bin");
+     string fxSecCopyInside = Path.Combine(fxSecRoot, "agy", "agy.exe");
+     string fxSecLauncher = Path.Combine(fxSecRoot, "agy.cmd");
+     string fxSecOutside = Path.Combine(fxWithCopy, "agy.exe");
+     string fxSecPrefixSib = Path.Combine(fxWithCopy, "bin2", "agy.exe");
+     Directory.CreateDirectory(Path.GetDirectoryName(fxSecCopyInside));
+     Directory.CreateDirectory(Path.GetDirectoryName(fxSecPrefixSib));
+     File.WriteAllText(fxSecCopyInside, "LAB-INSIDE-COPY");
+     File.WriteAllText(fxSecLauncher, "LAB-LAUNCHER-WITH-COPY");
+     File.WriteAllText(fxSecOutside, "LAB-OUTSIDE-PARENT");
+     File.WriteAllText(fxSecPrefixSib, "LAB-OUTSIDE-SIBLING");
+     var secSnapBefore = SnapshotControl(new[] { Path.GetDirectoryName(fxSecPrefixSib) }, new[] { fxSecOutside });
+
+     var secOpts = new PatchScanOptions {
+      FixtureRoot = fxSecRoot, IncludeHostPaths = false, TargetPathOverride = fxSecLauncher, Catalog = dummyCat
+     };
+     var secDisc = PatchScanner.DiscoverTarget(PatchTargetId.CliAgy, secOpts, skipLargeGoScan: true);
+     AssertF02((secDisc.Path == null || PatcherIsolation.IsPathWithin(fxSecRoot, secDisc.Path)) &&
+               secDisc.AdditionalPaths.All(p => PatcherIsolation.IsPathWithin(fxSecRoot, p)),
+      "launcher with existing inside copy still never escapes to parent or sibling prefix",
+      $"Path={secDisc.Path}, Extras={string.Join(",", secDisc.AdditionalPaths)}");
+
+     var secViewed = PatchScanner.DiscoverTarget(PatchTargetId.CliAgy, new PatchScanOptions {
+      FixtureRoot = fxSecRoot, IncludeHostPaths = false,
+      ViewedCopyOverrides = new Dictionary<PatchTargetId, string> { [PatchTargetId.CliAgy] = fxSecOutside }
+     }, skipLargeGoScan: true);
+     AssertF02(secViewed.Path == null || PatcherIsolation.IsPathWithin(fxSecRoot, secViewed.Path),
+      "ViewedCopyOverride outside FixtureRoot refused",
+      $"Path={secViewed.Path}");
+
+     var secInv = PatchScanner.ShallowInventory(new PatchScanOptions { FixtureRoot = fxSecRoot, IncludeHostPaths = false });
+     AssertF02(secInv.All(e => e.Path == null || PatcherIsolation.IsPathWithin(fxSecRoot, e.Path)),
+      "ShallowInventory returns only targets strictly inside FixtureRoot",
+      string.Join(";", secInv.Where(e => e.Path != null).Select(e => e.Path)));
+
+     var secSnapAfter = SnapshotControl(new[] { Path.GetDirectoryName(fxSecPrefixSib) }, new[] { fxSecOutside });
+     AssertF02(SnapshotsEqual(secSnapBefore, secSnapAfter, out string secDiff),
+      "secondary-copy outside files unchanged byte-for-byte", secDiff);
+    }
+
+    // 7. Default VaultRoot / PendingRoot / ReceiptRoot stay strictly inside FixtureRoot; forbidden host roots rejected.
+    {
+     var resolvedDefault = PatcherIsolation.Resolve(fxBin, null, null, null, includeHostPaths: false, allowElevation: false, targetPathForVault: null, callerUserProfileOverride: null);
+     AssertF02(PatcherIsolation.IsPathWithin(fxBin, resolvedDefault.VaultRoot) &&
+               PatcherIsolation.IsPathWithin(fxBin, resolvedDefault.PendingRoot) &&
+               PatcherIsolation.IsPathWithin(fxBin, resolvedDefault.ReceiptRoot),
+      "default isolated VaultRoot, PendingRoot, ReceiptRoot stay inside FixtureRoot",
+      $"v={resolvedDefault.VaultRoot}, p={resolvedDefault.PendingRoot}, r={resolvedDefault.ReceiptRoot}");
+
+     foreach (var (lbl, vr, pr, rr) in new[] {
+      ("forbidden VaultRoot", Path.Combine(fakeProgData, "AGDNS", "patcher"), (string)null, (string)null),
+      ("forbidden PendingRoot", Path.Combine(baseDir, "iso-v-ok"), fakePending, (string)null),
+      ("forbidden ReceiptRoot", Path.Combine(baseDir, "iso-v-ok"), (string)null, Path.Combine(fakeAgdnsLocal, "receipts")),
+      ("ancestor of forbidden root", extControl, (string)null, (string)null)
+     }) {
+      bool rejected = false;
+      try {
+       PatcherIsolation.Resolve(fxBin, vr, pr, rr, includeHostPaths: false, allowElevation: false, targetPathForVault: null, callerUserProfileOverride: null);
+      } catch (PatcherException ex) when (ex.Code == PatcherCodes.InvalidRule) {
+       rejected = true;
+      }
+      AssertF02(rejected, $"PatcherIsolation.Resolve rejects {lbl}");
+     }
+
+     // Error path: invalid rules file fails closed cleanly via CLI without touching controls.
+     string badRulesFile = Path.Combine(baseDir, "bad-rules.json");
+     File.WriteAllText(badRulesFile, "{not valid json");
+     RunCliCapture(new[] { "--patcher-apply", "cli", "--rule", "x", "--patcher-test-root", fxBin, "--patcher-rules", badRulesFile }, out bool hBad, out int eBad, out _);
+     AssertF02(hBad && eBad != 0, "CLI error path (invalid rules JSON) fails closed cleanly", $"exit={eBad}");
+    }
+
+    // 8. Positive happy path: legitimate launcher strictly inside FixtureRoot succeeds (CLI + direct + repeat + restore + synthetic cache cleanup).
+    {
+     string happyRoot = Path.Combine(baseDir, "happy-cli");
+     string happyBin = Path.Combine(happyRoot, "bin");
+     string happyVault = Path.Combine(happyRoot, ".agdns-test", "vault");
+     Directory.CreateDirectory(happyBin);
+     string happyLauncher = Path.Combine(happyBin, "agy.cmd");
+     string happyAgy = Path.Combine(happyRoot, "agy.exe");
+     byte[] origAgy = new byte[] { 0x4D, 0x5A, 0xAA, 0xBB, 0xCC, 0xDD, 0x01, 0x02 };
+     File.WriteAllText(happyLauncher, "LAB-HAPPY-LAUNCHER");
+     File.WriteAllBytes(happyAgy, origAgy);
+     File.WriteAllText(Path.Combine(happyRoot, "agy.version.json"), "{\"version\":\"1.5.31\"}");
+     string origAgySha = PatcherNativeIo.Sha256Hex(origAgy);
+
+     var happyRule = new PatchRule(
+      "f02-happy-cli", PatchTargetId.CliAgy, "F02 Happy CLI", "F02 Happy CLI", "1.5.0", "1.99.99",
+      PatchKind.BinaryFixedLength,
+      ImmutableArray.Create(new PatchByteSite("h1", "AA BB CC DD 01 02", 4, "01 02", "90 90", false)),
+      ImmutableArray<PatchTextReplacement>.Empty, false);
+     var happyIdeRule = new PatchRule(
+      "f02-happy-ide", PatchTargetId.AntigravityIde, "F02 Happy IDE", "F02 Happy IDE", null, null,
+      PatchKind.TextReplace, ImmutableArray<PatchByteSite>.Empty,
+      ImmutableArray.Create(new PatchTextReplacement("i1", "'happy-before'", "'happy-after'", false)), false);
+     var happyCat = new PatchRuleCatalog(new[] { happyRule, happyIdeRule });
+     string happyRulesPath = Path.Combine(happyRoot, "rules-happy.json");
+     File.WriteAllText(happyRulesPath, JsonSerializer.Serialize(new { Schema = 1, Rules = happyCat.Rules }, PatcherJson.Options));
+
+     var hOpts = new PatchExecutionOptions {
+      FixtureRoot = happyRoot, IncludeHostPaths = false, AllowElevation = false,
+      TargetPathOverride = happyLauncher, Catalog = happyCat
+     };
+     var hScan = PatchScanner.ScanTarget(PatchTargetId.CliAgy, new PatchScanOptions {
+      FixtureRoot = happyRoot, IncludeHostPaths = false, TargetPathOverride = happyLauncher, Catalog = happyCat
+     });
+     AssertF02(string.Equals(hScan.TargetPath, Path.GetFullPath(happyAgy), StringComparison.OrdinalIgnoreCase) &&
+               hScan.State == PatchState.Unpatched && hScan.CanApply,
+      "happy path: legitimate launcher inside FixtureRoot resolves parent target inside FixtureRoot",
+      $"TargetPath={hScan.TargetPath}, State={hScan.State}, Code={hScan.ReasonCode}");
+
+     string hCliScan = RunCliCapture(new[] { "--patcher-scan", "cli", "--patcher-test-root", happyRoot, "--target-path", happyLauncher, "--patcher-rules", happyRulesPath }, out bool hs, out int es, out _);
+     string hCliDry = RunCliCapture(new[] { "--patcher-dry-run", "cli", "--patcher-test-root", happyRoot, "--target-path", happyLauncher, "--patcher-rules", happyRulesPath }, out bool hd, out int ed, out _);
+     string hCliAp1 = RunCliCapture(new[] { "--patcher-apply", "cli", "--rule", "f02-happy-cli", "--patcher-test-root", happyRoot, "--target-path", happyLauncher, "--patcher-rules", happyRulesPath }, out bool ha1, out int ea1, out _);
+     string hCliAp2 = RunCliCapture(new[] { "--patcher-apply", "cli", "--rule", "f02-happy-cli", "--patcher-test-root", happyRoot, "--target-path", happyLauncher, "--patcher-rules", happyRulesPath }, out bool ha2, out int ea2, out _);
+     bool patchedBytesOk = !File.ReadAllBytes(happyAgy).SequenceEqual(origAgy);
+     string hCliRs = RunCliCapture(new[] { "--patcher-restore", "cli", "--patcher-test-root", happyRoot, "--target-path", happyLauncher }, out bool hr, out int er, out _);
+     AssertF02(hs && es == 0 && hd && ed == 0 && ha1 && ea1 == 0 && ha2 && ea2 == 0 && patchedBytesOk &&
+               hr && er == 0 && PatcherNativeIo.Sha256Hex(File.ReadAllBytes(happyAgy)) == origAgySha &&
+               Directory.Exists(happyVault),
+      "happy path: CLI scan/dry-run/apply/repeat/restore through inside-root launcher succeeds and stores vault inside FixtureRoot",
+      $"es={es}, ed={ed}, ea1={ea1}, ea2={ea2}, er={er}, out1={hCliAp1}, outR={hCliRs}");
+
+     // Happy path IDE + synthetic cache cleanup strictly inside designated temp cache.
+     string happyIdeDir = Path.Combine(baseDir, "happy-ide");
+     string happyIdeLauncher = Path.Combine(happyIdeDir, "Antigravity IDE.exe");
+     string happyMainJs = Path.Combine(happyIdeDir, "resources", "app", "out", "main.js");
+     string synthCache = Path.Combine(happyIdeDir, "synth-cache");
+     string synthCachedData = Path.Combine(synthCache, "CachedData");
+     string synthCodeCache = Path.Combine(synthCache, "Code Cache", "js");
+     Directory.CreateDirectory(Path.GetDirectoryName(happyMainJs));
+     Directory.CreateDirectory(synthCachedData);
+     Directory.CreateDirectory(synthCodeCache);
+     File.WriteAllText(happyIdeLauncher, "LAB-HAPPY-IDE-LAUNCHER");
+     File.WriteAllText(happyMainJs, "const flag = 'happy-before';");
+     File.WriteAllText(Path.Combine(synthCachedData, "old.jsc"), "stale");
+     File.WriteAllText(Path.Combine(synthCodeCache, "old.bin"), "stale");
+     var ideOpts = new PatchExecutionOptions {
+      FixtureRoot = happyIdeDir, IncludeHostPaths = false, AllowElevation = false,
+      TargetPathOverride = happyIdeLauncher, Catalog = happyCat,
+      CacheRootsOverride = new[] { synthCache }
+     };
+     var ideAp = PatchExecutor.Apply(PatchTargetId.AntigravityIde, "f02-happy-ide", null, ideOpts);
+     var ideRs = PatchExecutor.Restore(PatchTargetId.AntigravityIde, ideOpts);
+     AssertF02(ideAp.Success && ideAp.CacheCleared && !Directory.Exists(synthCachedData) && !Directory.Exists(synthCodeCache) &&
+               ideRs.Success && File.ReadAllText(happyMainJs) == "const flag = 'happy-before';",
+      "happy path: IDE launcher resolves inside root, clears only synthetic cache, and restores cleanly",
+      $"ap={ideAp.Success}:{ideAp.ReasonCode}, cleared={ideAp.CacheCleared}, rs={ideRs.Success}");
+    }
+
+    // 9. Byte-for-byte + filename-list invariance for ALL control files outside FixtureRoot.
+    var controlAfter = SnapshotControl(controlDirs, controlFiles);
+    AssertF02(SnapshotsEqual(controlBefore, controlAfter, out string controlDiff),
+     "all outside-fixture control files (names + SHA-256) remain byte-identical",
+     controlDiff);
+   } finally {
+    PatcherIsolation.ForbiddenRootsOverrideForTests = prevForbidden;
+    foreach (string jp in junctionsToRemove) {
+     try { if (Directory.Exists(jp)) Directory.Delete(jp, recursive: false); } catch { }
+    }
+   }
+
+   if (failures.Count > 0) {
+    throw new Exception($"F02 containment checks failed ({failures.Count}):\n" + string.Join("\n", failures));
+   }
+  }
+
+  internal static void RunF03AtomicReplaceTests(string f03Root) {
+   var failures = new List<string>();
+   void AssertF03(bool cond, string label, string detail = null) {
+    if (cond) {
+     Check(true, "F03: " + label);
+    } else {
+     string msg = "FAIL F03: " + label + (string.IsNullOrWhiteSpace(detail) ? "" : " [" + detail + "]");
+     Console.WriteLine(msg);
+     failures.Add(msg);
+    }
+   }
+
+   string baseDir = Path.GetFullPath(f03Root);
+   if (Directory.Exists(baseDir)) Directory.Delete(baseDir, recursive: true);
+   Directory.CreateDirectory(baseDir);
+
+   var ideRule = new PatchRule(
+    "f03-ide-rule", PatchTargetId.AntigravityIde, "F03 IDE", "F03 IDE", "2.5.0", "2.99.99",
+    PatchKind.TextReplace, ImmutableArray<PatchByteSite>.Empty,
+    ImmutableArray.Create(new PatchTextReplacement("t1", "MODE_ORIG_A", "MODE_PATCH_P", false)), false);
+   var cat = new PatchRuleCatalog(new[] { ideRule });
+   byte[] origA = Encoding.UTF8.GetBytes("const mode = 'MODE_ORIG_A'; // synthetic A");
+   byte[] extB = Encoding.UTF8.GetBytes("const mode = 'MODE_EXT_B!'; // synthetic external update B");
+   string shaA = PatcherNativeIo.Sha256Hex(origA);
+   string shaB = PatcherNativeIo.Sha256Hex(extB);
+
+   (string fx, string vault, string pending, string target) MakeIdeFixture(string name) {
+    string fx = Path.Combine(baseDir, name);
+    string vault = Path.Combine(fx, ".agdns-test", "vault");
+    string pending = Path.Combine(fx, ".agdns-test", "pending");
+    string target = Path.Combine(fx, "Antigravity IDE", "resources", "app", "out", "main.js");
+    string pkg = Path.Combine(fx, "Antigravity IDE", "resources", "app", "package.json");
+    Directory.CreateDirectory(Path.GetDirectoryName(target));
+    File.WriteAllBytes(target, origA);
+    File.WriteAllText(pkg, "{\"name\":\"antigravity-ide\",\"version\":\"2.6.0\"}");
+    return (fx, vault, pending, target);
+   }
+
+   // 1. Happy path Apply + Restore: both sides verified, zero leftover .agdns.prev / .agdns.tmp files.
+   {
+    var (fx, vault, pending, target) = MakeIdeFixture("happy");
+    var opts = new PatchExecutionOptions {
+     FixtureRoot = fx, VaultRoot = vault, PendingRoot = pending, IncludeHostPaths = false, AllowElevation = false, Catalog = cat
+    };
+    var ap = PatchExecutor.Apply(PatchTargetId.AntigravityIde, "f03-ide-rule", shaA, opts);
+    string dir = Path.GetDirectoryName(target);
+    var leftoversAp = Directory.GetFiles(dir, "*.agdns.prev").Concat(Directory.GetFiles(dir, "*.agdns.tmp")).ToArray();
+    var rs = PatchExecutor.Restore(PatchTargetId.AntigravityIde, opts);
+    var leftoversRs = Directory.GetFiles(dir, "*.agdns.prev").Concat(Directory.GetFiles(dir, "*.agdns.tmp")).ToArray();
+    AssertF03(ap.Success && ap.ResultingState == PatchState.Patched && leftoversAp.Length == 0 &&
+              rs.Success && rs.ResultingState == PatchState.Unpatched && leftoversRs.Length == 0 &&
+              PatcherNativeIo.Sha256Hex(File.ReadAllBytes(target)) == shaA,
+     "happy path Apply and Restore verify both sides and clean up prev/tmp files",
+     $"ap={ap.Success}:{ap.ReasonCode}, leftoversAp={leftoversAp.Length}, rs={rs.Success}:{rs.ReasonCode}, leftoversRs={leftoversRs.Length}");
+   }
+
+   // 2. Apply: swap destination A -> B strictly AFTER expected SHA A check and BEFORE File.Replace.
+   //    B must be preserved in displaced .agdns.prev (never deleted), journal stays Applying (no rollback), no auto-overwrite.
+   {
+    var (fx, vault, pending, target) = MakeIdeFixture("swap-apply");
+    int hookHits = 0;
+    var swapOpts = new PatchExecutionOptions {
+     FixtureRoot = fx, VaultRoot = vault, PendingRoot = pending, IncludeHostPaths = false, AllowElevation = false, Catalog = cat,
+     AfterDestShaCheckBeforeReplaceTestHook = path => {
+      hookHits++;
+      File.WriteAllBytes(path, extB);
+     }
+    };
+    var ap = PatchExecutor.Apply(PatchTargetId.AntigravityIde, "f03-ide-rule", shaA, swapOpts);
+    var prevFiles = Directory.GetFiles(Path.GetDirectoryName(target), "*.agdns.prev");
+    bool prevHasB = prevFiles.Length == 1 && PatcherNativeIo.Sha256Hex(File.ReadAllBytes(prevFiles[0])) == shaB;
+    var entry = new PatchJournal(vault).FindEntryReadOnly(target);
+    AssertF03(!ap.Success && ap.ResultingState == PatchState.RecoveryNeeded &&
+              ap.ReasonCode == PatcherCodes.TargetChangedSinceScan &&
+              hookHits == 1 && prevHasB &&
+              entry != null && entry.Phase == "Applying" && entry.OrigHash == shaA,
+     "Apply swap A->B after expected-SHA check preserves displaced B, keeps Applying journal, no auto-overwrite",
+     $"ok={ap.Success}, state={ap.ResultingState}, code={ap.ReasonCode}, hits={hookHits}, prevCount={prevFiles.Length}, prevHasB={prevHasB}, phase={entry?.Phase}");
+    // Confirm manual recovery is still possible from the preserved prev backup.
+    File.Copy(prevFiles[0], target, overwrite: true);
+    AssertF03(PatcherNativeIo.Sha256Hex(File.ReadAllBytes(target)) == shaB,
+     "Apply swap A->B allows manual recovery of exact B bytes from preserved .agdns.prev");
+   }
+
+   // 3. Restore: swap destination patched -> B strictly AFTER expected SHA check and BEFORE File.Replace.
+   //    B must be preserved in .agdns.prev, journal stays Restoring (no rollback), no auto-overwrite.
+   {
+    var (fx, vault, pending, target) = MakeIdeFixture("swap-restore");
+    var baseOpts = new PatchExecutionOptions {
+     FixtureRoot = fx, VaultRoot = vault, PendingRoot = pending, IncludeHostPaths = false, AllowElevation = false, Catalog = cat
+    };
+    var ap = PatchExecutor.Apply(PatchTargetId.AntigravityIde, "f03-ide-rule", shaA, baseOpts);
+    string patchedSha = ap.AfterSha256;
+    int hookHits = 0;
+    var swapRestoreOpts = new PatchExecutionOptions {
+     FixtureRoot = fx, VaultRoot = vault, PendingRoot = pending, IncludeHostPaths = false, AllowElevation = false, Catalog = cat,
+     AfterDestShaCheckBeforeReplaceTestHook = path => {
+      hookHits++;
+      File.WriteAllBytes(path, extB);
+     }
+    };
+    var rs = PatchExecutor.Restore(PatchTargetId.AntigravityIde, swapRestoreOpts);
+    var prevFiles = Directory.GetFiles(Path.GetDirectoryName(target), "*.agdns.prev");
+    bool prevHasB = prevFiles.Length == 1 && PatcherNativeIo.Sha256Hex(File.ReadAllBytes(prevFiles[0])) == shaB;
+    var entry = new PatchJournal(vault).FindEntryReadOnly(target);
+    AssertF03(ap.Success && !rs.Success && rs.ResultingState == PatchState.RecoveryNeeded &&
+              rs.ReasonCode == PatcherCodes.TargetChangedSinceScan &&
+              hookHits == 1 && prevHasB &&
+              entry != null && entry.Phase == "Restoring" && entry.PatchedHash == patchedSha,
+     "Restore swap after expected-SHA check preserves displaced B, keeps Restoring journal, no auto-overwrite",
+     $"ok={rs.Success}, state={rs.ResultingState}, code={rs.ReasonCode}, hits={hookHits}, prevCount={prevFiles.Length}, prevHasB={prevHasB}, phase={entry?.Phase}");
+   }
+
+   // 4. Apply: fail ALL post-replace reads on canonical (IOException, UnauthorizedAccessException, PatcherException(TargetInUse)).
+   //    prevBackup must NOT be deleted in finally, journal stays Applying, manual recovery from prevBackup restores exact A.
+   foreach (var (lbl, exFactory) in new (string, Func<Exception>)[] {
+    ("io", () => new IOException("Simulated persistent readback IO failure")),
+    ("acl", () => new UnauthorizedAccessException("Simulated readback ACL failure")),
+    ("inuse", () => new PatcherException(PatcherCodes.TargetInUse, "Simulated persistent TargetInUse"))
+   }) {
+    var (fx, vault, pending, target) = MakeIdeFixture("rb-c-" + lbl);
+    int faultHits = 0;
+    var rbOpts = new PatchExecutionOptions {
+     FixtureRoot = fx, VaultRoot = vault, PendingRoot = pending, IncludeHostPaths = false, AllowElevation = false, Catalog = cat,
+     ReadbackFaultTestHook = (path, attempt) => {
+      if (string.Equals(Path.GetFullPath(path), Path.GetFullPath(target), StringComparison.OrdinalIgnoreCase)) {
+       faultHits++;
+       return exFactory();
+      }
+      return null;
+     }
+    };
+    var ap = PatchExecutor.Apply(PatchTargetId.AntigravityIde, "f03-ide-rule", shaA, rbOpts);
+    var prevFiles = Directory.GetFiles(Path.GetDirectoryName(target), "*.agdns.prev");
+    bool prevHasA = prevFiles.Length == 1 && PatcherNativeIo.Sha256Hex(File.ReadAllBytes(prevFiles[0])) == shaA;
+    var entry = new PatchJournal(vault).FindEntryReadOnly(target);
+    AssertF03(!ap.Success && ap.ResultingState == PatchState.RecoveryNeeded &&
+              ap.ReasonCode == PatcherCodes.PostWriteVerifyFailed &&
+              faultHits >= 1 && prevHasA &&
+              entry != null && entry.Phase == "Applying" && entry.OrigHash == shaA,
+     $"all canonical readbacks fail ({lbl}): prevBackup retained, Applying journal intact, no auto-overwrite",
+     $"ok={ap.Success}, state={ap.ResultingState}, code={ap.ReasonCode}, hits={faultHits}, prevCount={prevFiles.Length}, prevHasA={prevHasA}, phase={entry?.Phase}");
+    if (prevFiles.Length == 1) {
+     File.Copy(prevFiles[0], target, overwrite: true);
+     AssertF03(PatcherNativeIo.Sha256Hex(File.ReadAllBytes(target)) == shaA,
+      $"all canonical readbacks fail ({lbl}): manual recovery restores exact A");
+    } else {
+     AssertF03(false, $"all canonical readbacks fail ({lbl}): manual recovery restores exact A", $"prevCount={prevFiles.Length}");
+    }
+   }
+
+   // 5. Apply: canonical succeeds, fail ALL post-replace reads on displaced prevBackup (.agdns.prev).
+   //    prevBackup must NOT be deleted in finally, journal stays Applying.
+   {
+    var (fx, vault, pending, target) = MakeIdeFixture("rb-prev");
+    int prevFaultHits = 0;
+    var rbPrevOpts = new PatchExecutionOptions {
+     FixtureRoot = fx, VaultRoot = vault, PendingRoot = pending, IncludeHostPaths = false, AllowElevation = false, Catalog = cat,
+     ReadbackFaultTestHook = (path, attempt) => {
+      if (path.EndsWith(".agdns.prev", StringComparison.OrdinalIgnoreCase)) {
+       prevFaultHits++;
+       return new IOException("Simulated displaced backup readback failure");
+      }
+      return null;
+     }
+    };
+    var ap = PatchExecutor.Apply(PatchTargetId.AntigravityIde, "f03-ide-rule", shaA, rbPrevOpts);
+    var prevFiles = Directory.GetFiles(Path.GetDirectoryName(target), "*.agdns.prev");
+    bool prevHasA = prevFiles.Length == 1 && PatcherNativeIo.Sha256Hex(File.ReadAllBytes(prevFiles[0])) == shaA;
+    var entry = new PatchJournal(vault).FindEntryReadOnly(target);
+    AssertF03(!ap.Success && ap.ResultingState == PatchState.RecoveryNeeded &&
+              ap.ReasonCode == PatcherCodes.PostWriteVerifyFailed &&
+              prevFaultHits >= 1 && prevHasA &&
+              entry != null && entry.Phase == "Applying" && entry.OrigHash == shaA,
+     "all displaced-backup readbacks fail: prevBackup retained, Applying journal intact",
+     $"ok={ap.Success}, state={ap.ResultingState}, code={ap.ReasonCode}, hits={prevFaultHits}, prevCount={prevFiles.Length}, prevHasA={prevHasA}, phase={entry?.Phase}");
+   }
+
+   if (failures.Count > 0) {
+    throw new Exception($"F03 atomic-replace checks failed ({failures.Count}):\n" + string.Join("\n", failures));
+   }
+  }
+
+  internal static void RunF09PendingRestoreTests(string f09Root) {
+   var failures = new List<string>();
+   void AssertF09(bool cond, string label, string detail = null) {
+    if (cond) {
+     Check(true, "F09: " + label);
+    } else {
+     string msg = "FAIL F09: " + label + (string.IsNullOrWhiteSpace(detail) ? "" : " [" + detail + "]");
+     Console.WriteLine(msg);
+     failures.Add(msg);
+    }
+   }
+
+   string baseDir = Path.GetFullPath(f09Root);
+   if (Directory.Exists(baseDir)) Directory.Delete(baseDir, recursive: true);
+   Directory.CreateDirectory(baseDir);
+
+   var ideRule = new PatchRule(
+    "f09-ide-rule", PatchTargetId.AntigravityIde, "F09 IDE", "F09 IDE", "2.5.0", "2.99.99",
+    PatchKind.TextReplace, ImmutableArray<PatchByteSite>.Empty,
+    ImmutableArray.Create(new PatchTextReplacement("t1", "MODE_ORIG_9", "MODE_PATCH_9", false)), false);
+   var cat = new PatchRuleCatalog(new[] { ideRule });
+   string origText = "const mode = 'MODE_ORIG_9';";
+
+   (string fx, string vault, string pending, string target) MakeIde(string name) {
+    string fx = Path.Combine(baseDir, name);
+    string vault = Path.Combine(fx, ".agdns-test", "vault");
+    string pending = Path.Combine(fx, ".agdns-test", "pending");
+    string target = Path.Combine(fx, "Antigravity IDE", "resources", "app", "out", "main.js");
+    string pkg = Path.Combine(fx, "Antigravity IDE", "resources", "app", "package.json");
+    Directory.CreateDirectory(Path.GetDirectoryName(target));
+    File.WriteAllText(target, origText);
+    File.WriteAllText(pkg, "{\"name\":\"antigravity-ide\",\"version\":\"2.6.0\"}");
+    return (fx, vault, pending, target);
+   }
+
+   // 1. Live foreign pending marker planted AFTER scan: local Restore must refuse with ZERO writes and NOT clear/overwrite marker.
+   {
+    var (fx, vault, pending, target) = MakeIde("foreign-busy");
+    var opts = new PatchExecutionOptions {
+     FixtureRoot = fx, VaultRoot = vault, PendingRoot = pending, IncludeHostPaths = false, AllowElevation = false, Catalog = cat
+    };
+    var ap = PatchExecutor.Apply(PatchTargetId.AntigravityIde, "f09-ide-rule", null, opts);
+    string patchedText = File.ReadAllText(target);
+    var journal = new PatchJournal(vault);
+    var entryBefore = journal.FindEntryReadOnly(target);
+    var scan = PatchScanner.ScanTarget(PatchTargetId.AntigravityIde, new PatchScanOptions {
+     FixtureRoot = fx, VaultRoot = vault, PendingRoot = pending, IncludeHostPaths = false, Catalog = cat
+    });
+
+    string foreignId = new string('a', 32);
+    PatcherPendingLatch.Mark(foreignId, "patcher-apply", DateTimeOffset.UtcNow.AddMinutes(5), pending, PatchTargetId.AntigravityIde);
+    string foreignMarker = PatcherPendingLatch.MarkerPath(pending, foreignId);
+    string foreignContentBefore = File.ReadAllText(foreignMarker);
+
+    var rs = PatchExecutor.Restore(PatchTargetId.AntigravityIde, opts);
+    var entryAfter = journal.FindEntryReadOnly(target);
+    bool markerIntact = File.Exists(foreignMarker) && File.ReadAllText(foreignMarker) == foreignContentBefore;
+    AssertF09(ap.Success && scan.CanRestore &&
+              !rs.Success && rs.ReasonCode == PatcherCodes.PendingOperationInProgress &&
+              rs.ResultingState == PatchState.RecoveryNeeded &&
+              File.ReadAllText(target) == patchedText &&
+              entryBefore?.Phase == "Patched" && entryAfter?.Phase == "Patched" &&
+              markerIntact,
+     "live foreign pending marker after scan blocks local Restore with zero writes and leaves foreign marker intact",
+     $"ap={ap.Success}, rs={rs.Success}:{rs.ReasonCode}:{rs.ResultingState}, fileSame={File.ReadAllText(target) == patchedText}, phase={entryAfter?.Phase}, markerIntact={markerIntact}");
+
+    // Foreign live pending for a DIFFERENT target must NOT block IDE restore once IDE marker is cleared.
+    PatcherPendingLatch.Clear(foreignId, pending);
+    string otherTargetId = new string('b', 32);
+    PatcherPendingLatch.Mark(otherTargetId, "patcher-apply", DateTimeOffset.UtcNow.AddMinutes(5), pending, PatchTargetId.CliAgy);
+    var rsHappy = PatchExecutor.Restore(PatchTargetId.AntigravityIde, opts);
+    AssertF09(rsHappy.Success && File.ReadAllText(target) == origText &&
+              File.Exists(PatcherPendingLatch.MarkerPath(pending, otherTargetId)),
+     "happy path Restore succeeds and preserves live pending marker belonging to another target",
+     $"ok={rsHappy.Success}:{rsHappy.ReasonCode}");
+   }
+
+   // 2. Own operation recognized by ID + action + state + target on BOTH Apply and Restore, while foreign op still refuses.
+   {
+    var (fx, vault, pending, target) = MakeIde("own-session");
+    var journal = new PatchJournal(vault);
+    journal.EnsureInitialized();
+    string ownApplyId = new string('1', 32);
+    string foreignId = new string('2', 32);
+    var now = DateTimeOffset.UtcNow;
+
+    PatcherPendingLatch.Mark(ownApplyId, "patcher-apply", now.AddMinutes(5), pending, PatchTargetId.AntigravityIde);
+    using (var ownApplySession = PatcherPendingLatch.ReceiptSession.Begin(ownApplyId, "patcher-apply", journal, pending, PatchTargetId.AntigravityIde)) {
+     var ownState = PatcherPendingLatch.InspectWithReceipt(pending, journal.ReceiptsDirectory, ownApplySession, PatchTargetId.AntigravityIde);
+     var wrongTargetState = PatcherPendingLatch.InspectWithReceipt(pending, journal.ReceiptsDirectory, ownApplySession, PatchTargetId.CliAgy);
+     string origShaF09 = PatcherNativeIo.ComputeSha256Safe(target);
+     var applyOpts = new PatchExecutionOptions {
+      FixtureRoot = fx, VaultRoot = vault, PendingRoot = pending, ReceiptRoot = journal.ReceiptsDirectory,
+      IncludeHostPaths = false, AllowElevation = false, Catalog = cat, AdmittedReceipt = ownApplySession,
+      ExpectedCopyPlan = new Dictionary<string, (string Sha256, string Version, string RuleId)>(StringComparer.OrdinalIgnoreCase) {
+       [Path.GetFullPath(target)] = (origShaF09, "2.6.0", "f09-ide-rule")
+      }
+     };
+     var ap = PatchExecutor.Apply(PatchTargetId.AntigravityIde, "f09-ide-rule", null, applyOpts);
+     // While ownApplySession is active, a mismatched marker (wrong Action) for same opId must NOT be skipped as own.
+     PatcherPendingLatch.Mark(foreignId, "patcher-restore", now.AddMinutes(5), pending, PatchTargetId.AntigravityIde);
+     var withForeign = PatcherPendingLatch.InspectWithReceipt(pending, journal.ReceiptsDirectory, ownApplySession, PatchTargetId.AntigravityIde);
+     PatcherPendingLatch.Clear(foreignId, pending);
+     AssertF09(ownState == PatcherPendingLatch.LatchState.None &&
+               wrongTargetState == PatcherPendingLatch.LatchState.None &&
+               withForeign == PatcherPendingLatch.LatchState.Busy &&
+               ap.Success && ap.ResultingState == PatchState.Patched,
+      "own Apply ReceiptSession recognized by ID+action+target while foreign marker remains Busy",
+      $"own={ownState}, wrong={wrongTargetState}, foreign={withForeign}, ap={ap.Success}:{ap.ReasonCode}");
+     ownApplySession.Finish(0, ap);
+    }
+
+    // Own Restore ReceiptSession: allowed through its own held Started receipt, blocked when a foreign marker appears.
+    string ownRestoreId = new string('3', 32);
+    PatcherPendingLatch.Mark(ownRestoreId, "patcher-restore", now.AddMinutes(5), pending, PatchTargetId.AntigravityIde);
+    using (var ownRestoreSession = PatcherPendingLatch.ReceiptSession.Begin(ownRestoreId, "patcher-restore", journal, pending, PatchTargetId.AntigravityIde)) {
+     var ownRState = PatcherPendingLatch.InspectWithReceipt(pending, journal.ReceiptsDirectory, ownRestoreSession, PatchTargetId.AntigravityIde);
+     string liveForeign = new string('4', 32);
+     PatcherPendingLatch.Mark(liveForeign, "patcher-apply", now.AddMinutes(5), pending, PatchTargetId.AntigravityIde);
+     string patchedShaF09 = PatcherNativeIo.ComputeSha256Safe(target);
+     var foreignBlockedOpts = new PatchExecutionOptions {
+      FixtureRoot = fx, VaultRoot = vault, PendingRoot = pending, ReceiptRoot = journal.ReceiptsDirectory,
+      IncludeHostPaths = false, AllowElevation = false, Catalog = cat, AdmittedReceipt = ownRestoreSession,
+      ExpectedCopyPlan = new Dictionary<string, (string Sha256, string Version, string RuleId)>(StringComparer.OrdinalIgnoreCase) {
+       [Path.GetFullPath(target)] = (patchedShaF09, "2.6.0", "f09-ide-rule")
+      }
+     };
+     var rsBlocked = PatchExecutor.Restore(PatchTargetId.AntigravityIde, foreignBlockedOpts);
+     PatcherPendingLatch.Clear(liveForeign, pending);
+     var rsOwn = PatchExecutor.Restore(PatchTargetId.AntigravityIde, foreignBlockedOpts);
+     AssertF09(ownRState == PatcherPendingLatch.LatchState.None &&
+               !rsBlocked.Success && rsBlocked.ReasonCode == PatcherCodes.PendingOperationInProgress &&
+               rsOwn.Success && File.ReadAllText(target) == origText,
+      "own Restore ReceiptSession recognized by ID+action+target; foreign op still blocks Restore",
+      $"ownR={ownRState}, blocked={rsBlocked.Success}:{rsBlocked.ReasonCode}, ownOk={rsOwn.Success}:{rsOwn.ReasonCode}");
+     ownRestoreSession.Finish(0, rsOwn);
+    }
+    AssertF09(PatcherPendingLatch.Inspect(pending, journal.ReceiptsDirectory, now, targetId: PatchTargetId.AntigravityIde) == PatcherPendingLatch.LatchState.None &&
+              !File.Exists(PatcherPendingLatch.MarkerPath(pending, ownRestoreId)),
+     "terminal Restore receipt clears own marker cleanly");
+
+    // 3. Receipt with Status="Started" even if Quiescent=true / ExitCode=0 must NOT be treated as terminal.
+    string fakeTermId = new string('5', 32);
+    PatcherPendingLatch.Mark(fakeTermId, "patcher-restore", now.AddMinutes(5), pending, PatchTargetId.AntigravityIde);
+    File.WriteAllText(PatcherPendingLatch.ReceiptPath(journal.ReceiptsDirectory, fakeTermId),
+     $"{{\"OperationId\":\"{fakeTermId}\",\"Action\":\"patcher-restore\",\"Status\":\"Started\",\"Quiescent\":true,\"ExitCode\":0}}");
+    var fakeState = PatcherPendingLatch.Inspect(pending, journal.ReceiptsDirectory, now, targetId: PatchTargetId.AntigravityIde);
+    AssertF09(fakeState == PatcherPendingLatch.LatchState.Unresolved,
+     "receipt with Status=Started is rejected as non-terminal (Unresolved)",
+     $"state={fakeState}");
+   }
+
+   // 4. Unresolved expired marker still permits crash-recovery Restore (consistent with PatcherCli/ElevateAsync).
+   {
+    var (fx, vault, pending, target) = MakeIde("unresolved-recover");
+    var opts = new PatchExecutionOptions {
+     FixtureRoot = fx, VaultRoot = vault, PendingRoot = pending, IncludeHostPaths = false, AllowElevation = false, Catalog = cat
+    };
+    PatchExecutor.Apply(PatchTargetId.AntigravityIde, "f09-ide-rule", null, opts);
+    string staleId = new string('6', 32);
+    PatcherPendingLatch.Mark(staleId, "patcher-apply", DateTimeOffset.UtcNow.AddMinutes(-10), pending, PatchTargetId.AntigravityIde);
+    var st = PatcherPendingLatch.Inspect(pending, new PatchJournal(vault).ReceiptsDirectory, DateTimeOffset.UtcNow, targetId: PatchTargetId.AntigravityIde);
+    var rs = PatchExecutor.Restore(PatchTargetId.AntigravityIde, opts);
+    AssertF09(st == PatcherPendingLatch.LatchState.Unresolved && rs.Success &&
+              File.ReadAllText(target) == origText &&
+              File.Exists(PatcherPendingLatch.MarkerPath(pending, staleId)),
+     "expired Unresolved marker permits recovery Restore without deleting unresolved foreign marker",
+     $"latch={st}, ok={rs.Success}:{rs.ReasonCode}");
+   }
+
+   // 5. Marker with same OperationId as own Restore ReceiptSession but mismatched TargetId is treated as foreign (Busy).
+   {
+    var (fx, vault, pending, _) = MakeIde("mismatch-target");
+    var journal = new PatchJournal(vault);
+    journal.EnsureInitialized();
+    string opId = new string('7', 32);
+    var now = DateTimeOffset.UtcNow;
+    PatcherPendingLatch.Mark(opId, "patcher-restore", now.AddMinutes(5), pending, PatchTargetId.CliAgy);
+    using var sess = PatcherPendingLatch.ReceiptSession.Begin(opId, "patcher-restore", journal, pending, PatchTargetId.AntigravityIde);
+    var mismatch = PatcherPendingLatch.InspectWithReceipt(pending, journal.ReceiptsDirectory, sess, PatchTargetId.CliAgy);
+    AssertF09(mismatch == PatcherPendingLatch.LatchState.Busy,
+     "ReceiptSession with mismatched TargetId never owns another target's live marker",
+     $"state={mismatch}");
+   }
+
+   if (failures.Count > 0) {
+    throw new Exception($"F09 pending-restore checks failed ({failures.Count}):\n" + string.Join("\n", failures));
+   }
+  }
+
+  internal static void RunF04ApprovedPlanTests(string f04Root) {
+   var failures = new List<string>();
+   void AssertF04(bool cond, string label, string detail = null) {
+    if (cond) {
+     Check(true, "F04: " + label);
+    } else {
+     string msg = "FAIL F04: " + label + (string.IsNullOrWhiteSpace(detail) ? "" : " [" + detail + "]");
+     Console.WriteLine(msg);
+     failures.Add(msg);
+    }
+   }
+
+   string baseDir = Path.GetFullPath(f04Root);
+   if (Directory.Exists(baseDir)) Directory.Delete(baseDir, recursive: true);
+   Directory.CreateDirectory(baseDir);
+
+   var lsRule = new PatchRule(
+    "f04-ls-rule", PatchTargetId.Antigravity, "F04 LS", "F04 LS", "2.35.0", "2.99.99",
+    PatchKind.BinaryFixedLength,
+    ImmutableArray.Create(new PatchByteSite("l1", "80 78 08 00 74 3B", 4, "74 3B", "90 90", false)),
+    ImmutableArray<PatchTextReplacement>.Empty, false);
+   var ideRule = new PatchRule(
+    "f04-ide-rule", PatchTargetId.AntigravityIde, "F04 IDE", "F04 IDE", "2.5.0", "2.99.99",
+    PatchKind.TextReplace, ImmutableArray<PatchByteSite>.Empty,
+    ImmutableArray.Create(new PatchTextReplacement("i1", "IDE_ORIG_4", "IDE_PATCH_4", false)), false);
+   var cliRule = new PatchRule(
+    "f04-cli-rule", PatchTargetId.CliAgy, "F04 CLI", "F04 CLI", "1.5.0", "1.99.99",
+    PatchKind.BinaryFixedLength,
+    ImmutableArray.Create(new PatchByteSite("c1", "11 22 33 44 55 66", 4, "55 66", "77 88", false)),
+    ImmutableArray<PatchTextReplacement>.Empty, false);
+   var cliAltRule = new PatchRule(
+    "f04-cli-alt", PatchTargetId.CliAgy, "F04 CLI Alt", "F04 CLI Alt", "1.5.0", "1.99.99",
+    PatchKind.BinaryFixedLength,
+    ImmutableArray.Create(new PatchByteSite("c2", "AA BB CC DD EE FF", 4, "EE FF", "90 90", false)),
+    ImmutableArray<PatchTextReplacement>.Empty, false);
+   var cat = new PatchRuleCatalog(new[] { lsRule, ideRule, cliRule, cliAltRule });
+
+   byte[] BuildMinPe(byte[] body) {
+    byte[] pe = new byte[0x100 + body.Length];
+    pe[0] = 0x4D; pe[1] = 0x5A;
+    BitConverter.GetBytes(0x80).CopyTo(pe, 0x3C);
+    pe[0x80] = 0x50; pe[0x81] = 0x45;
+    BitConverter.GetBytes((ushort)0x8664).CopyTo(pe, 0x84);
+    Buffer.BlockCopy(body, 0, pe, 0x100, body.Length);
+    return pe;
+   }
+
+   byte[] lsOrig = BuildMinPe(new byte[] { 0x80, 0x78, 0x08, 0x00, 0x74, 0x3B, 0x90, 0x90 });
+   byte[] cliOrigA = BuildMinPe(new byte[] { 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x01, 0x02 });
+   byte[] cliOrigB = BuildMinPe(new byte[] { 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x03, 0x04 });
+   byte[] cliExtPatched = BuildMinPe(new byte[] { 0x11, 0x22, 0x33, 0x44, 0x77, 0x88, 0x01, 0x02 });
+   string ideOrigText = "const mode = 'IDE_ORIG_4';";
+   string ownerSid = PatcherApprovedPlanStore.CurrentOwnerSid();
+
+   Dictionary<string, (string Sha256, string Version, string RuleId)> PlanOf(params (string Path, string Sha, string Ver, string RuleId)[] items) {
+    var d = new Dictionary<string, (string, string, string)>(StringComparer.OrdinalIgnoreCase);
+    foreach (var it in items) d[Path.GetFullPath(it.Path)] = (it.Sha, it.Ver, it.RuleId);
+    return d;
+   }
+
+   (string fx, string vault, string pending, string copyA, string copyB) MakeTwinCli(string name, bool withB) {
+    string fx = Path.Combine(baseDir, name);
+    string vault = Path.Combine(fx, ".agdns-test", "vault");
+    string pending = Path.Combine(fx, ".agdns-test", "pending");
+    string copyA = Path.Combine(fx, ".gemini", "bin", "agy.exe");
+    string copyB = Path.Combine(fx, "agy", "bin", "agy.exe");
+    Directory.CreateDirectory(Path.GetDirectoryName(copyA));
+    File.WriteAllBytes(copyA, cliOrigA);
+    File.WriteAllText(Path.Combine(fx, ".gemini", "bin", "agy.version.json"), "{\"version\":\"1.5.20\"}");
+    if (withB) {
+     Directory.CreateDirectory(Path.GetDirectoryName(copyB));
+     File.WriteAllBytes(copyB, cliOrigB);
+     File.WriteAllText(Path.Combine(fx, "agy", "bin", "agy.version.json"), "{\"version\":\"1.5.20\"}");
+    }
+    return (fx, vault, pending, copyA, copyB);
+   }
+
+   // 1. Plan serialization, CLI args, owner/expiry/tamper/mismatch checks across process boundary (NO real UAC).
+   {
+    string fx = Path.Combine(baseDir, "plan-ser");
+    string pending = Path.Combine(fx, "p");
+    string vault = Path.Combine(fx, "v");
+    Directory.CreateDirectory(pending);
+    string opId = new string('a', 32);
+    long notAfterMs = DateTimeOffset.UtcNow.AddMinutes(3).ToUnixTimeMilliseconds();
+    var copyA = new PatchApprovedCopy(Path.Combine(fx, "a.exe"), new string('1', 64), "1.5.20", "f04-cli-rule", true);
+    var copyB = new PatchApprovedCopy(Path.Combine(fx, "b.exe"), new string('2', 64), "1.5.20", "f04-cli-rule", false);
+    var plan = new PatchApprovedPlan(1, opId, "patcher-apply", PatchTargetId.CliAgy, ownerSid, notAfterMs, true, null, fx, new[] { copyA, copyB });
+    string planSha = PatcherApprovedPlanStore.Write(plan, pending);
+    var loaded = PatcherApprovedPlanStore.LoadAndVerify(opId, "patcher-apply", PatchTargetId.CliAgy, notAfterMs, planSha, ownerSid, true, null, fx, pending);
+    AssertF04(loaded.OperationId == opId && loaded.Copies.Length == 2 && loaded.OwnerSid == ownerSid && loaded.NotAfterMs == notAfterMs,
+     "plan store writes and verifies full multi-copy plan with exact SHA/owner/expiry");
+
+    string args = PatchExecutor.BuildElevatedArgs("patcher-apply", PatchTargetId.CliAgy, "f04-cli-rule", copyA.Sha256, null, opId,
+     DateTimeOffset.FromUnixTimeMilliseconds(notAfterMs), vault, pending, syncAdditionalCopies: true, callerUserProfile: fx, planSha256: planSha, ownerSid: ownerSid);
+    AssertF04(args.Contains("--plan-sha256 " + planSha, StringComparison.Ordinal) &&
+              args.Contains("--owner-sid " + ownerSid, StringComparison.Ordinal) &&
+              args.Contains("--sync-copies", StringComparison.Ordinal),
+     "BuildElevatedArgs serializes --plan-sha256, --owner-sid, and --sync-copies");
+
+    // Tampered plan file bytes -> refused.
+    string planPath = PatcherApprovedPlanStore.PlanPath(pending, opId);
+    string origPlanJson = File.ReadAllText(planPath);
+    File.WriteAllText(planPath, origPlanJson.Replace("1.5.20", "1.5.21"));
+    bool tamperedRejected = false;
+    try { PatcherApprovedPlanStore.LoadAndVerify(opId, "patcher-apply", PatchTargetId.CliAgy, notAfterMs, planSha, ownerSid, true, null, fx, pending); }
+    catch (PatcherException) { tamperedRejected = true; }
+    File.WriteAllText(planPath, origPlanJson);
+
+    // Wrong owner / wrong action / expired / missing plan -> all refused.
+    bool wrongOwnerRejected = false;
+    try { PatcherApprovedPlanStore.LoadAndVerify(opId, "patcher-apply", PatchTargetId.CliAgy, notAfterMs, planSha, "S-1-5-21-0-0-0-1000", true, null, fx, pending); }
+    catch (PatcherException) { wrongOwnerRejected = true; }
+    bool wrongActionRejected = false;
+    try { PatcherApprovedPlanStore.LoadAndVerify(opId, "patcher-restore", PatchTargetId.CliAgy, notAfterMs, planSha, ownerSid, true, null, fx, pending); }
+    catch (PatcherException) { wrongActionRejected = true; }
+    bool expiredRejected = false;
+    try { PatcherApprovedPlanStore.LoadAndVerify(opId, "patcher-apply", PatchTargetId.CliAgy, DateTimeOffset.UtcNow.AddMinutes(-1).ToUnixTimeMilliseconds(), planSha, ownerSid, true, null, fx, pending); }
+    catch (PatcherException ex) when (ex.Code == PatcherCodes.ElevationExpired) { expiredRejected = true; }
+    bool missingRejected = false;
+    try { PatcherApprovedPlanStore.LoadAndVerify(new string('f', 32), "patcher-apply", PatchTargetId.CliAgy, notAfterMs, planSha, ownerSid, true, null, fx, pending); }
+    catch (PatcherException) { missingRejected = true; }
+    AssertF04(tamperedRejected && wrongOwnerRejected && wrongActionRejected && expiredRejected && missingRejected,
+     "LoadAndVerify rejects tampered, wrong-owner, wrong-action, expired, and missing plans",
+     $"tamper={tamperedRejected}, owner={wrongOwnerRejected}, action={wrongActionRejected}, exp={expiredRejected}, miss={missingRejected}");
+
+    // Cross-process boundary: launch child non-admin process with serialized elevated args -> must refuse (not admin, no UAC, zero writes)
+    // and validate CLI parser rejects missing/invalid --plan-sha256 / --owner-sid / non-elevated usage.
+    bool missingFlagRejected = false, badPlanFlagRejected = false, nonElevPlanRejected = false;
+    try { PatcherCli.Validate(new[] { "--patcher-elevated-apply", "CliAgy", "--operation-id", opId, "--not-after-ms", notAfterMs.ToString(), "--rule", "f04-cli-rule" }); } catch (ArgumentException) { missingFlagRejected = true; }
+    try { PatcherCli.Validate(new[] { "--patcher-elevated-apply", "CliAgy", "--operation-id", opId, "--not-after-ms", notAfterMs.ToString(), "--rule", "f04-cli-rule", "--plan-sha256", "not-a-sha", "--owner-sid", ownerSid }); } catch (ArgumentException) { badPlanFlagRejected = true; }
+    try { PatcherCli.Validate(new[] { "--patcher-apply", "CliAgy", "--rule", "f04-cli-rule", "--plan-sha256", planSha }); } catch (ArgumentException) { nonElevPlanRejected = true; }
+    AssertF04(missingFlagRejected && badPlanFlagRejected && nonElevPlanRejected,
+     "PatcherCli.Validate rejects missing, malformed, and non-elevated --plan-sha256/--owner-sid");
+
+    if (!Program.IsAdmin()) {
+     string selfExe = Environment.ProcessPath;
+     string dllPath = Path.Combine(AppContext.BaseDirectory, "AGDNS.dll");
+     bool useDotnetHost = string.Equals(Path.GetFileName(selfExe), "dotnet.exe", StringComparison.OrdinalIgnoreCase);
+     var psi = new ProcessStartInfo(selfExe) {
+      Arguments = (useDotnetHost ? "\"" + dllPath + "\" " : "") + args,
+      UseShellExecute = false,
+      CreateNoWindow = true,
+      RedirectStandardOutput = true,
+      RedirectStandardError = true
+     };
+     using var child = Process.Start(psi);
+     string childOut = child.StandardOutput.ReadToEnd();
+     string childErr = child.StandardError.ReadToEnd();
+     child.WaitForExit(15000);
+     AssertF04(child.ExitCode != 0 && childOut.Contains(PatcherCodes.ElevationRequired, StringComparison.Ordinal),
+      "cross-process child accepts serialized elevated plan flags and fails closed without admin/UAC",
+      $"exit={child.ExitCode}, err={childErr}, out={childOut}");
+    }
+   }
+
+   // 2. Missing/empty plan MUST NOT mean "allow all copies" when RequireApprovedPlan or AdmittedReceipt is set.
+   {
+    var (fx, vault, pending, copyA, copyB) = MakeTwinCli("missing-plan", withB: true);
+    var optsReq = new PatchExecutionOptions {
+     FixtureRoot = fx, VaultRoot = vault, PendingRoot = pending, IncludeHostPaths = false, AllowElevation = false, Catalog = cat,
+     RequireApprovedPlan = true, ExpectedCopyPlan = null
+    };
+    var apReq = PatchExecutor.Apply(PatchTargetId.CliAgy, "f04-cli-rule", null, optsReq);
+    var j = new PatchJournal(vault);
+    j.EnsureInitialized();
+    string opId = new string('b', 32);
+    PatcherPendingLatch.Mark(opId, "patcher-apply", DateTimeOffset.UtcNow.AddMinutes(3), pending, PatchTargetId.CliAgy);
+    using var sess = PatcherPendingLatch.ReceiptSession.Begin(opId, "patcher-apply", j, pending, PatchTargetId.CliAgy);
+    var optsRec = new PatchExecutionOptions {
+     FixtureRoot = fx, VaultRoot = vault, PendingRoot = pending, ReceiptRoot = j.ReceiptsDirectory,
+     IncludeHostPaths = false, AllowElevation = false, Catalog = cat, AdmittedReceipt = sess, ExpectedCopyPlan = null
+    };
+    var apRec = PatchExecutor.Apply(PatchTargetId.CliAgy, "f04-cli-rule", null, optsRec);
+    AssertF04(!apReq.Success && apReq.ReasonCode == PatcherCodes.TargetChangedSinceScan &&
+              !apRec.Success && apRec.ReasonCode == PatcherCodes.TargetChangedSinceScan &&
+              File.ReadAllBytes(copyA).SequenceEqual(cliOrigA) &&
+              File.ReadAllBytes(copyB).SequenceEqual(cliOrigB),
+     "missing ExpectedCopyPlan refuses Apply before any write (both RequireApprovedPlan and AdmittedReceipt)",
+     $"req={apReq.ReasonCode}, rec={apRec.ReasonCode}");
+    sess.Finish(1, apRec);
+   }
+
+   // 3. A -> A+B (new copy added after consent): refuses before first write (neither A nor B modified).
+   {
+    var (fx, vault, pending, copyA, copyB) = MakeTwinCli("add-copy-ab", withB: false);
+    string shaA = PatcherNativeIo.Sha256Hex(cliOrigA);
+    var planOnlyA = PlanOf((copyA, shaA, "1.5.20", "f04-cli-rule"));
+    Directory.CreateDirectory(Path.GetDirectoryName(copyB));
+    File.WriteAllBytes(copyB, cliOrigB);
+    File.WriteAllText(Path.Combine(fx, "agy", "bin", "agy.version.json"), "{\"version\":\"1.5.20\"}");
+    var opts = new PatchExecutionOptions {
+     FixtureRoot = fx, VaultRoot = vault, PendingRoot = pending, IncludeHostPaths = false, AllowElevation = false, Catalog = cat,
+     ExpectedCopyPlan = planOnlyA
+    };
+    var ap = PatchExecutor.Apply(PatchTargetId.CliAgy, "f04-cli-rule", null, opts);
+    AssertF04(!ap.Success && ap.ReasonCode == PatcherCodes.TargetChangedSinceScan &&
+              File.ReadAllBytes(copyA).SequenceEqual(cliOrigA) &&
+              File.ReadAllBytes(copyB).SequenceEqual(cliOrigB),
+     "A->A+B added copy after consent refuses before first write (neither A nor B changed)",
+     $"ok={ap.Success}, code={ap.ReasonCode}");
+   }
+
+   // 4. Disappeared copy (A+B approved, B deleted before execution): refuses before first write (A unchanged).
+   {
+    var (fx, vault, pending, copyA, copyB) = MakeTwinCli("disappear-b", withB: true);
+    var planAB = PlanOf(
+     (copyA, PatcherNativeIo.Sha256Hex(cliOrigA), "1.5.20", "f04-cli-rule"),
+     (copyB, PatcherNativeIo.Sha256Hex(cliOrigB), "1.5.20", "f04-cli-rule"));
+    File.Delete(copyB);
+    var opts = new PatchExecutionOptions {
+     FixtureRoot = fx, VaultRoot = vault, PendingRoot = pending, IncludeHostPaths = false, AllowElevation = false, Catalog = cat,
+     ExpectedCopyPlan = planAB
+    };
+    var ap = PatchExecutor.Apply(PatchTargetId.CliAgy, "f04-cli-rule", null, opts);
+    AssertF04(!ap.Success && ap.ReasonCode == PatcherCodes.TargetChangedSinceScan &&
+              File.ReadAllBytes(copyA).SequenceEqual(cliOrigA),
+     "disappeared approved copy B refuses before first write (A unchanged)",
+     $"ok={ap.Success}, code={ap.ReasonCode}");
+   }
+
+   // 5. Version-only change, path change, rule change, SHA change, UAC-window drift -> ALL refused before first write.
+   {
+    string fx = Path.Combine(baseDir, "drift-checks");
+    string vault = Path.Combine(fx, ".agdns-test", "vault");
+    string pending = Path.Combine(fx, ".agdns-test", "pending");
+    string ide = Path.Combine(fx, "Antigravity IDE", "resources", "app", "out", "main.js");
+    string pkg = Path.Combine(fx, "Antigravity IDE", "resources", "app", "package.json");
+    Directory.CreateDirectory(Path.GetDirectoryName(ide));
+    File.WriteAllText(ide, ideOrigText);
+    File.WriteAllText(pkg, "{\"name\":\"antigravity-ide\",\"version\":\"2.6.0\"}");
+    string shaIde = PatcherNativeIo.Sha256Hex(File.ReadAllBytes(ide));
+
+    PatchOperationResult TryPlan(Dictionary<string, (string, string, string)> p) =>
+     PatchExecutor.Apply(PatchTargetId.AntigravityIde, "f04-ide-rule", null, new PatchExecutionOptions {
+      FixtureRoot = fx, VaultRoot = vault, PendingRoot = pending, IncludeHostPaths = false, AllowElevation = false, Catalog = cat, ExpectedCopyPlan = p
+     });
+
+    var rVer = TryPlan(PlanOf((ide, shaIde, "2.5.9", "f04-ide-rule")));
+    var rPath = TryPlan(PlanOf((Path.Combine(fx, "other", "main.js"), shaIde, "2.6.0", "f04-ide-rule")));
+    var rRule = TryPlan(PlanOf((ide, shaIde, "2.6.0", "f04-other-rule")));
+    var rSha = TryPlan(PlanOf((ide, new string('e', 64), "2.6.0", "f04-ide-rule")));
+    // Simulate UAC-window drift: plan approved at v2.6.0/shaIde, then file modified during UAC prompt before Apply.
+    string driftedText = "const mode = 'IDE_ORIG_4'; // uac-drift";
+    File.WriteAllText(ide, driftedText);
+    var rUac = TryPlan(PlanOf((ide, shaIde, "2.6.0", "f04-ide-rule")));
+
+    AssertF04(!rVer.Success && rVer.ReasonCode == PatcherCodes.TargetChangedSinceScan &&
+              !rPath.Success && rPath.ReasonCode == PatcherCodes.TargetChangedSinceScan &&
+              !rRule.Success && rRule.ReasonCode == PatcherCodes.TargetChangedSinceScan &&
+              !rSha.Success && rSha.ReasonCode == PatcherCodes.TargetChangedSinceScan &&
+              !rUac.Success && rUac.ReasonCode == PatcherCodes.TargetChangedSinceScan &&
+              File.ReadAllText(ide) == driftedText,
+     "version-only, path, rule, SHA, and UAC-window drift all refuse before first write",
+     $"ver={rVer.ReasonCode}, path={rPath.ReasonCode}, rule={rRule.ReasonCode}, sha={rSha.ReasonCode}, uac={rUac.ReasonCode}");
+   }
+
+   // 6. External restore order: stale ExpectedCopyPlan MUST refuse BEFORE overwriting external-patched file (~1102/1134 bug).
+   {
+    string fx = Path.Combine(baseDir, "ext-restore");
+    string vault = Path.Combine(fx, ".agdns-test", "vault");
+    string pending = Path.Combine(fx, ".agdns-test", "pending");
+    string cli = Path.Combine(fx, "agy", "agy.exe");
+    Directory.CreateDirectory(Path.GetDirectoryName(cli));
+    File.WriteAllBytes(cli, cliExtPatched);
+    File.WriteAllBytes(cli + ".bak", cliOrigA);
+    File.WriteAllText(Path.Combine(fx, "agy", "agy.version.json"), "{\"version\":\"1.5.20\"}");
+    var staleOpts = new PatchExecutionOptions {
+     FixtureRoot = fx, VaultRoot = vault, PendingRoot = pending, IncludeHostPaths = false, AllowElevation = false, Catalog = cat,
+     ExpectedCopyPlan = PlanOf((cli, new string('d', 64), "1.5.20", null))
+    };
+    var rsStale = PatchExecutor.Restore(PatchTargetId.CliAgy, staleOpts);
+    bool keptExt = File.ReadAllBytes(cli).SequenceEqual(cliExtPatched);
+    var okOpts = new PatchExecutionOptions {
+     FixtureRoot = fx, VaultRoot = vault, PendingRoot = pending, IncludeHostPaths = false, AllowElevation = false, Catalog = cat,
+     ExpectedCopyPlan = PlanOf((cli, PatcherNativeIo.Sha256Hex(cliExtPatched), "1.5.20", null))
+    };
+    var rsOk = PatchExecutor.Restore(PatchTargetId.CliAgy, okOpts);
+    AssertF04(!rsStale.Success && rsStale.ReasonCode == PatcherCodes.TargetChangedSinceScan && keptExt &&
+              rsOk.Success && File.ReadAllBytes(cli).SequenceEqual(cliOrigA),
+     "external backup restore verifies ExpectedCopyPlan before writing and succeeds on valid plan",
+     $"stale={rsStale.Success}:{rsStale.ReasonCode}, kept={keptExt}, ok={rsOk.Success}:{rsOk.ReasonCode}");
+   }
+
+   // 7. Primary success + secondary partial failure reporting (single op + receipt binds whole list, rollback restores cleanly).
+   {
+    var (fx, vault, pending, copyA, copyB) = MakeTwinCli("partial-twin", withB: true);
+    var planAB = PlanOf(
+     (copyA, PatcherNativeIo.Sha256Hex(cliOrigA), "1.5.20", "f04-cli-rule"),
+     (copyB, PatcherNativeIo.Sha256Hex(cliOrigB), "1.5.20", "f04-cli-rule"));
+    var partialOpts = new PatchExecutionOptions {
+     FixtureRoot = fx, VaultRoot = vault, PendingRoot = pending, IncludeHostPaths = false, AllowElevation = false, Catalog = cat,
+     ExpectedCopyPlan = planAB,
+     BeforeReplaceTestHook = tmpPath => !string.Equals(Path.GetFullPath(Path.GetDirectoryName(tmpPath)), Path.GetFullPath(Path.GetDirectoryName(copyB)), StringComparison.OrdinalIgnoreCase)
+    };
+    var rPart = PatchExecutor.Apply(PatchTargetId.CliAgy, "f04-cli-rule", null, partialOpts);
+    bool aPatched = !File.ReadAllBytes(copyA).SequenceEqual(cliOrigA);
+    bool bUnchanged = File.ReadAllBytes(copyB).SequenceEqual(cliOrigB);
+    var rsClean = PatchExecutor.Restore(PatchTargetId.CliAgy, new PatchExecutionOptions {
+     FixtureRoot = fx, VaultRoot = vault, PendingRoot = pending, IncludeHostPaths = false, AllowElevation = false, Catalog = cat
+    });
+    AssertF04(!rPart.Success && rPart.CopyResults.Length == 2 && rPart.CopyResults[0].Success && !rPart.CopyResults[1].Success &&
+              aPatched && bUnchanged && rsClean.Success &&
+              File.ReadAllBytes(copyA).SequenceEqual(cliOrigA) && File.ReadAllBytes(copyB).SequenceEqual(cliOrigB),
+     "primary success + secondary partial failure reports honestly and restores cleanly",
+     $"ok={rPart.Success}, copies={rPart.CopyResults.Length}, aPatched={aPatched}, bUnchanged={bUnchanged}, rs={rsClean.Success}:{rsClean.ReasonCode}");
+   }
+
+   // 8. R3 exit scenario: Desktop, IDE, CLI, and twin copies pass scan -> consent -> synthetic op -> retry -> restore,
+   //    verifying original bytes AND terminal receipt binding the entire approved copy list!
+   {
+    string fx = Path.Combine(baseDir, "exit-scenario");
+    string vault = Path.Combine(fx, ".agdns-test", "vault");
+    string pending = Path.Combine(fx, ".agdns-test", "pending");
+    string lsPath = Path.Combine(fx, "Antigravity", "resources", "bin", "language_server.exe");
+    string asarPath = Path.Combine(fx, "Antigravity", "resources", "app.asar");
+    string idePath = Path.Combine(fx, "Antigravity IDE", "resources", "app", "out", "main.js");
+    string idePkg = Path.Combine(fx, "Antigravity IDE", "resources", "app", "package.json");
+    string cliA = Path.Combine(fx, ".gemini", "bin", "agy.exe");
+    string cliB = Path.Combine(fx, "agy", "bin", "agy.exe");
+    Directory.CreateDirectory(Path.GetDirectoryName(lsPath));
+    Directory.CreateDirectory(Path.GetDirectoryName(idePath));
+    Directory.CreateDirectory(Path.GetDirectoryName(cliA));
+    Directory.CreateDirectory(Path.GetDirectoryName(cliB));
+    File.WriteAllBytes(lsPath, lsOrig);
+    File.WriteAllBytes(asarPath, BuildSyntheticAsar(new Dictionary<string, byte[]> {
+     ["package.json"] = Encoding.UTF8.GetBytes("{\"name\":\"antigravity\",\"version\":\"2.40.0\"}")
+    }));
+    File.WriteAllText(idePath, ideOrigText);
+    File.WriteAllText(idePkg, "{\"name\":\"antigravity-ide\",\"version\":\"2.6.0\"}");
+    File.WriteAllBytes(cliA, cliOrigA);
+    File.WriteAllText(Path.Combine(fx, ".gemini", "bin", "agy.version.json"), "{\"version\":\"1.5.20\"}");
+    File.WriteAllBytes(cliB, cliOrigB);
+    File.WriteAllText(Path.Combine(fx, "agy", "bin", "agy.version.json"), "{\"version\":\"1.5.20\"}");
+
+    var scanOpts = new PatchScanOptions { FixtureRoot = fx, VaultRoot = vault, PendingRoot = pending, IncludeHostPaths = false, Catalog = cat };
+    var journal = new PatchJournal(vault);
+    journal.EnsureInitialized();
+
+    foreach (var (tid, ruleId, expectedCopies, origMap) in new (PatchTargetId, string, int, Dictionary<string, byte[]>)[] {
+     (PatchTargetId.Antigravity, "f04-ls-rule", 1, new() { [Path.GetFullPath(lsPath)] = lsOrig }),
+     (PatchTargetId.AntigravityIde, "f04-ide-rule", 1, new() { [Path.GetFullPath(idePath)] = Encoding.UTF8.GetBytes(ideOrigText) }),
+     (PatchTargetId.CliAgy, "f04-cli-rule", 2, new() { [Path.GetFullPath(cliA)] = cliOrigA, [Path.GetFullPath(cliB)] = cliOrigB })
+    }) {
+     // Scan
+     var scan = PatchScanner.ScanTarget(tid, scanOpts);
+     // Consent (build and store approved plan bound to exact copies)
+     var copies = new List<PatchApprovedCopy> {
+      new(Path.GetFullPath(scan.TargetPath), scan.CurrentSha256, scan.Version, ruleId, true)
+     };
+     if (!scan.AdditionalCopies.IsDefaultOrEmpty) {
+      foreach (var ac in scan.AdditionalCopies) {
+       copies.Add(new(Path.GetFullPath(ac.Path), PatcherNativeIo.ComputeSha256Safe(ac.Path), ac.Version, ruleId, false));
+      }
+     }
+     long naMs = DateTimeOffset.UtcNow.AddMinutes(3).ToUnixTimeMilliseconds();
+     string apOpId = Guid.NewGuid().ToString("N");
+     var apPlan = new PatchApprovedPlan(1, apOpId, "patcher-apply", tid, ownerSid, naMs, copies.Count > 1, null, null, copies.ToArray());
+     string apPlanSha = PatcherApprovedPlanStore.Write(apPlan, pending);
+     var loadedAp = PatcherApprovedPlanStore.LoadAndVerify(apOpId, "patcher-apply", tid, naMs, apPlanSha, ownerSid, copies.Count > 1, null, null, pending);
+     PatcherPendingLatch.Mark(apOpId, "patcher-apply", DateTimeOffset.FromUnixTimeMilliseconds(naMs), pending, tid);
+     PatchOperationResult apRes, retryRes;
+     using (var apSess = PatcherPendingLatch.ReceiptSession.Begin(apOpId, "patcher-apply", journal, pending, tid)) {
+      apSess.BindApprovedPlan(loadedAp, apPlanSha);
+      var apOpts = new PatchExecutionOptions {
+       FixtureRoot = fx, VaultRoot = vault, PendingRoot = pending, ReceiptRoot = journal.ReceiptsDirectory,
+       IncludeHostPaths = false, AllowElevation = false, Catalog = cat, AdmittedReceipt = apSess,
+       SyncAdditionalCopies = copies.Count > 1, RequireApprovedPlan = true,
+       ExpectedCopyPlan = PatcherApprovedPlanStore.ToExpectedCopyPlan(loadedAp)
+      };
+      apRes = PatchExecutor.Apply(tid, ruleId, null, apOpts);
+      apSess.Finish(apRes.Success ? 0 : 1, apRes);
+     }
+     string apReceiptText = File.ReadAllText(PatcherPendingLatch.ReceiptPath(journal.ReceiptsDirectory, apOpId));
+     bool apPlanDeleted = !File.Exists(PatcherApprovedPlanStore.PlanPath(pending, apOpId));
+     bool apReceiptBindsAll = apReceiptText.Contains(apPlanSha, StringComparison.OrdinalIgnoreCase) &&
+                              copies.All(c => apReceiptText.Contains(c.Sha256, StringComparison.OrdinalIgnoreCase));
+
+     // Retry apply (idempotent no-op)
+     var postApScan = PatchScanner.ScanTarget(tid, scanOpts);
+     retryRes = PatchExecutor.Apply(tid, ruleId, null, new PatchExecutionOptions {
+      FixtureRoot = fx, VaultRoot = vault, PendingRoot = pending, IncludeHostPaths = false, AllowElevation = false, Catalog = cat
+     });
+
+     // Restore with bound approved plan + terminal receipt
+     var rCopies = new List<PatchApprovedCopy> {
+      new(Path.GetFullPath(postApScan.TargetPath), postApScan.CurrentSha256, postApScan.Version, postApScan.ActiveRuleId ?? ruleId, true)
+     };
+     if (!postApScan.AdditionalCopies.IsDefaultOrEmpty) {
+      foreach (var ac in postApScan.AdditionalCopies) {
+       var e = journal.FindEntryReadOnly(ac.Path);
+       rCopies.Add(new(Path.GetFullPath(ac.Path), PatcherNativeIo.ComputeSha256Safe(ac.Path), ac.Version, e?.RuleId ?? ruleId, false));
+      }
+     }
+     string rsOpId = Guid.NewGuid().ToString("N");
+     var rsPlan = new PatchApprovedPlan(1, rsOpId, "patcher-restore", tid, ownerSid, naMs, rCopies.Count > 1, null, null, rCopies.ToArray());
+     string rsPlanSha = PatcherApprovedPlanStore.Write(rsPlan, pending);
+     var loadedRs = PatcherApprovedPlanStore.LoadAndVerify(rsOpId, "patcher-restore", tid, naMs, rsPlanSha, ownerSid, rCopies.Count > 1, null, null, pending);
+     PatcherPendingLatch.Mark(rsOpId, "patcher-restore", DateTimeOffset.FromUnixTimeMilliseconds(naMs), pending, tid);
+     PatchOperationResult rsRes;
+     using (var rsSess = PatcherPendingLatch.ReceiptSession.Begin(rsOpId, "patcher-restore", journal, pending, tid)) {
+      rsSess.BindApprovedPlan(loadedRs, rsPlanSha);
+      var rsOpts = new PatchExecutionOptions {
+       FixtureRoot = fx, VaultRoot = vault, PendingRoot = pending, ReceiptRoot = journal.ReceiptsDirectory,
+       IncludeHostPaths = false, AllowElevation = false, Catalog = cat, AdmittedReceipt = rsSess,
+       SyncAdditionalCopies = rCopies.Count > 1, RequireApprovedPlan = true,
+       ExpectedCopyPlan = PatcherApprovedPlanStore.ToExpectedCopyPlan(loadedRs)
+      };
+      rsRes = PatchExecutor.Restore(tid, rsOpts);
+      rsSess.Finish(rsRes.Success ? 0 : 1, rsRes);
+     }
+     string rsReceiptText = File.ReadAllText(PatcherPendingLatch.ReceiptPath(journal.ReceiptsDirectory, rsOpId));
+     bool rsReceiptBindsAll = rsReceiptText.Contains(rsPlanSha, StringComparison.OrdinalIgnoreCase) &&
+                              rCopies.All(c => rsReceiptText.Contains(c.Sha256, StringComparison.OrdinalIgnoreCase));
+     bool origBytesRestored = origMap.All(kv => File.ReadAllBytes(kv.Key).SequenceEqual(kv.Value));
+
+     AssertF04(scan.CanApply && copies.Count == expectedCopies &&
+               apRes.Success && apPlanDeleted && apReceiptBindsAll &&
+               retryRes.Success && retryRes.ReasonCode == PatcherCodes.AlreadyPatched &&
+               rsRes.Success && rsReceiptBindsAll && origBytesRestored,
+      $"exit scenario ({tid}, copies={expectedCopies}): scan->consent->apply->retry->restore with exact bytes and terminal receipt",
+      $"ap={apRes.Success}:{apRes.ReasonCode}, del={apPlanDeleted}, apBind={apReceiptBindsAll}, retry={retryRes.ReasonCode}, rs={rsRes.Success}:{rsRes.ReasonCode}, rsBind={rsReceiptBindsAll}, orig={origBytesRestored}");
+    }
+   }
+
+   // P1 audit regressions: ResolveCallerUserVaultRoot, RestoreLocked journal revert failure, SyncAdditionalCopiesRestore planned sibling change.
+   {
+    string regRoot = Path.Combine(Path.GetTempPath(), "agdns-p1-reg-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(regRoot);
+    try {
+     // #8: ResolveCallerUserVaultRoot must reject invalid overrides even if a vault dir exists inside them.
+     string fakeFallback = Path.Combine(regRoot, "fallback-vault");
+     string rogueProfile = Path.Combine(regRoot, "rogue-profile");
+     string rogueVault = Path.Combine(rogueProfile, "AppData", "Local", AppIdentity.StorageName, "patcher");
+     Directory.CreateDirectory(rogueVault);
+     string myProfReg = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+     string publicProf = Path.Combine(Path.GetDirectoryName(myProfReg.TrimEnd('\\')) ?? "C:\\Users", "Public");
+     string rRogue = PatchJournal.ResolveCallerUserVaultRoot(rogueProfile, fakeFallback);
+     string rPublic = PatchJournal.ResolveCallerUserVaultRoot(publicProf, fakeFallback);
+     string rSys = PatchJournal.ResolveCallerUserVaultRoot(@"C:\Windows\System32", fakeFallback);
+     AssertF04(rRogue == fakeFallback && rPublic == fakeFallback && rSys == fakeFallback,
+      "P1-8: ResolveCallerUserVaultRoot rejects non-Users/Public/system caller profile overrides",
+      $"rogue={rRogue}, public={rPublic}, sys={rSys}");
+
+     // #4: RestoreLocked returns RecoveryNeeded when journal revert CommitCas throws after a pre-replace failure.
+     string fx4 = Path.Combine(regRoot, "fx4");
+     string v4 = Path.Combine(regRoot, "v4");
+     string main4 = Path.Combine(fx4, "Antigravity IDE", "resources", "app", "out", "main.js");
+     Directory.CreateDirectory(Path.GetDirectoryName(main4));
+     File.WriteAllText(main4, "const regionMode = 'restricted';");
+     var rule4 = new PatchRule("p1-reg-js", PatchTargetId.AntigravityIde, "Reg JS", "Test", null, null,
+      PatchKind.TextReplace, ImmutableArray<PatchByteSite>.Empty,
+      ImmutableArray.Create(new PatchTextReplacement("s1", "'restricted'", "'open'", false)), false);
+     var cat4 = new PatchRuleCatalog(new[] { rule4 });
+     var baseOpts4 = new PatchExecutionOptions { FixtureRoot = fx4, VaultRoot = v4, IncludeHostPaths = false, AllowElevation = false, Catalog = cat4 };
+     var ap4 = PatchExecutor.Apply(PatchTargetId.AntigravityIde, rule4.Id, null, baseOpts4);
+     var failRevertOpts4 = new PatchExecutionOptions {
+      FixtureRoot = fx4, VaultRoot = v4, IncludeHostPaths = false, AllowElevation = false, Catalog = cat4,
+      BeforeReplaceAttemptTestHook = _ => {
+       var j4 = new PatchJournal(v4, enforceProtectedAcl: false);
+       var s4 = j4.ReadSnapshotReadOnly();
+       j4.CommitCas(s4, d => d.Entries.Add(new PatchJournalEntry {
+        TargetId = PatchTargetId.CliAgy,
+        TargetPath = Path.Combine(fx4, "bump"),
+        Phase = "Restored",
+        OrigHash = "00",
+        UpdatedUtc = DateTimeOffset.UtcNow.ToString("O")
+       }));
+       throw new UnauthorizedAccessException("simulated AV block");
+      }
+     };
+     var rs4 = PatchExecutor.Restore(PatchTargetId.AntigravityIde, failRevertOpts4);
+     AssertF04(ap4.Success && !rs4.Success && rs4.ResultingState == PatchState.RecoveryNeeded && rs4.Message.Contains("[", StringComparison.Ordinal),
+      "P1-4: RestoreLocked returns RecoveryNeeded with revert error code when journal revert fails",
+      $"ap={ap4.Success}, rs={rs4.Success}:{rs4.ResultingState}:{rs4.ReasonCode}:{rs4.Message}");
+
+     // #7: SyncAdditionalCopiesRestore fails when a planned sibling copy flips to Unpatched after plan check.
+     string fx7 = Path.Combine(regRoot, "fx7");
+     string v7 = Path.Combine(regRoot, "v7");
+     string p7a = Path.Combine(fx7, ".gemini", "bin", "agy.exe");
+     string p7b = Path.Combine(fx7, "agy", "bin", "agy.exe");
+     Directory.CreateDirectory(Path.GetDirectoryName(p7a));
+     Directory.CreateDirectory(Path.GetDirectoryName(p7b));
+     File.WriteAllBytes(p7a, cliOrigA);
+     File.WriteAllText(Path.Combine(fx7, ".gemini", "bin", "agy.version.json"), "{\"version\":\"1.5.20\"}");
+     File.WriteAllBytes(p7b, cliOrigB);
+     File.WriteAllText(Path.Combine(fx7, "agy", "bin", "agy.version.json"), "{\"version\":\"1.5.20\"}");
+     var ap7 = PatchExecutor.Apply(PatchTargetId.CliAgy, "f04-cli-rule", null,
+      new PatchExecutionOptions { FixtureRoot = fx7, VaultRoot = v7, IncludeHostPaths = false, AllowElevation = false, Catalog = cat });
+     string sha7a = PatcherNativeIo.ComputeSha256Safe(p7a);
+     string sha7b = PatcherNativeIo.ComputeSha256Safe(p7b);
+     bool flipped7 = false;
+     var rs7Opts = new PatchExecutionOptions {
+      FixtureRoot = fx7, VaultRoot = v7, IncludeHostPaths = false, AllowElevation = false, Catalog = cat,
+      SyncAdditionalCopies = true,
+      ExpectedCopyPlan = new Dictionary<string, (string Sha256, string Version, string RuleId)>(StringComparer.OrdinalIgnoreCase) {
+       [Path.GetFullPath(p7a)] = (sha7a, "1.5.20", "f04-cli-rule"),
+       [Path.GetFullPath(p7b)] = (sha7b, "1.5.20", "f04-cli-rule")
+      },
+      BeforeReplaceAttemptTestHook = _ => {
+       if (!flipped7) { flipped7 = true; File.WriteAllBytes(p7b, cliOrigB); }
+      }
+     };
+     var rs7 = PatchExecutor.Restore(PatchTargetId.CliAgy, rs7Opts);
+     AssertF04(ap7.Success && !rs7.Success &&
+               !rs7.CopyResults.IsDefaultOrEmpty &&
+               rs7.CopyResults.Any(c => string.Equals(Path.GetFullPath(c.Path), Path.GetFullPath(p7b), StringComparison.OrdinalIgnoreCase) &&
+                                        !c.Success && c.ReasonCode == PatcherCodes.TargetChangedSinceScan),
+      "P1-7: SyncAdditionalCopiesRestore fails instead of silently skipping a planned sibling that turned Unpatched",
+      $"ap={ap7.Success}, rs={rs7.Success}:{rs7.ResultingState}:{rs7.ReasonCode}");
+    } finally {
+     try { Directory.Delete(regRoot, recursive: true); } catch { }
+    }
+   }
+
+   if (failures.Count > 0) {
+    throw new Exception($"F04 approved-plan checks failed ({failures.Count}):\n" + string.Join("\n", failures));
    }
   }
  }

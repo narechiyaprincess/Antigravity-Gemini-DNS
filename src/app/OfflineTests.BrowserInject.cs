@@ -26,6 +26,9 @@ namespace AGDNS {
    public readonly HashSet<string> RunningProcesses=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
    public readonly Dictionary<string,DateTime> ProcessStartTimesUtc=new Dictionary<string,DateTime>(StringComparer.OrdinalIgnoreCase);
    public int WriteCount;
+   public string FailWritePath;
+   public Action<string> AfterWrite;
+   public Action<string> BeforeRegWrite;
 
    static string VKey(string subKey,string name)=>subKey.Trim('\\')+"|"+(name??"");
    public MemoryBrowserPolicyStore SetReg(bool machine,string subKey,string name,object val,string kind){
@@ -57,6 +60,7 @@ namespace AGDNS {
     created.Reverse();return created.ToArray();
    }
    public void SetRegValue(string subKey,string name,object value,string kind){
+    BeforeRegWrite?.Invoke(name);
     EnsureRegSubKeyChain(subKey);
     MachineValues[VKey(subKey,name)]=(value,kind);WriteCount++;
    }
@@ -72,11 +76,17 @@ namespace AGDNS {
    public bool FileExists(string path)=>Files.ContainsKey(path);
    public bool DirectoryExists(string path)=>Dirs.Contains(path)||Files.Keys.Any(f=>f.StartsWith(path.TrimEnd('\\')+"\\",StringComparison.OrdinalIgnoreCase));
    public void VerifyNoReparse(string path,bool allowMissingTail){}
-   public byte[] ReadFileBytes(string path,int maxBytes)=>Files.TryGetValue(path,out var b)?(byte[])b.Clone():null;
+   public byte[] ReadFileBytes(string path,int maxBytes){
+    if(!Files.TryGetValue(path,out var b))return null;
+    if(b.Length>maxBytes)throw new IOException("fixture read bound");
+    return (byte[])b.Clone();
+   }
    public void WriteFileBytesAtomic(string path,byte[] content,bool protectMachineAcl=false){
+    if(path==FailWritePath)throw new IOException("fixture write failure");
     Files[path]=(byte[])content.Clone();WriteCount++;
     string dir=Path.GetDirectoryName(path);
     while(!string.IsNullOrEmpty(dir)){Dirs.Add(dir);string p=Path.GetDirectoryName(dir);if(p==dir)break;dir=p;}
+    AfterWrite?.Invoke(path);
    }
    public void DeleteFileIfExists(string path){if(Files.Remove(path))WriteCount++;}
    public bool IsDirectoryEmpty(string path){
@@ -117,6 +127,113 @@ namespace AGDNS {
   }
 
   static void RunBrowserInjectTests() {
+   var saved=(Program.Core,Program.Gemini,Program.Ide,Program.Cli,Program.Google);
+   try{RunBrowserInjectCases();}
+   finally{(Program.Core,Program.Gemini,Program.Ide,Program.Cli,Program.Google)=saved;}
+  }
+  static void RunBrowserInjectCases() {
+   int rollbackCalls=0;
+   BrowserInjectResult FailedRollback(){rollbackCalls++;return new BrowserInjectResult{Ok=false,Code="BROWSER_POLICY_FOREIGN_CONFLICT"};}
+   Check(Program.CompleteUserRollback("restore",(0,"{}"),FailedRollback).Code!=0&&
+    Program.CompleteUserRollback("enable",(0,"{\"BrowserScopeRemoved\":true}"),FailedRollback).Code!=0&&
+    Program.CompleteUserRollback("enable",(0,"{}"),FailedRollback).Code==0&&
+    Program.CompleteUserRollback("restore",(1,"{}"),FailedRollback).Code==1&&rollbackCalls==2,
+    "user browser rollback is required on verified restore or browser scope removal only");
+   // F15 (G08): unified CLI browser selection — mixed case resolves identically or refuses explicitly.
+   Check(Program.TryParseBrowserAction(new[]{"--browser-inject-rollback","--Browser-ID","edge"},"browser-rollback",out var f15a,out _)&&f15a.OnlyBrowserId=="edge",
+    "F15: mixed-case --Browser-ID resolves to exactly the named browser");
+   Check(!Program.TryParseBrowserAction(new[]{"--browser-inject-rollback","--browser-id","edge","--browser-id","chrome"},"browser-rollback",out _,out var f15dup)&&f15dup.Contains("Duplicate"),
+    "F15: duplicate --browser-id is an explicit refusal");
+   Check(!Program.TryParseBrowserAction(new[]{"--browser-inject-rollback","--browser-id","no-such-browser"},"browser-rollback",out _,out var f15unk)&&f15unk.Contains("Unknown"),
+    "F15: unknown --browser-id is an explicit refusal");
+   Check(!Program.TryParseBrowserAction(new[]{"--browser-inject-rollback","--browser-id","arc"},"browser-rollback",out _,out var f15arc)&&f15arc.Contains("Unsupported"),
+    "F15: diagnostic-only Arc id is refused for rollback");
+   Check(!Program.TryParseBrowserAction(new[]{"--browser-inject","all","--browser-id","edge"},"browser-inject",out _,out _),
+    "F15: --browser-id with inject action is refused (no silent widening)");
+   Check(!Program.TryParseBrowserAction(new[]{"--browser-inject","all,chrome"},"browser-inject",out _,out _)&&
+         Program.TryParseBrowserAction(new[]{"--Browser-Inject","all"},"browser-inject",out var f15all,out _)&&f15all.BrowserIds.SequenceEqual(new[]{"all"}),
+    "F15: 'all' mixed with ids refused; mixed-case action flag resolves");
+   bool f15ValidateThrew=false;try{Program.ValidateCliArgs(new[]{"--browser-inject-rollback","--browser-id","edge","--Browser-ID","chrome"});}catch(ArgumentException){f15ValidateThrew=true;}
+   Check(f15ValidateThrew,"F15: ValidateCliArgs rejects duplicate --browser-id before UAC");
+   Check(MainForm.BrowserRollbackScopeId("edge",new[]{"chrome","edge"})=="edge"&&MainForm.BrowserRollbackScopeId("brave",new[]{"chrome","edge"})==null&&MainForm.BrowserRollbackScopeId(null,new[]{"chrome"})==null,
+    "F15/F16: UI rollback scope is the selected applied browser only");
+   // F16: scoped rollback on the memory store restores only the chosen browser; neighbours stay intact.
+   {
+    var bChrome=new BrowserInfo{Id="chrome",Name="Google Chrome",Exe=ChromeExe,Family=BrowserFamily.Chromium,SupportsRegistryPolicy=true};
+    var bEdge=new BrowserInfo{Id="edge",Name="Microsoft Edge",Exe=EdgeExe,Family=BrowserFamily.Chromium,SupportsRegistryPolicy=true};
+    var bBrave=new BrowserInfo{Id="brave",Name="Brave",Exe=@"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",Family=BrowserFamily.Chromium,SupportsRegistryPolicy=true};
+    var threeStore=new MemoryBrowserPolicyStore();
+    var threeEnv=threeStore.ToBrowserEnv(ChromeExe,EdgeExe,bBrave.Exe);
+    var threeInj=BrowserPolicyInjector.ApplyMachinePolicies(new[]{bChrome,bEdge,bBrave},threeEnv,threeStore);
+    bool threeApplied=threeInj.Ok
+     &&threeStore.TryGetRegValue(true,ChromePolicyKey,"DnsOverHttpsMode",out _,out _)
+     &&threeStore.TryGetRegValue(true,EdgePolicyKey,"DnsOverHttpsMode",out _,out _)
+     &&threeStore.TryGetRegValue(true,@"SOFTWARE\Policies\BraveSoftware\Brave","DnsOverHttpsMode",out _,out _);
+    var threeRb=BrowserPolicyInjector.RollbackMachinePolicies(threeStore,"edge");
+    Check(threeApplied&&threeRb.Ok&&threeRb.RolledBackBrowserIds.Contains("edge")
+     &&!threeStore.TryGetRegValue(true,EdgePolicyKey,"DnsOverHttpsMode",out _,out _)
+     &&threeStore.TryGetRegValue(true,ChromePolicyKey,"DnsOverHttpsMode",out var keepChrome,out _)&&Convert.ToString(keepChrome)=="off"
+     &&threeStore.TryGetRegValue(true,@"SOFTWARE\Policies\BraveSoftware\Brave","DnsOverHttpsMode",out _,out _),
+     "F16: rollback of Edge only restores Edge data; Chrome and Brave policies remain intact");
+    var threeRbAll=BrowserPolicyInjector.RollbackMachinePolicies(threeStore);
+    Check(threeRbAll.Ok&&!threeStore.TryGetRegValue(true,ChromePolicyKey,"DnsOverHttpsMode",out _,out _)
+     &&!threeStore.TryGetRegValue(true,@"SOFTWARE\Policies\BraveSoftware\Brave","DnsOverHttpsMode",out _,out _),
+     "F16: unscoped rollback still removes the remaining browsers");
+   }
+   // BR-MOCK coverage for the remaining catalog browsers on the memory store (apply -> verify -> rollback).
+   {
+    void ChromiumFamily(string id,string name,string exe,string policyKey){
+     var info=new BrowserInfo{Id=id,Name=name,Exe=exe,Family=BrowserFamily.Chromium,SupportsRegistryPolicy=true};
+     var st=new MemoryBrowserPolicyStore();
+     var inj=BrowserPolicyInjector.ApplyMachinePolicies(new[]{info},st.ToBrowserEnv(exe),st);
+     bool applied=inj.Ok&&st.TryGetRegValue(true,policyKey,"DnsOverHttpsMode",out var v,out _)&&Convert.ToString(v)=="off";
+     var rb=BrowserPolicyInjector.RollbackMachinePolicies(st);
+     Check(applied&&rb.Ok&&!st.TryGetRegValue(true,policyKey,"DnsOverHttpsMode",out _,out _),
+      "BR-MOCK "+id+": registry policy applies (DnsOverHttpsMode=off) and rolls back cleanly on the memory store");
+    }
+    ChromiumFamily("brave","Brave", @"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe", @"SOFTWARE\Policies\BraveSoftware\Brave");
+    ChromiumFamily("yandex","Yandex Browser", @"C:\Users\u\AppData\Local\Yandex\YandexBrowser\Application\browser.exe", @"SOFTWARE\Policies\YandexBrowser");
+    ChromiumFamily("vivaldi","Vivaldi", @"C:\Program Files\Vivaldi\Application\vivaldi.exe", @"SOFTWARE\Policies\Vivaldi");
+    ChromiumFamily("thorium","Thorium", @"C:\Users\u\AppData\Local\Thorium\Application\thorium.exe", @"SOFTWARE\Policies\Chromium");
+    {
+     var info=new BrowserInfo{Id="floorp",Name="Floorp",Exe=@"C:\Program Files\Floorp\floorp.exe",Family=BrowserFamily.Firefox,SupportsRegistryPolicy=true,SupportsPoliciesJson=true};
+     var st=new MemoryBrowserPolicyStore();
+     var inj=BrowserPolicyInjector.ApplyMachinePolicies(new[]{info},new MemoryBrowserEnv(),st,new BrowserInjectOptions{FirefoxSplitMode=true});
+     bool applied=inj.Ok&&(st.TryGetRegValue(true,@"SOFTWARE\Policies\Mozilla\Floorp","Preferences",out _,out _)
+      ||st.FileExists(@"C:\Program Files\Floorp\distribution\policies.json"));
+     var rb=BrowserPolicyInjector.RollbackMachinePolicies(st);
+     Check(applied&&rb.Ok&&!st.RegKeyExists(true,@"SOFTWARE\Policies\Mozilla\Floorp")&&!st.FileExists(st.MachineBackupPath),
+      "BR-MOCK floorp: own registry root policy applies and rolls back cleanly");
+    }
+    {
+     string lwExe=@"C:\Program Files\LibreWolf\librewolf.exe";
+     var info=new BrowserInfo{Id="librewolf",Name="LibreWolf",Exe=lwExe,Family=BrowserFamily.Firefox,SupportsPoliciesJson=true};
+     var st=new MemoryBrowserPolicyStore();
+     var inj=BrowserPolicyInjector.ApplyMachinePolicies(new[]{info},new MemoryBrowserEnv(),st,new BrowserInjectOptions{FirefoxSplitMode=true});
+     string lwPol=@"C:\Program Files\LibreWolf\distribution\policies.json";
+     bool applied=inj.Ok&&st.FileExists(lwPol)&&BrowserCatalog.Evaluate(info,st.ToBrowserEnv(lwExe)).Code=="POLICY_EXCLUDED_DOMAINS";
+     var rb=BrowserPolicyInjector.RollbackMachinePolicies(st);
+     Check(applied&&rb.Ok&&!st.FileExists(lwPol),
+      "BR-MOCK librewolf: policies.json inject applies and rolls back cleanly");
+    }
+    {
+     string airExe=@"C:\Users\u\AppData\Local\Programs\Opera Air\opera.exe";
+     var airEnv=new MemoryBrowserEnv().AddFile(airExe);
+     airEnv.SetReg(false,@"SOFTWARE\Clients\StartMenuInternet\OperaAirStable\shell\open\command",null,"\""+airExe+"\"");
+     var det=BrowserCatalog.Detect(airEnv);
+     var airInfo=det.FirstOrDefault(b=>b.Id=="opera-air");
+     var st=new MemoryBrowserPolicyStore();
+     string airLs=st.AppDataDir+@"\Opera Software\Opera Air Stable\Local State";
+     st.SetFile(airLs,"{\"dns_over_https\":{\"mode\":\"secure\",\"opera\":{\"custom_servers\":\"https://dns.quad9.net/dns-query\"}}}");
+     Check(airInfo!=null&&airInfo.Id=="opera-air","BR-MOCK opera-air: detected as its own catalog browser");
+     var inj=BrowserPolicyInjector.ApplyOperaLocalState(airInfo,st);
+     Check(inj.Ok&&BrowserCatalog.Evaluate(airInfo,st.ToBrowserEnv(airExe)).Status==BypassStatus.Follows,
+      "BR-MOCK opera-air: Local State patch applies when closed (code="+(inj.Code??"null")+" detail="+(inj.Detail??"")+ ")");
+     var rb=BrowserPolicyInjector.RollbackOperaLocalState(st);
+     Check(rb.Ok&&BrowserCatalog.Evaluate(airInfo,st.ToBrowserEnv(airExe)).Code=="USER_ON",
+      "BR-MOCK opera-air: rollback restores the original mode");
+    }
+   }
    // 1. Regression: BuiltInDnsClientEnabled=0 + DnsOverHttpsMode="secure" MUST return Bypasses (not Follows)!
    {
     var chrome=new BrowserInfo{Id="chrome",Name="Google Chrome",Exe=ChromeExe,Family=BrowserFamily.Chromium,SettingsUrl="chrome://settings/security"};
@@ -197,9 +314,60 @@ namespace AGDNS {
     // Opera drift after inject: user changes mode to "automatic" -> rollback preserves user's manual change
     BrowserPolicyInjector.ApplyOperaLocalState(opGx,store);
     store.SetFile(gxLs,"{\"dns_over_https\":{\"mode\":\"automatic\"}}");
+    int beforeReapply=store.WriteCount;
+    Check(BrowserPolicyInjector.InspectStatus(store).NeedsAttention&&!BrowserPolicyInjector.InspectStatus(store).AnyActive
+      &&!BrowserPolicyInjector.ApplyOperaLocalState(opGx,store).Ok&&store.WriteCount==beforeReapply,
+     "1.2.5 BO-04: Opera manual change invalidates active and blocks reapply without writes");
     var driftRb=BrowserPolicyInjector.RollbackOperaLocalState(store);
     Check(driftRb.Ok&&driftRb.DriftedKeysRetained.Length==1&&Encoding.UTF8.GetString(store.Files[gxLs]).Contains("\"automatic\""),
      "1.2.4 BO-04: Opera rollback preserves manual user drift instead of overwriting");
+
+    var fault=new MemoryBrowserPolicyStore().SetFile(gxLs,origLs);
+    fault.FailWritePath=fault.UserBackupPath;
+    Check(!BrowserPolicyInjector.ApplyOperaLocalState(opGx,fault).Ok&&fault.WriteCount==0,
+     "1.2.5 BO-03: Opera cannot mutate profile when user backup cannot be committed");
+    fault.FailWritePath=null;
+    fault.AfterWrite=path=>{if(path==fault.UserBackupPath)fault.RunningProcesses.Add(gxExe);};
+    Check(!BrowserPolicyInjector.ApplyOperaLocalState(opGx,fault).Ok&&Encoding.UTF8.GetString(fault.Files[gxLs])==origLs,
+     "1.2.5 BO-06: Opera starting between plan and replace prevents writes to Local State");
+    fault.AfterWrite=null;fault.RunningProcesses.Clear();
+    Check(BrowserPolicyInjector.ApplyOperaLocalState(opGx,fault).Ok,"1.2.5 BO-06: Opera apply after late-start retry");
+    var broken=new MemoryBrowserPolicyStore().SetFile(gxLs,origLs);
+    BrowserPolicyInjector.ApplyOperaLocalState(opGx,broken);
+    var damaged=BrowserPolicyInjector.ReadUserBackup(broken);
+    damaged.OperaEntries[0].PreviousMode=null;
+    broken.SetFile(broken.UserBackupPath,JsonSerializer.Serialize(damaged));
+    int startWrites=broken.WriteCount;
+    Check(!BrowserPolicyInjector.RollbackOperaLocalState(broken).Ok&&broken.WriteCount==startWrites&&broken.FileExists(broken.UserBackupPath)
+      &&BrowserPolicyInjector.InspectStatus(broken).NeedsAttention,"Astra Opera inconsistent previous mode blocks rollback");
+    var mixed=new MemoryBrowserPolicyStore().SetFile(gxLs,origLs);
+    BrowserPolicyInjector.ApplyOperaLocalState(opGx,mixed);
+    var chromium=new BrowserInfo{Id="chrome",Name="Chrome",Exe=ChromeExe,Family=BrowserFamily.Chromium,SupportsRegistryPolicy=true};
+    var machine=BrowserPolicyInjector.ApplyMachinePolicies(new[]{chromium},new MemoryBrowserEnv(),mixed);
+    startWrites=mixed.WriteCount;
+    var cancelled=Sync(()=>BrowserPolicyInjector.ExecuteRollbackCoreAsync(mixed,null,_=>Task.FromResult((1223,"{\"Code\":\"UAC_CANCELLED\"}"))));
+    Check(machine.Ok&&!cancelled.Ok&&mixed.WriteCount==startWrites&&mixed.FileExists(mixed.UserBackupPath)&&mixed.FileExists(mixed.MachineBackupPath),
+     "Astra mixed rollback cancelled before Opera changes");
+    bool tokenStopped=false;
+    try{Sync(()=>BrowserPolicyInjector.ExecuteRollbackCoreAsync(fault,null,_=>throw new InvalidOperationException(),new CancellationToken(true)));}
+    catch(OperationCanceledException){tokenStopped=true;}
+    Check(tokenStopped&&fault.FileExists(fault.UserBackupPath),"Astra cancelled Opera rollback keeps user backup");
+    byte[] patchedLs=fault.Files[gxLs];
+    fault.SetFile(gxLs,"{broken");
+    Check(!BrowserPolicyInjector.RollbackOperaLocalState(fault).Ok&&fault.FileExists(fault.UserBackupPath),
+     "1.2.5 BO-04: unreadable Opera Local State keeps rollback journal");
+    fault.Files[gxLs]=patchedLs;
+    fault.FailWritePath=gxLs;
+    Check(!BrowserPolicyInjector.RollbackOperaLocalState(fault).Ok&&fault.FileExists(fault.UserBackupPath),
+     "1.2.5 BO-04: failed Opera restore retains backup, not silent success");
+    fault.FailWritePath=null;
+    Check(BrowserPolicyInjector.RollbackOperaLocalState(fault).Ok&&Encoding.UTF8.GetString(fault.Files[gxLs])==origLs,
+     "1.2.5 BO-04: retry restores original Opera setting");
+    fault.SetFile(fault.UserBackupPath,"{}");
+    int beforeCorrupt=fault.WriteCount;
+    Check(!BrowserPolicyInjector.RollbackOperaLocalState(fault).Ok&&!BrowserPolicyInjector.ApplyOperaLocalState(opGx,fault).Ok
+      &&BrowserPolicyInjector.InspectStatus(fault).NeedsAttention&&fault.WriteCount==beforeCorrupt,
+     "1.2.5 BO-03: corrupt Opera backup blocks apply and rollback");
    }
 
    // 3. Edge Secure Network & Yandex Browser (Full=true, policy, SettingsUrl, DNSCrypt)
@@ -208,7 +376,7 @@ namespace AGDNS {
     var edgeAvail=new MemoryBrowserEnv()
      .SetText(new MemoryBrowserEnv().LocalAppData+@"\Microsoft\Edge\User Data\Local State","{\"browser\":{}}")
      .SetText(new MemoryBrowserEnv().LocalAppData+@"\Microsoft\Edge\User Data\Default\Preferences","{\"secure_network\":{\"available\":true,\"enabled\":false}}");
-    Check(BrowserCatalog.Evaluate(edge,edgeAvail).Status==BypassStatus.Follows&&!BrowserCatalog.Evaluate(edge,edgeAvail).BuiltInVpnActive,
+    Check(BrowserCatalog.Evaluate(edge,edgeAvail).Status==BypassStatus.Unknown&&!BrowserCatalog.Evaluate(edge,edgeAvail).BuiltInVpnActive,
      "1.2.4 browser: Edge secure_network.available=true alone does NOT trigger BuiltInVpnActive");
 
     var edgeVpn=new MemoryBrowserEnv()
@@ -262,6 +430,10 @@ namespace AGDNS {
     Check(BrowserCatalog.Evaluate(ffDet[1],ffEnv).Status==BypassStatus.Follows&&BrowserCatalog.Evaluate(ffDet[0],ffEnv).Status==BypassStatus.Bypasses,
      "1.2.4 browser: CityHash64 picks exact profile per Firefox install (Release Follows, Dev Edition Bypasses)");
 
+    var onlyRelease=new MemoryBrowserEnv();
+    onlyRelease.SetText(root+@"\profiles.ini","[Install308046B0AF4A39CB]\nDefault=Profiles/rel.default\n");
+    onlyRelease.SetText(root+@"\Profiles\rel.default\prefs.js","user_pref(\"network.trr.mode\", 5);\n");
+    Check(BrowserCatalog.Evaluate(ffDet[0],onlyRelease).Status==BypassStatus.Unknown,"Astra Firefox unmatched installation cannot inherit Release DNS settings");
     // Smart Split Mode Inject on running Firefox Developer Edition -> merges corp.local + 14 Google domains -> PendingRestart -> Rollback clean
     var ffStore=new MemoryBrowserPolicyStore();
     ffStore.RunningProcesses.Add("firefox");
@@ -292,6 +464,33 @@ namespace AGDNS {
     var zenRb=BrowserPolicyInjector.RollbackMachinePolicies(zenStore);
     Check(zenRb.Ok&&!zenStore.FileExists(zenPolPath)&&!zenStore.DirectoryExists(@"C:\Program Files\Zen Browser\distribution"),
      "1.2.4 BO-04: Zen Browser policies.json rollback removes created file and empty distribution folder");
+    byte[] original=Encoding.UTF8.GetBytes("\uFEFF{\"policies\":{\"DisableTelemetry\":true}}");
+    zenStore.Files[zenPolPath]=original;
+    var direct=BrowserPolicyInjector.ApplyMachinePolicies(new[]{zenInfo},new MemoryBrowserEnv(),zenStore,new BrowserInjectOptions{FirefoxSplitMode=false,QuicCompat=true});
+    var split=BrowserPolicyInjector.ApplyMachinePolicies(new[]{zenInfo},new MemoryBrowserEnv(),zenStore);
+    string switched=Encoding.UTF8.GetString(zenStore.Files[zenPolPath]);
+    Check(direct.Ok&&split.Ok&&switched.Contains("DisableTelemetry")&&switched.Contains("network.trr.excluded-domains")
+      &&!switched.Contains("DNSOverHTTPS")&&!switched.Contains("DisableEncryptedClientHello")&&!switched.Contains("network.http.http3.enable"),
+     "1.2.5 BO-02: Gecko direct+QUIC to Smart Split drops obsolete keys and keeps original policy");
+    var badZen=new MemoryBrowserPolicyStore();
+    badZen.Files[zenPolPath]=original;
+    BrowserPolicyInjector.ApplyMachinePolicies(new[]{zenInfo},new MemoryBrowserEnv(),badZen);
+    var badBackup=BrowserPolicyInjector.ReadMachineBackup(badZen);
+    badBackup.PoliciesJsonEntries[0].FileExistedBefore=false;
+    badZen.SetFile(badZen.MachineBackupPath,JsonSerializer.Serialize(badBackup));
+    int priorWrites=badZen.WriteCount;
+    Check(!BrowserPolicyInjector.RollbackMachinePolicies(badZen).Ok&&badZen.WriteCount==priorWrites&&badZen.FileExists(zenPolPath)
+      &&badZen.FileExists(badZen.MachineBackupPath)&&BrowserPolicyInjector.InspectStatus(badZen).NeedsAttention,"Astra Gecko contradictory preimage cannot remove a preexisting file");
+    Check(BrowserPolicyInjector.RollbackMachinePolicies(zenStore).Ok&&original.SequenceEqual(zenStore.Files[zenPolPath]),
+     "1.2.5 BO-04: policies.json is restored byte-for-byte with original BOM");
+    BrowserPolicyInjector.ApplyMachinePolicies(new[]{zenInfo},new MemoryBrowserEnv(),zenStore);
+    zenStore.SetFile(zenPolPath,"{\"policies\":{\"DisableTelemetry\":false}}");
+    int zBefore=zenStore.WriteCount;
+    Check(!BrowserPolicyInjector.ApplyMachinePolicies(new[]{zenInfo},new MemoryBrowserEnv(),zenStore).Ok
+      &&BrowserPolicyInjector.InspectStatus(zenStore).NeedsAttention&&zenStore.WriteCount==zBefore
+      &&BrowserPolicyInjector.RollbackMachinePolicies(zenStore).DriftedKeysRetained.Contains(zenPolPath)
+      &&Encoding.UTF8.GetString(zenStore.Files[zenPolPath]).Contains("false"),
+     "1.2.5 BO-04: Gecko reapply and rollback retain external changes");
    }
 
    // 5. Chrome/Edge/Brave/Yandex Registry Inject -> Verify -> Clean Rollback + BO-02 Foreign GPO Conflict + BO-04 Manual Drift
@@ -304,7 +503,7 @@ namespace AGDNS {
     // Apply basic dynamic DoH-off inject
     var inj=BrowserPolicyInjector.ApplyMachinePolicies(new[]{chrome},store.ToBrowserEnv(ChromeExe),store,new BrowserInjectOptions{QuicCompat=false});
     Check(inj.Ok&&inj.Code=="BROWSER_INJECT_APPLIED"&&!inj.RequiresRestart,
-     "1.2.4 browser: Chrome basic Registry Inject applies dynamically without restart");
+     "1.2.4 browser: Chrome registry write while closed needs no restart flag");
     var vOk=BrowserCatalog.Evaluate(chrome,store.ToBrowserEnv(ChromeExe));
     Check(vOk.Status==BypassStatus.Follows&&vOk.Code=="POLICY_OFF"&&vOk.ByPolicy&&vOk.BuiltInDnsClientEnabled==false,
      "1.2.4 browser: Chrome evaluates as Follows (POLICY_OFF) after Registry Inject");
@@ -337,6 +536,12 @@ namespace AGDNS {
     var driftStore=new MemoryBrowserPolicyStore();
     BrowserPolicyInjector.ApplyMachinePolicies(new[]{chrome},driftStore.ToBrowserEnv(ChromeExe),driftStore);
     driftStore.SetRegValue(ChromePolicyKey,"DnsOverHttpsMode","automatic","String");
+    int drWrites=driftStore.WriteCount;
+    var driftStatus=BrowserPolicyInjector.InspectStatus(driftStore);
+    Check(!driftStatus.AnyActive&&driftStatus.NeedsAttention&&driftStatus.HasMachineBackup
+      &&BrowserPolicyInjector.ApplyMachinePolicies(new[]{chrome},driftStore.ToBrowserEnv(ChromeExe),driftStore).Code=="BROWSER_POLICY_FOREIGN_CONFLICT"
+      &&driftStore.WriteCount==drWrites,
+     "1.2.5 BO-02: reapply after GPO refresh refuses before any write, stale backup cannot imply active");
     var drRb=BrowserPolicyInjector.RollbackMachinePolicies(driftStore);
     Check(drRb.Ok&&drRb.DriftedKeysRetained.Length==1
      &&driftStore.TryGetRegValue(true,ChromePolicyKey,"DnsOverHttpsMode",out var driftedVal,out _)&&Convert.ToString(driftedVal)=="automatic"
@@ -352,6 +557,34 @@ namespace AGDNS {
      "1.2.4 browser: QuicCompat writes QuicAllowed=0 and EncryptedClientHelloEnabled=0 and flags restart");
     BrowserPolicyInjector.RollbackMachinePolicies(quicStore);
     Check(!quicStore.RegKeyExists(true,ChromePolicyKey),"1.2.4 BO-04: QuicCompat rollback cleans all 4 values and empty key");
+
+    var runStore=new MemoryBrowserPolicyStore();runStore.RunningProcesses.Add("chrome");
+    var basic=BrowserPolicyInjector.ApplyMachinePolicies(new[]{chrome},runStore.ToBrowserEnv(ChromeExe),runStore);
+    Check(basic.Ok&&basic.RequiresRestart&&BrowserPolicyInjector.InspectStatus(runStore).PendingRestartBrowserIds.Contains("chrome"),
+     "1.2.5 Chromium: live process cannot confirm policy reload from registry alone");
+    runStore.ProcessStartTimesUtc["chrome"]=DateTime.UtcNow.AddMinutes(1);
+    Check(!BrowserPolicyInjector.InspectStatus(runStore).PendingRestartBrowserIds.Contains("chrome"),
+     "1.2.5 Chromium: process opened after policy write clears pending restart");
+    var broken=new MemoryBrowserPolicyStore();broken.FailWritePath=broken.MachineBackupPath;
+    Check(!BrowserPolicyInjector.ApplyMachinePolicies(new[]{chrome},broken.ToBrowserEnv(ChromeExe),broken).Ok&&broken.WriteCount==0,
+     "1.2.5 BO-03: machine journal failure prevents even registry key creation");
+    broken.FailWritePath=null;
+    broken.SetFile(broken.MachineBackupPath,"{}");
+    Check(!BrowserPolicyInjector.ApplyMachinePolicies(new[]{chrome},broken.ToBrowserEnv(ChromeExe),broken).Ok
+      &&!BrowserPolicyInjector.RollbackMachinePolicies(broken).Ok&&BrowserPolicyInjector.InspectStatus(broken).NeedsAttention&&broken.WriteCount==0,
+     "1.2.5 BO-03: malformed machine backup cannot be replaced or reported restored");
+    var interrupted=new MemoryBrowserPolicyStore();
+    bool pendingWritten=false;
+    interrupted.BeforeRegWrite=name=>{
+     pendingWritten=BrowserPolicyInjector.ReadMachineBackup(interrupted).RegistryEntries.Any(e=>e.ValueName==name&&e.PendingValue!=null);
+     if(name=="BuiltInDnsClientEnabled")throw new IOException("late write fault");
+    };
+    Check(!BrowserPolicyInjector.ApplyMachinePolicies(new[]{chrome},interrupted.ToBrowserEnv(ChromeExe),interrupted).Ok
+      &&pendingWritten&&interrupted.MachineValues.Count==1&&BrowserPolicyInjector.InspectStatus(interrupted).NeedsAttention
+      &&BrowserPolicyInjector.RollbackMachinePolicies(interrupted).Ok&&interrupted.MachineValues.Count==0&&!interrupted.FileExists(interrupted.MachineBackupPath),
+     "1.2.5 BO-03: partial HKLM write has preimage and retry rolls back only committed values");
+    Check(new[]{"","{","{}","{\"Code\":\"BROWSER_INJECT_APPLIED\"}"}.All(payload=>!BrowserPolicyInjector.ParseEngineInjectResult(0,payload,"BROWSER_INJECT_ROLLED_BACK").Ok),
+     "1.2.5 BO-04: missing, malformed or wrong-operation receipt cannot confirm rollback");
    }
 
    // 6. EngineChannel admission & MachineRoot boundary for browser-inject / browser-rollback
@@ -380,6 +613,8 @@ namespace AGDNS {
      "1.2.4 catalog: 14 confirmed Google/AI suffixes included; YouTube and multi-tenant .run.app excluded");
 
     var legacySet=cat.Targets.Concat(Program.LegacyGoogleTargets).ToArray();
+    Check(Program.HasLegacyCoreScope(Program.LegacyCoreTargets)&&Program.IsKnownScope(Program.LegacyCoreTargets)
+     &&!Program.IsKnownScope(ProfileCatalog.BuiltIn.Targets.Take(3)),"legacy Core remains valid, truncated new Core does not");
     Check(Program.HasGoogle(legacySet)&&Program.HasLegacyGoogleScope(legacySet)&&Program.IsKnownScope(legacySet),
      "1.2.4 catalog: legacy 5-suffix 1.2.2/1.2.3 journal recognized for seamless upgrade");
     var fullSet=cat.TargetsForGoogle();
@@ -399,6 +634,20 @@ namespace AGDNS {
     Program.ValidateCliArgs(new[]{"--browser-inject-rollback"});
     Program.ValidateCliArgs(new[]{"--browser-inject-rollback","--browser-id","chrome"});
     Check(true,"1.2.4 CLI: --browser-detect, --browser-inject, and --browser-inject-rollback arguments validate cleanly");
+    foreach(string[] badArgs in new[]{
+     new[]{"--browser-inject",""},
+     new[]{"--browser-inject",","},
+     new[]{"--browser-inject","   "},
+     new[]{"--browser-inject","all,chrome"},
+     new[]{"--browser-inject-rollback","--browser-id",""},
+     new[]{"--browser-inject-rollback","--browser-id","   "}
+    }){
+     bool rejected=false;
+     try{Program.ValidateCliArgs(badArgs);}catch(ArgumentException){rejected=true;}
+     Check(rejected,"G08 CLI: rejects invalid selection: "+string.Join(" ",badArgs.Select(a=>"'"+a+"'")));
+    }
+    var arcRes=BrowserPolicyInjector.ExecuteInjectAsync(new[]{"arc"},false,false,CancellationToken.None).GetAwaiter().GetResult();
+    Check(!arcRes.Ok&&arcRes.Code=="INVALID_BROWSER_SELECTION","G08: unsupported browser id 'arc' refused before UAC");
 
     var now=new DateTime(2026,12,14,12,0,0,DateTimeKind.Utc);
     DoctorInput BaseDoc(){
@@ -440,6 +689,7 @@ namespace AGDNS {
       form.SmokeBrowserPanel("chrome",true);form.BrowserContinueForTest();
       form.SmokeState("active-checked");
       form.SetScopeForTest(MainForm.BridgeScope.All);
+      Check(form.StatusInkForTest!=Theme.Green&&form.ProfileLineDotForTest==Theme.Amber,"Secure DNS bypass prevents green global status and shows an amber subtitle dot even with recent DNS evidence");
       Check(form.ScopePicker.TileStateOf(4)==ServiceTileState.Pending,
        "1.2.4 UI: Browser tile shows Pending (amber) when selected browser bypasses bridge (got "+form.ScopePicker.TileStateOf(4)+")");
 
@@ -586,7 +836,7 @@ namespace AGDNS {
       .SetText(new MemoryBrowserEnv().LocalAppData+@"\BraveSoftware\Brave-Browser\User Data\Local State","{\"browser\":{}}")
       .SetText(new MemoryBrowserEnv().LocalAppData+@"\BraveSoftware\Brave-Browser\User Data\Default\Preferences","{\"brave_vpn\":{\"connection_state\":1}}");
      var vBraveDisc=BrowserCatalog.Evaluate(braveInfo,braveDisc);
-     Check(!vBraveDisc.BuiltInVpnActive&&vBraveDisc.Status==BypassStatus.Follows,
+     Check(!vBraveDisc.BuiltInVpnActive&&vBraveDisc.Status==BypassStatus.Unknown,
       "1.2.4 audit: Brave numeric connection_state=1 (DISCONNECTED) never false-positives as Brave VPN active");
      var braveConn=new MemoryBrowserEnv()
       .SetText(new MemoryBrowserEnv().LocalAppData+@"\BraveSoftware\Brave-Browser\User Data\Local State","{\"browser\":{}}")
@@ -642,6 +892,9 @@ namespace AGDNS {
      var partRb=BrowserPolicyInjector.RollbackMachinePolicies(mStore,"firefox-dev");
      Check(partRb.Ok&&mStore.TryGetRegValue(true,@"SOFTWARE\Policies\Mozilla\Firefox","Preferences",out _,out _),
       "1.2.4 audit: partial rollback of firefox-dev retains shared HKLM Firefox policy for remaining firefox install");
+     Check(!partRb.RolledBackBrowserIds.Contains("firefox-dev",StringComparer.OrdinalIgnoreCase)&&
+      partRb.DriftedKeysRetained.Any(k=>k.Contains("SHARED_POLICY_RETAINED",StringComparison.Ordinal)),
+      "G08: shared-root partial rollback does not claim firefox-dev was removed from HKLM");
      var finalRb=BrowserPolicyInjector.RollbackMachinePolicies(mStore,"firefox");
      Check(finalRb.Ok&&!mStore.RegKeyExists(true,@"SOFTWARE\Policies\Mozilla\Firefox"),
       "1.2.4 audit: rolling back last Firefox install removes shared HKLM Firefox key cleanly");
@@ -722,6 +975,9 @@ namespace AGDNS {
       var fbErrField=typeof(MainForm).GetField("browserInjectFeedbackError",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic);
       var noteField=typeof(MainForm).GetField("browserNote",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic);
       var updNote=typeof(MainForm).GetMethod("UpdateBrowserNote",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic);
+      updNote.Invoke(form,null);
+      var chromeHint=((System.Windows.Forms.Label)noteField.GetValue(form)).Text;
+      Check(chromeHint.Contains(L.En?"may need to restart":"Может потребоваться перезапуск"),"Chromium policy hint allows for delayed reload");
       fbField.SetValue(form,"UAC cancelled");fbErrField.SetValue(form,true);
       updNote.Invoke(form,null);
       Check(((System.Windows.Forms.Label)noteField.GetValue(form)).ForeColor==Theme.Amber,
@@ -764,6 +1020,51 @@ namespace AGDNS {
       PendingElevation.Root=savedRoot;PendingElevation.ReceiptPath=savedReceipt;
       try{Directory.Delete(admRoot,true);}catch{}
      }
+    }
+
+    // 13. Polish 1.2.5 (S3.2): corrupt machine backup must never block independent user-context Opera Local State rollback
+    {
+     var indStore=new MemoryBrowserPolicyStore();
+     string opExe=@"C:\Users\u\AppData\Local\Programs\Opera\opera.exe";
+     var opInfo=new BrowserInfo{Id="opera",Name="Opera",Exe=opExe,Family=BrowserFamily.Chromium,SettingsUrl="opera://settings/?search=dns",SupportsLocalStatePatch=true};
+     string lsPath=indStore.AppDataDir+@"\Opera Software\Opera Stable\Local State";
+     byte[] origLs=Encoding.UTF8.GetBytes("{\"dns_over_https\":{\"mode\":\"secure\",\"templates\":\"https://dns.google/dns-query\"}}");
+     indStore.Files[lsPath]=origLs;
+     Check(BrowserPolicyInjector.ApplyOperaLocalState(opInfo,indStore).Ok,"polish125 S3.2: Opera Local State apply succeeds");
+     indStore.Files[indStore.MachineBackupPath]=Encoding.UTF8.GetBytes("{corrupt-json");
+     bool machineCalled=false;
+     var rbRes=BrowserPolicyInjector.ExecuteRollbackCoreAsync(indStore,null,_=>{machineCalled=true;return Task.FromResult((0,"{}"));}).GetAwaiter().GetResult();
+     Check(!rbRes.Ok&&!machineCalled&&rbRes.RolledBackBrowserIds.Contains("opera",StringComparer.OrdinalIgnoreCase)&&indStore.Files[lsPath].SequenceEqual(origLs),
+      "polish125 S3.2: corrupt machine backup does not block independent Opera Local State rollback");
+    }
+
+    // 14. Polish 1.2.5: strict BrowserIds validation in EngineChannel and ExecuteElevatedInject + shared-key rollback feedback
+    {
+     var prevRootValidator=EngineChannel.MachineRootValidatorOverride;
+     EngineChannel.MachineRootValidatorOverride=_=>true;
+     try{
+      foreach(string badPayload in new[]{
+       "{\"Svc\":1,\"Id\":93,\"Op\":\"browser-inject\",\"BrowserIds\":[123],\"MachineRoot\":\"C:\\\\ProgramData\\\\AntigravityDnsUnlocker\"}",
+       "{\"Svc\":1,\"Id\":94,\"Op\":\"browser-inject\",\"MachineRoot\":\"C:\\\\ProgramData\\\\AntigravityDnsUnlocker\"}"
+      }){
+       using var badDoc=JsonDocument.Parse(badPayload);
+       bool threw=false;
+       try{EngineChannel.Dispatch("browser-inject",badDoc.RootElement,allowBrowserMutation:true);}
+       catch(InvalidDataException ex){threw=ex.Message=="ENGINE_SERVICE_FIELD: BrowserIds";}
+       Check(threw,"polish125: EngineChannel browser-inject strictly rejects non-string/missing BrowserIds");
+      }
+     }finally{EngineChannel.MachineRootValidatorOverride=prevRootValidator;}
+     Check(new[]{Array.Empty<string>(),new[]{"  "},new[]{"all","chrome"}}.All(sel=>{
+      var er=BrowserPolicyInjector.ExecuteElevatedInject(sel,false,true,@"C:\ProgramData\AntigravityDnsUnlocker");
+      return !er.Ok&&er.Code=="INVALID_BROWSER_SELECTION";
+     }),"polish125: ExecuteElevatedInject rejects empty, whitespace, and mixed 'all'+ID selections");
+     string sharedMsg=MainForm.FormatBrowserRollbackFeedback(new BrowserInjectResult{Ok=true,Code="BROWSER_INJECT_ROLLED_BACK",DriftedKeysRetained=new[]{"firefox:SHARED_POLICY_RETAINED_FOR_firefox-dev"}},"firefox","Mozilla Firefox",english:false);
+     string bothMsg=MainForm.FormatBrowserRollbackFeedback(new BrowserInjectResult{Ok=true,Code="BROWSER_INJECT_ROLLED_BACK",DriftedKeysRetained=new[]{"firefox:SHARED_POLICY_RETAINED_FOR_firefox-dev",@"HKLM\SOFTWARE\Policies\Google\Chrome\DnsOverHttpsMode"}},"firefox","Mozilla Firefox",english:true);
+     string extMsg=MainForm.FormatBrowserRollbackFeedback(new BrowserInjectResult{Ok=true,Code="BROWSER_INJECT_ROLLED_BACK",DriftedKeysRetained=new[]{@"HKLM\SOFTWARE\Policies\Google\Chrome\DnsOverHttpsMode"}},"chrome","Google Chrome",english:false);
+     Check(sharedMsg.Contains("Общая политика")&&!sharedMsg.Contains("Сторонние изменения")
+      &&bothMsg.Contains("Shared policy")&&bothMsg.Contains("external changes")
+      &&extMsg.Contains("Сторонние изменения"),
+      "polish125: FormatBrowserRollbackFeedback distinguishes shared sibling retention from external drift");
     }
    }
   }

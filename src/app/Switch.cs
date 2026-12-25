@@ -30,10 +30,12 @@ namespace AGDNS {
   public const int Size=3;
   public static readonly TimeSpan MaxAge=TimeSpan.FromDays(7);
 
-  // the best selectable, non-experimental profiles of a run, by rank; a synthetic (self-test) or cancelled run gives nothing
+  // Manual selection tolerates degraded results. A failover needs a ranked, reliable catalog profile.
+  internal static bool Eligible(ProfileResult r)=>Benchmark.CanSelect(r)&&r.Rank>0&&r.Verdict is "Good" or "Slow"&&
+   !r.Experimental&&!r.Custom&&!r.AntiBotDetected&&!r.RateLimited&&!r.HttpWarning;
   public static List<PoolEntry> From(BenchRun run,DateTime nowUtc,string context="") {
    if(run==null||run.Cancelled||run.Synthetic)return new List<PoolEntry>();
-   return run.Results.Where(r=>Benchmark.CanSelect(r)&&!r.Experimental&&!r.Custom&&!r.BogusAnswer&&!r.AntiBotDetected&&!r.RateLimited&&!r.HttpWarning).OrderBy(r=>r.Rank==0?int.MaxValue:r.Rank).Take(Size)
+   return run.Results.Where(Eligible).OrderBy(r=>r.Rank).Take(Size)
     .Select(r=>new PoolEntry{Id=r.Id,Utc=nowUtc.ToUniversalTime().ToString("o"),Context=context??""}).ToList();
   }
 
@@ -130,14 +132,14 @@ namespace AGDNS {
 
   // The benchmark's own idea of "works": Selectable (alive, both domains, availability, stability and at least 75 % of the answer addresses reachable).
   // An experimental profile is never offered, even when it measures well; the profile that just failed is not offered back.
-  public static ProfileResult Pick(BenchRun run,string currentId)=>run.Results
-   .Where(r=>Benchmark.CanSelect(r)&&!r.Experimental&&!r.AntiBotDetected&&!r.RateLimited&&!r.HttpWarning&&!string.Equals(r.Id,currentId,StringComparison.OrdinalIgnoreCase))
-   .OrderBy(r=>r.Rank==0?int.MaxValue:r.Rank).FirstOrDefault();
+  public static ProfileResult Pick(BenchRun run,string currentId)=>run==null||run.Cancelled||run.Synthetic?null:run.Results
+   .Where(r=>ProviderPool.Eligible(r)&&!string.Equals(r.Id,currentId,StringComparison.OrdinalIgnoreCase))
+   .OrderBy(r=>r.Rank).FirstOrDefault();
 
   // Read-only: DoH queries and TLS handshakes, like the benchmark tab. No state, no NRPT, no elevation.
   // The Top-3 pool of the last measurement (preferredIds) is measured first; the rest of the catalog only when no pool member works.
   public static async Task<SwitchOutcome> FindAsync(IEnumerable<ProfileSpec> pool,string currentId,IBenchTransport transport,BenchOptions options,CancellationToken ct,IEnumerable<string> preferredIds=null) {
-   var candidates=pool.Where(p=>!p.Experimental&&p.Servers!=null&&p.Servers.Length>0&&!string.Equals(p.Id,currentId,StringComparison.OrdinalIgnoreCase)).ToList();
+   var candidates=pool.Where(p=>!p.Experimental&&!p.Custom&&p.Servers!=null&&p.Servers.Length>0&&!string.Equals(p.Id,currentId,StringComparison.OrdinalIgnoreCase)).ToList();
    var outcome=new SwitchOutcome{Kind=SwitchKind.NoWorking,Checked=0};
    if(candidates.Count==0)return outcome;
    var ordered=ProviderPool.CheckOrder(candidates,p=>p.Id,preferredIds);

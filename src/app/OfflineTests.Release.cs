@@ -1,8 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Threading;
+using System.Windows.Forms;
 
 namespace AGDNS {
  // v1.4 Final: tray colour, the configuration file and unusable settings. Clock and paths are passed in; no host state is read or written except a scratch folder.
@@ -215,11 +220,14 @@ namespace AGDNS {
      Check(!refusedBetaOnStable.Ok&&refusedBetaOnStable.ErrorCode=="BETA_ON_STABLE_CHANNEL"&&!netCalled,"O5-03: DownloadAndStageAsync refuses beta artifact on stable channel before any network call");
      var refusedUnknown=UpdateChecker.DownloadAndStageAsync(rel,null,System.Threading.CancellationToken.None,guardHandler,Path.Combine(Path.GetTempPath(),"agdns-o503-"+Guid.NewGuid().ToString("N")),channel:"nightly").GetAwaiter().GetResult();
      Check(!refusedUnknown.Ok&&refusedUnknown.ErrorCode=="CHANNEL_UNKNOWN"&&!netCalled,"O5-03: DownloadAndStageAsync refuses unknown channel before any network call");
-     var betaSettings=new AppSettings{Channel="beta"};
+     var betaSettings=new AppSettings{Channel="beta",LastUpdateETag="old",LastUpdateLatestVersion="1.2.6-beta.1",BetaFeaturesEnabled=true};
      Check(!ConfigFile.Export(betaSettings).Contains("\"Channel\""),"O5-03: channel identity never leaves this computer via config export");
      string chanPath=Path.Combine(Path.GetTempPath(),"agdns-o503-settings-"+Guid.NewGuid().ToString("N")+".json");
      try{
-      Check(betaSettings.TrySaveTo(chanPath)&&SettingsRecovery.Parse(File.ReadAllText(chanPath)).Settings.Channel=="beta","O5-03: channel persists only in the local settings file");
+      Check(betaSettings.TrySaveTo(chanPath),"Legacy preferences fixture saved");
+      var migrated=SettingsRecovery.Parse(File.ReadAllText(chanPath)).Settings;
+      Check(migrated.Channel=="stable"&&migrated.LastUpdateETag==""&&migrated.LastUpdateLatestVersion==""&&migrated.BetaFeaturesEnabled,
+       "Legacy subscription and cache retired while preserving local features");
       Check(SettingsRecovery.Parse("{\"SettingsVersion\":1}").Settings.Channel=="stable","O5-03: legacy settings without channel default to stable");
      }finally{try{File.Delete(chanPath);}catch{}}
     }
@@ -243,6 +251,177 @@ namespace AGDNS {
       Check(importedOx03.Ok && importedOx03.Applied.Channel == "stable" && localBeta.Channel == "beta",
        "OX-03: config import cannot smuggle the local channel identity (export carries none)");
      }
+
+    // M2 S5.1-S5.3: ReleaseNotesFormatter tab-delimited numbered lists, CanSwitchToStable dialog/info state,
+    // hop-0 unsafe URL rejection, and rollback --post-update-cleanup staging argument.
+    {
+     // 1. S5.2: tab-delimited numbered list bullet parsing and rendering
+     var tabParsed = ReleaseNotesFormatter.Parse("1.\tFirst tab item\n2.\tSecond\titem");
+     Check(tabParsed.Count == 2 && tabParsed[0].Kind == ReleaseNoteBlockKind.Bullet && tabParsed[0].Text.Contains("1. First tab item"),
+      "M2-S5.2: Parse handles tab-delimited numbered list items");
+     var directTabBlocks = new[] {
+      new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "1.\tTab delimited item"),
+      new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "2.\tSecond\titem")
+     };
+     string plainTab = ReleaseNotesFormatter.FormatPlainText(directTabBlocks);
+     Check(plainTab.Contains("1.\tTab delimited item") && plainTab.Contains("2.\tSecond\titem"),
+      "M2-S5.2: FormatPlainText handles tab-delimited numbered bullets without throwing");
+     using (var rtb = new RichTextBox { Multiline = true, WordWrap = true, Size = new Size(360, 180) }) {
+      _ = rtb.Handle;
+      ReleaseNotesFormatter.RenderToRichTextBox(rtb, directTabBlocks, 8.5f);
+      Check(rtb.Text.Contains("1.\tTab delimited item") && rtb.Text.Contains("2.\tSecond\titem"),
+       "M2-S5.2: RenderToRichTextBox renders 1.\\tItem without ArgumentOutOfRangeException");
+     }
+
+     // 2. S5.3: CanSwitchToStable exposed in UpdateDetailsDialog and MainForm.Info + DPI-scaled tooltip offset
+     Check(UpdateDetailsDialog.TooltipOffsetYForScaleTest(1.0f) == 28 &&
+           UpdateDetailsDialog.TooltipOffsetYForScaleTest(1.5f) == 42 &&
+           UpdateDetailsDialog.TooltipOffsetYForScaleTest(2.0f) == 56,
+      "M2-S5.3: UpdateDetailsDialog tooltip Y offset scales linearly with DPI");
+     var switchStableRel = new UpdateCheckResult {
+      State = UpdateState.AheadOfRelease,
+      CurrentVersion = "1.2.5-beta.1",
+      LatestVersion = "1.2.5",
+      ReleaseName = "AGDNS 1.2.5",
+      ReleaseNotes = "1.\tStable release fix",
+      ReleaseUrl = "https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.5",
+      AssetName = "AGDNS-1.2.5-win-x64.zip",
+      AssetUrl = "https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.2.5/AGDNS-1.2.5-win-x64.zip",
+      ChecksumAssetName = "SHA256SUMS.txt",
+      ChecksumAssetUrl = "https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.2.5/SHA256SUMS.txt",
+      Channel = UpdateChecker.ChannelStable,
+      IsPrerelease = false
+     };
+     Check(switchStableRel.CanSwitchToStable && !switchStableRel.CanSelfUpdate,
+      "M2-S5.3: CanSwitchToStable fixture preconditions hold");
+     bool en0 = L.En;
+     try {
+      foreach (bool en in new[] { false, true }) {
+       L.En = en;
+       string expectedBtnText = en ? "Switch to stable" : "Перейти на стабильную";
+       using (var dlg = new UpdateDetailsDialog(switchStableRel, allowInstall: true)) {
+        dlg.Show(); Application.DoEvents();
+        Check(dlg.IsActionableUpdateForTest && dlg.CanInstallForTest && dlg.ShaBadgeVisibleForTest &&
+              !dlg.NoticeVisibleForTest && dlg.InstallButtonVisibleForTest && dlg.InstallButtonEnabledForTest &&
+              dlg.InstallButtonTextForTest == expectedBtnText,
+         "M2-S5.3: UpdateDetailsDialog exposes CanSwitchToStable with localized Switch to stable button (en=" + en + ")");
+        dlg.Close();
+       }
+       using (var dlgBlocked = new UpdateDetailsDialog(switchStableRel, allowInstall: false)) {
+        dlgBlocked.Show(); Application.DoEvents();
+        Check(dlgBlocked.IsActionableUpdateForTest && !dlgBlocked.CanInstallForTest &&
+              dlgBlocked.InstallButtonVisibleForTest && !dlgBlocked.InstallButtonEnabledForTest,
+         "M2-S5.3: UpdateDetailsDialog keeps CanSwitchToStable button visible but disabled when allowInstall=false (en=" + en + ")");
+        dlgBlocked.Close();
+       }
+       using (var form = new MainForm(true)) {
+        form.Show(); Application.DoEvents();
+        form.ApplyLanguage(en);
+        form.SelectTab(4);
+        form.SetUpdateStateForTest(switchStableRel);
+        Application.DoEvents();
+        var probs = form.InfoLayoutProblems();
+        Check(form.UpdateInstallLinkVisibleForTest && form.UpdateDetailsLinkVisibleForTest && probs.Count == 0,
+         "M2-S5.3: Info tab shows Details + Switch to stable links for CanSwitchToStable (en=" + en + ", probs=" + string.Join("; ", probs) + ")");
+        using (var createdDlg = form.CreateUpdateDetailsDialogForTest()) {
+         createdDlg.Show(); Application.DoEvents();
+         Check(createdDlg != null && createdDlg.InstallButtonVisibleForTest && createdDlg.InstallButtonTextForTest == expectedBtnText,
+          "M2-S5.3: MainForm.ShowUpdateDetailsDialog builds CanSwitchToStable dialog (en=" + en + ")");
+         createdDlg.Close();
+        }
+       }
+      }
+     } finally { L.En = en0; }
+
+     // 3. S5.3: hop-0 unsafe initial URL rejection before any HTTP request is sent
+     bool netCalled = false;
+     using (var hHop0 = new FakeUpdateHandler((_, __) => {
+      netCalled = true;
+      return System.Threading.Tasks.Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
+     }))
+     using (var client = new HttpClient(hHop0)) {
+      foreach (string badAssetUrl in new[] {
+       "", "not-a-url",
+       "http://github.com/narechiyaprincess/AGDNS/releases/download/v1.2.5/AGDNS.zip",
+       "https://evil.example/AGDNS.zip",
+       "https://user:pass@github.com/narechiyaprincess/AGDNS/releases/download/v1.2.5/AGDNS.zip",
+       "https://github.com:8443/narechiyaprincess/AGDNS/releases/download/v1.2.5/AGDNS.zip"
+      }) {
+       bool rejected = false;
+       try { UpdateChecker.SendWithSafeRedirectsForTestAsync(client, badAssetUrl, "AGDNS/1.2.5", "*/*", CancellationToken.None).GetAwaiter().GetResult(); }
+       catch (InvalidOperationException ex) when (ex.Message == "UNSAFE_REDIRECT") { rejected = true; }
+       Check(rejected && !netCalled, "M2-S5.3: hop-0 asset URL rejected before HTTP send: " + badAssetUrl);
+      }
+      foreach (string badApiUrl in new[] {
+       "", "not-a-url",
+       "http://api.github.com/repos/narechiyaprincess/AGDNS/releases/latest",
+       "https://evil.example/repos/narechiyaprincess/AGDNS/releases/latest",
+       "https://api.github.com/repos/evil/other/releases/latest",
+       "https://user@api.github.com/repos/narechiyaprincess/AGDNS/releases/latest",
+       "https://api.github.com:8443/repos/narechiyaprincess/AGDNS/releases/latest"
+      }) {
+       bool rejected = false;
+       try { UpdateChecker.SendApiGetWithSafeRedirectsForTestAsync(client, badApiUrl, "AGDNS/1.2.5", null, CancellationToken.None).GetAwaiter().GetResult(); }
+       catch (InvalidOperationException ex) when (ex.Message == "UNSAFE_REDIRECT") { rejected = true; }
+       Check(rejected && !netCalled, "M2-S5.3: hop-0 API URL rejected before HTTP send: " + badApiUrl);
+      }
+     }
+
+     // 4. S5.1: rollback TryStartOriginalExe passes --post-update-cleanup "<stageDir>" when staged EXE lives in stage-<guid>
+     {
+      byte[] MakePe(byte marker) {
+       byte[] pe = new byte[1024];
+       pe[0] = 0x4D; pe[1] = 0x5A;
+       BitConverter.GetBytes(0x80).CopyTo(pe, 0x3C);
+       pe[0x80] = 0x50; pe[0x81] = 0x45;
+       BitConverter.GetBytes((ushort)0x8664).CopyTo(pe, 0x84);
+       BitConverter.GetBytes((ushort)0x00F0).CopyTo(pe, 0x80 + 20);
+       BitConverter.GetBytes((ushort)0x0022).CopyTo(pe, 0x80 + 22);
+       BitConverter.GetBytes((ushort)0x020B).CopyTo(pe, 0x80 + 24);
+       pe[pe.Length - 1] = marker;
+       return pe;
+      }
+      string updRoot = Path.Combine(scratch, "m2-rollback");
+      string stageDir = Path.Combine(updRoot, "stage-" + Guid.NewGuid().ToString("N"));
+      string nonStageDir = Path.Combine(updRoot, "other-stage");
+      string installDir = Path.Combine(updRoot, "install");
+      Directory.CreateDirectory(stageDir);
+      Directory.CreateDirectory(nonStageDir);
+      Directory.CreateDirectory(installDir);
+      Check(UpdateChecker.IsStageDirName(stageDir) && !UpdateChecker.IsStageDirName(nonStageDir) && !UpdateChecker.IsStageDirName(null),
+       "M2-S5.1: IsStageDirName validates stage-<guid> strictly");
+      string stagedExe = Path.Combine(stageDir, "AGDNS.exe");
+      string nonStageExe = Path.Combine(nonStageDir, "AGDNS.exe");
+      string targetExe = Path.Combine(installDir, "AGDNS.exe");
+      string errLog = Path.Combine(updRoot, "rollback-err.log");
+      byte[] oldPe = MakePe(0x11);
+      byte[] newPe = MakePe(0x22);
+      File.WriteAllBytes(targetExe, oldPe);
+      File.WriteAllBytes(stagedExe, newPe);
+      File.WriteAllBytes(nonStageExe, newPe);
+      string newSha = UpdateChecker.ComputeFileSha256(stagedExe);
+      string oldSha = UpdateChecker.ComputeFileSha256(targetExe);
+      ProcessStartInfo capturedPsi = null;
+      try {
+       UpdateChecker.TryStartOriginalExeHookForTest = psi => capturedPsi = psi;
+       bool ok = UpdateChecker.ApplyUpdateFromStage(stagedExe, targetExe, 0, newSha, launchUpdated: true, minimized: true, out string rbErr, errorLogPath: errLog);
+       Check(!ok && rbErr == "RELAUNCH_FAILED" && UpdateChecker.ComputeFileSha256(targetExe) == oldSha && capturedPsi != null,
+        "M2-S5.1: rollback from failed relaunch restores original EXE and invokes TryStartOriginalExe");
+       int cleanupIdx = capturedPsi.ArgumentList.IndexOf("--post-update-cleanup");
+       Check(cleanupIdx >= 0 && cleanupIdx + 1 < capturedPsi.ArgumentList.Count &&
+             string.Equals(capturedPsi.ArgumentList[cleanupIdx + 1], Path.GetFullPath(stageDir), StringComparison.OrdinalIgnoreCase) &&
+             capturedPsi.ArgumentList.Contains("--minimized"),
+        "M2-S5.1: rollback TryStartOriginalExe passes --post-update-cleanup <stageDir> and --minimized");
+
+       capturedPsi = null;
+       bool okNonStage = UpdateChecker.ApplyUpdateFromStage(nonStageExe, targetExe, 0, newSha, launchUpdated: true, minimized: false, out string rbErr2, errorLogPath: errLog);
+       Check(!okNonStage && rbErr2 == "RELAUNCH_FAILED" && capturedPsi != null && !capturedPsi.ArgumentList.Contains("--post-update-cleanup"),
+        "M2-S5.1: rollback omits --post-update-cleanup when staged EXE parent is not a stage-<guid> directory");
+      } finally {
+       UpdateChecker.TryStartOriginalExeHookForTest = null;
+      }
+     }
+    }
    }finally{try{Directory.Delete(scratch,true);}catch{}}
   }
  }

@@ -15,7 +15,8 @@ param(
   [string]$OwnerProfileSid = '',
   [switch]$VerifyNativeReadiness,
   [switch]$OwnerApprovedVmStand,
-  [string]$MutantSpec = ''
+  [string]$MutantSpec = '',
+  [string]$RestoreSource = ''
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'BoundedProcess.ps1')
@@ -111,8 +112,9 @@ try {
     $releaseDir = Join-Path $logRoot 'release'
     $releaseExe = Join-Path $releaseDir 'AGDNS.exe'
 
+    $restoreScriptArg = if ($RestoreSource) { " -RestoreSource `"$RestoreSource`"" } else { '' }
     if (-not $NoBuild) {
-      $null = Invoke-Step -Name 'BUILD_TESTS' -File $ps -Arguments "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$srcRoot\tests\Build-Tests.ps1`" -Dotnet `"$dn`" -OutputDirectory `"$testDir`"" -LogName 'build_tests.txt' -TimeoutSec 900 -WinPS
+      $null = Invoke-Step -Name 'BUILD_TESTS' -File $ps -Arguments "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$srcRoot\tests\Build-Tests.ps1`" -Dotnet `"$dn`" -OutputDirectory `"$testDir`"$restoreScriptArg" -LogName 'build_tests.txt' -TimeoutSec 900 -WinPS
     } else {
       $skipped.Add('BUILD_TESTS')
       $candidateTest = Join-Path $srcRoot '.work\tests\AGDNS.exe'
@@ -143,7 +145,7 @@ try {
 
     if ($Mode -eq 'STANDARD') {
       if (-not $NoBuild) {
-        $null = Invoke-Step -Name 'BUILD_RELEASE' -File $ps -Arguments "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$srcRoot\app\Build.ps1`" -Dotnet `"$dn`" -OutputDirectory `"$releaseDir`"" -LogName 'build_release.txt' -TimeoutSec 900 -WinPS
+        $null = Invoke-Step -Name 'BUILD_RELEASE' -File $ps -Arguments "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$srcRoot\app\Build.ps1`" -Dotnet `"$dn`" -OutputDirectory `"$releaseDir`"$restoreScriptArg" -LogName 'build_release.txt' -TimeoutSec 900 -WinPS
       } else {
         $skipped.Add('BUILD_RELEASE')
         $fallbackRel = Join-Path $srcRoot '.work\build\AGDNS.exe'
@@ -152,10 +154,10 @@ try {
       }
       $env:AGDNS_EXE = $releaseExe
 
-      # Release budget + Release CLI test-stand/broker rejection & --version / --help --en check
+      # Release budget (21,500,000 B per A5/B5 decision in docs/v1.2.5/DECISIONS.md) + Release CLI test-stand/broker rejection & --version / --help --en check
       $releaseBytes = (Get-Item -LiteralPath $releaseExe).Length
       $releaseSha256 = (Get-FileHash -LiteralPath $releaseExe -Algorithm SHA256).Hash
-      if ($releaseBytes -gt 21000000) { throw ("RELEASE_SIZE_EXCEEDED: {0} > 21000000" -f $releaseBytes) }
+      if ($releaseBytes -gt 21500000) { throw ("RELEASE_SIZE_EXCEEDED: {0} > 21500000" -f $releaseBytes) }
       $relCliSw = [Diagnostics.Stopwatch]::StartNew()
       $relCliLog = New-Object 'System.Text.StringBuilder'
       foreach ($chk in @(
@@ -209,7 +211,8 @@ try {
 
       # Plain Release DLL without test stand + static NO_TEST_STAND scan
       $scanDir = Join-Path $logRoot 'release-dll'
-      $null = Invoke-Step -Name 'BUILD_RELEASE_DLL' -File $dn -Arguments "build `"$srcRoot\app\AGDNS.csproj`" -c Release -r win-x64 --nologo `"-p:BaseOutputPath=$scanDir/bin/`" `"-p:BaseIntermediateOutputPath=$scanDir/obj/`"" -LogName 'release_dll_build.txt' -TimeoutSec 600
+      $dllRestoreArg = if ($RestoreSource) { " `"-p:RestoreSources=$RestoreSource`"" } else { '' }
+      $null = Invoke-Step -Name 'BUILD_RELEASE_DLL' -File $dn -Arguments "build `"$srcRoot\app\AGDNS.csproj`" -c Release -r win-x64 --nologo `"-p:BaseOutputPath=$scanDir/bin/`" `"-p:BaseIntermediateOutputPath=$scanDir/obj/`"$dllRestoreArg" -LogName 'release_dll_build.txt' -TimeoutSec 600
       $relDll = Join-Path $scanDir 'bin\Release\net10.0-windows\win-x64\AGDNS.dll'
       if (-not (Test-Path -LiteralPath $relDll)) { throw "MISSING_RELEASE_DLL: $relDll" }
       $standMarkers = @('OfflineTests','SyntheticScenarios','UiSurfaceCheck','SyntheticTransport','BrokerProtocol','BrokerNative','MemoryBrowserEnv','FakeBrowserUiServices','BrowserSmokeMessage','FakeReadOnlyUiServices','FakeDiagnosticUiServices')

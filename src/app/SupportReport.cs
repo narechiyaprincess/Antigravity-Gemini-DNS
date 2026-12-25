@@ -14,6 +14,7 @@ namespace AGDNS {
   public string[] ExtraPaths=new string[0];     // other personal folders (redirected Documents, Desktop, temp ...)
   public string[] Ssids=new string[0];
   public string[] CustomSecrets=new string[0];  // custom profile IDs, names and DoH hostnames (never exported)
+  internal List<CustomProfileEntry> LoadedCustomProfiles;
 
   public static RedactionContext Live(Func<string[]> ssids=null) {
    string F(Environment.SpecialFolder f){try{return Environment.GetFolderPath(f);}catch{return null;}}
@@ -22,8 +23,10 @@ namespace AGDNS {
     .Where(x=>!string.IsNullOrWhiteSpace(x)).Select(x=>x.TrimEnd('\\','/')).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
    string[] names;try{names=(ssids??SupportReport.ReadSsids)()??new string[0];}catch{names=new string[0];}
    var customSecrets=new List<string>();
+   List<CustomProfileEntry> loadedCustom=null;
    try{
-    foreach(var cp in CustomProfileStore.Load()){
+    loadedCustom=CustomProfileStore.Load();
+    foreach(var cp in loadedCustom){
      if(!string.IsNullOrWhiteSpace(cp.Id))customSecrets.Add(cp.Id);
      if(!string.IsNullOrWhiteSpace(cp.Name)&&cp.Name.Length>=3)customSecrets.Add(cp.Name);
      if(!string.IsNullOrWhiteSpace(cp.Template)){
@@ -32,12 +35,14 @@ namespace AGDNS {
      }
     }
    }catch{}
-   return new RedactionContext{UserName=Environment.UserName,MachineName=Environment.MachineName,DomainName=Environment.UserDomainName,ProfileDir=profile,ExtraPaths=extra,Ssids=names,CustomSecrets=customSecrets.Distinct(StringComparer.OrdinalIgnoreCase).ToArray()};
+   return new RedactionContext{UserName=Environment.UserName,MachineName=Environment.MachineName,DomainName=Environment.UserDomainName,ProfileDir=profile,ExtraPaths=extra,Ssids=names,CustomSecrets=customSecrets.Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),LoadedCustomProfiles=loadedCustom};
   }
  }
 
  public sealed class OperationEntry {
   public string Utc,Action,Code,Profile,Id,Scope;public bool Ok;
+  [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+  public string[] Reasons;
  }
 
  public sealed class ReportInput {
@@ -108,12 +113,14 @@ namespace AGDNS {
    if(failuresOnly)list=list.Where(e=>!e.Ok).ToArray();
    return list;
   }
-  public void Append(string action,string code,bool ok,string profile,DateTime? utc=null) {
+  public void Append(string action,string code,bool ok,string profile,DateTime? utc=null,string[] reasons=null) {
    lock(Gate) {
     for(int attempt=0;attempt<3;attempt++) {
      try {
       var list=Load().ToList();
-      list.Add(new OperationEntry{Utc=(utc??DateTime.UtcNow).ToString("o"),Action=Clip(action,24),Code=Clip(code,64),Ok=ok,Profile=Clip(profile,64),Id=Guid.NewGuid().ToString("N"),Scope=ScopeFingerprint(profile)});
+      var cleanReasons=reasons==null?null:reasons.Where(r=>!string.IsNullOrWhiteSpace(r)).Take(4).Select(r=>Clip(r.Trim(),160)).ToArray();
+      if(cleanReasons!=null&&cleanReasons.Length==0)cleanReasons=null;
+      list.Add(new OperationEntry{Utc=(utc??DateTime.UtcNow).ToString("o"),Action=Clip(action,24),Code=Clip(code,64),Ok=ok,Profile=Clip(profile,64),Id=Guid.NewGuid().ToString("N"),Scope=ScopeFingerprint(profile),Reasons=cleanReasons});
       if(list.Count>MaxEntries)list=list.Skip(list.Count-MaxEntries).ToList();
       Directory.CreateDirectory(Path.GetDirectoryName(path));
       string tmp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
@@ -239,8 +246,14 @@ namespace AGDNS {
    try {
     var psi=new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),"netsh.exe"),"wlan show interfaces"){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
     using(var p=Process.Start(psi)) {
-     var outText=p.StandardOutput.ReadToEndAsync();p.StandardError.ReadToEndAsync();
+     if(p==null)return new string[0];
+     var outText=p.StandardOutput.ReadToEndAsync();
+     var errText=p.StandardError.ReadToEndAsync();
+     _=outText.ContinueWith(t=>{_=t.Exception;},System.Threading.Tasks.TaskContinuationOptions.OnlyOnFaulted);
+     _=errText.ContinueWith(t=>{_=t.Exception;},System.Threading.Tasks.TaskContinuationOptions.OnlyOnFaulted);
      if(!p.WaitForExit(5000)){try{p.Kill();}catch{}return new string[0];}
+     try{System.Threading.Tasks.Task.WhenAll(outText,errText).Wait(1500);}catch{return new string[0];}
+     if(outText.Status!=System.Threading.Tasks.TaskStatus.RanToCompletion)return new string[0];
      return ParseSsids(outText.Result);
     }
    }catch{return new string[0];}
@@ -258,7 +271,8 @@ namespace AGDNS {
   static string Row(string label,string value)=>label.PadRight(26)+(string.IsNullOrWhiteSpace(value)?"—":value);
 
   // The report text before redaction. Codes and versions only; the diagnosis is summarised, not pasted.
-  public static string Build(ReportInput r) {
+  public static string Build(ReportInput r)=>Build(r,null);
+  static string Build(ReportInput r,RedactionContext ctx) {
    var sb=new StringBuilder();
    sb.AppendLine(L.T("Отчёт для поддержки — AGDNS"));
    sb.AppendLine(L.T("Создан локально; никуда не отправляется. Имя пользователя, имя компьютера, личные папки и имена сетей вырезаны."));
@@ -281,10 +295,10 @@ namespace AGDNS {
    sb.AppendLine(L.T("== Последние операции (не больше ")+ReportOperations+L.T(", новые внизу) =="));
    var ops=(r.Operations??new OperationEntry[0]).Skip(Math.Max(0,(r.Operations??new OperationEntry[0]).Length-ReportOperations)).ToArray();
    if(ops.Length==0)sb.AppendLine(L.T("  (нет записей)"));
-   foreach(var o in ops)sb.AppendLine("  "+(o.Utc??"?")+"  "+(o.Action??"?").PadRight(16)+"  "+(o.Ok?"ok  ":"FAIL")+"  "+(o.Code??"")+(string.IsNullOrWhiteSpace(o.Profile)?"":"  ["+o.Profile+(string.IsNullOrWhiteSpace(o.Scope)?"":"|"+o.Scope)+"]")+(string.IsNullOrWhiteSpace(o.Id)?"":"  #"+(o.Id.Length>8?o.Id.Substring(0,8):o.Id)));
+   foreach(var o in ops)sb.AppendLine("  "+(o.Utc??"?")+"  "+(o.Action??"?").PadRight(16)+"  "+(o.Ok?"ok  ":"FAIL")+"  "+(o.Code??"")+(string.IsNullOrWhiteSpace(o.Profile)?"":"  ["+o.Profile+(string.IsNullOrWhiteSpace(o.Scope)?"":"|"+o.Scope)+"]")+(string.IsNullOrWhiteSpace(o.Id)?"":"  #"+(o.Id.Length>8?o.Id.Substring(0,8):o.Id))+(o.Reasons!=null&&o.Reasons.Length>0?"  ("+string.Join("; ",o.Reasons)+")":""));
    sb.AppendLine();
    sb.AppendLine(L.T("== Диагностика =="));
-   AppendDiagnosis(sb,r);
+   AppendDiagnosis(sb,r,ctx);
    // Doctor layers (Doctor.ToText): the first failed layer is where the problem is; Prepare() redacts this text like the rest
    sb.AppendLine();
    sb.AppendLine(L.T("== Самодиагностика по слоям =="));
@@ -297,7 +311,9 @@ namespace AGDNS {
      string extraCopies=(!ps.AdditionalCopies.IsDefaultOrEmpty&&ps.AdditionalCopies.Length>0)
       ?" | copies="+string.Join(",",ps.AdditionalCopies.Select(c=>(c.IsIdeHub?"ide-hub:":"")+c.State))
       :"";
-     sb.AppendLine("  "+ps.DisplayName+": "+ps.State+" ["+ps.ReasonCode+"] | v="+(ps.Version??"?")+" | backup="+(ps.HasVaultBackup?"yes":"no")+" | sig="+ps.SignatureState+pub+extraCopies+(string.IsNullOrWhiteSpace(ps.InstallId)?"":" | id="+ps.InstallId+" origin="+ps.EffectiveOrigin)+(string.IsNullOrWhiteSpace(ps.TargetPath)?"":" | "+ps.TargetPath));
+     string fileType=PatchTargetCatalog.Get(ps.TargetId).IsElectronJs?"JS":"PE";
+     string rules=ps.AvailableRules.IsDefaultOrEmpty?"":string.Join("; ",ps.AvailableRules.Select(r=>r.RuleId+":"+(r.Compatible?"compatible":"incompatible")+":"+(r.CompatibilityNote??"")));
+     sb.AppendLine("  "+ps.DisplayName+": "+ps.State+" ["+ps.ReasonCode+"] | type="+fileType+" | size="+ps.FileSize+" | v="+(ps.Version??"?")+" | verSource="+(string.IsNullOrWhiteSpace(ps.VersionSource)?"none":ps.VersionSource)+" | backup="+(ps.HasVaultBackup?"yes":"no")+" | sig="+ps.SignatureState+pub+extraCopies+(string.IsNullOrWhiteSpace(ps.InstallId)?"":" | id="+ps.InstallId+" origin="+ps.EffectiveOrigin)+(string.IsNullOrWhiteSpace(rules)?"":" | rules=["+rules+"]")+(string.IsNullOrWhiteSpace(ps.Message)?"":" | why="+L.Swap(ps.Message,L.En))+(string.IsNullOrWhiteSpace(ps.TargetPath)?"":" | "+ps.TargetPath));
     }
    }
    if(r.RecentLogs!=null&&r.RecentLogs.Length>0) {
@@ -335,7 +351,7 @@ namespace AGDNS {
    return string.Join(", ",list)+" ["+string.Join(",",classes)+"]";
   }
 
-  static void AppendDiagnosis(StringBuilder sb,ReportInput r) {
+  static void AppendDiagnosis(StringBuilder sb,ReportInput r,RedactionContext ctx) {
    if(string.IsNullOrWhiteSpace(r.DiagnosisJson)){sb.AppendLine(L.T("  Диагностика не выполнена")+(string.IsNullOrWhiteSpace(r.DiagnosisCode)?"":L.T(" (код: ")+r.DiagnosisCode+")")+".");return;}
    try {
     using(var doc=JsonDocument.Parse(r.DiagnosisJson)) {
@@ -343,7 +359,7 @@ namespace AGDNS {
      string S(JsonElement e,string n)=>e.ValueKind==JsonValueKind.Object&&e.TryGetProperty(n,out var v)?(v.ValueKind==JsonValueKind.String?v.GetString():v.ToString()):null;
      // A custom profile is recognised by the journal too: its "resolver" is the user's own DoH URL or custom.<id>, whatever the profile list shows now.
      string diagResolver=root.TryGetProperty("Status",out var st0)?(S(st0,"Resolver")??""):"";
-     bool custom=r.CustomProfile||diagResolver.Contains("/")||CustomProfileStore.IsCustomId(diagResolver)||(!string.IsNullOrWhiteSpace(diagResolver)&&CustomProfileStore.Load().Any(cp=>string.Equals(cp.Id,diagResolver,StringComparison.OrdinalIgnoreCase)||string.Equals(cp.Name,diagResolver,StringComparison.OrdinalIgnoreCase)));
+     bool custom=r.CustomProfile||diagResolver.Contains("/")||CustomProfileStore.IsCustomId(diagResolver)||(!string.IsNullOrWhiteSpace(diagResolver)&&(ctx?.LoadedCustomProfiles??CustomProfileStore.Load()).Any(cp=>string.Equals(cp.Id,diagResolver,StringComparison.OrdinalIgnoreCase)||string.Equals(cp.Name,diagResolver,StringComparison.OrdinalIgnoreCase)));
      sb.AppendLine("  "+Row(L.T("Итог:"),S(root,"State")+" / "+S(root,"Code")));
      if(root.TryGetProperty("Status",out var st)&&st.ValueKind==JsonValueKind.Object) {
       sb.AppendLine("  "+Row(L.T("Профиль:"),custom?L.T("свой профиль"):S(st,"Resolver")));
@@ -382,6 +398,6 @@ namespace AGDNS {
   }
 
   // The text the user sees and saves: built, then redacted. Applying the redaction a second time changes nothing.
-  public static string Prepare(ReportInput input,RedactionContext ctx)=>Sanitize(Build(input),ctx,input?.MaskSensitive??true);
+  public static string Prepare(ReportInput input,RedactionContext ctx)=>Sanitize(Build(input,ctx),ctx,input?.MaskSensitive??true);
  }
 }

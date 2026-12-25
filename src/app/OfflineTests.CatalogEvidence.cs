@@ -12,21 +12,20 @@ namespace AGDNS {
    using var stream=typeof(ProfileCatalog).Assembly.GetManifestResourceStream("profiles.json");using var reader=new StreamReader(stream);
    string raw=reader.ReadToEnd();var root=JsonNode.Parse(raw);var cat=ProfileCatalog.Parse(raw);
    string[] expected={
-    "dns.malw.link","dns.bezmezhau.com","free.pereval.top","sync.bezmezhau.com",
-    "pereval.portbuddy.tech","dns.zapret.moe","dns.dagami.ru","luma.dagami.ru","dns.magicdns.ru","ad.dagami.ru",
-    "api.magicinfo.art","dns.magicdns.ru-8443","api.magicinfo.art-8443","api.magicinfo.art-rpc",
-    "5u35p8m9i7.cloudflare-gateway.com","doh.dagami.ru-2053","doh.dagami.ru"
+    "free.pereval.top","dns.bezmezhau.com","sync.bezmezhau.com","dns.magicdns.ru","luma.dagami.ru",
+    "dns.zapret.moe","dns.malw.link","pereval.portbuddy.tech","dns.dagami.ru",
+    "api.magicinfo.art-rpc","dns.magicdns.ru-8443"
    };
-   Check(cat.Schema==1&&cat.Profiles.Select(p=>p.Id).SequenceEqual(expected)&&cat.Default=="dns.malw.link"&&cat.Profiles.Count(p=>!p.Reserve)==7&&cat.Profiles.Count(p=>p.Reserve)==10&&cat.Pending.Length==8&&cat.Retired.Length==13,"catalog evidence: 7 primary (5 Tier A + 2 Tier B) + 10 reserve (Tier B) profiles, 8 pending and 13 retired/quarantined entries");
+   Check(cat.Schema==1&&cat.Profiles.Select(p=>p.Id).SequenceEqual(expected)&&cat.Default=="free.pereval.top"&&cat.Profiles.Count(p=>!p.Reserve)==5&&cat.Profiles.Count(p=>p.Reserve)==6&&cat.Pending.Length==12&&cat.Retired.Length==19,"catalog evidence: 5 fast primary (3 Tier A + 2 Tier B) + 6 distinct reserve profiles, 12 pending and 19 retired/quarantined entries");
    Check(cat.Profiles.All(p=>p.Evidence?.Level=="LIMITED_EVIDENCE"&&p.Evidence.Observations.Length==0),"catalog evidence: no invented live measurements or VERIFIED profiles");
    foreach(var profile in cat.Profiles) {
-    Check(profile.Evidence.Sources.All(s=>s.Method=="DOC_ONLY"&&(s.RetrievedOn=="2026-11-03"||s.RetrievedOn=="2026-11-26"||s.RetrievedOn=="2026-12-01"||s.RetrievedOn=="2026-12-08")),"catalog evidence: primary documentary method/date recorded "+profile.Id);
+    Check(profile.Evidence.Sources.All(s=>s.Method=="DOC_ONLY"&&(s.RetrievedOn=="2026-11-03"||s.RetrievedOn=="2026-11-26"||s.RetrievedOn=="2026-12-01"||s.RetrievedOn=="2026-12-08"||s.RetrievedOn=="2026-12-19")),"catalog evidence: primary documentary method/date recorded "+profile.Id);
     Check(cat.Find(profile.Id.ToUpperInvariant())==profile&&cat.Find(profile.Slot.ToLowerInvariant())==profile,"catalog evidence: identity/slot lookup remains case-insensitive "+profile.Id);
    }
-   Check(cat.Find("ZAPRET").Id=="dns.zapret.moe"&&cat.Find("PEREVAL-LEGACY").Id=="pereval.portbuddy.tech"&&cat.Find("MAGICINFO-RPC").Id=="api.magicinfo.art-rpc"&&cat.Find("MALW-CF").Id=="5u35p8m9i7.cloudflare-gateway.com"&&cat.Find("doh.dagami.ru:2053").Id=="doh.dagami.ru-2053"&&cat.FindRetired("COMSS").Id=="dns.comss.one"&&cat.FindRetired("p2").Id=="xbox-dns.ru"&&cat.FindRetired("DNS-AI").Id=="dns.dns-ai.ru"&&cat.FindRetired("DNS-AI-CF").Id=="cf.dns-ai.ru"&&cat.FindRetired("WLRUS").Id=="dns.wlrus.cfd"&&cat.FindRetired("WEBSHIFT").Id=="d.webshiftvpn.ru"&&cat.FindRetired("GEOHIDE-EU").Id=="eu.geohide.ru","catalog evidence: live aliases and retired/quarantined identity reservations remain case-insensitive");
+   Check(cat.Find("ZAPRET").Id=="dns.zapret.moe"&&cat.Find("PEREVAL-LEGACY").Id=="pereval.portbuddy.tech"&&cat.Find("MAGICINFO-RPC").Id=="api.magicinfo.art-rpc"&&cat.Find("MALW-CF")==null&&cat.FindRetired("MALW-CF").Slot=="P30"&&cat.Find("doh.dagami.ru:2053")==null&&cat.FindRetired("doh.dagami.ru-2053").Slot=="P15"&&cat.Find("doh.dagami.ru")==null&&cat.FindRetired("doh.dagami.ru").Slot=="P20"&&cat.FindRetired("ad.dagami.ru").Slot=="P18"&&cat.FindRetired("api.magicinfo.art").Slot=="P26"&&cat.FindRetired("api.magicinfo.art-8443").Slot=="P28"&&cat.FindRetired("COMSS").Id=="dns.comss.one"&&cat.FindRetired("p2").Id=="xbox-dns.ru"&&cat.FindRetired("DNS-AI").Id=="dns.dns-ai.ru"&&cat.FindRetired("DNS-AI-CF").Id=="cf.dns-ai.ru"&&cat.FindRetired("WLRUS").Id=="dns.wlrus.cfd"&&cat.FindRetired("WEBSHIFT").Id=="d.webshiftvpn.ru"&&cat.FindRetired("GEOHIDE-EU").Id=="eu.geohide.ru","catalog evidence: live aliases and retired/quarantined identity reservations remain case-insensitive");
    var zapret=cat.Find("dns.zapret.moe");
    Check(zapret.Servers.Length==2&&zapret.Experimental&&zapret.Evidence.PinPublication=="UNPUBLISHED"&&zapret.Evidence.Conflict.Contains(zapret.Servers[0])&&zapret.Evidence.Conflict.Contains("83.217.211.149"),"catalog evidence: updated pin conflict disclosure preserves current pins/experimental identity");
-   Check(zapret.Servers.SequenceEqual(new[]{"188.114.96.1","188.114.97.1"})&&cat.Find("dns.bezmezhau.com").Servers.SequenceEqual(new[]{"143.20.64.55","31.58.216.201"})&&cat.Find("sync.bezmezhau.com").Servers.SequenceEqual(new[]{"178.18.158.197","185.236.10.189"})&&cat.Find("pereval.portbuddy.tech").Servers.SequenceEqual(new[]{"153.80.200.170"}),"catalog evidence: updated 2026-12-16 live-checked addresses match catalog data");
+   Check(zapret.Servers.SequenceEqual(new[]{"188.114.96.1","188.114.97.1"})&&cat.Find("dns.bezmezhau.com").Servers.SequenceEqual(new[]{"143.20.64.55","31.58.216.201"})&&cat.Find("sync.bezmezhau.com").Servers.SequenceEqual(new[]{"185.236.10.189","178.18.158.197"})&&cat.Find("dns.dagami.ru").Servers.SequenceEqual(new[]{"91.218.247.249"})&&cat.Find("pereval.portbuddy.tech").Servers.SequenceEqual(new[]{"153.80.200.170"}),"catalog evidence: updated 2026-12-24 live-checked addresses match catalog data");
    Check(ProviderCatalogEvidence.Summary(zapret,true).Contains("not established by the catalog")&&ProviderCatalogEvidence.Summary(zapret,false).Contains("Каталог не подтверждает"),"catalog evidence: documentary summary disclosure is honest in RU/EN");
    Check(!ProviderCatalogEvidence.Summary(zapret,true).Any(c=>c>='А'&&c<='я'),"catalog evidence: English summary has no Russian-only status text");
    Check(ProviderCatalogEvidence.Summary(null,true).Contains("unknown"),"catalog evidence: absent/custom/retired qualification defaults to unknown");
@@ -44,7 +43,7 @@ namespace AGDNS {
    // Preserve all pre-existing route/scenario inputs when optional metadata changes.
    var settings=new AppSettings{NoSave=true};var a=LegacyScenarioAdapter.Migrate(old,settings);var b=LegacyScenarioAdapter.Migrate(cat,settings);
    Check(PolicyJson.Write(a.Pack)==PolicyJson.Write(b.Pack)&&PolicyJson.Write(a.Providers)==PolicyJson.Write(b.Providers),"catalog evidence: metadata never changes operator trust, pins, scope, capabilities or signed scenario seed");
-   JsonNode First(JsonNode n)=>n["profiles"][0];
+   JsonNode First(JsonNode n)=>n["profiles"].AsArray().First(x=>(string)x["id"]=="dns.malw.link");
    void Refuse(Action<JsonNode> mutate,string label) {
     var n=root.DeepClone();mutate(n);bool refused=false;try{ProfileCatalog.Parse(n.ToJsonString());}catch(Exception e)when(e is FormatException||e is JsonException||e is ArgumentException){refused=true;}
     Check(refused,"catalog evidence: rejects "+label);
@@ -63,15 +62,15 @@ namespace AGDNS {
    Refuse(n=>First(n)["evidence"]["sources"][0]["url"]="http://example.test/","plain HTTP source URL");
    Refuse(n=>First(n)["evidence"]["sources"][0]["url"]="https://user@example.test/","source userinfo");
    Refuse(n=>First(n)["evidence"]["reviewedOn"]="2026-99-99","invalid review date");
-   Refuse(n=>First(n)["evidence"]["sources"][0]["retrievedOn"]="2026-12-09","retrieval after review");
-   Refuse(n=>First(n)["evidence"]["sources"][0]["sourceDate"]="2026-12-09","future source date/type mismatch");
+   Refuse(n=>First(n)["evidence"]["sources"][0]["retrievedOn"]="2026-12-25","retrieval after review");
+   Refuse(n=>First(n)["evidence"]["sources"][0]["sourceDate"]="2026-12-25","future source date/type mismatch");
    Refuse(n=>First(n)["evidence"]["sources"][0]["endpoint"]="https://other.example/dns-query","source endpoint mismatch");
    Refuse(n=>First(n)["evidence"]["sources"][0]["pins"]=new JsonArray("8.8.8.8"),"published pins outside the bundled set");
    Refuse(n=>First(n)["evidence"]["sources"][0]["pins"]=new JsonArray(),"empty PARTIAL pin-publication coverage");
    Refuse(n=>First(n)["evidence"]["pinPublication"]="FULL","FULL label without full explicit DoH publication");
    Refuse(n=>First(n)["evidence"]["endpointPublication"]="UNKNOWN","unproved endpoint publication label");
    Refuse(n=>{var p=n["profiles"].AsArray().First(x=>(string)x["id"]=="dns.zapret.moe")["evidence"];p["pinPublication"]="OPERATOR_REPORTED_RETIRED_PIN";p["conflict"]=null;},"missing published conflict explanation");
-   var first=cat.Profiles[0];
+   var first=cat.Find("dns.malw.link");
    JsonObject Observation(string date,string network,string hash)=>new JsonObject {
     ["observedOn"]=date,["networkId"]=network,["method"]="--bootstrap",["outcome"]="PASSED",["endpoint"]=first.Template,
     ["pins"]=new JsonArray(first.Servers.Select(s=>(JsonNode)JsonValue.Create(s)).ToArray()),
@@ -80,10 +79,10 @@ namespace AGDNS {
    };
    var qualified=root.DeepClone();First(qualified)["evidence"]["level"]="VERIFIED";
    First(qualified)["evidence"]["observations"]=new JsonArray(Observation("2026-11-01",new string('A',64),new string('C',64)),Observation("2026-11-02",new string('B',64),new string('D',64)));
-   Check(ProfileCatalog.Parse(qualified.ToJsonString()).Profiles[0].Evidence.Level=="VERIFIED","catalog evidence: synthetic distinct bound two-date/two-network receipts satisfy structural admission only");
+   Check(ProfileCatalog.Parse(qualified.ToJsonString()).Find("dns.malw.link").Evidence.Level=="VERIFIED","catalog evidence: synthetic distinct bound two-date/two-network receipts satisfy structural admission only");
    var failed=root.DeepClone();var failure=Observation("2026-11-02",null,new string('E',64));failure["outcome"]="UNREACHABLE";First(failed)["evidence"]["observations"]=new JsonArray(failure);
    var datedFailure=ProfileCatalog.Parse(failed.ToJsonString());
-   Check(datedFailure.Profiles[0].Evidence.Level=="LIMITED_EVIDENCE"&&datedFailure.Profiles[0].Evidence.Observations.Single().Outcome=="UNREACHABLE"&&datedFailure.FindRetired(first.Id)==null,"catalog evidence: dated measured failure is independent of source qualification and provider retirement");
+   Check(datedFailure.Find("dns.malw.link").Evidence.Level=="LIMITED_EVIDENCE"&&datedFailure.Find("dns.malw.link").Evidence.Observations.Single().Outcome=="UNREACHABLE"&&datedFailure.FindRetired(first.Id)==null,"catalog evidence: dated measured failure is independent of source qualification and provider retirement");
    void RefuseQualified(Action<JsonNode> mutate,string label) {
     var n=qualified.DeepClone();mutate(n);bool refused=false;try{ProfileCatalog.Parse(n.ToJsonString());}catch(Exception e)when(e is FormatException||e is JsonException||e is ArgumentException){refused=true;}
     Check(refused,"catalog evidence: VERIFIED rejects "+label);

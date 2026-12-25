@@ -10,7 +10,7 @@ using System.Windows.Forms;
 
 namespace AGDNS {
  // Compact modal dialog for managing Layer-3 user custom DoH profiles (CRUD, L1-L4 pre-apply test, import/export, reset).
- // Strictly follows Visual Design Freeze (Segoe UI, Theme palette, CompactDialog chrome, 96-192 DPI).
+ // Strictly follows Visual Design Freeze (AGDNS Sans, Theme palette, CompactDialog chrome, 96-192 DPI).
  internal sealed class CustomProfilesForm : CompactDialog {
   [DllImport("uxtheme.dll",CharSet=CharSet.Unicode)]static extern int SetWindowTheme(IntPtr hwnd,string app,string ids);
   readonly string storePath;
@@ -24,7 +24,12 @@ namespace AGDNS {
   List<CustomProfileEntry> items = new List<CustomProfileEntry>();
   string editingId;
   bool busy;
+  bool futureVersionBlocked;
+  int verifySerial;
   CancellationTokenSource verifyCts;
+  Label headerLabel;
+  Panel listCard, editCard, footerPanel, spacer1, spacer2;
+  TableLayoutPanel editGrid, rowTop, rowBot;
   public bool Changed { get; private set; }
 
   internal CustomProfilesForm(string storePath = null) {
@@ -41,19 +46,19 @@ namespace AGDNS {
    ClientSize = new Size(440, 600);
    BackColor = Theme.Bg;
    ForeColor = Theme.Text;
-   Font = Theme.F(9f);
+   Font = Theme.FontBody();
 
-   var header = new Label {
+   headerLabel = new Label {
     Dock = DockStyle.Top,
     Height = 52,
     Padding = new Padding(14, 6, 14, 2),
-    Font = Theme.F(8.4f),
+    Font = Theme.FontSecondary(),
     ForeColor = Theme.Muted,
     BackColor = Theme.Bg,
     UseMnemonic = false,
     Text = L.T("Локальные DoH-профили хранятся отдельно от встроенного каталога. Допустимы только https:// с доменным именем и 0–4 публичных IPv4.")
    };
-   Controls.Add(header);
+   Controls.Add(headerLabel);
 
    body.Dock = DockStyle.Fill;
    body.Padding = new Padding(14, 4, 14, 0);
@@ -62,24 +67,25 @@ namespace AGDNS {
    body.HandleCreated += (_, __) => { try { SetWindowTheme(body.Handle, "DarkMode_Explorer", null); } catch { } };
 
    // Saved profiles list (DarkListBox renders its own clean rounded surface)
-   var listCard = new Panel { Dock = DockStyle.Top, Height = 104, Padding = Padding.Empty, BackColor = Theme.Bg };
+   listCard = new Panel { Dock = DockStyle.Top, Height = 104, Padding = Padding.Empty, BackColor = Theme.Bg };
    listBox.Dock = DockStyle.Fill;
    listBox.ItemHeight = 24;
-   listBox.Font = Theme.F(8.5f);
+   listBox.Font = Theme.FontSupport();
    listBox.EmptyText = L.T("Нет сохранённых профилей");
    listBox.SelectedIndexChanged += (_, __) => OnSelectItem();
    listCard.Controls.Add(listBox);
 
    // Editor card
-   var editCard = new RoundPanel { Dock = DockStyle.Top, Height = 232, Padding = new Padding(10, 8, 10, 8), Fill = Theme.Card, Border = Theme.Divider, Radius = Theme.RadiusCtrl };
-   var grid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 9, BackColor = Theme.Card };
+   editCard = new RoundPanel { Dock = DockStyle.Top, Height = 232, Padding = new Padding(10, 8, 10, 8), Fill = Theme.Card, Border = Theme.Divider, Radius = Theme.RadiusCtrl };
+   editGrid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 9, BackColor = Theme.Card };
+   var grid = editGrid;
    grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
    void AddField(int rowLabel, string caption, DarkTextField field, string placeholder) {
     grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 18));
     grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
-    var l = new Label { Text = caption, ForeColor = Theme.Muted, Font = Theme.F(8.2f), Dock = DockStyle.Fill, TextAlign = ContentAlignment.BottomLeft, UseMnemonic = false };
+    var l = new Label { Text = caption, ForeColor = Theme.Muted, Font = Theme.FontMeta(), Dock = DockStyle.Fill, TextAlign = ContentAlignment.BottomLeft, UseMnemonic = false };
     field.Dock = DockStyle.Fill;
-    field.Box.Font = Theme.F(8.8f);
+    field.Box.Font = Theme.FontSupport();
     field.Placeholder = placeholder;
     field.Margin = new Padding(0, 2, 0, 2);
     grid.Controls.Add(l, 0, rowLabel);
@@ -96,7 +102,7 @@ namespace AGDNS {
    lblStatus.AutoSize = true;
    lblStatus.MinimumSize = new Size(0, 36);
    lblStatus.Padding = new Padding(2, 6, 2, 6);
-   lblStatus.Font = Theme.F(8.3f);
+   lblStatus.Font = Theme.FontSecondary();
    lblStatus.ForeColor = Theme.Muted;
    lblStatus.BackColor = Theme.Bg;
    lblStatus.UseMnemonic = false;
@@ -106,8 +112,8 @@ namespace AGDNS {
     lblStatus.MaximumSize = new Size(w, 0);
    };
 
-   var spacer1 = new Panel { Dock = DockStyle.Top, Height = 8, BackColor = Theme.Bg };
-   var spacer2 = new Panel { Dock = DockStyle.Top, Height = 4, BackColor = Theme.Bg };
+   spacer1 = new Panel { Dock = DockStyle.Top, Height = 8, BackColor = Theme.Bg };
+   spacer2 = new Panel { Dock = DockStyle.Top, Height = 4, BackColor = Theme.Bg };
    body.Controls.Add(lblStatus);
    body.Controls.Add(spacer2);
    body.Controls.Add(editCard);
@@ -116,13 +122,14 @@ namespace AGDNS {
    Controls.Add(body);
 
    // Action bars
-   var footer = new Panel { Dock = DockStyle.Bottom, Height = 86, Padding = new Padding(12, 4, 12, 10), BackColor = Theme.Bg };
-   var rowTop = new TableLayoutPanel { Dock = DockStyle.Top, Height = 34, ColumnCount = 4, RowCount = 1, BackColor = Theme.Bg };
+   footerPanel = new Panel { Dock = DockStyle.Bottom, Height = 86, Padding = new Padding(12, 4, 12, 10), BackColor = Theme.Bg };
+   var footer = footerPanel;
+   rowTop = new TableLayoutPanel { Dock = DockStyle.Top, Height = 34, ColumnCount = 4, RowCount = 1, BackColor = Theme.Bg };
    for (int c = 0; c < 4; c++) rowTop.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
    rowTop.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
    void StyleBtn(PillButton b, string text, Color fill, Color fg, Action onClick) {
     b.Text = text;
-    b.Font = Theme.F(8.4f, true);
+    b.Font = Theme.FontSupport(true);
     b.ForeColor = fg;
     b.SetFill(fill);
     b.Dock = DockStyle.Fill;
@@ -138,7 +145,7 @@ namespace AGDNS {
    rowTop.Controls.Add(btnSave, 2, 0);
    rowTop.Controls.Add(btnDelete, 3, 0);
 
-   var rowBot = new TableLayoutPanel { Dock = DockStyle.Bottom, Height = 34, ColumnCount = 4, RowCount = 1, BackColor = Theme.Bg };
+   rowBot = new TableLayoutPanel { Dock = DockStyle.Bottom, Height = 34, ColumnCount = 4, RowCount = 1, BackColor = Theme.Bg };
    for (int c = 0; c < 4; c++) rowBot.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
    rowBot.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
    StyleBtn(btnImport, L.T("Импорт"), Theme.Raised, Theme.Text, ImportFile);
@@ -155,22 +162,57 @@ namespace AGDNS {
    Controls.Add(footer);
 
    BuildDialogChrome();
-   header.BringToFront();
+   headerLabel.BringToFront();
    footer.BringToFront();
    body.BringToFront();
+   CaptureDialogFonts(this);
+   LayoutContents();
    KeyPreview = true;
-   KeyDown += (_, e) => { if (e.KeyCode == Keys.Escape) { if (busy) { verifyCts?.Cancel(); } else { DialogResult = Changed ? DialogResult.OK : DialogResult.Cancel; Close(); } e.Handled = true; } };
    ResumeLayout(true);
    ReloadList();
   }
 
+  void LayoutContents() {
+   float k = Theme.ScaleOf(this);
+   int S(int v) => Math.Max(1, (int)Math.Round(v * k));
+   ScaleDialogFonts(k);
+   Size work = Screen.FromControl(this).WorkingArea.Size;
+   int targetW = Math.Min(work.Width, S(440));
+   int targetH = Math.Min(work.Height, S(600));
+   if (ClientSize.Width != targetW || ClientSize.Height != targetH) ClientSize = new Size(targetW, targetH);
+   if (headerLabel != null) {
+    int padX = S(14), padTop = S(6), padBot = S(4);
+    int wrapW = Math.Max(80, ClientSize.Width - 2 * padX);
+    int th = TextRenderer.MeasureText(headerLabel.Text ?? "", headerLabel.Font, new Size(wrapW, int.MaxValue / 4), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height;
+    headerLabel.Height = Math.Max(S(46), th + padTop + padBot + S(4));
+    headerLabel.Padding = new Padding(padX, padTop, padX, padBot);
+   }
+   if (listCard != null) listCard.Height = S(104);
+   listBox.ItemHeight = S(24);
+   if (editCard != null) { editCard.Height = S(232); editCard.Padding = new Padding(S(10), S(8), S(10), S(8)); }
+   if (editGrid != null && editGrid.RowStyles.Count >= 8) {
+    for (int r = 0; r < 8; r += 2) {
+     editGrid.RowStyles[r].Height = S(18);
+     editGrid.RowStyles[r + 1].Height = S(34);
+    }
+   }
+   if (spacer1 != null) spacer1.Height = S(8);
+   if (spacer2 != null) spacer2.Height = S(4);
+   if (footerPanel != null) { footerPanel.Height = S(86); footerPanel.Padding = new Padding(S(12), S(4), S(12), S(10)); }
+   if (rowTop != null) rowTop.Height = S(34);
+   if (rowBot != null) rowBot.Height = S(34);
+   body.Padding = new Padding(S(14), S(4), S(14), 0);
+  }
+
   protected override void OnShown(EventArgs e) {
    base.OnShown(e);
+   LayoutContents();
    FitToWorkArea();
   }
 
   protected override void OnDpiChanged(DpiChangedEventArgs e) {
    base.OnDpiChanged(e);
+   LayoutContents();
    FitToWorkArea();
   }
 
@@ -201,18 +243,26 @@ namespace AGDNS {
 
   void UpdateButtons() {
    bool hasSel = listBox.SelectedIndex >= 0 && listBox.SelectedIndex < items.Count;
-   btnNew.Enabled = !busy;
-   btnTest.Enabled = !busy;
-   btnSave.Enabled = !busy;
-   btnDelete.Enabled = !busy && hasSel;
-   btnImport.Enabled = !busy;
+   bool canEdit = !busy && !futureVersionBlocked;
+   listBox.Enabled = !busy;
+   txtName.Enabled = canEdit;
+   txtTemplate.Enabled = canEdit;
+   txtServers.Enabled = canEdit;
+   txtNote.Enabled = canEdit;
+   btnNew.Enabled = canEdit;
+   btnTest.Enabled = canEdit;
+   btnSave.Enabled = canEdit;
+   btnDelete.Enabled = canEdit && hasSel;
+   btnImport.Enabled = canEdit;
    btnExport.Enabled = !busy && items.Count > 0;
-   btnReset.Enabled = !busy && items.Count > 0;
+   btnReset.Enabled = canEdit && items.Count > 0;
    btnClose.Enabled = !busy;
   }
 
   void ReloadList(string selectId = null) {
    items = CustomProfileStore.Load(storePath);
+   string note = CustomProfileStore.LastLoadNote;
+   futureVersionBlocked = string.Equals(note, "FUTURE_VERSION", StringComparison.OrdinalIgnoreCase);
    var lines = new List<string>(items.Count);
    foreach (var item in items) {
     string pins = item.Servers != null && item.Servers.Length > 0 ? " [" + string.Join(", ", item.Servers) + "]" : " [" + L.T("авто-IP") + "]";
@@ -224,6 +274,11 @@ namespace AGDNS {
     if (idx >= 0) listBox.SelectedIndex = idx;
    } else if (items.Count == 0) {
     ClearEditor();
+   }
+   if (futureVersionBlocked) {
+    SetStatus(L.T("Файл профилей создан более новой версией программы."), Theme.Red);
+   } else if (!string.IsNullOrEmpty(note) && note != "OK") {
+    SetStatus((L.En ? "Profiles store notice: " : "Предупреждение файла профилей: ") + note, Theme.Amber);
    }
    UpdateButtons();
   }
@@ -283,6 +338,7 @@ namespace AGDNS {
     return;
    }
    busy = true;
+   int mySerial = ++verifySerial;
    UpdateButtons();
    SetStatus(L.T("Проверка DoH + TLS + HTTP (L1–L4)…"), Theme.Accent);
    verifyCts?.Cancel();
@@ -291,19 +347,21 @@ namespace AGDNS {
    var token = verifyCts.Token;
    try {
     var result = await Task.Run(() => CustomProfileStore.VerifyProfileAsync(normalized.Template, normalized.Servers, token));
-    if (IsDisposed) return;
+    if (IsDisposed || mySerial != verifySerial) return;
     if (result.Ok && (normalized.Servers == null || normalized.Servers.Length == 0) && result.ValidatedServers.Length > 0 && string.IsNullOrWhiteSpace(txtServers.Text)) {
      txtServers.Text = string.Join(", ", result.ValidatedServers.Take(4));
     }
     Color tone = !result.Ok ? Theme.Red : (result.AntiBotDetected || result.RateLimited || result.HttpWarning) ? Theme.Amber : Theme.Green;
     SetStatus(result.LayerSummary + " — " + result.Detail, tone);
    } catch (OperationCanceledException) {
-    if (!IsDisposed) SetStatus(L.T("Проверка отменена или превышен таймаут."), Theme.Amber);
+    if (!IsDisposed && mySerial == verifySerial) SetStatus(L.T("Проверка отменена или превышен таймаут."), Theme.Amber);
    } catch (Exception ex) {
-    if (!IsDisposed) SetStatus(ex.Message, Theme.Red);
+    if (!IsDisposed && mySerial == verifySerial) SetStatus(ex.Message, Theme.Red);
    } finally {
-    busy = false;
-    if (!IsDisposed) UpdateButtons();
+    if (mySerial == verifySerial) {
+     busy = false;
+     if (!IsDisposed) UpdateButtons();
+    }
    }
   }
 

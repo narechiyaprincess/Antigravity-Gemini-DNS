@@ -260,8 +260,47 @@ public static class AgdnsTestStandPpmConverter {
 
 function Get-TestStandHostSnapshot {
     $utf8 = [Text.UTF8Encoding]::new($false)
+    function Normalize-SnapshotValue($Val) {
+        if ($null -eq $Val) { return $null }
+        if ($Val -is [string] -or $Val -is [bool] -or $Val -is [int] -or $Val -is [long] -or $Val -is [uint16] -or $Val -is [uint32] -or $Val -is [uint64] -or $Val -is [double]) {
+            return $Val
+        }
+        if ($Val -is [System.Net.IPAddress]) { return $Val.ToString() }
+        if ($Val -is [System.Enum]) { return [string]$Val }
+        if ($Val -is [System.Collections.IDictionary]) {
+            $ord = [ordered]@{}
+            foreach ($k in ($Val.Keys | Sort-Object { [string]$_ })) {
+                $ord[[string]$k] = Normalize-SnapshotValue $Val[$k]
+            }
+            return $ord
+        }
+        if ($Val -is [System.Collections.IEnumerable]) {
+            $arr = New-Object 'System.Collections.Generic.List[object]'
+            foreach ($el in $Val) { $arr.Add((Normalize-SnapshotValue $el)) }
+            return ,($arr.ToArray())
+        }
+        if ($Val.PSObject -and $Val.PSObject.Properties) {
+            $props = @($Val.PSObject.Properties | Where-Object { $_.MemberType -in @('NoteProperty','Property','ScriptProperty','AliasProperty') })
+            if ($props.Count -gt 0 -and -not ($Val -is [ValueType])) {
+                $ord = [ordered]@{}
+                foreach ($p in ($props | Sort-Object Name)) {
+                    $ord[[string]$p.Name] = Normalize-SnapshotValue $p.Value
+                }
+                return $ord
+            }
+        }
+        return [string]$Val
+    }
     function Hash-Rows($Items) {
-        $rows = @($Items | ForEach-Object { ConvertTo-Json -InputObject $_ -Depth 5 -Compress })
+        $list = New-Object 'System.Collections.Generic.List[string]'
+        if ($null -ne $Items) {
+            foreach ($item in @($Items)) {
+                if ($null -eq $item) { continue }
+                $norm = Normalize-SnapshotValue $item
+                $list.Add((ConvertTo-Json -InputObject $norm -Depth 6 -Compress))
+            }
+        }
+        $rows = [string[]]$list.ToArray()
         [Array]::Sort($rows, [StringComparer]::Ordinal)
         $sha = [Security.Cryptography.SHA256]::Create()
         try { [BitConverter]::ToString($sha.ComputeHash($utf8.GetBytes($rows -join "`n"))).Replace('-', '') }

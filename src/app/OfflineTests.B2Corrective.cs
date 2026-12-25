@@ -38,6 +38,9 @@ namespace AGDNS {
    var lightReport=await new HealthMonitor(light,options).CheckAsync(HealthTrigger.Light,CancellationToken.None);
    Assert(lightReport.Kind==HealthKind.Unknown&&lightReport.Detail=="NETWORK_ADMISSION_TIMEOUT"&&!lightReport.CanFix,"B2 light health unstarted checks remain Unknown");
 
+   light.Prov.Validated=new[]{"8.8.8.8"};
+   var mixedLight=await new HealthMonitor(light,options).CheckAsync(HealthTrigger.Light,CancellationToken.None);
+   Assert(mixedLight.Kind==HealthKind.Unknown&&!mixedLight.CanFix,"Astra partial light probe cannot clear a provider failure");
    const string template="https://fixture.invalid/dns-query";
    foreach(bool valid in new[]{true,false}) {
     var bootstrap=new FakeBootstrapNet{SysIps=valid?new[]{"8.8.8.8"}:Array.Empty<string>(),Cross=new[]{new CrossResult{Code="NETWORK_ADMISSION_TIMEOUT",Addresses=Array.Empty<string>()}}};

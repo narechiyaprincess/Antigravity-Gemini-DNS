@@ -96,7 +96,7 @@ namespace AGDNS {
    }
   }
   internal static readonly TimeSpan PrepareBudget=TimeSpan.FromSeconds(25);
-  internal static readonly TimeSpan PreflightSubBudget=TimeSpan.FromSeconds(7);
+  internal static readonly TimeSpan PreflightSubBudget=TimeSpan.FromSeconds(8);
   internal static readonly TimeSpan OneShotPrepareDeadline=TimeSpan.FromSeconds(25);
   async Task<AssistedSnapshot> CaptureOnce(AssistedRequest request,CancellationToken token) {
    Validate(request);string network=Network();
@@ -134,20 +134,22 @@ namespace AGDNS {
    string template,string[] pinnedServers,SavedAddr saved,bool usePlain,
    Func<string[],string,CancellationToken,Task<string[]>> runPreflight,
    Func<string,CancellationToken,Task<string[]>> runBootstrap,
-   CancellationToken token,TimeSpan? overallBudget=null,TimeSpan? preflightSubBudget=null) {
+   CancellationToken token,TimeSpan? overallBudget=null,TimeSpan? preflightSubBudget=null,
+   Action onPreflightTimeout=null) {
    using var budget=CancellationTokenSource.CreateLinkedTokenSource(token);
    budget.CancelAfter(overallBudget??PrepareBudget);
    var subLimit=preflightSubBudget??PreflightSubBudget;
    var preflightDeadlineUtc=DateTime.UtcNow+subLimit;
    async Task<string[]> BoundedPreflight(string[] pins,string tmpl) {
     var remaining=preflightDeadlineUtc-DateTime.UtcNow;
-    if(remaining<=TimeSpan.Zero)return Array.Empty<string>();
+    if(remaining<=TimeSpan.Zero){onPreflightTimeout?.Invoke();return Array.Empty<string>();}
     using var subCts=CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
     subCts.CancelAfter(remaining);
     try {
      return await runPreflight(pins,tmpl,subCts.Token);
     }catch(OperationCanceledException) when(!budget.IsCancellationRequested){
      // Dead pinned/saved servers timed out within sub-budget: advance to Bootstrap with remaining overall budget intact.
+     onPreflightTimeout?.Invoke();
      return Array.Empty<string>();
     }
    }
@@ -159,9 +161,90 @@ namespace AGDNS {
     throw new FormatException(usePlain?"BOOTSTRAP_TIMEOUT":"DOH_NO_VALIDATED_ENDPOINT");
    }
   }
+  internal static string CandidateFailureReason(Candidate c,bool usePlain) {
+   if(c==null)return "NO_RESPONSE";
+   if(c.ProxyRefused)return "PROXY_REFUSED";
+   if(c.TargetTls!=null) {
+    foreach(var kv in c.TargetTls) {
+     if(string.Equals(kv.Key,"www.microsoft.com",StringComparison.OrdinalIgnoreCase))continue;
+     if(!string.IsNullOrWhiteSpace(kv.Value)&&(kv.Value==AnswerSanity.Code||kv.Value.StartsWith("DNS_UNEXPECTED_ANSWER",StringComparison.Ordinal)))
+      return AnswerSanity.Code;
+    }
+   }
+   bool MatchesProbe(Reply pr) {
+    if(pr==null)return false;
+    if(string.Equals(pr.Host,"www.microsoft.com",StringComparison.OrdinalIgnoreCase))return false;
+    if(!string.IsNullOrWhiteSpace(pr.Host)&&!Program.Hosts.Contains(pr.Host,StringComparer.OrdinalIgnoreCase))return false;
+    if(!string.IsNullOrWhiteSpace(pr.Transport)) {
+     if(usePlain) {
+      if(!pr.Transport.StartsWith("Plain",StringComparison.OrdinalIgnoreCase)&&
+         !string.Equals(pr.Transport,"UDP",StringComparison.OrdinalIgnoreCase)&&
+         !string.Equals(pr.Transport,"TCP",StringComparison.OrdinalIgnoreCase))
+       return false;
+     } else {
+      if(!pr.Transport.StartsWith("DoH",StringComparison.OrdinalIgnoreCase))
+       return false;
+     }
+    }
+    return true;
+   }
+   if(c.Probes!=null) {
+    foreach(var pr in c.Probes) {
+     if(!MatchesProbe(pr)||(pr.Type!=1&&pr.Type!=0))continue;
+     if(pr.Code=="DNS_OK"&&pr.Addresses!=null&&pr.Addresses.Any(a=>!AddressPolicy.ProtectedDestination(a)))
+      return AnswerSanity.Code;
+    }
+   }
+   if(c.TargetTlsFailed)return "TARGET_TLS_FAILURE";
+   string tls=usePlain?c.PlainTls:c.DohTls;
+   if(!string.IsNullOrWhiteSpace(tls)&&!tls.StartsWith("TLS_OK",StringComparison.Ordinal)&&!tls.StartsWith("Not tested",StringComparison.Ordinal)) {
+    if(tls==AnswerSanity.Code||tls.StartsWith("DNS_UNEXPECTED_ANSWER",StringComparison.Ordinal))
+     return AnswerSanity.Code;
+    return CodeTable.TokenOf(tls);
+   }
+   if(c.Probes!=null) {
+    foreach(var pr in c.Probes) {
+     if(!MatchesProbe(pr)||(pr.Type!=1&&pr.Type!=0))continue;
+     if(!string.IsNullOrWhiteSpace(pr.Code)&&pr.Code!="DNS_OK"&&pr.Code!="DNS_NODATA")
+      return CodeTable.TokenOf(pr.Code);
+    }
+    foreach(var pr in c.Probes) {
+     if(!MatchesProbe(pr)||pr.Type!=28)continue;
+     if(pr.Code=="DNS_OK"&&pr.Addresses!=null&&pr.Addresses.Any(a=>!AddressPolicy.ProtectedDestination(a)))
+      return AnswerSanity.Code;
+     if(!string.IsNullOrWhiteSpace(pr.Code)&&pr.Code!="DNS_OK"&&pr.Code!="DNS_NODATA")
+      return CodeTable.TokenOf(pr.Code);
+    }
+   }
+   return usePlain?"PLAIN_UNVALIDATED":"DOH_UNVALIDATED";
+  }
+  internal static string FormatPrepareAddressReasons(IEnumerable<string> pins,IEnumerable<Candidate> observed,bool usePlain,bool preflightTimedOut,bool maskAddresses) {
+   var byServer=new Dictionary<string,Candidate>(StringComparer.OrdinalIgnoreCase);
+   if(observed!=null)foreach(var c in observed)if(c!=null&&!string.IsNullOrWhiteSpace(c.Server))byServer[c.Server]=c;
+   var ordered=new List<string>();
+   if(pins!=null)foreach(var p in pins)if(!string.IsNullOrWhiteSpace(p)&&!ordered.Contains(p,StringComparer.OrdinalIgnoreCase))ordered.Add(p);
+   foreach(var s in byServer.Keys)if(!ordered.Contains(s,StringComparer.OrdinalIgnoreCase))ordered.Add(s);
+   var parts=new List<string>();
+   int idx=0;
+   foreach(var srv in ordered.Take(6)) {
+    idx++;
+    string label=maskAddresses?("pin"+idx):srv;
+    if(byServer.TryGetValue(srv,out var cand)) {
+     bool ok=!cand.ProxyRefused&&(usePlain?cand.PlainValidated:cand.DohValidated);
+     parts.Add(label+"="+(ok?"OK":CandidateFailureReason(cand,usePlain)));
+    }else if(preflightTimedOut) {
+     parts.Add(label+"=PREFLIGHT_SUBBUDGET_TIMEOUT");
+    }else {
+     parts.Add(label+"=NO_OBSERVATION");
+    }
+   }
+   return string.Join(", ",parts);
+  }
   public async Task<AssistedPrepared> Prepare(AssistedRequest request,AssistedSnapshot before,CancellationToken token) {
    Progress?.Invoke("prepare");Validate(request);DateTimeOffset observed=DateTimeOffset.UtcNow;
    bool usePlain=!SnapshotDohSupported(before);
+   bool isCustom=ProfileName(request)==null;
+   bool preflightTimedOut=false;
    string[] alive=Array.Empty<string>();
    var routeCandidates=new List<Candidate>();
    var routeCandidatesGate=new object();
@@ -169,20 +252,31 @@ namespace AGDNS {
     if(observedCandidates==null)return;
     lock(routeCandidatesGate)routeCandidates.AddRange(observedCandidates);
    }
+   Candidate[] SnapshotCandidates(){lock(routeCandidatesGate)return routeCandidates.ToArray();}
    var saved=SavedFor(request.Template);
-   AddressPlan=await ResolvePreparedAddressesAsync(request.Template,request.Servers.ToArray(),saved,usePlain,
-    async(pins,template,ct)=>{
-     var candidates=await Program.NetworkCandidates(pins,template,usePlain,ct);RecordRouteCandidates(candidates);
-     alive=candidates.Where(c=>usePlain?c.PlainValidated:c.DohValidated).Select(c=>c.Server).ToArray();return alive;
-    },
-    async(template,ct)=>{
-     var found=await Bootstrap.PinnedAsync(template,ct,new LiveBootstrapNet{CandidatesObserved=RecordRouteCandidates});
-     if(!usePlain||found==null||found.Length==0)return found;
-     var plainCands=await Program.NetworkCandidates(found,template,true,ct);
-     RecordRouteCandidates(plainCands);
-     return plainCands.Where(c=>c.PlainValidated).Select(c=>c.Server).ToArray();
-    },token);
-   if(AddressPlan.Error!=null)throw new FormatException(AddressPlan.Error);
+   try {
+    AddressPlan=await ResolvePreparedAddressesAsync(request.Template,request.Servers.ToArray(),saved,usePlain,
+     async(pins,template,ct)=>{
+      var candidates=await Program.NetworkCandidates(pins,template,usePlain,ct);RecordRouteCandidates(candidates);
+      alive=candidates.Where(c=>!c.ProxyRefused&&(usePlain?c.PlainValidated:c.DohValidated)).Select(c=>c.Server).ToArray();return alive;
+     },
+     async(template,ct)=>{
+      var found=await Bootstrap.PinnedAsync(template,ct,new LiveBootstrapNet{CandidatesObserved=RecordRouteCandidates});
+      if(!usePlain||found==null||found.Length==0)return found;
+      var plainCands=await Program.NetworkCandidates(found,template,true,ct);
+      RecordRouteCandidates(plainCands);
+      return plainCands.Where(c=>c.PlainValidated&&!c.ProxyRefused).Select(c=>c.Server).ToArray();
+     },token,onPreflightTimeout:()=>preflightTimedOut=true);
+   }catch(FormatException ex) {
+    string reasonSummary=FormatPrepareAddressReasons(request.Servers,SnapshotCandidates(),usePlain,preflightTimedOut,isCustom);
+    if(!string.IsNullOrEmpty(reasonSummary)&&!ex.Message.Contains(':',StringComparison.Ordinal))
+     throw new FormatException(ex.Message+": "+reasonSummary);
+    throw;
+   }
+   if(AddressPlan.Error!=null) {
+    string reasonSummary=FormatPrepareAddressReasons(request.Servers,SnapshotCandidates(),usePlain,preflightTimedOut,isCustom);
+    throw new FormatException(string.IsNullOrEmpty(reasonSummary)?AddressPlan.Error:AddressPlan.Error+": "+reasonSummary);
+   }
    var pins=(AddressPlan.Source=="pinned"?AddressPlan.Servers.Where(alive.Contains):AddressPlan.Servers).ToImmutableArray();
    if(pins.Length==0||pins.Any(s=>!System.Net.IPAddress.TryParse(s,out var ip)||!ScenarioDestination.Public(ip)))throw new FormatException("ASSISTED_NO_PUBLIC_VALIDATED_PINS");
    if(before.Network!=Network())throw new FormatException("ASSISTED_NETWORK_CHANGED");
@@ -208,13 +302,17 @@ namespace AGDNS {
   internal static ImmutableArray<string> PreparedRouteDestinations(IEnumerable<string> pins,IEnumerable<Candidate> candidates,bool usePlain=false) {
    var selected=pins.ToArray();var addresses=new List<string>(selected);
    foreach(string pin in selected) {
-    var candidate=candidates.LastOrDefault(c=>c.Server==pin&&(usePlain?c.PlainValidated:c.DohValidated));
-    if(candidate?.TargetAnswers==null||candidate.TargetAnswers.Count==0||candidate.TargetAnswers.Values.Any(a=>a==null||a.Length==0))throw new FormatException("ASSISTED_CATALOG_OR_NETWORK_CHANGED");
-    addresses.AddRange(candidate.TargetAnswers.Values.SelectMany(a=>a));
+    var candidate=candidates.LastOrDefault(c=>c.Server==pin&&!c.ProxyRefused&&!c.ContextStale&&(usePlain?c.PlainValidated:c.DohValidated));
+    if(candidate?.TargetValidatedAddresses==null||candidate.TargetValidatedAddresses.Count==0)throw new FormatException("ASSISTED_CATALOG_OR_NETWORK_CHANGED");
+    foreach(var kv in candidate.TargetValidatedAddresses){
+     var cleanV4=(kv.Value??Array.Empty<string>()).Where(s=>System.Net.IPAddress.TryParse(s,out var ip)&&ip.AddressFamily==System.Net.Sockets.AddressFamily.InterNetwork&&AddressPolicy.ProtectedDestination(ip)).Distinct(StringComparer.Ordinal).ToArray();
+     if(cleanV4.Length==0)throw new FormatException("ASSISTED_CATALOG_OR_NETWORK_CHANGED");
+     addresses.AddRange(cleanV4);
+    }
     if(candidate.DohTlsV6?.StartsWith("TLS_OK",StringComparison.Ordinal)==true) {
-     string v6First=(candidate.TargetAAAA!=null&&candidate.TargetAAAA.Length>0)?candidate.TargetAAAA[0]:candidate.TargetAnswersV6?.Values.SelectMany(v=>v??Array.Empty<string>()).FirstOrDefault(s=>!string.IsNullOrWhiteSpace(s));
-     if(string.IsNullOrWhiteSpace(v6First))throw new FormatException("ASSISTED_CATALOG_OR_NETWORK_CHANGED");
-     addresses.Add(v6First);
+     var v6=candidate.TargetValidatedAddressesV6?.Values.SelectMany(v=>v??Array.Empty<string>()).Where(s=>System.Net.IPAddress.TryParse(s,out var ip)&&ip.AddressFamily==System.Net.Sockets.AddressFamily.InterNetworkV6&&AddressPolicy.ProtectedDestination(ip)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray()??Array.Empty<string>();
+     if(v6.Length==0)throw new FormatException("ASSISTED_CATALOG_OR_NETWORK_CHANGED");
+     addresses.AddRange(v6);
     }
    }
    if(addresses.Any(s=>!System.Net.IPAddress.TryParse(s,out var ip)||!AddressPolicy.ProtectedDestination(ip)))throw new FormatException("ASSISTED_CATALOG_OR_NETWORK_CHANGED");

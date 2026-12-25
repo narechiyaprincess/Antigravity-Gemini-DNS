@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -11,6 +12,7 @@ namespace AGDNS {
 
   static readonly HashSet<string> Commands = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
    "--patcher-scan",
+   "--patcher-status",
    "--patcher-dry-run",
    "--patcher-apply",
    "--patcher-restore",
@@ -31,7 +33,7 @@ namespace AGDNS {
    }
 
    int i = 1;
-   if (cmd == "--patcher-scan") {
+   if (cmd == "--patcher-scan" || cmd == "--patcher-status") {
     if (i < args.Length && !args[i].StartsWith("--", StringComparison.Ordinal)) {
      if (!PatchTargetCatalog.TryParseId(args[i], out _)) {
       throw new ArgumentException("Unknown patcher target: " + args[i]);
@@ -51,9 +53,12 @@ namespace AGDNS {
    bool hasRule = false;
    bool hasOpId = false;
    bool hasNotAfter = false;
+   bool hasPlanSha = false;
+   bool hasOwnerSid = false;
    bool hasTargetPath = false;
    bool hasSyncCopies = false;
    bool hasCallerProfile = false;
+   var seenValuedFlags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
    for (; i < args.Length; i++) {
     string flag = args[i];
     if (!flag.StartsWith("--", StringComparison.Ordinal)) {
@@ -71,6 +76,9 @@ namespace AGDNS {
     }
     if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal)) {
      throw new ArgumentException("Missing value for " + flag);
+    }
+    if (!seenValuedFlags.Add(flag)) {
+     throw new ArgumentException("Duplicate option: " + flag);
     }
     string val = args[i + 1];
     switch (flag.ToLowerInvariant()) {
@@ -103,7 +111,7 @@ namespace AGDNS {
       break;
      case "--patcher-test-root":
 #if !TESTS
-      if (cmd != "--patcher-scan" && cmd != "--patcher-dry-run") {
+      if (cmd != "--patcher-scan" && cmd != "--patcher-status" && cmd != "--patcher-dry-run") {
        throw new ArgumentException("TEST_STAND_NOT_IN_RELEASE: --patcher-test-root mutation requires test build.");
       }
 #endif
@@ -122,6 +130,21 @@ namespace AGDNS {
       }
       hasNotAfter = true;
       break;
+     case "--plan-sha256":
+      if (cmd != "--patcher-elevated-apply" && cmd != "--patcher-elevated-restore") {
+       throw new ArgumentException("--plan-sha256 is only supported on elevated patcher worker commands.");
+      }
+      if (!Regex.IsMatch(val, "^[a-fA-F0-9]{64}$")) throw new ArgumentException("Invalid --plan-sha256.");
+      hasPlanSha = true;
+      break;
+     case "--owner-sid":
+      if (cmd != "--patcher-elevated-apply" && cmd != "--patcher-elevated-restore") {
+       throw new ArgumentException("--owner-sid is only supported on elevated patcher worker commands.");
+      }
+      try { _ = new System.Security.Principal.SecurityIdentifier(val); }
+      catch { throw new ArgumentException("Invalid --owner-sid."); }
+      hasOwnerSid = true;
+      break;
      default:
       throw new ArgumentException("Unknown patcher option: " + flag);
     }
@@ -138,8 +161,8 @@ namespace AGDNS {
     throw new ArgumentException("--patcher-apply requires --rule <id>.");
    }
    if (cmd == "--patcher-elevated-apply" || cmd == "--patcher-elevated-restore") {
-    if (!hasOpId || !hasNotAfter) {
-     throw new ArgumentException(cmd + " requires --operation-id and --not-after-ms.");
+    if (!hasOpId || !hasNotAfter || !hasPlanSha || !hasOwnerSid) {
+     throw new ArgumentException(cmd + " requires --operation-id, --not-after-ms, --plan-sha256, and --owner-sid.");
     }
     if (cmd == "--patcher-elevated-apply" && !hasRule) {
      throw new ArgumentException("--patcher-elevated-apply requires --rule <id>.");
@@ -175,8 +198,18 @@ namespace AGDNS {
     }
 
     bool includeHost = string.IsNullOrWhiteSpace(testRoot);
+    ResolvedPatcherPaths? cliIso = null;
+    if (!includeHost) {
+     var resolvedIso = PatcherIsolation.Resolve(testRoot, vaultRoot, pendingRoot, null, includeHostPaths: false, allowElevation: false, targetPathForVault: null, callerUserProfileOverride: null);
+     if (!string.IsNullOrWhiteSpace(targetPath)) {
+      targetPath = PatcherIsolation.ValidateTargetOverride(resolvedIso, targetPath);
+     }
+     vaultRoot = resolvedIso.VaultRoot;
+     pendingRoot = resolvedIso.PendingRoot;
+     cliIso = resolvedIso;
+    }
 
-    if (cmd == "--patcher-scan") {
+    if (cmd == "--patcher-scan" || cmd == "--patcher-status") {
      PatchTargetId scanTargetId = default;
      bool hasSingleTarget = args.Length > 1 && !args[1].StartsWith("--", StringComparison.Ordinal) && PatchTargetCatalog.TryParseId(args[1], out scanTargetId);
      if (hasSingleTarget) {
@@ -184,11 +217,13 @@ namespace AGDNS {
        FixtureRoot = testRoot,
        VaultRoot = vaultRoot,
        PendingRoot = pendingRoot,
+       ReceiptRoot = cliIso?.ReceiptRoot,
        IncludeHostPaths = includeHost,
        Catalog = catalog,
        TargetPathOverride = targetPath
       });
-      Console.WriteLine(JsonSerializer.Serialize(single, PatcherJson.Options));
+      object singlePayload = cmd == "--patcher-status" ? ToStatusSummary(single) : single;
+      Console.WriteLine(JsonSerializer.Serialize(singlePayload, PatcherJson.Options));
       exitCode = 0;
       return true;
      }
@@ -198,7 +233,7 @@ namespace AGDNS {
      if (!string.IsNullOrWhiteSpace(targetPath)) {
       var inferred = new Dictionary<PatchTargetId, string>();
       foreach (var desc in PatchTargetCatalog.All) {
-       if (PatchScanner.ResolveUserTargetPath(desc.Id, targetPath, out string resolved, out _)) {
+       if (PatchScanner.ResolveUserTargetPath(desc.Id, targetPath, cliIso?.FixtureRoot, out string resolved, out _)) {
         inferred[desc.Id] = resolved;
        }
       }
@@ -211,12 +246,14 @@ namespace AGDNS {
       FixtureRoot = testRoot,
       VaultRoot = vaultRoot,
       PendingRoot = pendingRoot,
+      ReceiptRoot = cliIso?.ReceiptRoot,
       IncludeHostPaths = includeHost,
       Catalog = catalog,
       TargetPathOverride = globalTargetOverride,
       TargetPathOverrides = scanOverrides
      });
-     Console.WriteLine(JsonSerializer.Serialize(statuses, PatcherJson.Options));
+     object listPayload = cmd == "--patcher-status" ? statuses.Select(ToStatusSummary).ToArray() : statuses;
+     Console.WriteLine(JsonSerializer.Serialize(listPayload, PatcherJson.Options));
      exitCode = 0;
      return true;
     }
@@ -226,12 +263,13 @@ namespace AGDNS {
      FixtureRoot = testRoot,
      VaultRoot = vaultRoot,
      PendingRoot = pendingRoot,
+     ReceiptRoot = cliIso?.ReceiptRoot,
      IncludeHostPaths = includeHost,
-     AllowElevation = string.IsNullOrWhiteSpace(testRoot),
+     AllowElevation = includeHost,
      Catalog = catalog,
      TargetPathOverride = targetPath,
-     SyncAdditionalCopies = syncCopies,
-     CallerUserProfileOverride = callerProfile
+     SyncAdditionalCopies = includeHost && syncCopies,
+     CallerUserProfileOverride = includeHost ? callerProfile : null
     };
 
     if (cmd == "--patcher-dry-run") {
@@ -279,6 +317,8 @@ namespace AGDNS {
   ) {
    string opId = GetOption(args, "--operation-id");
    long notAfterMs = long.Parse(GetOption(args, "--not-after-ms"), System.Globalization.CultureInfo.InvariantCulture);
+   string planSha256 = GetOption(args, "--plan-sha256");
+   string ownerSid = GetOption(args, "--owner-sid");
    string action = cmd == "--patcher-elevated-apply" ? "patcher-apply" : "patcher-restore";
    var journal = new PatchJournal(options.VaultRoot);
 
@@ -291,7 +331,7 @@ namespace AGDNS {
    var prior = PatcherPendingLatch.Inspect(options.PendingRoot, journal.ReceiptsDirectory, omitId: opId, targetId: targetId);
    if (prior == PatcherPendingLatch.LatchState.Busy ||
        (prior == PatcherPendingLatch.LatchState.Unresolved && action != "patcher-restore")) {
-    using var refusedSession = PatcherPendingLatch.ReceiptSession.Begin(opId, action, journal, options.PendingRoot);
+    using var refusedSession = PatcherPendingLatch.ReceiptSession.Begin(opId, action, journal, options.PendingRoot, targetId: targetId);
     var refused = PatchExecutor.Fail(
      targetId, PatchState.RecoveryNeeded,
      prior == PatcherPendingLatch.LatchState.Busy ? PatcherCodes.PendingOperationInProgress : PatcherCodes.PendingOperationUnresolved,
@@ -302,7 +342,7 @@ namespace AGDNS {
     return 1;
    }
 
-   using var session = PatcherPendingLatch.ReceiptSession.Begin(opId, action, journal, options.PendingRoot);
+   using var session = PatcherPendingLatch.ReceiptSession.Begin(opId, action, journal, options.PendingRoot, targetId: targetId);
    if (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() > notAfterMs) {
     var expired = PatchExecutor.Fail(targetId, PatchState.Unpatched, PatcherCodes.ElevationExpired,
      L.T("Срок подтверждения UAC истёк; изменения не выполнялись."), null, ruleId, null);
@@ -311,8 +351,32 @@ namespace AGDNS {
     return 1;
    }
 
+   PatchApprovedPlan approvedPlan;
+   try {
+    approvedPlan = PatcherApprovedPlanStore.LoadAndVerify(
+     opId,
+     action,
+     targetId,
+     notAfterMs,
+     planSha256,
+     ownerSid,
+     options.SyncAdditionalCopies,
+     options.GetTargetPathOverride(targetId),
+     options.CallerUserProfileOverride,
+     options.PendingRoot
+    );
+   } catch (PatcherException ex) {
+    var rejected = PatchExecutor.Fail(targetId, PatchState.StaleAfterUpdate, ex.Code, ex.Message, options.GetTargetPathOverride(targetId), ruleId, null);
+    session.Finish(1, rejected);
+    Console.WriteLine(JsonSerializer.Serialize(rejected, PatcherJson.Options));
+    return 1;
+   }
+
+   session.BindApprovedPlan(approvedPlan, planSha256);
    options.ReceiptRoot = journal.ReceiptsDirectory;
    options.AdmittedReceipt = session;
+   options.ExpectedCopyPlan = PatcherApprovedPlanStore.ToExpectedCopyPlan(approvedPlan);
+   options.RequireApprovedPlan = true;
    PatchOperationResult result;
    try {
     result = action == "patcher-apply"
@@ -348,5 +412,65 @@ namespace AGDNS {
    }
    return null;
   }
+
+  sealed record PatcherStatusSummary(
+   PatchTargetId TargetId,
+   string DisplayName,
+   string InstallId,
+   string EffectiveOrigin,
+   PatchState State,
+   string StateLabel,
+   string Severity,
+   string TargetPath,
+   string ActiveRuleId,
+   string Version,
+   string VersionSource,
+   string CurrentSha256,
+   string Architecture,
+   PatchSignatureState SignatureState,
+   bool HasVaultBackup,
+   PatchExternalBackupState ExternalBackupState,
+   bool CanApply,
+   bool CanRestore,
+   bool CanDryRun,
+   bool CanInspect,
+   bool CanSyncCopies,
+   bool RequiresElevation,
+   bool UpdatedSinceLastPatch,
+   bool IsCustomPath,
+   string ReasonCode,
+   string Message,
+   ImmutableArray<PatchCopyStatus> AdditionalCopies
+  );
+
+  static PatcherStatusSummary ToStatusSummary(PatchTargetStatus s) => new PatcherStatusSummary(
+   s.TargetId,
+   s.DisplayName,
+   s.InstallId,
+   s.EffectiveOrigin,
+   s.State,
+   s.StateLabel,
+   PatcherMessages.StatusSeverity(s).ToString(),
+   s.TargetPath,
+   s.ActiveRuleId,
+   s.Version,
+   s.VersionSource,
+   s.CurrentSha256,
+   s.Architecture,
+   s.SignatureState,
+   s.HasVaultBackup,
+   s.ExternalBackupState,
+   s.CanApply,
+   s.CanRestore,
+   s.CanDryRun,
+   s.CanInspect,
+   s.CanSyncCopies,
+   s.RequiresElevation,
+   s.UpdatedSinceLastPatch,
+   s.IsCustomPath,
+   s.ReasonCode,
+   s.Message,
+   s.AdditionalCopies
+  );
  }
 }

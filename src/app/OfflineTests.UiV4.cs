@@ -177,6 +177,13 @@ namespace AGDNS {
    var stField=typeof(MainForm).GetField("settings",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic);
    var stVal=(AppSettings)stField.GetValue(form);
    Check(PumpUntil(()=>done,2000)&&calls==1&&form.BridgeActive&&form.CurrentProfileId==activeId&&form.BenchRowSelected(activeId)&&stVal.Profile==activeId,"profile choice: failed or cancelled switch on active bridge reverts profile selection and persisted setting");
+   stVal.Profile=targetId; // A background status read can select the live profile silently.
+   var delayed=new TaskCompletionSource<bool>();
+   form.ApplyProfileHook=async()=>{await delayed.Task;form.ShowFailureForTest("UAC_CANCELLED");};
+   form.ClickBenchRowForTest(targetId);form.ApplyInspectedBenchRowForTest();
+   Check(!form.BenchForTest.Rows.Any(r=>r.Id==targetId&&r.ActiveOnBridge),"pending profile is not on the bridge");
+   delayed.SetResult(true);Application.DoEvents();
+   Check(form.CurrentProfileId==activeId&&stVal.Profile==activeId&&form.BenchApplyEnabledForTest,"asynchronous refusal restores live profile and enables retry despite stale settings");
   }
 
   // 1. autostart in the window
@@ -397,7 +404,7 @@ namespace AGDNS {
        "IMP-13 F-009/F-016: CodeTable EN translation complete for "+codeInfo.Code);
      }
      var cat=ProfileCatalog.BuiltIn;
-     Check(cat.Profiles.Length==17,"IMP-13 F-029: profiles.json retains all 17 security-audited catalog entries");
+     Check(cat.Profiles.Length==11,"IMP-13 F-029: profiles.json retains 11 clean active catalog entries (CF Gateway P30, duplicate mirrors P18/P26/P28, and timed-out doh.dagami.ru-2053 P15 retired)");
      foreach(var prof in cat.Profiles){
       string nEn=prof.NoteFor(true);
       Check(!string.IsNullOrWhiteSpace(nEn)&&!Cyr.IsMatch(nEn),
@@ -506,10 +513,18 @@ namespace AGDNS {
        form.TogglePatchPathForTest();Application.DoEvents();
       }
      }
+     var matched=UiSurfaceCheck.PatchCaptureMatchedStates();
+     var cards=new List<Rectangle[]>();
+     for(int i=0;i<matched.Length;i++){
+      form.SmokePatchTarget(i,false,matched);
+      cards.Add(form.PatchCards);
+     }
+     Check(cards.All(rects=>rects.SequenceEqual(cards[0])),"patch: linked CLI and single-rule targets keep identical card bounds en="+en);
      string longPath=@"C:\Users\a-very-long-user-name\AppData\Local\Programs\Antigravity IDE (2599) - custom folder\resources\app\out\main.js";
      var longStates=new[]{new PatchTargetStatus(PatchTargetId.AntigravityIde,"Antigravity IDE",PatchState.IncompatibleVersion,"",longPath,"2.10.0-long-build-2026.12","Fixture",new string('B',64),12897485,false,false,false,null,PatcherCodes.NoVerifiedRuleForBuild,null,null,System.Collections.Immutable.ImmutableArray<PatchRuleSummary>.Empty,Architecture:"JS")};
      form.SelectTab(2);form.SmokePatchTarget(1,false,longStates);form.TogglePatchPathForTest();Application.DoEvents();
      var longProbs=form.PatchLayoutProblemsForTest();
+     Check(form.PatchCards.All(r=>r.X==cards[0][0].X&&r.Width==cards[0][0].Width),"patch: scrolling long details preserves page gutters en="+en);
      Check(longProbs.Count==0&&form.PatchPathTextForTest.EndsWith(@"\main.js")&&(form.PatchPathTextForTest==longPath||form.PatchPathTextForTest.Contains("…"))&&form.PatchPathTipForTest==longPath,"O4-03 patch layout: long path/version fits expanded (compact text, full path in tooltip) en="+en+(longProbs.Count==0?"":" — "+string.Join("; ",longProbs)));
     }
     form.ApplyLanguage(false);Application.DoEvents();
@@ -1476,10 +1491,10 @@ namespace AGDNS {
        "U4-SWITCH: Info tab offers Switch to stable link cleanly with zero layout issues ("+string.Join("; ",swProbs)+")");
      }
 
-     // Channel-switch race: stale in-flight stable check result is discarded after switching to beta
+     // Local features must not change in-flight stable update checks
      {
       var gate=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-      string slowStableJson=@"{""tag_name"":""v1.2.4.9"",""html_url"":""https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.4.9"",""draft"":false,""prerelease"":false,""assets"":[]}";
+      string slowStableJson=@"{""tag_name"":""v1.2.9.9"",""html_url"":""https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.9.9"",""draft"":false,""prerelease"":false,""assets"":[]}";
       using(var hRace=new FakeUpdateHandler(async(req,ct)=>{
        await gate.Task.WaitAsync(ct);
        return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=new System.Net.Http.StringContent(slowStableJson)};
@@ -1487,14 +1502,14 @@ namespace AGDNS {
        form.UpdateCheckHandlerForTest=hRace;
        var staleTask=form.TriggerUpdateCheckForTestAsync(isManual:true);
        Application.DoEvents();
-       form.SelectUpdateChannelForTest(1); // switches to beta & cancels stale stable check
+       form.OpenBetaForTest();form.BetaFeaturesToggleForTest.Checked=true;
        Application.DoEvents();
        gate.TrySetResult(true);
        try{PumpTask(staleTask);}catch{}
        Application.DoEvents();
        form.UpdateCheckHandlerForTest=null;
-       Check(form.SettingsChannelForTest==UpdateChecker.ChannelBeta&&!form.UpdateStatusTextForTest.Contains("1.2.4.9"),
-        "U4-RACE: switching channel during an in-flight update check cancels and discards stale results (status="+form.UpdateStatusTextForTest+")");
+       Check(form.SettingsChannelForTest==UpdateChecker.ChannelStable&&form.UpdateStatusTextForTest.Contains("1.2.9.9"),
+        "U4-RACE: local features preserve an in-flight stable check (status="+form.UpdateStatusTextForTest+")");
       }
      }
     }finally{
@@ -1512,25 +1527,29 @@ namespace AGDNS {
     try{
      foreach(bool en in new[]{false,true}){
       L.En=en;
+      // Finalized 1.2.5 release date must match the ReleaseNotesFormatter constants.
+      string relDate=AppChangelog.ReleaseDate;
+      Check(relDate==(en?"2026-12-25":"25.12.2026"),
+       "B1: 1.2.5 changelog shows release date (en="+en+", got='"+relDate+"')");
       Check(!forbiddenRx.IsMatch(AppChangelog.CurrentSummary()),"U5/U6: AppChangelog.CurrentSummary contains no forbidden words (en="+en+")");
       foreach(var blk in AppChangelog.CurrentBlocks()){
        Check(!forbiddenRx.IsMatch(blk.Text),"U5/U6: AppChangelog block contains no forbidden words (en="+en+")");
       }
-      var betaAvailable=new UpdateCheckResult{
+      var available=new UpdateCheckResult{
        State=UpdateState.UpdateAvailable,
        CurrentVersion="1.2.4.2",
-       LatestVersion="1.2.4.3-beta.1",
-       ReleaseName="AGDNS 1.2.4.3-beta.1",
-       ReleaseNotes="### Что нового\n- Автообновление в один клик\n- Канал бета-обновлений",
-       ReleaseUrl="https://github.com/narechiyaprincess/AGDNS-beta/releases/tag/v1.2.4.3-beta.1",
-       AssetName="AGDNS-1.2.4.3-beta.1-win-x64.zip",
-       AssetUrl="https://github.com/narechiyaprincess/AGDNS-beta/releases/download/v1.2.4.3-beta.1/AGDNS-1.2.4.3-beta.1-win-x64.zip",
+       LatestVersion="1.2.6",
+       ReleaseName="AGDNS 1.2.6",
+       ReleaseNotes="### Что нового\n- Автообновление в один клик\n- Локальные бета-функции",
+       ReleaseUrl="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.6",
+       AssetName="AGDNS-1.2.6-win-x64.zip",
+       AssetUrl="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.2.6/AGDNS-1.2.6-win-x64.zip",
        ChecksumAssetName="SHA256SUMS.txt",
-       ChecksumAssetUrl="https://github.com/narechiyaprincess/AGDNS-beta/releases/download/v1.2.4.3-beta.1/SHA256SUMS.txt",
-       Channel=UpdateChecker.ChannelBeta,
-       IsPrerelease=true
+       ChecksumAssetUrl="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.2.6/SHA256SUMS.txt",
+       Channel=UpdateChecker.ChannelStable,
+       IsPrerelease=false
       };
-      using(var dlg=new UpdateDetailsDialog(betaAvailable,allowInstall:true)){
+      using(var dlg=new UpdateDetailsDialog(available,allowInstall:true)){
        dlg.Show();Application.DoEvents();
        foreach(Control c in dlg.Controls){
         if(!string.IsNullOrEmpty(c.Text))Check(!forbiddenRx.IsMatch(c.Text),"U6: UpdateDetailsDialog control text has no forbidden words (en="+en+")");
@@ -1540,28 +1559,31 @@ namespace AGDNS {
       using var form=new MainForm(true);
       form.Show();Application.DoEvents();
       form.ApplyLanguage(en);
-      form.SetUpdateStateForTest(betaAvailable);Application.DoEvents();
-      Check(form.UpdateBannerForTest.Visible&&form.UpdateBannerForTest.BetaBadgeForTest.Visible&&form.NavUpdateDotForTest,
-       "U2: UpdateBanner + BETA badge + nav dot shown on Bridge tab when CanSelfUpdate (en="+en+")");
+      form.SetUpdateStateForTest(new UpdateCheckResult{State=UpdateState.UpdateAvailable,LatestVersion="1.2.7-beta.1",Channel=UpdateChecker.ChannelBeta,IsPrerelease=true,AssetUrl=available.AssetUrl,AssetName=available.AssetName});
+      Application.DoEvents();
+      Check(!form.UpdateBannerForTest.Visible&&!form.NavUpdateDotForTest,"U2: no beta update is advertised");
+      form.SetUpdateStateForTest(available);Application.DoEvents();
+      Check(!form.UpdateBannerForTest.Visible&&form.NavUpdateDotForTest,
+       "U2: available stable update shows pulsing Info nav dot without obstructing working tabs (en="+en+")");
       form.SelectTab(4);Application.DoEvents();
       Check(!form.UpdateBannerForTest.Visible&&!form.UpdateOpenLinkVisibleForTest&&form.UpdateInstallLinkVisibleForTest,
        "U2: Info tab uses its dedicated Updates card without duplicate banner or competing GitHub link (en="+en+")");
       form.SelectTab(0);Application.DoEvents();
 
-      // Dismiss hides banner while preserving Info nav dot; newer version restores banner
+      // Dismiss preserves Info nav dot; banner stays hidden on non-Info tabs until an install actually starts
       form.DismissUpdateBannerForTest();Application.DoEvents();
-      Check(!form.UpdateBannerForTest.Visible&&form.NavUpdateDotForTest,"U2: dismissing UpdateBanner hides banner but preserves Info tab dot (en="+en+")");
-      var newerBeta=new UpdateCheckResult{
-       State=UpdateState.UpdateAvailable,CurrentVersion="1.2.4.2",LatestVersion="1.2.4.3-beta.2",
-       ReleaseUrl="https://github.com/narechiyaprincess/AGDNS-beta/releases/tag/v1.2.4.3-beta.2",
-       AssetName="AGDNS-1.2.4.3-beta.2-win-x64.zip",
-       AssetUrl="https://github.com/narechiyaprincess/AGDNS-beta/releases/download/v1.2.4.3-beta.2/AGDNS-1.2.4.3-beta.2-win-x64.zip",
+      Check(!form.UpdateBannerForTest.Visible&&form.NavUpdateDotForTest,"U2: dismissing preserves Info tab dot and keeps working tabs uncluttered (en="+en+")");
+      var newerStable=new UpdateCheckResult{
+       State=UpdateState.UpdateAvailable,CurrentVersion="1.2.4.2",LatestVersion="1.2.7",
+       ReleaseUrl="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.7",
+       AssetName="AGDNS-1.2.7-win-x64.zip",
+       AssetUrl="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.2.7/AGDNS-1.2.7-win-x64.zip",
        ChecksumAssetName="SHA256SUMS.txt",
-       ChecksumAssetUrl="https://github.com/narechiyaprincess/AGDNS-beta/releases/download/v1.2.4.3-beta.2/SHA256SUMS.txt",
-       Channel=UpdateChecker.ChannelBeta,IsPrerelease=true
+       ChecksumAssetUrl="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/download/v1.2.7/SHA256SUMS.txt",
+       Channel=UpdateChecker.ChannelStable,IsPrerelease=false
       };
-      form.SetUpdateStateForTest(newerBeta);Application.DoEvents();
-      Check(form.UpdateBannerForTest.Visible,"U2: newer version restores previously dismissed UpdateBanner (en="+en+")");
+      form.SetUpdateStateForTest(newerStable);Application.DoEvents();
+      Check(!form.UpdateBannerForTest.Visible&&form.NavUpdateDotForTest,"U2: newer available version shows Info nav dot without intruding on Bridge tab (en="+en+")");
 
       // Forbidden words scan on Info, Settings, and UpdateBanner
       foreach(int tab in new[]{3,4}){
@@ -1571,24 +1593,23 @@ namespace AGDNS {
        }
       }
 
-      // DPI matrix 96..192 with UpdateBanner visible on non-Info tabs in both available and installing states
+      // DPI matrix 96..192: non-Info tabs stay clean when merely UpdateAvailable; UpdateBanner shows cleanly while installing
       foreach(int dpi in new[]{96,120,144,168,192}){
        UiSurfaceCheck.ChangeDpi(form,dpi);
-       form.SetUpdateStateForTest(newerBeta);Application.DoEvents();
+       form.SetUpdateStateForTest(newerStable);Application.DoEvents();
        foreach(int tab in new[]{0,3}){
         form.SelectTab(tab);Application.DoEvents();
-        var banProbs=form.UpdateBannerForTest.LayoutProblemsForTest();
-        Check(form.UpdateBannerForTest.Visible&&banProbs.Count==0&&form.UpdateBannerForTest.Bottom<=form.NavControl.Top,
-         "U6 DPI "+dpi+" en="+en+" tab="+tab+": UpdateBanner (available) clean"+(banProbs.Count==0?"":" — "+string.Join("; ",banProbs)));
+        Check(!form.UpdateBannerForTest.Visible&&form.NavUpdateDotForTest,
+         "U6 DPI "+dpi+" en="+en+" tab="+tab+": non-Info tab uncluttered while UpdateAvailable");
        }
        var setProbs=form.SettingsLayoutProblemsForTest();
-       Check(setProbs.Length==0,"U6 DPI "+dpi+" en="+en+": Settings clean with UpdateBanner ("+string.Join("; ",setProbs)+")");
+       Check(setProbs.Length==0,"U6 DPI "+dpi+" en="+en+": Settings clean without banner obstruction ("+string.Join("; ",setProbs)+")");
        form.SelectTab(4);Application.DoEvents();
        var infoProbs=form.InfoLayoutProblems();
-       Check(!form.UpdateBannerForTest.Visible&&infoProbs.Count==0,"U6 DPI "+dpi+" en="+en+": Info tab clean without duplicate UpdateBanner ("+string.Join("; ",infoProbs)+")");
+       Check(!form.UpdateBannerForTest.Visible&&infoProbs.Count==0,"U6 DPI "+dpi+" en="+en+": Info tab clean with dedicated Updates card ("+string.Join("; ",infoProbs)+")");
 
        form.SelectTab(0);Application.DoEvents();
-       form.SetUpdateInstallingForTest(L.F("Скачивание {0}%…",42),"1.2.4.3-beta.2 · 42%",0.42f);Application.DoEvents();
+       form.SetUpdateInstallingForTest(L.F("Скачивание {0}%…",42),"1.2.7 · 42%",0.42f);Application.DoEvents();
        var instProbs=form.UpdateBannerForTest.LayoutProblemsForTest();
        Check(form.UpdateBannerForTest.Visible&&form.UpdateBannerForTest.ProgressBarForTest.Visible&&form.UpdateBannerForTest.CancelButtonForTest.Visible&&instProbs.Count==0&&form.UpdateBannerForTest.Bottom<=form.NavControl.Top,
         "U6 DPI "+dpi+" en="+en+": UpdateBanner (installing) clean"+(instProbs.Count==0?"":" — "+string.Join("; ",instProbs)));
@@ -1658,10 +1679,10 @@ namespace AGDNS {
      var bt=form.BenchForTest;
      int primaryCount=ProfileCatalog.BuiltIn.Profiles.Count(p=>!p.Reserve);
      int reserveCount=ProfileCatalog.BuiltIn.Profiles.Count(p=>p.Reserve);
-     Check(primaryCount==7&&reserveCount==10,"DNS pool: 7 primary + 10 reserve profiles in catalog en="+en);
-     Check(!bt.ReserveExpanded&&bt.HasReserve&&bt.DisplayRows.Length==primaryCount&&bt.Rows.Count(r=>r.Reserve)==reserveCount,"BenchTable: reserve pool starts collapsed showing 7 primary rows with 10 reserve ready en="+en);
+     Check(primaryCount==5&&reserveCount==6,"DNS pool: 5 primary + 6 reserve profiles in catalog en="+en);
+     Check(!bt.ReserveExpanded&&bt.HasReserve&&bt.DisplayRows.Length==primaryCount&&bt.Rows.Count(r=>r.Reserve)==reserveCount,"BenchTable: reserve pool starts collapsed showing 5 primary rows with 6 reserve ready en="+en);
      bt.ReserveExpanded=true;Application.DoEvents();
-     Check(bt.ReserveExpanded&&bt.DisplayRows.Length==primaryCount+reserveCount,"BenchTable: reserve pool expands cleanly to all 17 profiles en="+en);
+     Check(bt.ReserveExpanded&&bt.DisplayRows.Length==primaryCount+reserveCount,"BenchTable: reserve pool expands cleanly to all 11 profiles en="+en);
      bt.ReserveExpanded=false;Application.DoEvents();
      Check(!bt.ReserveExpanded&&bt.DisplayRows.Length==primaryCount,"BenchTable: reserve pool collapses cleanly back to primary pool en="+en);
     }
@@ -1682,7 +1703,7 @@ namespace AGDNS {
      // E02: checking must not duplicate title and subtitle
      form.SmokeState("checking");
      Check(!string.IsNullOrWhiteSpace(form.SubText)&&form.StatusText!=form.SubText&&form.TrayStateForTest==TrayState.Yellow,"T1 E02 checking subtitle differs from title and tray is transitional Yellow en="+en);
-     // E03 / A01: active (verified via connect/health) & active-checked are Green with concise tooltip; active-unchecked is NOT falsely green on hero and NOT yellow in tray; active-uncertain is Yellow/Amber
+     // E03 / A01: active (verified via connect/health) & active-checked are Green with concise tooltip; active-unchecked is NOT green on hero and yellow in tray; active-uncertain is Yellow/Amber
      form.SmokeState("active");
      Check(form.TrayStateForTest==TrayState.Green&&form.StatusInkForTest==Theme.Green&&form.TrayTexts[5]==(en?"AGDNS — Connected":"AGDNS — Подключён"),"T1 A01 normal connected active is Green in UI and tray en="+en);
      form.SmokeState("active-checked");
@@ -1690,7 +1711,7 @@ namespace AGDNS {
      var chkInk=form.StatusInkForTest;var chkTray=form.TrayStateForTest;
      bool chkReady=form.ServiceReadyForTest;
      form.SmokeState("active-unchecked");
-     Check(chkTray==TrayState.Green&&form.TrayStateForTest==TrayState.Green&&!form.SubText.Contains("Без проверки")&&!form.SubText.Contains("Unchecked"),"T1 A01 active-unchecked avoids yellow tray and stuck Unchecked text en="+en+" (chk="+chkTray+", unchk="+form.TrayStateForTest+", ready="+chkReady+")");
+     Check(chkTray==TrayState.Green&&form.TrayStateForTest==TrayState.Yellow&&!form.SubText.Contains("Без проверки")&&!form.SubText.Contains("Unchecked"),"T1 A01 active-unchecked requires a caution tray until proof exists and avoids stuck Unchecked text en="+en+" (chk="+chkTray+", unchk="+form.TrayStateForTest+", ready="+chkReady+")");
      Check(chkInk==Theme.Green&&form.StatusInkForTest!=Theme.Green&&chkSub!=form.SubText,"T1 E03 active-checked ink Green vs active-unchecked non-Green hero en="+en);
      form.SmokeState("active-uncertain");
      Check(form.TrayStateForTest==TrayState.Yellow&&form.StatusInkForTest==Theme.Amber,"T1 E03 uncertain/timeout check is Amber/Yellow en="+en);

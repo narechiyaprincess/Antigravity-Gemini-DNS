@@ -18,7 +18,7 @@ namespace AGDNS {
      try{Pump(form.MutationEntryForTest("fixture-unsupported"));}catch(InvalidOperationException e){refused=e.Message.Contains("mutation hook");}
      Check(refused,"mutation boundary: default smoke admission refuses before the live action path");
      bool silentChecked=false;form.CanRepairSilently=()=>{silentChecked=true;return false;};
-     var repair=form.AutoRepairAsync(new HealthReport{Code="fixture"});Pump(repair);
+     var repair=form.AutoRepairAsync(new HealthReport{Kind=HealthKind.Drift,Code="fixture",CanFix=false,Utc=DateTime.UtcNow});Pump(repair);
      Check(!repair.Result&&!silentChecked,"mutation boundary: default smoke auto-repair is refused before privilege checks");
      int mutations=0;string action=null;bool repairFlag=false;
      var completion=new TaskCompletionSource<bool>();

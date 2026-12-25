@@ -241,7 +241,7 @@ namespace AGDNS {
     var tls=await Task.WhenAll(tlsTasks);
     var nameOk=all.Where((ip,i)=>tls[i].Ok).ToArray();
     Candidate[] candidates=nameOk.Length>0?await Within(t=>net.DohCandidates(nameOk,template,t),tok,Left(sw,options),new Candidate[0],notes,"DoH check",late,net is LiveBootstrapNet):new Candidate[0];
-    var pinned=candidates.Where(c=>c.DohValidated).Select(c=>c.Server).ToArray();
+    var pinned=candidates.Where(c=>c.DohValidated&&!c.ProxyRefused).Select(c=>c.Server).ToArray();
     bool admissionIncomplete=cross.Any(c=>c.Code=="NETWORK_ADMISSION_TIMEOUT")||tls.Any(t=>t.Error=="NETWORK_ADMISSION_TIMEOUT")||candidates.Any(c=>(c.Probes??Array.Empty<Reply>()).Any(p=>p.Code=="NETWORK_ADMISSION_TIMEOUT")||(c.TargetTls!=null&&c.TargetTls.Values.Any(t=>t=="NETWORK_ADMISSION_TIMEOUT")));
     if(admissionIncomplete)notes.Add("Some checks could not start because the local network worker queue was busy.");
     if(nameOk.Length>0&&pinned.Length==0&&!tok.IsCancellationRequested&&!admissionIncomplete)notes.Add("TLS on the provider name succeeded, but DoH for both Google domains did not validate; nothing to pin.");

@@ -10,17 +10,20 @@ namespace AGDNS {
 
  internal sealed class NavBar:Surface{
   public const int InfoIndex=4;
-  public static readonly string[] Glyphs={"\uE7E8","\uE916","\uE90F","\uE713","\uE946"};
   public static readonly IconKind[] TabIcons={IconKind.Power,IconKind.Stopwatch,IconKind.Wrench,IconKind.Sliders,IconKind.Info};
   public static readonly string[] Labels={"Мост","Замер","Патч","Настройки","Инфо"};
   public static int Count=>Labels.Length;
   int sel;public event EventHandler SelectedChanged;
-  bool updateDot,pulseRunning,windowActive=true;
+  bool updateDot,pulseRunning,windowActive=true,tipShowingInfo;
+  string updateTipText="";
+  readonly ToolTip navTip=Theme.CreateToolTip(7000);
   long lastPulseTick;
   [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public bool UpdateAvailable{get=>updateDot;set{if(updateDot!=value){updateDot=value;if(sel==InfoIndex)AccessibleName=value?L.T("Инфо, есть обновление"):L.T(Labels[InfoIndex]);SyncPulse();Invalidate();}}}
+  [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public string UpdateTooltipText{get=>updateTipText;set{string next=value??"";if(!string.Equals(updateTipText,next,StringComparison.Ordinal)){updateTipText=next;if(tipShowingInfo&&string.IsNullOrEmpty(next)){try{navTip.Hide(this);}catch{}tipShowingInfo=false;}}}}
   [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public int Selected{get=>sel;set{if(value>=0&&value<Count&&sel!=value){sel=value;selA.To(value);AccessibleName=(value==InfoIndex&&updateDot)?L.T("Инфо, есть обновление"):L.T(Labels[value]);SelectedChanged?.Invoke(this,EventArgs.Empty);}}}
   int hot=-1,pressed=-1;
   readonly Anim selA;readonly Anim[] hoverAs;
+  readonly float[] hoverAlphaBuf=new float[Count];
   public NavBar(){
    Cursor=Cursors.Hand;AccessibleRole=AccessibleRole.PageTabList;AccessibleName=L.T(Labels[0]);
    selA=new Anim(this,0f,160);
@@ -28,7 +31,7 @@ namespace AGDNS {
    for(int i=0;i<Count;i++)hoverAs[i]=new Anim(this,0f,Theme.HoverMs);
    Motion.Changed+=OnMotionChanged;
   }
-  protected override void Dispose(bool disposing){if(disposing)Motion.Changed-=OnMotionChanged;base.Dispose(disposing);}
+  protected override void Dispose(bool disposing){if(disposing){Motion.Changed-=OnMotionChanged;navTip.Dispose();}base.Dispose(disposing);}
   void OnMotionChanged(bool _)=>SyncPulse();
   internal void SetWindowActive(bool active){if(windowActive!=active){windowActive=active;SyncPulse();}}
   bool ShouldPulse=>updateDot&&Motion.Enabled&&Visible&&windowActive&&FindForm()?.Visible!=false&&FindForm()?.WindowState!=FormWindowState.Minimized;
@@ -46,8 +49,8 @@ namespace AGDNS {
    return true;
   }
   protected override void OnVisibleChanged(EventArgs e){base.OnVisibleChanged(e);SyncPulse();}
-  protected override void OnMouseMove(MouseEventArgs e){base.OnMouseMove(e);int next=CellAt(e.X,Width);if(hot!=next){if(hot>=0&&hot<Count)hoverAs[hot].To(0f);hot=next;if(hot>=0&&hot<Count)hoverAs[hot].To(1f);Invalidate();}}
-  protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);if(hot>=0&&hot<Count)hoverAs[hot].To(0f);hot=-1;Invalidate();}
+  protected override void OnMouseMove(MouseEventArgs e){base.OnMouseMove(e);int next=CellAt(e.X,Width);if(hot!=next){if(hot>=0&&hot<Count)hoverAs[hot].To(0f);hot=next;if(hot>=0&&hot<Count)hoverAs[hot].To(1f);if(hot==InfoIndex&&updateDot&&!string.IsNullOrEmpty(updateTipText)){tipShowingInfo=true;navTip.SetToolTip(this,updateTipText);}else if(tipShowingInfo){tipShowingInfo=false;navTip.SetToolTip(this,null);}Invalidate();}}
+  protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);if(hot>=0&&hot<Count)hoverAs[hot].To(0f);hot=-1;if(tipShowingInfo){tipShowingInfo=false;navTip.SetToolTip(this,null);}Invalidate();}
   protected override void OnMouseDown(MouseEventArgs e){base.OnMouseDown(e);if(e.Button==MouseButtons.Left){hot=pressed=CellAt(e.X,Width);Invalidate();}}
   protected override void OnMouseUp(MouseEventArgs e){base.OnMouseUp(e);pressed=-1;Invalidate();}
   protected override void OnMouseCaptureChanged(EventArgs e){base.OnMouseCaptureChanged(e);pressed=-1;Invalidate();}
@@ -77,10 +80,9 @@ namespace AGDNS {
    public override void DoDefaultAction(){if(owner.Enabled)owner.Selected=index;}
   }
   protected override void OnPaint(PaintEventArgs e){
-   var alphas=new float[Count];
-   for(int i=0;i<Count;i++)alphas[i]=hoverAs[i].Value;
+   for(int i=0;i<Count;i++)hoverAlphaBuf[i]=hoverAs[i].Value;
    float dotPulse=updateDot&&Motion.Enabled?(0.55f+0.45f*(0.5f+0.5f*(float)Math.Sin(Stopwatch.GetTimestamp()*Math.PI*2/Stopwatch.Frequency/1.6))):1f;
-   Paint(e.Graphics,Width,Height,K,selA.Value,updateDot,hot,pressed,alphas,dotPulse);
+   Paint(e.Graphics,Width,Height,K,selA.Value,updateDot,hot,pressed,hoverAlphaBuf,dotPulse);
    e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
    if(Focused&&ShowFocusCues){
     var r=Pill(sel,Width,Height,K,Count);
@@ -129,7 +131,7 @@ namespace AGDNS {
    float barW=Math.Min(activeRect.Width*0.44f,22*k),barH=2*k;
    var barRect=new RectangleF(activeRect.X+(activeRect.Width-barW)/2f,activeRect.Y,barW,barH);
    using(var bp=Theme.Round(barRect,barH/2f))using(var bb=new SolidBrush(Theme.Accent))g.FillPath(bb,bp);
-   var lfNorm=Theme.CachedPaintFont(7.5f,k);var lfBold=Theme.CachedPaintFont(7.5f,k,true);
+   var lfNorm=Theme.CachedPaintFont(Theme.MicroPt,k);var lfBold=Theme.CachedPaintFont(Theme.MicroPt,k,true);
    {
     const TextFormatFlags f=TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding|TextFormatFlags.SingleLine|TextFormatFlags.NoClipping;
     float iconSz=16*k,gap=4*k;

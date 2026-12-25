@@ -47,7 +47,7 @@ Assert-Condition ($ui -notmatch 'class BridgeRows' -and $mf -notmatch 'BridgeRow
 Assert-Condition ($mf -match 'profileSelect\.Detail=PingDetail' -and $mf -match 'MeasureProfilesAsync' -and $mf -match 'SemaphoreSlim\(3\)' -and $ui -match 'DropDownOpening') 'T13_C02' 'The ping sits in the profile field and in every row of the list; the list is measured in the background, three at a time' 'R-UIV4'
 $mp = Get-Block $mf 'async Task MeasureProfilesAsync\(bool force\)\{.*?\n  \}'
 $reads = Get-Src 'ReadOnlyUiServices.cs'
-$profileRead = Get-Block $reads 'public Task<SpeedResult> MeasureProfileAsync\(.*?\n  \}\);'
+$profileRead = Get-Block $reads 'public Task<SpeedResult> MeasureProfileAsync\(.*?\n  \}(?:,token)?\);'
 Assert-Condition ($mp -notmatch 'Elevate|Engine\(|Mutate|SetValue|Registry' -and $mp -match 'readUi\.MeasureProfileAsync' -and $mp -match 'readUi\.OpenProfileMeasurementSession' -and $profileRead -match 'BridgeSpeed\.MeasureAsync' -and $profileRead -notmatch 'Elevate|Engine\(|Mutate|SetValue|Registry|OpenSession') 'T13_C03' 'The profile batch owns one read-only session and its live measurement uses only DoH/TLS, no engine, UAC or registry' 'R-UIV4'
 
 # D: browser screen
@@ -66,7 +66,8 @@ Assert-Condition ($nav -match 'internal static Rectangle Pill\(' -and $nav -matc
 # The connect/disconnect path settles the screen from the status the operation itself returned: no engine start for a
 # status, and a status read only in the error branch (Windows may already have changed).
 $as = Get-Src 'MainForm.Assisted.cs'
-$catchAt = $as.IndexOf('}catch(Exception e)when(!(e is OperationCanceledException)')
+$catchAt = $as.IndexOf('}catch(OperationCanceledException)')
+if ($catchAt -lt 0) { $catchAt = $as.IndexOf('}catch(Exception e)when(!(e is OperationCanceledException)') }
 $beforeCatch = if ($catchAt -gt 0) { $as.Substring(0, $catchAt) } else { '' }
 $afterCatch = if ($catchAt -gt 0) { $as.Substring($catchAt) } else { '' }
 Assert-Condition ($catchAt -gt 0 -and $beforeCatch -notmatch 'RefreshStatus|Engine\("status"' -and $afterCatch -match '_=RefreshStatus\(\)' -and $as -match 'Settle\(JsonSerializer\.Serialize\(new\{State=status\.GetProperty\("State"\)\.GetString\(\),Status=status' -and $as -match 'checksPassed=outcome\.Outcome==AssistedOutcome\.NativeVerified') 'T13_G01' 'Connect and disconnect settle the screen from the status the operation returned; a status read happens only after a failure (S3-B)' 'R-UIV4'

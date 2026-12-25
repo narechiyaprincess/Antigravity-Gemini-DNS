@@ -9,7 +9,9 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
 
 namespace AGDNS {
  public sealed class PatchScanOptions {
@@ -207,7 +209,7 @@ namespace AGDNS {
    if (!versionOk) {
     string verCode = string.IsNullOrWhiteSpace(detectedVersion) ? PatcherCodes.UnknownVersion : PatcherCodes.VersionMismatch;
     if (string.IsNullOrWhiteSpace(detectedVersion) && byteEval.SignatureMatched && !byteEval.IsAlreadyPatched) {
-     verNote = L.T("Сигнатура найдена, но версия файла не определена (применение заблокировано политикой проверки версии).");
+     verNote = L.T("Сигнатура участков найдена, но версию файла определить не удалось. Применение отключено: проверьте версию приложения или обновите AGDNS.");
     }
     return new RuleEvaluation(
      rule,
@@ -362,7 +364,7 @@ namespace AGDNS {
    if (unpatchedSiteHits == 0 && patchedSiteHits == applicableLogicalSites.Count) {
     return new RuleEvaluation(rule, true, true, false, PatcherCodes.AlreadyPatched,
      L.T("Изменение файла патчем подтверждено; доступ аккаунта не проверяется."),
-     ImmutableArray<PatchEditAction>.Empty, data, ImmutableArray<PatchDiffHunk>.Empty, SiteDiagnostics: diagsImmutable);
+     ImmutableArray<PatchEditAction>.Empty, computePredictedBytes ? data : null, ImmutableArray<PatchDiffHunk>.Empty, SiteDiagnostics: diagsImmutable);
    }
 
    if (unpatchedSiteHits == 0 && patchedSiteHits > 0) {
@@ -533,7 +535,7 @@ namespace AGDNS {
    if (unpatchedCount == 0 && patchedCount == rule.TextReplacements.Length) {
     return new RuleEvaluation(rule, true, true, false, PatcherCodes.AlreadyPatched,
      L.T("Изменение файла патчем подтверждено; доступ аккаунта не проверяется."),
-     ImmutableArray<PatchEditAction>.Empty, data, ImmutableArray<PatchDiffHunk>.Empty, SiteDiagnostics: textDiagsImmutable);
+     ImmutableArray<PatchEditAction>.Empty, computePredictedBytes ? data : null, ImmutableArray<PatchDiffHunk>.Empty, SiteDiagnostics: textDiagsImmutable);
    }
 
    if (unpatchedCount == 0 && patchedCount > 0) {
@@ -557,27 +559,35 @@ namespace AGDNS {
     }
    }
 
-   var sb = new StringBuilder(text.Length);
    var hunks = new List<PatchDiffHunk>();
-   int cursor = 0;
-   foreach (var edit in textEdits) {
-    sb.Append(text, cursor, edit.CharOffset - cursor);
-    sb.Append(edit.Replace);
-    long byteOffset = (hasBom ? 3 : 0) + Encoding.UTF8.GetByteCount(text, 0, edit.CharOffset);
-    int byteLen = Encoding.UTF8.GetByteCount(edit.Search);
-    hunks.Add(new PatchDiffHunk(edit.SiteId, byteOffset, byteLen, TruncatePreview(edit.Search), TruncatePreview(edit.Replace)));
-    cursor = edit.CharOffset + edit.Search.Length;
-   }
-   sb.Append(text, cursor, text.Length - cursor);
+   byte[] predicted = null;
+   if (computePredictedBytes) {
+    var sb = new StringBuilder(text.Length);
+    int cursor = 0;
+    foreach (var edit in textEdits) {
+     sb.Append(text, cursor, edit.CharOffset - cursor);
+     sb.Append(edit.Replace);
+     long byteOffset = (hasBom ? 3 : 0) + Encoding.UTF8.GetByteCount(text, 0, edit.CharOffset);
+     int byteLen = Encoding.UTF8.GetByteCount(edit.Search);
+     hunks.Add(new PatchDiffHunk(edit.SiteId, byteOffset, byteLen, TruncatePreview(edit.Search), TruncatePreview(edit.Replace)));
+     cursor = edit.CharOffset + edit.Search.Length;
+    }
+    sb.Append(text, cursor, text.Length - cursor);
 
-   byte[] bodyBytes = new UTF8Encoding(false).GetBytes(sb.ToString());
-   byte[] predicted;
-   if (hasBom) {
-    predicted = new byte[3 + bodyBytes.Length];
-    predicted[0] = 0xEF; predicted[1] = 0xBB; predicted[2] = 0xBF;
-    Buffer.BlockCopy(bodyBytes, 0, predicted, 3, bodyBytes.Length);
+    byte[] bodyBytes = new UTF8Encoding(false).GetBytes(sb.ToString());
+    if (hasBom) {
+     predicted = new byte[3 + bodyBytes.Length];
+     predicted[0] = 0xEF; predicted[1] = 0xBB; predicted[2] = 0xBF;
+     Buffer.BlockCopy(bodyBytes, 0, predicted, 3, bodyBytes.Length);
+    } else {
+     predicted = bodyBytes;
+    }
    } else {
-    predicted = bodyBytes;
+    foreach (var edit in textEdits) {
+     long byteOffset = (hasBom ? 3 : 0) + Encoding.UTF8.GetByteCount(text, 0, edit.CharOffset);
+     int byteLen = Encoding.UTF8.GetByteCount(edit.Search);
+     hunks.Add(new PatchDiffHunk(edit.SiteId, byteOffset, byteLen, TruncatePreview(edit.Search), TruncatePreview(edit.Replace)));
+    }
    }
 
    return new RuleEvaluation(
@@ -748,13 +758,26 @@ namespace AGDNS {
   }
 
   public static PatchTargetStatus ScanTarget(PatchTargetId targetId, PatchScanOptions options = null) =>
-   ScanTargetCore(targetId, options, inspectAdditionalCopies: true);
+   ScanTargetCore(targetId, options, inspectAdditionalCopies: true, out _);
+
+  internal static PatchTargetStatus ScanTargetWithBytes(PatchTargetId targetId, PatchScanOptions options, out byte[] targetBytes) =>
+   ScanTargetCore(targetId, options, inspectAdditionalCopies: true, out targetBytes);
 
   // O3-02: shallow listing only — discovery plus bounded version probes, never a deep byte scan
   // of the target binary. Entries carry identity/origin/version; patch state still requires the
   // deep ScanTarget proof, so a shallow row can never be mistaken for eligibility.
   public static ImmutableArray<PatchInventoryEntry> ShallowInventory(PatchScanOptions options = null) {
    options??=new PatchScanOptions();
+   ResolvedPatcherPaths iso;
+   try {
+    iso = PatcherIsolation.Resolve(
+     options.FixtureRoot, options.VaultRoot, options.PendingRoot, options.ReceiptRoot,
+     options.IncludeHostPaths, allowElevation: false, targetPathForVault: null,
+     options.CallerUserProfileOverride, allowMissingVaultForReadOnly: true);
+   } catch {
+    return ImmutableArray<PatchInventoryEntry>.Empty;
+   }
+   string allowVerRoot = iso.IsFixtureMode ? iso.FixtureRoot : null;
    var builder=ImmutableArray.CreateBuilder<PatchInventoryEntry>();
    foreach(var desc in PatchTargetCatalog.All) {
     options.CancellationToken.ThrowIfCancellationRequested();
@@ -763,13 +786,24 @@ namespace AGDNS {
      builder.Add(new PatchInventoryEntry(desc.Id,null,null,discovered.EffectiveOrigin,null,null,discovered.IsCustomPath,false));
      continue;
     }
-    builder.Add(new PatchInventoryEntry(desc.Id,discovered.Path,discovered.InstallId,discovered.EffectiveOrigin,discovered.Version,discovered.VersionSource,discovered.IsCustomPath,false));
+    string safePrimary;
+    try {
+     safePrimary = PatcherIsolation.ValidateResolvedTarget(iso, discovered.Path, allowMissingTail: false);
+    } catch {
+     builder.Add(new PatchInventoryEntry(desc.Id,null,null,discovered.EffectiveOrigin,null,null,discovered.IsCustomPath,false));
+     continue;
+    }
+    builder.Add(new PatchInventoryEntry(desc.Id,safePrimary,discovered.InstallId,discovered.EffectiveOrigin,discovered.Version,discovered.VersionSource,discovered.IsCustomPath,false));
     if(!discovered.AdditionalPaths.IsDefaultOrEmpty)
      foreach(var extra in discovered.AdditionalPaths) {
       options.CancellationToken.ThrowIfCancellationRequested();
       if(string.IsNullOrWhiteSpace(extra))continue;
-      var (v,vs)=DetectVersion(desc.Id,extra,null,null,skipLargeGoScan:true);
-      builder.Add(new PatchInventoryEntry(desc.Id,extra,PatchTargetCatalog.InstallIdFor(extra),!string.IsNullOrWhiteSpace(options.FixtureRoot)?"fixture":"discovery",v,vs,false,true));
+      string safeExtra;
+      try {
+       safeExtra = PatcherIsolation.ValidateResolvedTarget(iso, extra, allowMissingTail: false);
+      } catch { continue; }
+      var (v,vs)=DetectVersion(desc.Id,safeExtra,allowVerRoot,null,skipLargeGoScan:true);
+      builder.Add(new PatchInventoryEntry(desc.Id,safeExtra,PatchTargetCatalog.InstallIdFor(safeExtra),!string.IsNullOrWhiteSpace(options.FixtureRoot)?"fixture":"discovery",v,vs,false,true));
      }
    }
    return builder.ToImmutable();
@@ -808,14 +842,22 @@ namespace AGDNS {
    Program.IsAdmin();
 #endif
 
-  internal static bool IsVerifiedGooglePublisher(string filePath) {
+  static readonly System.Collections.Concurrent.ConcurrentDictionary<string,(PatchSignatureState State, string Detail, string Publisher, int HResult)> AuthenticodeVerifiedCache =
+   new(StringComparer.OrdinalIgnoreCase);
+
+  // Content-addressed cache for full Authenticode verification. WinVerifyTrust hashes the whole
+  // 230-300+ MiB binary (~1 s), so repeat scans of unchanged bytes reuse the exact result.
+  internal static (PatchSignatureState State, string Detail, string Publisher, int HResult) InspectAuthenticodeVerified(string filePath, string contentSha256) {
 #if TESTS
-   if (TrustedGoogleSigOverrideForTests != null) {
-    var ov = TrustedGoogleSigOverrideForTests(filePath);
-    return ov.Valid && string.Equals(ov.Publisher, "Google LLC", StringComparison.Ordinal);
-   }
+   if (TrustedGoogleSigOverrideForTests != null) return InspectAuthenticodeEffective(filePath);
 #endif
-   return IsSignedByTrustedGooglePublisher(filePath);
+   string key = string.IsNullOrWhiteSpace(contentSha256) ? null : contentSha256.Trim();
+   if (key == null) return InspectAuthenticodeEffective(filePath);
+   if (AuthenticodeVerifiedCache.TryGetValue(key, out var cached)) return cached;
+   var inspected = InspectAuthenticodeEffective(filePath);
+   if (AuthenticodeVerifiedCache.Count >= 64) AuthenticodeVerifiedCache.Clear();
+   AuthenticodeVerifiedCache[key] = inspected;
+   return inspected;
   }
 
   internal static (PatchSignatureState State, string Detail, string Publisher, int HResult) InspectAuthenticodeEffective(string filePath) {
@@ -838,78 +880,9 @@ namespace AGDNS {
    false;
 #endif
 
-  internal static bool CanUseAdminSignedGoogleCliFallback(
-   PatchTargetId targetId,
-   string filePath,
-   string effectiveVer,
-   bool includeHostPaths,
-   PatchSignatureState sigState
-  ) {
-   return targetId == PatchTargetId.CliAgy &&
-          string.IsNullOrWhiteSpace(effectiveVer) &&
-          (includeHostPaths || HasTrustedGoogleSigTestOverride) &&
-          !string.IsNullOrWhiteSpace(filePath) &&
-          sigState == PatchSignatureState.Valid &&
-          IsVerifiedGooglePublisher(filePath);
-  }
-
   static int RuleSiteCount(PatchRule rule) =>
    (rule.ByteSites.IsDefaultOrEmpty ? 0 : rule.ByteSites.Length) +
    (rule.TextReplacements.IsDefaultOrEmpty ? 0 : rule.TextReplacements.Length);
-
-  // Safe read-only fallback when AGDNS itself runs elevated (Program.IsAdmin() == true):
-  // never launches third-party agy.exe elevated, and admits ONLY when Authenticode is Valid + Google LLC
-  // and a unique built-in verified rule in the highest matching priority tier (primary -> fallback -> legacy,
-  // breaking intra-tier subset ties by strictly highest site count) matches cleanly with zero ambiguity or drift.
-  internal static RuleEvaluation TryEvaluateAdminSignedGoogleCli(
-   PatchTargetId targetId,
-   PatchRule requestedRule,
-   PatchRuleCatalog catalog,
-   string filePath,
-   byte[] targetBytes,
-   string effectiveVer,
-   bool includeHostPaths,
-   PatchSignatureState sigState,
-   bool computePredictedBytes,
-   MaskScanMemo maskMemo = null
-  ) {
-   if (!CanUseAdminSignedGoogleCliFallback(targetId, filePath, effectiveVer, includeHostPaths, sigState)) {
-    return null;
-   }
-   var builtInEvals = catalog.ForTarget(targetId)
-    .Where(r => r.IsBuiltIn)
-    .Select(r => PatchRuleEvaluator.EvaluateBytesOnly(r, targetBytes, computePredictedBytes: false, maskMemo: maskMemo))
-    .ToList();
-   if (builtInEvals.Any(e => e.IsAlreadyPatched)) {
-    return null;
-   }
-   var cleanMatches = builtInEvals.Where(e => e.Compatible && !e.IsAlreadyPatched && !e.IsPartial).ToList();
-   var primaryMatches = cleanMatches.Where(e => !e.Rule.IsFallback && !e.Rule.IsLegacySuperseded).ToList();
-   var fallbackMatches = cleanMatches.Where(e => e.Rule.IsFallback).ToList();
-   var legacyMatches = cleanMatches.Where(e => !e.Rule.IsFallback && e.Rule.IsLegacySuperseded).ToList();
-
-   List<RuleEvaluation> tierMatches = primaryMatches.Count > 0 ? primaryMatches
-    : fallbackMatches.Count > 0 ? fallbackMatches
-    : legacyMatches;
-   if (tierMatches.Count == 0) return null;
-   RuleEvaluation winner;
-   if (tierMatches.Count == 1) {
-    winner = tierMatches[0];
-   } else {
-    int maxSites = tierMatches.Max(e => RuleSiteCount(e.Rule));
-    var mostComplete = tierMatches.Where(e => RuleSiteCount(e.Rule) == maxSites).ToList();
-    if (mostComplete.Count != 1) return null;
-    winner = mostComplete[0];
-   }
-   if (requestedRule != null && !string.Equals(winner.Rule.Id, requestedRule.Id, StringComparison.Ordinal)) {
-    var explicitMatch = cleanMatches.FirstOrDefault(e => string.Equals(e.Rule.Id, requestedRule.Id, StringComparison.Ordinal));
-    if (explicitMatch == null) return null;
-    winner = explicitMatch;
-   }
-   return computePredictedBytes
-    ? PatchRuleEvaluator.EvaluateBytesOnly(winner.Rule, targetBytes, computePredictedBytes: true, maskMemo: maskMemo)
-    : winner;
-  }
 
   // Shared decision logic for both ScanTargetCoreUncached and TryBuildIdenticalTwinCopyStatus:
   // 1. A journal-recorded Patched install whose own rule no longer validates as AlreadyPatched (partial
@@ -1010,14 +983,30 @@ namespace AGDNS {
    PrimaryCopyScanReuse primaryReuse = null
   ) {
    if (additionalPaths.IsDefaultOrEmpty || additionalPaths.Length == 0) return ImmutableArray<PatchCopyStatus>.Empty;
+   ResolvedPatcherPaths iso;
+   try {
+    iso = PatcherIsolation.Resolve(
+     options.FixtureRoot, options.VaultRoot, options.PendingRoot, options.ReceiptRoot,
+     options.IncludeHostPaths, allowElevation: false, targetPathForVault: null,
+     options.CallerUserProfileOverride, allowMissingVaultForReadOnly: true);
+   } catch {
+    return ImmutableArray<PatchCopyStatus>.Empty;
+   }
    var catalog = options.Catalog ?? PatchRuleCatalog.BuiltIn;
    var list = ImmutableArray.CreateBuilder<PatchCopyStatus>(additionalPaths.Length);
    foreach (string extra in additionalPaths) {
     options.CancellationToken.ThrowIfCancellationRequested();
     if (string.IsNullOrWhiteSpace(extra)) continue;
     bool isIdeHub = IsIdeHubCliPath(targetId, extra);
+    string safeExtra;
     try {
-     if (primaryReuse != null && TryBuildIdenticalTwinCopyStatus(targetId, extra, options, primaryReuse, catalog, isIdeHub, out var fastCopy)) {
+     safeExtra = PatcherIsolation.ValidateResolvedTarget(iso, extra, allowMissingTail: false);
+    } catch {
+     list.Add(new PatchCopyStatus(extra, PatchState.IncompatibleVersion, null, CanApply: false, CanRestore: false, RequiresElevation: false, IsIdeHub: isIdeHub));
+     continue;
+    }
+    try {
+     if (primaryReuse != null && TryBuildIdenticalTwinCopyStatus(targetId, safeExtra, options, primaryReuse, catalog, isIdeHub, out var fastCopy)) {
       list.Add(fastCopy);
       continue;
      }
@@ -1028,16 +1017,16 @@ namespace AGDNS {
       ReceiptRoot = options.ReceiptRoot,
       IncludeHostPaths = options.IncludeHostPaths,
       Catalog = options.Catalog,
-      TargetPathOverride = extra,
+      TargetPathOverride = safeExtra,
       CallerUserProfileOverride = options.CallerUserProfileOverride,
       CancellationToken = options.CancellationToken
      };
-     var sub = ScanTargetCoreUncached(targetId, subOpts, inspectAdditionalCopies: false);
-     list.Add(new PatchCopyStatus(extra, sub.State, sub.Version, sub.CanApply, sub.CanRestore, sub.RequiresElevation, isIdeHub));
+     var sub = ScanTargetCoreUncached(targetId, subOpts, inspectAdditionalCopies: false, out _);
+     list.Add(new PatchCopyStatus(safeExtra, sub.State, sub.Version, sub.CanApply, sub.CanRestore, sub.RequiresElevation, isIdeHub));
     } catch (OperationCanceledException) {
      throw;
     } catch {
-     list.Add(new PatchCopyStatus(extra, PatchState.RecoveryNeeded, null, CanApply: false, CanRestore: false, RequiresElevation: false, IsIdeHub: isIdeHub));
+     list.Add(new PatchCopyStatus(safeExtra, PatchState.RecoveryNeeded, null, CanApply: false, CanRestore: false, RequiresElevation: false, IsIdeHub: isIdeHub));
     }
    }
    return list.ToImmutable();
@@ -1055,37 +1044,82 @@ namespace AGDNS {
    copyStatus = null;
    try {
     if (string.IsNullOrWhiteSpace(primaryReuse.Sha256) || primaryReuse.FileSize <= 0) return false;
-    string full = Path.GetFullPath(extraPath);
+    ResolvedPatcherPaths iso;
+    try {
+     iso = PatcherIsolation.Resolve(
+      options.FixtureRoot, options.VaultRoot, options.PendingRoot, options.ReceiptRoot,
+      options.IncludeHostPaths, allowElevation: false, targetPathForVault: null,
+      options.CallerUserProfileOverride, allowMissingVaultForReadOnly: true);
+    } catch {
+     return false;
+    }
+    string full;
+    try {
+     full = PatcherIsolation.ValidateResolvedTarget(iso, extraPath, allowMissingTail: false);
+    } catch {
+     return false;
+    }
     if (!File.Exists(full)) return false;
     var fi = new FileInfo(full);
     if (fi.Length != primaryReuse.FileSize) return false;
     string extraSha = PatcherNativeIo.ComputeSha256Safe(full);
     if (!string.Equals(extraSha, primaryReuse.Sha256, StringComparison.OrdinalIgnoreCase)) return false;
 
-    var (detectedExtraVer, _) = DetectVersion(targetId, full, null, null, skipLargeGoScan: true);
+    string allowVerRoot = iso.IsFixtureMode ? iso.FixtureRoot : null;
+    var (detectedExtraVer, _) = DetectVersion(targetId, full, allowVerRoot, null, skipLargeGoScan: true);
     if (!string.IsNullOrWhiteSpace(detectedExtraVer) &&
         !string.Equals(detectedExtraVer, primaryReuse.Version, StringComparison.OrdinalIgnoreCase)) {
      return false;
     }
     string effVer = !string.IsNullOrWhiteSpace(detectedExtraVer) ? detectedExtraVer : primaryReuse.Version;
-    if (string.IsNullOrWhiteSpace(detectedExtraVer) && !options.IncludeHostPaths && !string.IsNullOrWhiteSpace(primaryReuse.Version)) {
+    if (string.IsNullOrWhiteSpace(detectedExtraVer) && !iso.IncludeHostPaths && !string.IsNullOrWhiteSpace(primaryReuse.Version)) {
      // In isolated fixture tests, missing local agy.version.json must not borrow sibling version silently.
      return false;
     }
 
-    string effectiveVault = PatchJournal.ResolveEffectiveVaultRoot(options.VaultRoot, full, options.CallerUserProfileOverride);
-    var journal = new PatchJournal(effectiveVault);
-    var pendingState = PatcherPendingLatch.Inspect(options.PendingRoot, options.ReceiptRoot ?? journal.ReceiptsDirectory, targetId: targetId);
+    if (!iso.IsIsolatedMode) {
+     try {
+      iso = PatcherIsolation.Resolve(
+       options.FixtureRoot, options.VaultRoot, options.PendingRoot, options.ReceiptRoot,
+       options.IncludeHostPaths, allowElevation: false, targetPathForVault: full,
+       options.CallerUserProfileOverride, allowMissingVaultForReadOnly: true);
+     } catch {
+      return false;
+     }
+    }
+    PatchJournal journal = iso.VaultRoot != null ? new PatchJournal(iso.VaultRoot) : null;
+    var pendingState = iso.PendingRoot != null
+     ? PatcherPendingLatch.Inspect(iso.PendingRoot, iso.ReceiptRoot ?? journal?.ReceiptsDirectory, targetId: targetId)
+     : PatcherPendingLatch.LatchState.None;
     bool writable = PatcherNativeIo.CurrentUserCanWritePath(full);
     bool needsElevation = !writable;
     PatchJournalEntry entry = null;
     bool journalCorrupt = false;
-    try { entry = journal.FindEntryReadOnly(full); } catch { journalCorrupt = true; }
-    bool hasBackup = entry != null && journal.HasVerifiedBackup(entry.OrigHash);
+    if (journal != null) {
+     try { entry = journal.FindEntryReadOnly(full); } catch { journalCorrupt = true; }
+    }
+    bool hasBackup = journal != null && entry != null && journal.HasVerifiedBackup(entry.OrigHash);
 
     if (pendingState == PatcherPendingLatch.LatchState.Unresolved || journalCorrupt ||
         (entry != null && (entry.Phase == "Applying" || entry.Phase == "Restoring" || entry.Phase == "Failed"))) {
-     copyStatus = new PatchCopyStatus(extraPath, PatchState.RecoveryNeeded, effVer, CanApply: false, CanRestore: hasBackup, RequiresElevation: needsElevation, IsIdeHub: isIdeHub);
+     bool twinCanRestore = hasBackup;
+     if (!journalCorrupt && entry != null && (entry.Phase == "Applying" || entry.Phase == "Restoring" || entry.Phase == "Failed")) {
+      var twinRule = string.IsNullOrWhiteSpace(entry.RuleId) ? null : catalog.Find(entry.RuleId);
+      byte[] twinOrig = null;
+      byte[] twinCur = null;
+      if (hasBackup && twinRule != null && twinRule.Kind == PatchKind.BinaryFixedLength &&
+          !string.Equals(extraSha, entry.OrigHash, StringComparison.OrdinalIgnoreCase) &&
+          !string.Equals(extraSha, entry.PatchedHash, StringComparison.OrdinalIgnoreCase)) {
+       try { twinOrig = journal.ReadVerifiedBackup(entry.OrigHash); twinCur = PatcherNativeIo.ReadAllBytesSafe(full, out _); } catch { }
+      }
+      var elig = PatcherRestorePolicy.Evaluate(entry, full, extraSha, hasBackup, twinOrig, twinCur, twinRule);
+      if (elig == PatchRestoreEligibility.StaleExternalChange) {
+       copyStatus = new PatchCopyStatus(extraPath, PatchState.StaleAfterUpdate, effVer, CanApply: false, CanRestore: false, RequiresElevation: needsElevation, IsIdeHub: isIdeHub);
+       return true;
+      }
+      twinCanRestore = elig == PatchRestoreEligibility.AlreadyOriginal || elig == PatchRestoreEligibility.RestorePatched || elig == PatchRestoreEligibility.RestoreProvenPartial;
+     }
+     copyStatus = new PatchCopyStatus(extraPath, PatchState.RecoveryNeeded, effVer, CanApply: false, CanRestore: twinCanRestore, RequiresElevation: needsElevation, IsIdeHub: isIdeHub);
      return true;
     }
 
@@ -1097,7 +1131,9 @@ namespace AGDNS {
 
     if (entry != null && entry.Phase == "Patched") {
      if (string.Equals(extraSha, entry.PatchedHash, StringComparison.OrdinalIgnoreCase)) {
-      copyStatus = new PatchCopyStatus(extraPath, PatchState.Patched, effVer, CanApply: false, CanRestore: hasBackup, RequiresElevation: needsElevation, IsIdeHub: isIdeHub);
+      var twinRule = string.IsNullOrWhiteSpace(entry.RuleId) ? null : catalog.Find(entry.RuleId);
+      var twinState = twinRule != null && twinRule.IsFallback ? PatchState.PartialPatched : PatchState.Patched;
+      copyStatus = new PatchCopyStatus(extraPath, twinState, effVer, CanApply: false, CanRestore: hasBackup, RequiresElevation: needsElevation, IsIdeHub: isIdeHub);
       return true;
      }
      if (!string.Equals(extraSha, entry.OrigHash, StringComparison.OrdinalIgnoreCase)) {
@@ -1163,7 +1199,7 @@ namespace AGDNS {
      foreach(var t in r.TextReplacements)sb.Append(t.SiteId).Append('|').Append(t.SearchText).Append('|').Append(t.ReplaceText).Append('|').Append(t.PatchedMarker??"").Append('|').Append(t.PatchedMarkerRegex??"").Append(';');
     }
    }
-   using(var sha=System.Security.Cryptography.SHA256.Create())return Convert.ToHexString(sha.ComputeHash(Encoding.UTF8.GetBytes(sb.ToString()))).Substring(0,12).ToLowerInvariant();
+   return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString()))).Substring(0,12).ToLowerInvariant();
   }
 
   static string FileStamp(string path) {
@@ -1175,10 +1211,12 @@ namespace AGDNS {
    } catch { return "?"; }
   }
 
-  static string PendingDirStamp(string pendingRoot) {
+  static string PendingDirStamp(string pendingRoot, bool isIsolated) {
    try {
-    string root = string.IsNullOrWhiteSpace(pendingRoot) ? PatcherPendingLatch.DefaultPendingRoot : Path.GetFullPath(pendingRoot);
-    if (!Directory.Exists(root)) return "0";
+    string root = string.IsNullOrWhiteSpace(pendingRoot)
+     ? (isIsolated ? null : PatcherPendingLatch.DefaultPendingRoot)
+     : Path.GetFullPath(pendingRoot);
+    if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root)) return "0";
     var files = Directory.GetFiles(root, "patcher-pending-*.json");
     if (files.Length == 0) return "0";
     long maxTicks = 0;
@@ -1193,31 +1231,44 @@ namespace AGDNS {
    key = null;
    if (discovered == null || string.IsNullOrWhiteSpace(discovered.Path)) return false;
    try {
-    var fi = new FileInfo(discovered.Path);
+    var iso = PatcherIsolation.Resolve(
+     options.FixtureRoot, options.VaultRoot, options.PendingRoot, options.ReceiptRoot,
+     options.IncludeHostPaths, allowElevation: false, targetPathForVault: null,
+     options.CallerUserProfileOverride, allowMissingVaultForReadOnly: true);
+    string safeTarget = PatcherIsolation.ValidateResolvedTarget(iso, discovered.Path, allowMissingTail: false);
+    if (!iso.IsIsolatedMode) {
+     iso = PatcherIsolation.Resolve(
+      options.FixtureRoot, options.VaultRoot, options.PendingRoot, options.ReceiptRoot,
+      options.IncludeHostPaths, allowElevation: false, targetPathForVault: safeTarget,
+      options.CallerUserProfileOverride, allowMissingVaultForReadOnly: true);
+    }
+    var fi = new FileInfo(safeTarget);
     if (!fi.Exists) return false;
-    string effectiveVault = PatchJournal.ResolveEffectiveVaultRoot(options.VaultRoot, discovered.Path, options.CallerUserProfileOverride);
-    var journal = new PatchJournal(effectiveVault);
-    string journalStamp = FileStamp(journal.JournalPath);
+    var journal = iso.VaultRoot != null ? new PatchJournal(iso.VaultRoot) : null;
+    string journalStamp = journal != null ? FileStamp(journal.JournalPath) : "none";
     string backupStamp = "-";
-    try {
-     var entry = journal.FindEntryReadOnly(discovered.Path);
-     if (entry != null && !string.IsNullOrWhiteSpace(entry.OrigHash)) {
-      backupStamp = entry.Phase + ":" + FileStamp(journal.BackupPathFor(entry.OrigHash));
-     }
-    } catch { backupStamp = "err"; }
+    if (journal != null) {
+     try {
+      var entry = journal.FindEntryReadOnly(safeTarget);
+      if (entry != null && !string.IsNullOrWhiteSpace(entry.OrigHash)) {
+       backupStamp = entry.Phase + ":" + FileStamp(journal.BackupPathFor(entry.OrigHash));
+      }
+     } catch { backupStamp = "err"; }
+    }
 
     var sb = new StringBuilder(256);
     sb.Append(targetId).Append('|')
-      .Append(PatchTargetCatalog.InstallIdFor(discovered.Path)).Append('|')
+      .Append(PatchTargetCatalog.InstallIdFor(safeTarget)).Append('|')
       .Append(fi.Length).Append('|').Append(fi.LastWriteTimeUtc.Ticks).Append('|')
       .Append(CatalogEpoch(catalog, targetId)).Append('|')
       .Append(L.En ? "en" : "ru").Append('|')
       .Append(discovered.IsCustomPath ? "1" : "0").Append('|')
       .Append(discovered.Version ?? "").Append('|').Append(discovered.VersionSource ?? "").Append('|')
       .Append(EffectiveIsAdmin() ? "adm" : "usr").Append('|')
-      .Append(effectiveVault.ToLowerInvariant()).Append('|')
+      .Append((iso.VaultRoot ?? "").ToLowerInvariant()).Append('|')
+      .Append((iso.ReceiptRoot ?? "").ToLowerInvariant()).Append('|')
       .Append(journalStamp).Append('|').Append(backupStamp).Append('|')
-      .Append(PendingDirStamp(options.PendingRoot)).Append('|');
+      .Append(PendingDirStamp(iso.PendingRoot, iso.IsIsolatedMode)).Append('|');
 
     // External backup sidecars stamp
     string[] suffixes = PatchTargetCatalog.Get(targetId).IsElectronJs
@@ -1232,20 +1283,32 @@ namespace AGDNS {
     if (!discovered.AdditionalPaths.IsDefaultOrEmpty) {
      foreach (string extra in discovered.AdditionalPaths) {
       if (string.IsNullOrWhiteSpace(extra)) continue;
-      string extraVault = PatchJournal.ResolveEffectiveVaultRoot(options.VaultRoot, extra, options.CallerUserProfileOverride);
-      var extraJournal = new PatchJournal(extraVault);
-      sb.Append(PatchTargetCatalog.InstallIdFor(extra)).Append('=')
-        .Append(FileStamp(extra)).Append('@')
-        .Append(FileStamp(extraJournal.JournalPath)).Append(';');
+      string safeExtra;
+      try {
+       safeExtra = PatcherIsolation.ValidateResolvedTarget(iso, extra, allowMissingTail: false);
+      } catch {
+       return false;
+      }
+      string extraVault = iso.IsIsolatedMode
+       ? iso.VaultRoot
+       : PatchJournal.ResolveEffectiveVaultRoot(options.VaultRoot, safeExtra, options.CallerUserProfileOverride);
+      string extraJournalStamp = extraVault != null ? FileStamp(new PatchJournal(extraVault).JournalPath) : "none";
+      sb.Append(PatchTargetCatalog.InstallIdFor(safeExtra)).Append('=')
+        .Append(FileStamp(safeExtra)).Append('@')
+        .Append(extraJournalStamp).Append(';');
      }
     }
 
     // Twin agy.version.json manifest stamp when primary version came from or depends on host manifest
-    if (targetId == PatchTargetId.CliAgy && options.IncludeHostPaths) {
-     string up = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-     string la = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-     if (!string.IsNullOrWhiteSpace(up)) sb.Append("|gm:").Append(FileStamp(Path.Combine(up, ".gemini", "bin", "agy.version.json")));
-     if (!string.IsNullOrWhiteSpace(la)) sb.Append("|la:").Append(FileStamp(Path.Combine(la, "agy", "bin", "agy.version.json")));
+    if (targetId == PatchTargetId.CliAgy) {
+     string cliDir = Path.GetDirectoryName(safeTarget);
+     if (!string.IsNullOrWhiteSpace(cliDir)) sb.Append("|new:").Append(FileStamp(Path.Combine(cliDir, ".new")));
+     if (iso.IncludeHostPaths) {
+      string up = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+      string la = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+      if (!string.IsNullOrWhiteSpace(up)) sb.Append("|gm:").Append(FileStamp(Path.Combine(up, ".gemini", "bin", "agy.version.json")));
+      if (!string.IsNullOrWhiteSpace(la)) sb.Append("|la:").Append(FileStamp(Path.Combine(la, "agy", "bin", "agy.version.json")));
+     }
     }
 
     key = sb.ToString();
@@ -1255,35 +1318,55 @@ namespace AGDNS {
    }
   }
 
-  static PatchTargetStatus ScanTargetCore(PatchTargetId targetId, PatchScanOptions options, bool inspectAdditionalCopies) {
+  static PatchTargetStatus ScanTargetCore(PatchTargetId targetId, PatchScanOptions options, bool inspectAdditionalCopies, out byte[] targetBytes) {
+   targetBytes = null;
    options??=new PatchScanOptions();
    options.CancellationToken.ThrowIfCancellationRequested();
-   if(!options.AllowScanCache||!inspectAdditionalCopies)return ScanTargetCoreUncached(targetId,options,inspectAdditionalCopies);
+   if(!options.AllowScanCache||!inspectAdditionalCopies)return ScanTargetCoreUncached(targetId,options,inspectAdditionalCopies,out targetBytes);
    // UI hint only: keyed by install identity, size, write stamp, rule epoch, language, copies, vault/journal,
    // pending latch and external sidecars. Never authorizes a write (Executor proof scans run uncached).
    var catalog = options.Catalog ?? PatchRuleCatalog.BuiltIn;
    var discovered = DiscoverTarget(targetId, options, skipLargeGoScan: true);
    if (string.IsNullOrWhiteSpace(discovered.Path) || !TryBuildDeepScanCacheKey(targetId, discovered, options, catalog, out string key)) {
-    return ScanTargetCoreUncached(targetId, options, inspectAdditionalCopies, preDiscovered: discovered);
+    return ScanTargetCoreUncached(targetId, options, inspectAdditionalCopies, out targetBytes, preDiscovered: discovered);
    }
    if (DeepScanCache.TryGetValue(key, out var cached)) return cached;
-   var fresh = ScanTargetCoreUncached(targetId, options, inspectAdditionalCopies, preDiscovered: discovered);
+   var fresh = ScanTargetCoreUncached(targetId, options, inspectAdditionalCopies, out targetBytes, preDiscovered: discovered);
    if (DeepScanCache.Count >= 64) DeepScanCache.Clear();
    DeepScanCache[key] = fresh;
    return fresh;
   }
 
-  static PatchTargetStatus ScanTargetCoreUncached(PatchTargetId targetId, PatchScanOptions options, bool inspectAdditionalCopies, DiscoveredTarget preDiscovered = null) {
+  static PatchTargetStatus ScanTargetCoreUncached(PatchTargetId targetId, PatchScanOptions options, bool inspectAdditionalCopies, out byte[] targetBytesOut, DiscoveredTarget preDiscovered = null) {
+   targetBytesOut = null;
    options ??= new PatchScanOptions();
    options.CancellationToken.ThrowIfCancellationRequested();
    var desc = PatchTargetCatalog.Get(targetId);
    var catalog = options.Catalog ?? PatchRuleCatalog.BuiltIn;
    var discovered = preDiscovered ?? DiscoverTarget(targetId, options, skipLargeGoScan: true);
-   string effectiveVault = PatchJournal.ResolveEffectiveVaultRoot(options.VaultRoot, discovered.Path, options.CallerUserProfileOverride);
-   var journal = new PatchJournal(effectiveVault);
+   ResolvedPatcherPaths iso;
+   try {
+    iso = PatcherIsolation.Resolve(
+     options.FixtureRoot, options.VaultRoot, options.PendingRoot, options.ReceiptRoot,
+     options.IncludeHostPaths, allowElevation: false, targetPathForVault: discovered.Path,
+     options.CallerUserProfileOverride, allowMissingVaultForReadOnly: true);
+   } catch (PatcherException ex) {
+    return new PatchTargetStatus(
+     targetId, desc.DisplayName, PatchState.IncompatibleVersion, PatcherMessages.StateLabel(PatchState.IncompatibleVersion),
+     null, null, null, null, 0, false, false, false, null,
+     ex.Code, ex.Message, PatcherMessages.ServerLimitationNote,
+     ImmutableArray<PatchRuleSummary>.Empty,
+     AdditionalPaths: discovered.AdditionalPaths,
+     IsCustomPath: discovered.IsCustomPath,
+     AdditionalCopies: ImmutableArray<PatchCopyStatus>.Empty
+    );
+   }
+   PatchJournal journal = iso.VaultRoot != null ? new PatchJournal(iso.VaultRoot) : null;
 
    // Check patcher-specific pending elevation latch first (scoped to this target when recorded).
-   var pendingState = PatcherPendingLatch.Inspect(options.PendingRoot, options.ReceiptRoot ?? journal.ReceiptsDirectory, targetId: targetId);
+   var pendingState = iso.PendingRoot != null
+    ? PatcherPendingLatch.Inspect(iso.PendingRoot, iso.ReceiptRoot ?? journal?.ReceiptsDirectory, targetId: targetId)
+    : PatcherPendingLatch.LatchState.None;
 
    if (discovered.ReparseErrorPath != null) {
     var earlyCopies = inspectAdditionalCopies
@@ -1307,12 +1390,24 @@ namespace AGDNS {
      ? InspectAdditionalCopies(targetId, discovered.AdditionalPaths, options)
      : ImmutableArray<PatchCopyStatus>.Empty;
     var rules = catalog.ForTarget(targetId).Select(r => new PatchRuleSummary(r.Id, r.DisplayNameFor(L.En), r.DescriptionFor(L.En), false, PatcherMessages.StateLabel(PatchState.NotInstalled))).ToImmutableArray();
-    string msg = discovered.MissingCustomPath != null
-     ? L.F("Выбранный вручную файл не найден: {0}", discovered.MissingCustomPath)
+    string safeMissing = null;
+    if (!string.IsNullOrWhiteSpace(discovered.MissingCustomPath)) {
+     if (!iso.IsIsolatedMode) {
+      safeMissing = discovered.MissingCustomPath;
+     } else {
+      try {
+       safeMissing = PatcherIsolation.ValidateTargetOverride(iso, discovered.MissingCustomPath);
+      } catch {
+       safeMissing = null;
+      }
+     }
+    }
+    string msg = safeMissing != null
+     ? L.F("Выбранный вручную файл не найден: {0}", safeMissing)
      : L.F("{0} не найден в разрешённых папках установки.", desc.DisplayName);
     return new PatchTargetStatus(
      targetId, desc.DisplayName, PatchState.NotInstalled, PatcherMessages.StateLabel(PatchState.NotInstalled),
-     discovered.MissingCustomPath, null, null, null, 0, false, false, false, null,
+     safeMissing, null, null, null, 0, false, false, false, null,
      PatcherCodes.NotInstalled,
      msg,
      PatcherMessages.ServerLimitationNote,
@@ -1323,10 +1418,50 @@ namespace AGDNS {
     );
    }
 
+   string safeTargetPath;
+   try {
+    safeTargetPath = PatcherIsolation.ValidateResolvedTarget(iso, discovered.Path, allowMissingTail: false);
+   } catch (PatcherException ex) when (ex.Code == PatcherCodes.SymlinkOrReparseRejected) {
+    return new PatchTargetStatus(
+     targetId, desc.DisplayName, PatchState.IncompatibleVersion, PatcherMessages.StateLabel(PatchState.IncompatibleVersion),
+     null, discovered.Version, discovered.VersionSource, null, 0, false, false, false, null,
+     PatcherCodes.SymlinkOrReparseRejected,
+     L.F("Отклонён небезопасный файл (reparse point): {0}", discovered.Path),
+     PatcherMessages.ServerLimitationNote,
+     ImmutableArray<PatchRuleSummary>.Empty,
+     AdditionalPaths: discovered.AdditionalPaths,
+     IsCustomPath: discovered.IsCustomPath
+    );
+   } catch (PatcherException ex) {
+    return new PatchTargetStatus(
+     targetId, desc.DisplayName, PatchState.IncompatibleVersion, PatcherMessages.StateLabel(PatchState.IncompatibleVersion),
+     null, null, null, null, 0, false, false, false, null,
+     ex.Code,
+     ex.Message,
+     PatcherMessages.ServerLimitationNote,
+     ImmutableArray<PatchRuleSummary>.Empty,
+     AdditionalPaths: discovered.AdditionalPaths,
+     IsCustomPath: discovered.IsCustomPath
+    );
+   } catch (Exception ex) {
+    return new PatchTargetStatus(
+     targetId, desc.DisplayName, PatchState.RecoveryNeeded, PatcherMessages.StateLabel(PatchState.RecoveryNeeded),
+     null, null, null, null, 0, false, false, false, null,
+     PatcherCodes.ReadFailed,
+     ex.Message,
+     PatcherMessages.ServerLimitationNote,
+     ImmutableArray<PatchRuleSummary>.Empty,
+     AdditionalPaths: discovered.AdditionalPaths,
+     IsCustomPath: discovered.IsCustomPath
+    );
+   }
+   discovered = discovered with { Path = safeTargetPath };
+
    byte[] targetBytes;
    string currentSha;
    try {
     targetBytes = PatcherNativeIo.ReadAllBytesSafe(discovered.Path, out currentSha);
+    targetBytesOut = targetBytes;
    } catch (PatcherException ex) when (ex.Code == PatcherCodes.SymlinkOrReparseRejected) {
     return new PatchTargetStatus(
      targetId, desc.DisplayName, PatchState.IncompatibleVersion, PatcherMessages.StateLabel(PatchState.IncompatibleVersion),
@@ -1357,23 +1492,30 @@ namespace AGDNS {
 
    PatchJournalEntry entry = null;
    bool journalCorrupt = false;
-   try {
-    entry = journal.FindEntryReadOnly(discovered.Path);
-   } catch {
-    journalCorrupt = true;
+   if (journal != null) {
+    try {
+     entry = journal.FindEntryReadOnly(discovered.Path);
+    } catch {
+     journalCorrupt = true;
+    }
    }
 
-   bool hasBackup = entry != null && journal.HasVerifiedBackup(entry.OrigHash);
-   string vaultBackupSha = hasBackup ? entry.OrigHash : null;
+   bool hasBackup = false;
+   string vaultBackupSha = null;
 
    PatchSignatureState sigState = PatchSignatureState.NotApplicable;
    string sigDetail = desc.IsElectronJs ? "JS script (Authenticode N/A)" : null;
    string sigPublisher = null;
    int sigHr = 0;
    bool sigInspected = desc.IsElectronJs;
+   // Hashing a stale 240-325 MiB vault backup and running WinVerifyTrust on the target are
+   // independent of rule evaluation; run them while the byte masks are scanned.
+   Task<bool> verifiedBackupTask = (journal != null && entry != null && !string.IsNullOrWhiteSpace(entry.OrigHash))
+    ? Task.Run(() => journal.HasVerifiedBackup(entry.OrigHash))
+    : null;
+   Task<(PatchSignatureState State, string Detail, string Publisher, int HResult)> sigTask = null;
    if (!desc.IsElectronJs && inspectAdditionalCopies) {
-    (sigState, sigDetail, sigPublisher, sigHr) = InspectAuthenticodeEffective(discovered.Path);
-    sigInspected = true;
+    sigTask = Task.Run(() => InspectAuthenticodeVerified(discovered.Path, currentSha));
    }
 
    string effectiveVer = discovered.Version;
@@ -1385,8 +1527,8 @@ namespace AGDNS {
      effectiveVerSource = "GoBuildInfo";
     }
    }
-   if (string.IsNullOrWhiteSpace(effectiveVer) && targetId == PatchTargetId.CliAgy && options.IncludeHostPaths) {
-    string hostVer = TryReadTwinCliManifestVersion(discovered.Path, targetBytes, currentSha: currentSha, callerUserProfileOverride: options.CallerUserProfileOverride);
+   if (string.IsNullOrWhiteSpace(effectiveVer) && targetId == PatchTargetId.CliAgy && iso.IncludeHostPaths) {
+    string hostVer = TryReadTwinCliManifestVersion(discovered.Path, targetBytes, currentSha: currentSha, callerUserProfileOverride: iso.CallerUserProfileOverride);
     if (!string.IsNullOrWhiteSpace(hostVer)) {
      effectiveVer = hostVer;
      effectiveVerSource = "AgyVersionJson";
@@ -1403,13 +1545,17 @@ namespace AGDNS {
      effectiveVerSource = "PatchJournal";
     }
    }
-   if (string.IsNullOrWhiteSpace(effectiveVer) && targetId == PatchTargetId.CliAgy && (options.IncludeHostPaths || HasTrustedGoogleSigTestOverride)) {
+   if (string.IsNullOrWhiteSpace(effectiveVer) && targetId == PatchTargetId.CliAgy && (iso.IncludeHostPaths || HasTrustedGoogleSigTestOverride)) {
     if (!sigInspected) {
-     (sigState, sigDetail, sigPublisher, sigHr) = InspectAuthenticodeEffective(discovered.Path);
+     if (sigTask != null) {
+      (sigState, sigDetail, sigPublisher, sigHr) = sigTask.GetAwaiter().GetResult();
+     } else {
+      (sigState, sigDetail, sigPublisher, sigHr) = InspectAuthenticodeVerified(discovered.Path, currentSha);
+     }
      sigInspected = true;
     }
-    if (sigState == PatchSignatureState.Valid && !EffectiveIsAdmin() && options.IncludeHostPaths) {
-     string cliVer = TryReadSignedCliVersion(discovered.Path, sigState, targetBytes);
+    if (sigState == PatchSignatureState.Valid && iso.IncludeHostPaths) {
+     string cliVer = TryReadSignedCliVersion(discovered.Path, sigState, targetBytes, currentSha);
      if (!string.IsNullOrWhiteSpace(cliVer)) {
       effectiveVer = cliVer;
       effectiveVerSource = "SignedCliVersion";
@@ -1423,19 +1569,13 @@ namespace AGDNS {
     .Select(r => PatchRuleEvaluator.Evaluate(r, targetBytes, effectiveVer, computePredictedBytes: false, maskMemo: maskMemo))
     .ToList();
 
-   // Safe Admin-mode fallback: when running elevated, never execute agy.exe --version.
-   // If Authenticode is valid Google LLC and strictly one built-in rule's byte signatures match uniquely, admit it.
-   if (string.IsNullOrWhiteSpace(effectiveVer) && !evaluations.Any(e => e.IsAlreadyPatched || (e.Compatible && !e.IsPartial))) {
-    var adminSignedMatch = TryEvaluateAdminSignedGoogleCli(targetId, null, catalog, discovered.Path, targetBytes, effectiveVer, options.IncludeHostPaths, sigState, computePredictedBytes: false, maskMemo: maskMemo);
-    if (adminSignedMatch != null) {
-     for (int i = 0; i < evaluations.Count; i++) {
-      if (string.Equals(evaluations[i].Rule.Id, adminSignedMatch.Rule.Id, StringComparison.Ordinal)) {
-       evaluations[i] = adminSignedMatch;
-       break;
-      }
-     }
-     effectiveVerSource = "SignedGoogleFallback";
-    }
+   if (sigTask != null && !sigInspected) {
+    (sigState, sigDetail, sigPublisher, sigHr) = sigTask.GetAwaiter().GetResult();
+    sigInspected = true;
+   }
+   if (verifiedBackupTask != null) {
+    hasBackup = verifiedBackupTask.GetAwaiter().GetResult();
+    vaultBackupSha = hasBackup ? entry.OrigHash : null;
    }
 
    bool anySigMatched = evaluations.Any(e => e.SignatureMatched);
@@ -1457,15 +1597,64 @@ namespace AGDNS {
     ev.SiteDiagnostics
    )).ToImmutableArray();
 
-   // Unresolved patcher UAC latch or interrupted Applying/Restoring phase demands recovery first.
+   // Unresolved patcher UAC latch or interrupted Applying/Restoring/Failed phase demands recovery check first.
    if (pendingState == PatcherPendingLatch.LatchState.Unresolved || journalCorrupt ||
        (entry != null && (entry.Phase == "Applying" || entry.Phase == "Restoring" || entry.Phase == "Failed"))) {
+    string canonTarget = Path.GetFullPath(discovered.Path);
+    if (!journalCorrupt && entry != null && (entry.Phase == "Applying" || entry.Phase == "Restoring" || entry.Phase == "Failed")) {
+     var recRule = string.IsNullOrWhiteSpace(entry.RuleId) ? null : catalog.Find(entry.RuleId);
+     byte[] recOrig = null;
+     if (hasBackup && recRule != null && recRule.Kind == PatchKind.BinaryFixedLength &&
+         !string.Equals(currentSha, entry.OrigHash, StringComparison.OrdinalIgnoreCase) &&
+         !string.Equals(currentSha, entry.PatchedHash, StringComparison.OrdinalIgnoreCase)) {
+      try { recOrig = journal.ReadVerifiedBackup(entry.OrigHash); } catch { }
+     }
+     var elig = PatcherRestorePolicy.Evaluate(entry, canonTarget, currentSha, hasBackup, recOrig, targetBytes, recRule);
+     if (elig == PatchRestoreEligibility.StaleExternalChange) {
+      string staleMsg = L.F("Файл изменился после прерванной операции (старое правило {0}, версия {1}). Оригинал прошлой сборки валиден в хранилище AGDNS (SHA-256 {2}); путь: {3}. Старый файл не подставляется в новую сборку.",
+       entry.RuleId ?? "?", entry.Version ?? "?", entry.OrigHash, journal?.BackupPathFor(entry.OrigHash) ?? "");
+      staleMsg = AppendCliDiagnosticNotes(staleMsg, targetId, discovered.Path, effectiveVer, sigState);
+      if (pendingState == PatcherPendingLatch.LatchState.Unresolved) {
+       staleMsg += " " + L.T("Предыдущая операция патчера также не подтверждена; требуется ручная проверка.");
+      }
+      return new PatchTargetStatus(
+       targetId, desc.DisplayName, PatchState.StaleAfterUpdate, PatcherMessages.StateLabel(PatchState.StaleAfterUpdate),
+       discovered.Path, effectiveVer, effectiveVerSource, currentSha, targetBytes.LongLength,
+       writable, needsElevation, false, entry.RuleId,
+       PatcherCodes.StaleAfterUpdate, staleMsg,
+       PatcherMessages.ServerLimitationNote,
+       summaries, sigState, sigDetail, discovered.AdditionalPaths,
+       targetArch, anySigMatched, PatchExternalBackupState.None, null, null, discovered.IsCustomPath, true,
+       vaultBackupSha, entry.Version, sigPublisher, additionalCopies
+      );
+     }
+     bool partialAfterCrash = elig == PatchRestoreEligibility.RestorePatched || elig == PatchRestoreEligibility.RestoreProvenPartial;
+     bool effectiveCanHaveBackup = elig == PatchRestoreEligibility.AlreadyOriginal || partialAfterCrash;
+     string recoveryCode = pendingState == PatcherPendingLatch.LatchState.Unresolved
+       ? PatcherCodes.PendingOperationUnresolved
+       : (partialAfterCrash ? PatcherCodes.PartialPatchDetected : (entry.LastErrorCode ?? PatcherCodes.VaultCasMismatch));
+     string recoveryMsg = partialAfterCrash
+       ? L.T("Файл изменён частично после прерванной записи; восстановите частичный патч из проверенной резервной копии.")
+       : L.T("Прошлая операция патчера не завершена; используйте восстановление.");
+     return new PatchTargetStatus(
+      targetId, desc.DisplayName, PatchState.RecoveryNeeded, PatcherMessages.StateLabel(PatchState.RecoveryNeeded),
+      discovered.Path, effectiveVer, effectiveVerSource, currentSha, targetBytes.LongLength,
+      writable, needsElevation, effectiveCanHaveBackup, entry.RuleId,
+      recoveryCode, recoveryMsg,
+      PatcherMessages.ServerLimitationNote,
+      summaries, sigState, sigDetail, discovered.AdditionalPaths,
+      targetArch, anySigMatched, PatchExternalBackupState.None, null, effectiveCanHaveBackup ? vaultBackupSha : null, discovered.IsCustomPath,
+      SignaturePublisher: sigPublisher, AdditionalCopies: additionalCopies
+     );
+    }
+    string fallbackRecCode = pendingState == PatcherPendingLatch.LatchState.Unresolved
+      ? PatcherCodes.PendingOperationUnresolved
+      : (entry?.LastErrorCode ?? PatcherCodes.VaultCasMismatch);
     return new PatchTargetStatus(
      targetId, desc.DisplayName, PatchState.RecoveryNeeded, PatcherMessages.StateLabel(PatchState.RecoveryNeeded),
      discovered.Path, effectiveVer, effectiveVerSource, currentSha, targetBytes.LongLength,
      writable, needsElevation, hasBackup, entry?.RuleId,
-     pendingState == PatcherPendingLatch.LatchState.Unresolved ? PatcherCodes.PendingOperationUnresolved : (entry?.LastErrorCode ?? PatcherCodes.VaultCasMismatch),
-     L.T("Прошлая операция патчера не завершена; используйте восстановление."),
+     fallbackRecCode, L.T("Прошлая операция патчера не завершена; используйте восстановление."),
      PatcherMessages.ServerLimitationNote,
      summaries, sigState, sigDetail, discovered.AdditionalPaths,
      targetArch, anySigMatched, PatchExternalBackupState.None, null, vaultBackupSha, discovered.IsCustomPath,
@@ -1507,12 +1696,16 @@ namespace AGDNS {
       bool externallyPatchedNewBuild = evaluations.Any(e => e.IsAlreadyPatched);
       bool cleanUpdatedBuild = evaluations.Any(e => e.Compatible && !e.IsAlreadyPatched && !e.IsPartial);
       if (!externallyPatchedNewBuild && !cleanUpdatedBuild) {
+       string staleMsg = AppendCliDiagnosticNotes(
+        L.F("Файл изменился после установки патча (старое правило {0}, версия {1}). Оригинал прошлой сборки валиден в хранилище AGDNS (SHA-256 {2}); путь: {3}. Старый файл не подставляется в новую сборку. Скопируйте оригинал вручную из vault при необходимости или нажмите «Пересканировать сборку» для нового плана.",
+         entry.RuleId ?? "?", entry.Version ?? "?", entry.OrigHash, journal.BackupPathFor(entry.OrigHash)),
+        targetId, discovered.Path, effectiveVer, sigState);
        return new PatchTargetStatus(
         targetId, desc.DisplayName, PatchState.StaleAfterUpdate, PatcherMessages.StateLabel(PatchState.StaleAfterUpdate),
         discovered.Path, effectiveVer, effectiveVerSource, currentSha, targetBytes.LongLength,
         writable, needsElevation, false, entry.RuleId,
         PatcherCodes.StaleAfterUpdate,
-        L.T("Файл изменился после установки патча (вероятно, после обновления приложения). Откат заблокирован во избежание повреждения новой сборки."),
+        staleMsg,
         PatcherMessages.ServerLimitationNote,
         summaries, sigState, sigDetail, discovered.AdditionalPaths,
         targetArch, anySigMatched, PatchExternalBackupState.None, null, null, discovered.IsCustomPath, true,
@@ -1533,14 +1726,21 @@ namespace AGDNS {
        ? $"Invalidated by AGDNS patch (original: {effectivePublisher}, 0x80096010)"
        : "Invalidated by AGDNS patch (0x80096010)";
      }
-     string patchedMsg = hasBackup
-      ? L.T("Подтверждённый патч применён и проверен по SHA-256.")
-      : L.T("Патч применён, но резервная копия в хранилище AGDNS отсутствует — откат недоступен.");
+     var recordedRule = string.IsNullOrWhiteSpace(entry.RuleId) ? null : catalog.Find(entry.RuleId);
+     bool fallbackOnly = recordedRule != null && recordedRule.IsFallback;
+     string patchedMsg = fallbackOnly
+      ? (hasBackup
+        ? L.T("Применён только запасной патч переименования поля; основные кодовые гейты не подтверждены. Оригинал доступен для отката.")
+        : L.T("Применён только запасной патч переименования поля; основные кодовые гейты не подтверждены, резервная копия отсутствует."))
+      : (hasBackup
+        ? L.T("Подтверждённый патч применён и проверен по SHA-256.")
+        : L.T("Патч применён, но резервная копия в хранилище AGDNS отсутствует — откат недоступен."));
+     var appliedState = fallbackOnly ? PatchState.PartialPatched : PatchState.Patched;
      return new PatchTargetStatus(
-      targetId, desc.DisplayName, PatchState.Patched, PatcherMessages.StateLabel(PatchState.Patched),
+      targetId, desc.DisplayName, appliedState, PatcherMessages.StateLabel(appliedState),
       discovered.Path, effectiveVer, effectiveVerSource, currentSha, targetBytes.LongLength,
       writable, needsElevation, hasBackup, entry.RuleId,
-      PatcherCodes.AlreadyPatched,
+      fallbackOnly ? PatcherCodes.PartialPatchApplied : PatcherCodes.AlreadyPatched,
       patchedMsg,
       PatcherMessages.ServerLimitationNote,
       summaries, effectiveSigState, effectiveSigDetail, discovered.AdditionalPaths,
@@ -1548,6 +1748,14 @@ namespace AGDNS {
       SignaturePublisher: effectivePublisher, AdditionalCopies: additionalCopies
      );
     }
+   }
+
+   if (entry != null && entry.Phase == "Restored" &&
+       !string.Equals(currentSha, entry.OrigHash, StringComparison.OrdinalIgnoreCase)) {
+    staleVaultBackupSha = vaultBackupSha;
+    staleJournalVersion = entry.Version;
+    hasBackup = false;
+    vaultBackupSha = null;
    }
 
    var alreadyPatchedRule = evaluations.FirstOrDefault(e => e.IsAlreadyPatched);
@@ -1604,6 +1812,9 @@ namespace AGDNS {
    string reasonMsg = missingVersionOnly
     ? (anySigMatched ? (evaluations.FirstOrDefault()?.Note ?? PatcherMessages.NoVerifiedRuleMessage) : PatcherMessages.NoVerifiedRuleMessage)
     : (firstNonVersion?.Note ?? evaluations.FirstOrDefault()?.Note ?? PatcherMessages.NoVerifiedRuleMessage);
+   if (missingVersionOnly) {
+    reasonMsg = AppendCliDiagnosticNotes(reasonMsg, targetId, discovered.Path, effectiveVer, sigState);
+   }
    var (extStateInc, extPathInc, _) = InspectExternalBackup(targetId, discovered.Path, currentSha, PatchState.IncompatibleVersion, catalog);
    return new PatchTargetStatus(
     targetId, desc.DisplayName, PatchState.IncompatibleVersion, PatcherMessages.StateLabel(PatchState.IncompatibleVersion),
@@ -1654,10 +1865,17 @@ namespace AGDNS {
       ConsiderFallback(PatchExternalBackupState.StaleOrMismatched, cand, 2);
       continue;
      }
-     var evals = catalog.ForTarget(targetId).Select(r => PatchRuleEvaluator.EvaluateBytesOnly(r, bakBytes)).ToList();
-     if (currentState == PatchState.ExternalPatch || currentState == PatchState.Patched) {
-      if (evals.Any(ev => ev.Compatible && !ev.IsAlreadyPatched && ev.PredictedBytes != null &&
-                          string.Equals(PatcherNativeIo.Sha256Hex(ev.PredictedBytes), currentSha, StringComparison.OrdinalIgnoreCase))) {
+     bool needPredicted = currentState == PatchState.ExternalPatch || currentState == PatchState.Patched;
+     var maskMemo = new MaskScanMemo();
+     var evals = catalog.ForTarget(targetId).Select(r => PatchRuleEvaluator.EvaluateBytesOnly(r, bakBytes, computePredictedBytes: needPredicted && r.Kind == PatchKind.TextReplace, maskMemo: maskMemo)).ToList();
+     if (needPredicted) {
+      if (evals.Any(ev => {
+       if (!ev.Compatible || ev.IsAlreadyPatched) return false;
+       string predSha = ev.PredictedBytes != null
+        ? PatcherNativeIo.Sha256Hex(ev.PredictedBytes)
+        : PatchExecutor.ComputePatchedSha256(bakBytes, ev.Edits);
+       return string.Equals(predSha, currentSha, StringComparison.OrdinalIgnoreCase);
+      })) {
        return (PatchExternalBackupState.VerifiedOriginal, cand, bakBytes);
       }
       if (evals.Any(ev => ev.IsAlreadyPatched)) {
@@ -1684,7 +1902,10 @@ namespace AGDNS {
    return (bestState, bestPath, null);
   }
 
-  public static bool ResolveUserTargetPath(PatchTargetId targetId, string rawInput, out string resolvedPath, out string error) {
+  public static bool ResolveUserTargetPath(PatchTargetId targetId, string rawInput, out string resolvedPath, out string error) =>
+   ResolveUserTargetPath(targetId, rawInput, allowedRoot: null, out resolvedPath, out error);
+
+  internal static bool ResolveUserTargetPath(PatchTargetId targetId, string rawInput, string allowedRoot, out string resolvedPath, out string error) {
    resolvedPath = null;
    error = null;
    string cleaned = (rawInput ?? "").Trim().Trim('"', '\'');
@@ -1696,11 +1917,41 @@ namespace AGDNS {
     error = L.T("Сетевые (UNC) и служебные пути не поддерживаются.");
     return false;
    }
+   string canonAllowedRoot = null;
+   if (!string.IsNullOrWhiteSpace(allowedRoot)) {
+    if (PatcherIsolation.IsUncOrRelative(allowedRoot)) {
+     error = L.T("Сетевые (UNC) и служебные пути не поддерживаются.");
+     return false;
+    }
+    try {
+     canonAllowedRoot = Path.GetFullPath(allowedRoot.Trim().Trim('"', '\''));
+    } catch (Exception ex) {
+     error = ex.Message;
+     return false;
+    }
+    if (!Directory.Exists(canonAllowedRoot)) {
+     error = L.F("Выбранный путь не найден: {0}", canonAllowedRoot);
+     return false;
+    }
+    try {
+     PatcherNativeIo.VerifyNoReparseInPath(canonAllowedRoot, allowMissingTail: false);
+    } catch (PatcherException ex) when (ex.Code == PatcherCodes.SymlinkOrReparseRejected) {
+     error = L.F("Отклонён небезопасный путь (reparse point): {0}", canonAllowedRoot);
+     return false;
+    } catch (Exception ex) {
+     error = ex.Message;
+     return false;
+    }
+   }
    string full;
    try {
     full = Path.GetFullPath(cleaned);
    } catch (Exception ex) {
     error = ex.Message;
+    return false;
+   }
+   if (canonAllowedRoot != null && !PatcherIsolation.IsPathWithin(canonAllowedRoot, full)) {
+    error = L.F("Выбранный путь выходит за пределы разрешённого корня: {0}", canonAllowedRoot);
     return false;
    }
 
@@ -1735,17 +1986,21 @@ namespace AGDNS {
       string.Equals(leaf, "agy.ps1", StringComparison.OrdinalIgnoreCase)));
     if (isLauncher) {
      string parentDir = Path.GetDirectoryName(full);
-     if (!string.IsNullOrEmpty(parentDir)) {
-      if (TryResolveFromInstallDirectory(targetId, parentDir, out resolvedPath, out error)) {
-       return true;
+     if (!string.IsNullOrEmpty(parentDir) &&
+         (canonAllowedRoot == null || PatcherIsolation.IsPathWithin(canonAllowedRoot, parentDir))) {
+      if (TryResolveFromInstallDirectory(targetId, parentDir, canonAllowedRoot, out resolvedPath, out error)) {
+       if (ValidateResolvedCandidate(canonAllowedRoot, ref resolvedPath, out error)) return true;
+       return false;
       }
       if (!string.IsNullOrEmpty(error)) return false;
-      // If launcher/wrapper lives inside a "bin" folder, also inspect its parent installation root.
+      // If launcher/wrapper lives inside a "bin" folder, also inspect its parent installation root when still inside allowedRoot.
       string grandParent = Path.GetDirectoryName(parentDir);
       if (!string.IsNullOrEmpty(grandParent) &&
-          string.Equals(Path.GetFileName(parentDir), "bin", StringComparison.OrdinalIgnoreCase)) {
-       if (TryResolveFromInstallDirectory(targetId, grandParent, out resolvedPath, out error)) {
-        return true;
+          string.Equals(Path.GetFileName(parentDir), "bin", StringComparison.OrdinalIgnoreCase) &&
+          (canonAllowedRoot == null || PatcherIsolation.IsPathWithin(canonAllowedRoot, grandParent))) {
+       if (TryResolveFromInstallDirectory(targetId, grandParent, canonAllowedRoot, out resolvedPath, out error)) {
+        if (ValidateResolvedCandidate(canonAllowedRoot, ref resolvedPath, out error)) return true;
+        return false;
        }
        if (!string.IsNullOrEmpty(error)) return false;
       }
@@ -1767,8 +2022,9 @@ namespace AGDNS {
    }
 
    if (Directory.Exists(full)) {
-    if (TryResolveFromInstallDirectory(targetId, full, out resolvedPath, out error)) {
-     return true;
+    if (TryResolveFromInstallDirectory(targetId, full, canonAllowedRoot, out resolvedPath, out error)) {
+     if (ValidateResolvedCandidate(canonAllowedRoot, ref resolvedPath, out error)) return true;
+     return false;
     }
     if (!string.IsNullOrEmpty(error)) return false;
     string expected = Path.GetFileName(PatchTargetCatalog.Get(targetId).RelativeBinaryHint);
@@ -1778,6 +2034,36 @@ namespace AGDNS {
 
    error = L.F("Выбранный путь не найден: {0}", full);
    return false;
+  }
+
+  static bool ValidateResolvedCandidate(string canonAllowedRoot, ref string resolvedPath, out string error) {
+   error = null;
+   string canon;
+   try {
+    canon = Path.GetFullPath(resolvedPath);
+   } catch (Exception ex) {
+    resolvedPath = null;
+    error = ex.Message;
+    return false;
+   }
+   if (canonAllowedRoot != null && !PatcherIsolation.IsPathWithin(canonAllowedRoot, canon)) {
+    resolvedPath = null;
+    error = L.F("Выбранный путь выходит за пределы разрешённого корня: {0}", canonAllowedRoot);
+    return false;
+   }
+   try {
+    PatcherNativeIo.VerifyNoReparseInPath(canon, allowMissingTail: false);
+   } catch (PatcherException ex) when (ex.Code == PatcherCodes.SymlinkOrReparseRejected) {
+    resolvedPath = null;
+    error = L.F("Отклонён небезопасный путь (reparse point): {0}", canon);
+    return false;
+   } catch (Exception ex) {
+    resolvedPath = null;
+    error = ex.Message;
+    return false;
+   }
+   resolvedPath = canon;
+   return true;
   }
 
   static string[] TargetRelativePaths(PatchTargetId targetId) => targetId switch {
@@ -1810,19 +2096,28 @@ namespace AGDNS {
    _ => Array.Empty<string>()
   };
 
-  static bool TryResolveGlobbedLanguageServer(string baseDir, string rootDir, out string resolvedPath, out string error) {
+  static bool TryResolveGlobbedLanguageServer(string baseDir, string rootDir, string boundaryRoot, out string resolvedPath, out string error) {
    resolvedPath = null;
    error = null;
    foreach (string sub in new[] { @"resources\bin", @"resources\app\extensions\antigravity\bin", @"resources\app.asar.unpacked\bin", "" }) {
     string dir = string.IsNullOrEmpty(sub) ? baseDir : Path.Combine(baseDir, sub);
+    if (!IsSubPath(rootDir, dir) || (boundaryRoot != null && !IsSubPath(boundaryRoot, dir))) continue;
+    try {
+     PatcherNativeIo.VerifyNoReparseInPath(dir, allowMissingTail: false);
+    } catch (PatcherException ex) when (ex.Code == PatcherCodes.SymlinkOrReparseRejected) {
+     error = L.F("Отклонён небезопасный путь (reparse point): {0}", dir);
+     return false;
+    } catch {
+     continue;
+    }
     if (!Directory.Exists(dir)) continue;
     try {
-     if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0) continue;
      foreach (string file in Directory.GetFiles(dir, "language_server*.exe").OrderBy(f => f, StringComparer.OrdinalIgnoreCase)) {
       if (!IsAllowedFilename(PatchTargetId.Antigravity, file)) continue;
       string cand = Path.GetFullPath(file);
-      if (!IsSubPath(rootDir, cand)) continue;
+      if (!IsSubPath(rootDir, cand) || (boundaryRoot != null && !IsSubPath(boundaryRoot, cand))) continue;
       if (PathSegmentExistsOrReparse(cand, out bool hadReparse, out _)) {
+       if (!ValidateResolvedCandidate(boundaryRoot ?? rootDir, ref cand, out error)) return false;
        resolvedPath = cand;
        return true;
       }
@@ -1836,14 +2131,16 @@ namespace AGDNS {
    return false;
   }
 
-  static bool TryResolveFromInstallDirectory(PatchTargetId targetId, string rootDir, out string resolvedPath, out string error) {
+  static bool TryResolveFromInstallDirectory(PatchTargetId targetId, string rootDir, string boundaryRoot, out string resolvedPath, out string error) {
    resolvedPath = null;
    error = null;
+   if (boundaryRoot != null && !IsSubPath(boundaryRoot, rootDir)) return false;
    string[] rels = TargetRelativePaths(targetId);
    foreach (string rel in rels) {
     string cand = Path.GetFullPath(Path.Combine(rootDir, rel));
-    if (!IsSubPath(rootDir, cand)) continue;
+    if (!IsSubPath(rootDir, cand) || (boundaryRoot != null && !IsSubPath(boundaryRoot, cand))) continue;
     if (PathSegmentExistsOrReparse(cand, out bool hadReparse, out _)) {
+     if (!ValidateResolvedCandidate(boundaryRoot ?? rootDir, ref cand, out error)) return false;
      resolvedPath = cand;
      return true;
     }
@@ -1853,16 +2150,26 @@ namespace AGDNS {
     }
    }
    if (targetId == PatchTargetId.Antigravity) {
-    if (TryResolveGlobbedLanguageServer(rootDir, rootDir, out resolvedPath, out error)) return true;
+    if (TryResolveGlobbedLanguageServer(rootDir, rootDir, boundaryRoot, out resolvedPath, out error)) return true;
     if (!string.IsNullOrEmpty(error)) return false;
    }
    // Support Squirrel/Electron versioned app-* folders directly under the selected installation directory.
    try {
     foreach (string appDir in OrderVersionDirsDesc(Directory.GetDirectories(rootDir, "app-*"))) {
+     if (!IsSubPath(rootDir, appDir) || (boundaryRoot != null && !IsSubPath(boundaryRoot, appDir))) continue;
+     try {
+      PatcherNativeIo.VerifyNoReparseInPath(appDir, allowMissingTail: false);
+     } catch (PatcherException ex) when (ex.Code == PatcherCodes.SymlinkOrReparseRejected) {
+      error = L.F("Отклонён небезопасный путь (reparse point): {0}", appDir);
+      return false;
+     } catch {
+      continue;
+     }
      foreach (string rel in rels) {
       string cand = Path.GetFullPath(Path.Combine(appDir, rel));
-      if (!IsSubPath(rootDir, cand)) continue;
+      if (!IsSubPath(rootDir, cand) || (boundaryRoot != null && !IsSubPath(boundaryRoot, cand))) continue;
       if (PathSegmentExistsOrReparse(cand, out bool hadReparse, out _)) {
+       if (!ValidateResolvedCandidate(boundaryRoot ?? rootDir, ref cand, out error)) return false;
        resolvedPath = cand;
        return true;
       }
@@ -1872,7 +2179,7 @@ namespace AGDNS {
       }
      }
      if (targetId == PatchTargetId.Antigravity) {
-      if (TryResolveGlobbedLanguageServer(appDir, rootDir, out resolvedPath, out error)) return true;
+      if (TryResolveGlobbedLanguageServer(appDir, rootDir, boundaryRoot, out resolvedPath, out error)) return true;
       if (!string.IsNullOrEmpty(error)) return false;
      }
     }
@@ -1880,11 +2187,49 @@ namespace AGDNS {
    return false;
   }
 
+  static string GetOverrideBoundary(in ResolvedPatcherPaths iso, string rawOverride) {
+   if (iso.IsFixtureMode) return iso.FixtureRoot;
+   if (!iso.IsIsolatedMode || string.IsNullOrWhiteSpace(rawOverride)) return null;
+   try {
+    string full = Path.GetFullPath(rawOverride.Trim().Trim('"', '\''));
+    return Directory.Exists(full) ? full : Path.GetDirectoryName(full);
+   } catch {
+    return null;
+   }
+  }
+
   internal static DiscoveredTarget DiscoverTarget(PatchTargetId targetId, PatchScanOptions options, bool skipLargeGoScan = false) {
    var candidates = new List<(string FilePath, string AllowRoot, string RegistryVersion)>();
+   ResolvedPatcherPaths iso;
+   string rawOverride = options.GetTargetPathOverride(targetId);
+   try {
+    iso = PatcherIsolation.Resolve(
+     options.FixtureRoot, options.VaultRoot, options.PendingRoot, options.ReceiptRoot,
+     options.IncludeHostPaths, allowElevation: false, targetPathForVault: null,
+     options.CallerUserProfileOverride, allowMissingVaultForReadOnly: true);
+    if (!string.IsNullOrWhiteSpace(rawOverride)) {
+     PatcherIsolation.ValidateTargetOverride(iso, rawOverride);
+    }
+    string rawViewed = options.GetViewedCopyOverride(targetId);
+    if (!string.IsNullOrWhiteSpace(rawViewed)) {
+     PatcherIsolation.ValidateTargetOverride(iso, rawViewed);
+    }
+   } catch (PatcherException ex) {
+    bool isReparse = ex.Code == PatcherCodes.SymlinkOrReparseRejected;
+    bool hasOverride = !string.IsNullOrWhiteSpace(rawOverride);
+    return new DiscoveredTarget(
+     targetId,
+     null,
+     null,
+     null,
+     isReparse ? (hasOverride ? rawOverride : ex.Message) : (hasOverride ? null : ex.Message),
+     IsCustomPath: hasOverride,
+     MissingCustomPath: hasOverride ? rawOverride : null
+    ){Origin = !string.IsNullOrWhiteSpace(options.FixtureRoot) ? "fixture" : "manual"};
+   }
 
-   if (!string.IsNullOrWhiteSpace(options.FixtureRoot)) {
-    string fixRoot = Path.GetFullPath(options.FixtureRoot);
+   if (iso.IsFixtureMode) {
+    string fixRoot = iso.FixtureRoot;
     try {
      if (Directory.Exists(fixRoot)) {
       PatcherNativeIo.VerifyNoReparseInPath(fixRoot, allowMissingTail: false);
@@ -1906,8 +2251,8 @@ namespace AGDNS {
     }
    }
 
-   if (options.IncludeHostPaths) {
-    AddHostCandidates(targetId, candidates, options.CallerUserProfileOverride);
+   if (iso.IncludeHostPaths) {
+    AddHostCandidates(targetId, candidates, iso.CallerUserProfileOverride);
    }
 
    // Deduplicate candidates by canonical path while preserving non-empty RegistryVersion from later uninstall-key entries.
@@ -1916,6 +2261,7 @@ namespace AGDNS {
    foreach (var cand in candidates) {
     string full;
     try { full = Path.GetFullPath(cand.FilePath); } catch { continue; }
+    if (iso.IsFixtureMode && !IsSubPath(iso.FixtureRoot, full)) continue;
     if (!IsAllowedFilename(targetId, full)) continue;
     if (dedupMap.TryGetValue(full, out var prev)) {
      if (string.IsNullOrWhiteSpace(prev.RegistryVersion) && !string.IsNullOrWhiteSpace(cand.RegistryVersion)) {
@@ -1938,11 +2284,12 @@ namespace AGDNS {
       if (hadReparse) reparseHit ??= reparseSeg;
       continue;
      }
-     PatcherNativeIo.VerifyNoReparseInPath(full, allowMissingTail: false);
-     if (!File.Exists(full)) continue;
+     string safeFull = PatcherIsolation.ValidateResolvedTarget(iso, full, allowMissingTail: false);
+     if (!File.Exists(safeFull)) continue;
 
-     var (ver, verSource) = DetectVersion(targetId, full, cand.AllowRoot, cand.RegistryVersion, skipLargeGoScan);
-     found.Add((full, ver, verSource));
+     string safeAllowRoot = iso.IsFixtureMode ? iso.FixtureRoot : cand.AllowRoot;
+     var (ver, verSource) = DetectVersion(targetId, safeFull, safeAllowRoot, cand.RegistryVersion, skipLargeGoScan);
+     found.Add((safeFull, ver, verSource));
     } catch (PatcherException ex) when (ex.Code == PatcherCodes.SymlinkOrReparseRejected) {
      reparseHit ??= full;
     } catch {
@@ -1952,37 +2299,22 @@ namespace AGDNS {
 
    if (found.Count > 0) {
     PatchJournalDocument journalDoc = null;
-    try { journalDoc = new PatchJournal(options.VaultRoot).ReadReadOnly(); } catch { }
+    if (!string.IsNullOrWhiteSpace(iso.VaultRoot)) {
+     try { journalDoc = new PatchJournal(iso.VaultRoot).ReadReadOnly(); } catch { }
+    }
     PatchJournalDocument userJournalDoc = null;
-    if (string.IsNullOrWhiteSpace(options.VaultRoot) && Directory.Exists(PatchJournal.UserVaultRoot)) {
+    if (!iso.IsIsolatedMode && string.IsNullOrWhiteSpace(options.VaultRoot) && Directory.Exists(PatchJournal.UserVaultRoot)) {
      try { userJournalDoc = new PatchJournal(PatchJournal.UserVaultRoot, enforceProtectedAcl: false).ReadReadOnly(); } catch { }
     }
     string customOverride = options.GetTargetPathOverride(targetId);
     if (!string.IsNullOrWhiteSpace(customOverride)) {
-     if (ResolveUserTargetPath(targetId, customOverride, out string customResolved, out _)) {
-      string customCanon = Path.GetFullPath(customResolved);
-      var matched = found.FirstOrDefault(f => string.Equals(f.FilePath, customCanon, StringComparison.OrdinalIgnoreCase));
-      if (matched.FilePath == null) {
-       var (cVer, cVerSrc) = DetectVersion(targetId, customCanon, null, null, skipLargeGoScan);
-       matched = (customCanon, cVer, cVerSrc);
-      }
-      var customExtras = found.Where(f => !string.Equals(f.FilePath, matched.FilePath, StringComparison.OrdinalIgnoreCase)).Select(f => f.FilePath).ToImmutableArray();
-      return new DiscoveredTarget(targetId, matched.FilePath, matched.Version, matched.VersionSource, null, customExtras, IsCustomPath: true){Origin="manual"};
-     }
-     // Check if customOverride failed specifically because of a reparse point.
-     try {
-      string cleanCust = customOverride.Trim().Trim('"', '\'');
-      if (Path.IsPathFullyQualified(cleanCust) && !cleanCust.StartsWith(@"\\", StringComparison.Ordinal)) PatcherNativeIo.VerifyNoReparseInPath(Path.GetFullPath(cleanCust), allowMissingTail: true);
-     } catch (PatcherException ex) when (ex.Code == PatcherCodes.SymlinkOrReparseRejected) {
-      return new DiscoveredTarget(targetId, null, null, null, customOverride, found.Select(f => f.FilePath).ToImmutableArray(), IsCustomPath: true){Origin="manual"};
-     } catch { }
-     return new DiscoveredTarget(targetId, null, null, null, null, found.Select(f => f.FilePath).ToImmutableArray(), IsCustomPath: true, MissingCustomPath: customOverride){Origin="manual"};
+     return ResolveCustomOverrideTarget(targetId, customOverride, iso, found, skipLargeGoScan);
     }
 
     string viewedOverride = options.GetViewedCopyOverride(targetId);
     if (!string.IsNullOrWhiteSpace(viewedOverride)) {
      try {
-      string viewedCanon = Path.GetFullPath(viewedOverride.Trim().Trim('"', '\''));
+      string viewedCanon = PatcherIsolation.ValidateResolvedTarget(iso, viewedOverride, allowMissingTail: false);
       var viewedMatched = found.FirstOrDefault(f => string.Equals(f.FilePath, viewedCanon, StringComparison.OrdinalIgnoreCase));
       if (viewedMatched.FilePath != null) {
        var viewedExtras = found.Where(f => !string.Equals(f.FilePath, viewedMatched.FilePath, StringComparison.OrdinalIgnoreCase)).Select(f => f.FilePath).ToImmutableArray();
@@ -2010,21 +2342,57 @@ namespace AGDNS {
 
    string customOnly = options.GetTargetPathOverride(targetId);
    if (!string.IsNullOrWhiteSpace(customOnly)) {
-    if (ResolveUserTargetPath(targetId, customOnly, out string customResolved, out _)) {
-     string customCanon = Path.GetFullPath(customResolved);
-     var (cVer, cVerSrc) = DetectVersion(targetId, customCanon, null, null, skipLargeGoScan);
-     return new DiscoveredTarget(targetId, customCanon, cVer, cVerSrc, null, ImmutableArray<string>.Empty, IsCustomPath: true){Origin="manual"};
-    }
-    try {
-     string cleanCust = customOnly.Trim().Trim('"', '\'');
-     if (Path.IsPathFullyQualified(cleanCust) && !cleanCust.StartsWith(@"\\", StringComparison.Ordinal)) PatcherNativeIo.VerifyNoReparseInPath(Path.GetFullPath(cleanCust), allowMissingTail: true);
-    } catch (PatcherException ex) when (ex.Code == PatcherCodes.SymlinkOrReparseRejected) {
-     return new DiscoveredTarget(targetId, null, null, null, customOnly, ImmutableArray<string>.Empty, IsCustomPath: true){Origin="manual"};
-    } catch { }
-    return new DiscoveredTarget(targetId, null, null, null, null, ImmutableArray<string>.Empty, IsCustomPath: true, MissingCustomPath: customOnly){Origin="manual"};
+    return ResolveCustomOverrideTarget(targetId, customOnly, iso, found, skipLargeGoScan);
    }
 
    return new DiscoveredTarget(targetId, null, null, null, reparseHit){Origin=!string.IsNullOrWhiteSpace(options.FixtureRoot)?"fixture":"discovery"};
+  }
+
+  static DiscoveredTarget ResolveCustomOverrideTarget(
+   PatchTargetId targetId,
+   string customOverride,
+   ResolvedPatcherPaths iso,
+   List<(string FilePath, string Version, string VersionSource)> found,
+   bool skipLargeGoScan) {
+   var allFoundPaths = found.Count > 0
+    ? found.Select(f => f.FilePath).ToImmutableArray()
+    : ImmutableArray<string>.Empty;
+   string overrideBoundary = GetOverrideBoundary(iso, customOverride);
+   if (ResolveUserTargetPath(targetId, customOverride, overrideBoundary, out string customResolved, out _)) {
+    string customCanon;
+    try {
+     customCanon = PatcherIsolation.ValidateResolvedTarget(iso, customResolved, allowMissingTail: false);
+     if (overrideBoundary != null && !PatcherIsolation.IsPathWithin(overrideBoundary, customCanon)) {
+      throw new PatcherException(PatcherCodes.InvalidRule, "Resolved target escaped allowed override boundary.");
+     }
+    } catch (PatcherException ex) when (ex.Code == PatcherCodes.SymlinkOrReparseRejected) {
+     return new DiscoveredTarget(targetId, null, null, null, customOverride, allFoundPaths, IsCustomPath: true){Origin="manual"};
+    } catch {
+     return new DiscoveredTarget(targetId, null, null, null, null, allFoundPaths, IsCustomPath: true, MissingCustomPath: customOverride){Origin="manual"};
+    }
+    var matched = found.FirstOrDefault(f => string.Equals(f.FilePath, customCanon, StringComparison.OrdinalIgnoreCase));
+    if (matched.FilePath == null) {
+     string versionAllowRoot = iso.IsFixtureMode ? iso.FixtureRoot : null;
+     var (cVer, cVerSrc) = DetectVersion(targetId, customCanon, versionAllowRoot, null, skipLargeGoScan);
+     matched = (customCanon, cVer, cVerSrc);
+    }
+    var customExtras = found.Count > 0
+     ? found.Where(f => !string.Equals(f.FilePath, matched.FilePath, StringComparison.OrdinalIgnoreCase)).Select(f => f.FilePath).ToImmutableArray()
+     : ImmutableArray<string>.Empty;
+    return new DiscoveredTarget(targetId, matched.FilePath, matched.Version, matched.VersionSource, null, customExtras, IsCustomPath: true){Origin="manual"};
+   }
+   try {
+    string cleanCust = customOverride.Trim().Trim('"', '\'');
+    if (Path.IsPathFullyQualified(cleanCust) && !cleanCust.StartsWith(@"\\", StringComparison.Ordinal)) {
+     string fullCust = Path.GetFullPath(cleanCust);
+     if (overrideBoundary == null || PatcherIsolation.IsPathWithin(overrideBoundary, fullCust)) {
+      PatcherNativeIo.VerifyNoReparseInPath(fullCust, allowMissingTail: true);
+     }
+    }
+   } catch (PatcherException ex) when (ex.Code == PatcherCodes.SymlinkOrReparseRejected) {
+    return new DiscoveredTarget(targetId, null, null, null, customOverride, allFoundPaths, IsCustomPath: true){Origin="manual"};
+   } catch { }
+   return new DiscoveredTarget(targetId, null, null, null, null, allFoundPaths, IsCustomPath: true, MissingCustomPath: customOverride){Origin="manual"};
   }
 
   static bool PathSegmentExistsOrReparse(string fullPath, out bool hasReparse, out string reparseSegment) {
@@ -2100,9 +2468,10 @@ namespace AGDNS {
    if (string.IsNullOrWhiteSpace(baseDir) || !Directory.Exists(baseDir)) return;
    foreach (string sub in new[] { @"resources\bin", @"resources\app\extensions\antigravity\bin", @"resources\app.asar.unpacked\bin" }) {
     string dir = Path.Combine(baseDir, sub);
-    if (!Directory.Exists(dir)) continue;
+    if (!IsSubPath(allowRoot, dir)) continue;
     try {
-     if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0) continue;
+     PatcherNativeIo.VerifyNoReparseInPath(dir, allowMissingTail: false);
+     if (!Directory.Exists(dir)) continue;
      foreach (string file in Directory.GetFiles(dir, "language_server*.exe").OrderBy(f => f, StringComparer.OrdinalIgnoreCase)) {
       if (!IsAllowedFilename(PatchTargetId.Antigravity, file)) continue;
       string full = Path.GetFullPath(file);
@@ -2658,8 +3027,7 @@ namespace AGDNS {
       if (doc.RootElement.TryGetProperty("size", out var sEl) && sEl.TryGetInt64(out long expectedSize) && expectedSize != targetBytes.LongLength) continue;
       if (doc.RootElement.TryGetProperty("sha512", out var hEl) && hEl.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(hEl.GetString())) {
        if (actualSha512 == null) {
-        using var sha512 = System.Security.Cryptography.SHA512.Create();
-        actualSha512 = BitConverter.ToString(sha512.ComputeHash(targetBytes)).Replace("-", "");
+        actualSha512 = Convert.ToHexString(System.Security.Cryptography.SHA512.HashData(targetBytes));
        }
        if (string.Equals(actualSha512, hEl.GetString()?.Trim(), StringComparison.OrdinalIgnoreCase)) {
         string ver = CleanVersionString(vEl.GetString());
@@ -2856,14 +3224,17 @@ namespace AGDNS {
     while ((read = fs.Read(buf, carry, chunkSize)) > 0) {
      int total = carry + read;
      var span = new ReadOnlySpan<byte>(buf, 0, total);
-     int idx = span.IndexOf(GoBuildInfoMagic);
-     if (idx >= 0) {
+     int searchFrom = 0;
+     while (searchFrom <= total - GoBuildInfoMagic.Length) {
+      int rel = span.Slice(searchFrom).IndexOf(GoBuildInfoMagic);
+      if (rel < 0) break;
+      int idx = searchFrom + rel;
       // Go 1.18+ inline varint buildinfo (flags & 0x02 at magic+15, inline strings at magic+32).
       if (idx + 34 < total && (buf[idx + 15] & 0x02) != 0) {
        int pos = idx + 32;
-       if (TryReadUvarint(buf, total, ref pos, out ulong goVerLen) && goVerLen < 256 && pos + (int)goVerLen < total) {
+       if (TryReadUvarint(span, ref pos, out ulong goVerLen) && goVerLen < 256 && pos + (int)goVerLen < total) {
         pos += (int)goVerLen;
-        if (TryReadUvarint(buf, total, ref pos, out ulong modLen) && modLen > 0 && modLen <= 65536) {
+        if (TryReadUvarint(span, ref pos, out ulong modLen) && modLen > 0 && modLen <= 65536) {
          int avail = Math.Min((int)modLen, total - pos);
          string inlineMod = Encoding.UTF8.GetString(buf, pos, avail);
          string inlineVer = ExtractGoBuildInfoVersion(inlineMod);
@@ -2876,24 +3247,13 @@ namespace AGDNS {
       string text = Encoding.ASCII.GetString(buf, idx, winLen);
       string ver = ExtractGoBuildInfoVersion(text);
       if (!string.IsNullOrWhiteSpace(ver)) return ver;
+      searchFrom = idx + GoBuildInfoMagic.Length;
      }
      carry = Math.Min(overlap, total);
      if (carry > 0) Buffer.BlockCopy(buf, total - carry, buf, 0, carry);
     }
    } catch { }
    return null;
-  }
-
-  static bool TryReadUvarint(byte[] buf, int limit, ref int pos, out ulong value) {
-   value = 0;
-   int shift = 0;
-   while (pos < limit && shift <= 63) {
-    byte b = buf[pos++];
-    value |= (ulong)(b & 0x7F) << shift;
-    if ((b & 0x80) == 0) return true;
-    shift += 7;
-   }
-   return false;
   }
 
   static string ExtractGoBuildInfoVersion(string text) {
@@ -2935,42 +3295,730 @@ namespace AGDNS {
    }
   }
 
-  // Cryptographically gated fallback for Blaze-built Google CLI binaries (e.g., agy.exe without PE FileVersion or agy.version.json).
-  // Never runs elevated, never runs on unsigned/tampered/reparse/non-fixed-drive binaries, and enforces a strict 2.5s timeout.
-  internal static string TryReadSignedCliVersion(string filePath, PatchSignatureState sigState, byte[] targetBytes = null) {
-   if (sigState != PatchSignatureState.Valid || string.IsNullOrWhiteSpace(filePath)) return null;
-   if (EffectiveIsAdmin()) return null;
+  internal static string FormatPendingSiblingUpdateNote(PatchTargetId targetId, string filePath) {
+   if (targetId != PatchTargetId.CliAgy || string.IsNullOrWhiteSpace(filePath)) return null;
    try {
-    string full = Path.GetFullPath(filePath);
-    if (!IsLocalFixedDrivePath(full)) return null;
-    if (!string.Equals(Path.GetFileName(full), "agy.exe", StringComparison.OrdinalIgnoreCase)) return null;
-    PatcherNativeIo.VerifyNoReparseInPath(full, allowMissingTail: false);
-    if (!IsSignedByTrustedGooglePublisher(full)) return null;
-    var psi = new ProcessStartInfo {
-     FileName = full,
-     Arguments = "--version",
-     UseShellExecute = false,
-     CreateNoWindow = true,
-     RedirectStandardOutput = true,
-     RedirectStandardError = true,
-     WorkingDirectory = Environment.SystemDirectory
-    };
-    using var proc = Process.Start(psi);
-    if (proc == null) return null;
-    var readOut = proc.StandardOutput.ReadToEndAsync();
-    var readErr = proc.StandardError.ReadToEndAsync();
-    if (!proc.WaitForExit(6000)) {
-     try { proc.Kill(entireProcessTree: true); } catch { }
-     return null;
-    }
-    try { readErr.Wait(200); } catch { }
-    if (proc.ExitCode != 0) return null;
-    string output = readOut.Wait(500) ? readOut.Result : null;
-    return ParseCliVersionOutput(output);
+    string dir = Path.GetDirectoryName(filePath);
+    if (string.IsNullOrWhiteSpace(dir)) return null;
+    string pendingPath = Path.Combine(dir, ".new");
+    if (!PathSegmentExistsOrReparse(pendingPath, out _, out _)) return null;
+    long size = new FileInfo(pendingPath).Length;
+    if (size <= 0) return null;
+    string sizeText = size >= 1024L * 1024L
+     ? (size / (1024.0 * 1024.0)).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + (L.En ? " MB" : " МБ")
+     : (size >= 1024L
+      ? (size / 1024.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + (L.En ? " KB" : " КБ")
+      : size + " B");
+    return L.F("Рядом найден файл .new ({0}) — возможно, автообновление CLI не завершилось.", sizeText);
    } catch {
     return null;
    }
   }
+
+  internal static string FormatAdminCliVersionNote(PatchTargetId targetId, string effectiveVer, PatchSignatureState sigState, bool? isAdminOverride = null) {
+   if (targetId != PatchTargetId.CliAgy || !string.IsNullOrWhiteSpace(effectiveVer) || sigState != PatchSignatureState.Valid) return null;
+   bool isAdmin = isAdminOverride ?? EffectiveIsAdmin();
+   if (!isAdmin) return null;
+   return L.T("Версия не определена в режиме администратора: перезапустите AGDNS без прав администратора, чтобы прочитать версию подписанного CLI.");
+  }
+
+  static string AppendCliDiagnosticNotes(string baseMsg, PatchTargetId targetId, string filePath, string effectiveVer, PatchSignatureState sigState) {
+   string msg = baseMsg ?? "";
+   string adminNote = FormatAdminCliVersionNote(targetId, effectiveVer, sigState);
+   if (!string.IsNullOrWhiteSpace(adminNote)) msg = string.IsNullOrWhiteSpace(msg) ? adminNote : (msg + " " + adminNote);
+   string pendingNote = FormatPendingSiblingUpdateNote(targetId, filePath);
+   if (!string.IsNullOrWhiteSpace(pendingNote)) msg = string.IsNullOrWhiteSpace(msg) ? pendingNote : (msg + " " + pendingNote);
+   return msg;
+  }
+
+  static readonly object SignedCliVersionCacheLock = new object();
+  static readonly Dictionary<string, string> SignedCliVersionCache = new Dictionary<string, string>(StringComparer.Ordinal);
+  static readonly Dictionary<string, long> SignedCliVersionNegativeCache = new Dictionary<string, long>(StringComparer.Ordinal);
+  static readonly long SignedCliVersionNegativeTtlTicks = TimeSpan.FromSeconds(60).Ticks;
+
+  // Opens agy.exe with FILE_SHARE_READ (blocking writes/deletes/renames), rejects reparse points on the handle,
+  // and verifies Authenticode signature (WinVerifyTrust) + Google LLC org while the handle stays pinned.
+  static bool TryOpenAndVerifyGoogleCli(string filePath, out string full, out SafeFileHandle pinnedHandle) {
+   full = null;
+   pinnedHandle = null;
+   if (string.IsNullOrWhiteSpace(filePath)) return false;
+   try {
+    full = Path.GetFullPath(filePath);
+    if (!IsLocalFixedDrivePath(full)) return false;
+    if (!string.Equals(Path.GetFileName(full), "agy.exe", StringComparison.OrdinalIgnoreCase)) return false;
+    PatcherNativeIo.VerifyNoReparseInPath(full, allowMissingTail: false);
+    var handle = CreateFileW(full, GENERIC_READ, FILE_SHARE_READ, IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
+    if (handle == null || handle.IsInvalid) {
+     handle?.Dispose();
+     return false;
+    }
+    try {
+     PatcherNativeIo.AssertHandleNotReparse(handle, full, expectDirectory: false);
+     if (VerifyWinTrustFileHandle(full, handle) != 0 || !IsSignedByTrustedGooglePublisher(full)) {
+      handle.Dispose();
+      return false;
+     }
+     pinnedHandle = handle;
+     return true;
+    } catch {
+     handle.Dispose();
+     return false;
+    }
+   } catch {
+    return false;
+   }
+  }
+
+  // Cryptographically gated fallback for Blaze-built Google CLI binaries (e.g., agy.exe without PE FileVersion or agy.version.json).
+  // Never runs with an elevated token (uses a verified de-elevated Medium-IL token when AGDNS is elevated),
+  // never runs on unsigned/tampered/reparse/non-fixed-drive binaries, and enforces a strict 6s timeout.
+  internal static string TryReadSignedCliVersion(string filePath, PatchSignatureState sigState, byte[] targetBytes = null, string currentSha = null) {
+   if (sigState != PatchSignatureState.Valid || string.IsNullOrWhiteSpace(filePath)) return null;
+   string cacheKey = (!string.IsNullOrWhiteSpace(currentSha) && currentSha.Trim().Length == 64) ? currentSha.Trim().ToUpperInvariant() : null;
+   if (cacheKey != null) {
+    long nowTicks = DateTime.UtcNow.Ticks;
+    lock (SignedCliVersionCacheLock) {
+     if (SignedCliVersionCache.TryGetValue(cacheKey, out string cached)) return cached;
+     if (SignedCliVersionNegativeCache.TryGetValue(cacheKey, out long negUntil)) {
+      if (nowTicks < negUntil) return null;
+      SignedCliVersionNegativeCache.Remove(cacheKey);
+     }
+    }
+   }
+   bool isAdmin = EffectiveIsAdmin();
+#if TESTS
+   // Preserve unit-test mocks that simulate Admin without executing real child probes.
+   if (isAdmin && IsAdminOverrideForTests != null) return null;
+#endif
+   string ver = null;
+   bool probed = false;
+   try {
+    if (!TryOpenAndVerifyGoogleCli(filePath, out string full, out SafeFileHandle pinnedHandle)) {
+     return null;
+    }
+    using (pinnedHandle) {
+     probed = true;
+     if (isAdmin) {
+      ver = TryRunDeElevatedSignedCliVersionCore(full, 6000);
+     } else {
+      var psi = new ProcessStartInfo {
+       FileName = full,
+       Arguments = "--version",
+       UseShellExecute = false,
+       CreateNoWindow = true,
+       RedirectStandardOutput = true,
+       RedirectStandardError = true,
+       WorkingDirectory = Environment.SystemDirectory
+      };
+      using var proc = Process.Start(psi);
+      if (proc != null) {
+       var readOut = proc.StandardOutput.ReadToEndAsync();
+       var readErr = proc.StandardError.ReadToEndAsync();
+       if (!proc.WaitForExit(6000)) {
+        try { proc.Kill(entireProcessTree: true); } catch { }
+        try { proc.WaitForExit(500); } catch { }
+       } else {
+        try { readErr.Wait(200); } catch { }
+        if (proc.ExitCode == 0) {
+         string output = readOut.Wait(500) ? readOut.Result : null;
+         ver = ParseCliVersionOutput(output);
+        }
+       }
+      }
+     }
+    }
+   } catch {
+    ver = null;
+   }
+   if (cacheKey != null) {
+    lock (SignedCliVersionCacheLock) {
+     if (!string.IsNullOrWhiteSpace(ver)) {
+      SignedCliVersionNegativeCache.Remove(cacheKey);
+      if (SignedCliVersionCache.Count >= 32) SignedCliVersionCache.Clear();
+      SignedCliVersionCache[cacheKey] = ver;
+     } else if (probed) {
+      if (SignedCliVersionNegativeCache.Count >= 32) SignedCliVersionNegativeCache.Clear();
+      SignedCliVersionNegativeCache[cacheKey] = DateTime.UtcNow.Ticks + SignedCliVersionNegativeTtlTicks;
+     }
+    }
+   }
+   return ver;
+  }
+
+  // Safely runs a Google LLC-signed agy.exe --version using a verified non-elevated Medium-IL token
+  // (linked UAC token first, SAFER_LEVELID_NORMALUSER fallback) and an explicit single-handle stdout pipe.
+  internal static string TryRunDeElevatedSignedCliVersion(string filePath, int timeoutMs = 6000) {
+   if (!TryOpenAndVerifyGoogleCli(filePath, out string full, out SafeFileHandle pinnedHandle)) {
+    return null;
+   }
+   using (pinnedHandle) {
+    return TryRunDeElevatedSignedCliVersionCore(full, timeoutMs);
+   }
+  }
+
+  static string TryRunDeElevatedSignedCliVersionCore(string full, int timeoutMs) {
+   // Method 1: UAC split-token linked standard-user token (preferred on interactive admin sessions).
+   if (TryAcquireLinkedNonElevatedPrimaryToken(out IntPtr linkedToken)) {
+    try {
+     if (VerifyTokenIsNonElevatedMedium(linkedToken, requireElevationZero: true, requireSameUser: true)) {
+      string ver = RunWithPrimaryTokenCaptureStdout(linkedToken, full, "--version", timeoutMs);
+      if (!string.IsNullOrWhiteSpace(ver)) return ver;
+     }
+    } finally {
+     CloseHandle(linkedToken);
+    }
+   }
+
+   // Method 2: Windows SAFER NormalUser token explicitly lowered to Medium IL (works without split token).
+   if (TryAcquireSaferMediumPrimaryToken(out IntPtr saferToken)) {
+    try {
+     if (VerifyTokenIsNonElevatedMedium(saferToken, requireElevationZero: false, requireSameUser: true)) {
+      return RunWithPrimaryTokenCaptureStdout(saferToken, full, "--version", timeoutMs);
+     }
+    } finally {
+     CloseHandle(saferToken);
+    }
+   }
+   return null;
+  }
+
+  static bool TryAcquireLinkedNonElevatedPrimaryToken(out IntPtr primaryToken) {
+   primaryToken = IntPtr.Zero;
+   IntPtr selfToken = IntPtr.Zero;
+   IntPtr buf = IntPtr.Zero;
+   try {
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, out selfToken)) return false;
+    buf = Marshal.AllocHGlobal(IntPtr.Size);
+    if (!GetTokenInformation(selfToken, TokenLinkedTokenClass, buf, IntPtr.Size, out _)) return false;
+    IntPtr linked = Marshal.ReadIntPtr(buf);
+    if (linked == IntPtr.Zero) return false;
+    try {
+     return DuplicateTokenEx(linked, TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT,
+      IntPtr.Zero, SecurityImpersonation, TokenPrimary, out primaryToken);
+    } finally {
+     CloseHandle(linked);
+    }
+   } catch {
+    if (primaryToken != IntPtr.Zero) { CloseHandle(primaryToken); primaryToken = IntPtr.Zero; }
+    return false;
+   } finally {
+    if (buf != IntPtr.Zero) Marshal.FreeHGlobal(buf);
+    if (selfToken != IntPtr.Zero) CloseHandle(selfToken);
+   }
+  }
+
+  static bool TryAcquireSaferMediumPrimaryToken(out IntPtr primaryToken) {
+   primaryToken = IntPtr.Zero;
+   IntPtr level = IntPtr.Zero;
+   IntPtr saferToken = IntPtr.Zero;
+   IntPtr medSid = IntPtr.Zero;
+   IntPtr tmlBuf = IntPtr.Zero;
+   try {
+    if (!SaferCreateLevel(SAFER_SCOPEID_USER, SAFER_LEVELID_NORMALUSER, SAFER_LEVEL_OPEN, out level, IntPtr.Zero)) return false;
+    if (!SaferComputeTokenFromLevel(level, IntPtr.Zero, out saferToken, 0, IntPtr.Zero)) return false;
+    if (!ConvertStringSidToSidW("S-1-16-8192", out medSid)) return false;
+    var tml = new TOKEN_MANDATORY_LABEL {
+     Label = new SID_AND_ATTRIBUTES { Sid = medSid, Attributes = SE_GROUP_INTEGRITY }
+    };
+    int sz = Marshal.SizeOf<TOKEN_MANDATORY_LABEL>();
+    tmlBuf = Marshal.AllocHGlobal(sz);
+    Marshal.StructureToPtr(tml, tmlBuf, false);
+    if (!SetTokenInformation(saferToken, TokenIntegrityLevelClass, tmlBuf, sz)) return false;
+    primaryToken = saferToken;
+    saferToken = IntPtr.Zero;
+    return true;
+   } catch {
+    return false;
+   } finally {
+    if (tmlBuf != IntPtr.Zero) Marshal.FreeHGlobal(tmlBuf);
+    if (medSid != IntPtr.Zero) LocalFree(medSid);
+    if (saferToken != IntPtr.Zero) CloseHandle(saferToken);
+    if (level != IntPtr.Zero) SaferCloseLevel(level);
+   }
+  }
+
+  internal static bool VerifyTokenIsNonElevatedMedium(IntPtr token, bool requireElevationZero, bool requireSameUser) {
+   if (token == IntPtr.Zero) return false;
+   IntPtr adminSid = IntPtr.Zero;
+   try {
+    // 1. Mandatory Integrity Level MUST be Medium (0x2000) or lower.
+    if (!TryGetTokenInfoBuffer(token, TokenIntegrityLevelClass, out IntPtr ilBuf, out int ilLen) || ilLen < IntPtr.Size) return false;
+    try {
+     IntPtr sid = Marshal.ReadIntPtr(ilBuf);
+     if (sid == IntPtr.Zero) return false;
+     IntPtr cntPtr = GetSidSubAuthorityCount(sid);
+     if (cntPtr == IntPtr.Zero) return false;
+     byte cnt = Marshal.ReadByte(cntPtr);
+     if (cnt == 0) return false;
+     IntPtr ridPtr = GetSidSubAuthority(sid, (uint)(cnt - 1));
+     if (ridPtr == IntPtr.Zero) return false;
+     uint rid = unchecked((uint)Marshal.ReadInt32(ridPtr));
+     if (rid > SECURITY_MANDATORY_MEDIUM_RID) return false;
+    } finally {
+     Marshal.FreeHGlobal(ilBuf);
+    }
+
+    // 2. When required (linked UAC token), TokenIsElevated MUST be 0.
+    if (requireElevationZero) {
+     if (!TryGetTokenInfoBuffer(token, TokenElevationClass, out IntPtr elBuf, out int elLen) || elLen < 4) return false;
+     try {
+      if (Marshal.ReadInt32(elBuf) != 0) return false;
+     } finally {
+      Marshal.FreeHGlobal(elBuf);
+     }
+    }
+
+    // 3. BUILTIN\Administrators (S-1-5-32-544) MUST NOT be enabled in TokenGroups.
+    if (!ConvertStringSidToSidW("S-1-5-32-544", out adminSid)) return false;
+    if (!TryGetTokenInfoBuffer(token, TokenGroupsClass, out IntPtr grpBuf, out int grpLen) || grpLen < 4) return false;
+    try {
+     int count = Marshal.ReadInt32(grpBuf);
+     int offset = IntPtr.Size; // 8-byte aligned SID_AND_ATTRIBUTES array on x64
+     int entrySize = Marshal.SizeOf<SID_AND_ATTRIBUTES>();
+     if (count < 0 || (long)offset + (long)count * entrySize > grpLen) return false;
+     for (int i = 0; i < count; i++) {
+      IntPtr entryPtr = IntPtr.Add(grpBuf, offset + i * entrySize);
+      IntPtr gSid = Marshal.ReadIntPtr(entryPtr);
+      uint attrs = unchecked((uint)Marshal.ReadInt32(entryPtr, IntPtr.Size));
+      if (gSid != IntPtr.Zero && (attrs & SE_GROUP_ENABLED) != 0 && EqualSid(gSid, adminSid)) {
+       return false;
+      }
+     }
+    } finally {
+     Marshal.FreeHGlobal(grpBuf);
+    }
+
+    // 4. Child token MUST match current process user SID (never impersonate another user).
+    if (requireSameUser) {
+     IntPtr selfToken = IntPtr.Zero;
+     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, out selfToken)) return false;
+     try {
+      if (!TryGetTokenInfoBuffer(selfToken, TokenUserClass, out IntPtr uSelf, out int uSelfLen) || uSelfLen < IntPtr.Size) return false;
+      try {
+       if (!TryGetTokenInfoBuffer(token, TokenUserClass, out IntPtr uChild, out int uChildLen) || uChildLen < IntPtr.Size) return false;
+       try {
+        IntPtr s1 = Marshal.ReadIntPtr(uSelf);
+        IntPtr s2 = Marshal.ReadIntPtr(uChild);
+        if (s1 == IntPtr.Zero || s2 == IntPtr.Zero || !EqualSid(s1, s2)) return false;
+       } finally {
+        Marshal.FreeHGlobal(uChild);
+       }
+      } finally {
+       Marshal.FreeHGlobal(uSelf);
+      }
+     } finally {
+      CloseHandle(selfToken);
+     }
+    }
+    return true;
+   } catch {
+    return false;
+   } finally {
+    if (adminSid != IntPtr.Zero) LocalFree(adminSid);
+   }
+  }
+
+  static bool TryGetTokenInfoBuffer(IntPtr token, int infoClass, out IntPtr buffer, out int length) {
+   buffer = IntPtr.Zero;
+   length = 0;
+   GetTokenInformation(token, infoClass, IntPtr.Zero, 0, out int needed);
+   if (needed <= 0 || needed > 1024 * 1024) return false;
+   IntPtr mem = Marshal.AllocHGlobal(needed);
+   if (!GetTokenInformation(token, infoClass, mem, needed, out int retLen)) {
+    Marshal.FreeHGlobal(mem);
+    return false;
+   }
+   buffer = mem;
+   length = retLen;
+   return true;
+  }
+
+  static string RunWithPrimaryTokenCaptureStdout(IntPtr primaryToken, string fullPath, string args, int timeoutMs) {
+   IntPtr hRead = IntPtr.Zero;
+   IntPtr hWrite = IntPtr.Zero;
+   SafeFileHandle readSafe = null;
+   IntPtr hJob = IntPtr.Zero;
+   IntPtr attrList = IntPtr.Zero;
+   IntPtr handleArrayBuf = IntPtr.Zero;
+   bool attrInitialized = false;
+   var pi = new PROCESS_INFORMATION();
+   try {
+    var sa = new SECURITY_ATTRIBUTES {
+     nLength = Marshal.SizeOf<SECURITY_ATTRIBUTES>(),
+     lpSecurityDescriptor = IntPtr.Zero,
+     bInheritHandle = true
+    };
+    if (!CreatePipe(out hRead, out hWrite, ref sa, 0)) return null;
+    if (!SetHandleInformation(hRead, HANDLE_FLAG_INHERIT, 0)) return null;
+
+    IntPtr attrSize = IntPtr.Zero;
+    InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref attrSize);
+    if (attrSize == IntPtr.Zero) return null;
+    attrList = Marshal.AllocHGlobal(attrSize);
+    if (!InitializeProcThreadAttributeList(attrList, 1, 0, ref attrSize)) return null;
+    attrInitialized = true;
+
+    handleArrayBuf = Marshal.AllocHGlobal(IntPtr.Size);
+    Marshal.WriteIntPtr(handleArrayBuf, hWrite);
+    if (!UpdateProcThreadAttribute(attrList, 0, (IntPtr)PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handleArrayBuf, (IntPtr)IntPtr.Size, IntPtr.Zero, IntPtr.Zero)) {
+     return null;
+    }
+
+    hJob = CreateJobObjectW(IntPtr.Zero, null);
+    if (hJob != IntPtr.Zero) {
+     var jobInfo = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
+      BasicLimitInformation = new JOBOBJECT_BASIC_LIMIT_INFORMATION {
+       LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+      }
+     };
+     if (!SetInformationJobObject(hJob, JobObjectExtendedLimitInformation, ref jobInfo, (uint)Marshal.SizeOf<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>())) {
+      CloseHandle(hJob);
+      hJob = IntPtr.Zero;
+     }
+    }
+
+    var siEx = new STARTUPINFOEX {
+     StartupInfo = new STARTUPINFO {
+      cb = Marshal.SizeOf<STARTUPINFOEX>(),
+      dwFlags = STARTF_USESTDHANDLES,
+      hStdOutput = hWrite,
+      hStdError = IntPtr.Zero,
+      hStdInput = IntPtr.Zero
+     },
+     lpAttributeList = attrList
+    };
+    var cmdLine = new StringBuilder("\"" + fullPath + "\"" + (string.IsNullOrEmpty(args) ? "" : " " + args));
+    bool started = CreateProcessAsUserW(
+     primaryToken, fullPath, cmdLine, IntPtr.Zero, IntPtr.Zero, true,
+     EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_SUSPENDED, IntPtr.Zero, Environment.SystemDirectory,
+     ref siEx, out pi);
+    if (!started) return null;
+
+    if (hJob != IntPtr.Zero && !AssignProcessToJobObject(hJob, pi.hProcess)) {
+     CloseHandle(hJob);
+     hJob = IntPtr.Zero;
+    }
+    if (ResumeThread(pi.hThread) == uint.MaxValue) {
+     if (hJob != IntPtr.Zero) TerminateJobObject(hJob, 1);
+     else TerminateProcess(pi.hProcess, 1);
+     WaitForSingleObject(pi.hProcess, 1500);
+     return null;
+    }
+
+    // Close child write end in parent immediately so ReadFile sees EOF once child exits.
+    CloseHandle(hWrite);
+    hWrite = IntPtr.Zero;
+
+    readSafe = new SafeFileHandle(hRead, ownsHandle: true);
+    hRead = IntPtr.Zero;
+    bool gotRef = false;
+    readSafe.DangerousAddRef(ref gotRef);
+    Task<string> readTask;
+    try {
+     readTask = Task.Run(() => {
+      try {
+       var ms = new MemoryStream(256);
+       byte[] chunk = new byte[512];
+       IntPtr rawRead = readSafe.DangerousGetHandle();
+       while (ms.Length < 4096) {
+        if (!ReadFile(rawRead, chunk, (uint)Math.Min(chunk.Length, 4096 - (int)ms.Length), out uint read, IntPtr.Zero) || read == 0) {
+         break;
+        }
+        ms.Write(chunk, 0, (int)read);
+       }
+       return Encoding.UTF8.GetString(ms.ToArray());
+      } catch {
+       return null;
+      } finally {
+       if (gotRef) readSafe.DangerousRelease();
+      }
+     });
+    } catch {
+     if (gotRef) readSafe.DangerousRelease();
+     throw;
+    }
+
+    uint wait = WaitForSingleObject(pi.hProcess, (uint)Math.Max(1000, timeoutMs));
+    if (wait != WAIT_OBJECT_0) {
+     if (hJob != IntPtr.Zero) {
+      TerminateJobObject(hJob, 1);
+      CloseHandle(hJob);
+      hJob = IntPtr.Zero;
+     } else {
+      TerminateProcess(pi.hProcess, 1);
+     }
+     WaitForSingleObject(pi.hProcess, 1500);
+     if (!readTask.IsCompleted && !readSafe.IsClosed && !readSafe.IsInvalid) {
+      try { CancelIoEx(readSafe, IntPtr.Zero); } catch { }
+     }
+     try { readTask.Wait(300); } catch { }
+     return null;
+    }
+    if (!GetExitCodeProcess(pi.hProcess, out uint exitCode) || exitCode != 0) {
+     if (hJob != IntPtr.Zero) {
+      CloseHandle(hJob);
+      hJob = IntPtr.Zero;
+     }
+     if (!readTask.IsCompleted && !readSafe.IsClosed && !readSafe.IsInvalid) {
+      try { CancelIoEx(readSafe, IntPtr.Zero); } catch { }
+     }
+     try { readTask.Wait(300); } catch { }
+     return null;
+    }
+    bool readDone = readTask.Wait(1000);
+    if (!readDone) {
+     if (hJob != IntPtr.Zero) {
+      CloseHandle(hJob);
+      hJob = IntPtr.Zero;
+     }
+     if (!readSafe.IsClosed && !readSafe.IsInvalid) {
+      try { CancelIoEx(readSafe, IntPtr.Zero); } catch { }
+     }
+     try { readDone = readTask.Wait(300); } catch { }
+    }
+    string stdout = readDone && readTask.Status == TaskStatus.RanToCompletion ? readTask.Result : null;
+    return ParseCliVersionOutput(stdout);
+   } catch {
+    return null;
+   } finally {
+    if (hJob != IntPtr.Zero) CloseHandle(hJob);
+    if (pi.hThread != IntPtr.Zero) CloseHandle(pi.hThread);
+    if (pi.hProcess != IntPtr.Zero) CloseHandle(pi.hProcess);
+    if (hWrite != IntPtr.Zero) CloseHandle(hWrite);
+    readSafe?.Dispose();
+    if (hRead != IntPtr.Zero) CloseHandle(hRead);
+    if (attrInitialized) DeleteProcThreadAttributeList(attrList);
+    if (attrList != IntPtr.Zero) Marshal.FreeHGlobal(attrList);
+    if (handleArrayBuf != IntPtr.Zero) Marshal.FreeHGlobal(handleArrayBuf);
+   }
+  }
+
+  const uint SAFER_SCOPEID_USER = 2;
+  const uint SAFER_LEVELID_NORMALUSER = 0x20000;
+  const uint SAFER_LEVEL_OPEN = 1;
+  const uint TOKEN_ASSIGN_PRIMARY = 0x0001;
+  const uint TOKEN_DUPLICATE = 0x0002;
+  const uint TOKEN_QUERY = 0x0008;
+  const uint TOKEN_ADJUST_DEFAULT = 0x0080;
+  const int TokenUserClass = 1;
+  const int TokenGroupsClass = 2;
+  const int TokenLinkedTokenClass = 19;
+  const int TokenElevationClass = 20;
+  const int TokenIntegrityLevelClass = 25;
+  const int SecurityImpersonation = 2;
+  const int TokenPrimary = 1;
+  const uint SE_GROUP_ENABLED = 0x00000004;
+  const uint SE_GROUP_INTEGRITY = 0x00000020;
+  const uint SECURITY_MANDATORY_MEDIUM_RID = 0x00002000;
+  const uint HANDLE_FLAG_INHERIT = 0x00000001;
+  const int STARTF_USESTDHANDLES = 0x00000100;
+  const int PROC_THREAD_ATTRIBUTE_HANDLE_LIST = 0x00020002;
+  const uint EXTENDED_STARTUPINFO_PRESENT = 0x00080000;
+  const uint CREATE_NO_WINDOW = 0x08000000;
+  const uint CREATE_SUSPENDED = 0x00000004;
+  const uint WAIT_OBJECT_0 = 0x00000000;
+  const uint GENERIC_READ = 0x80000000;
+  const uint FILE_SHARE_READ = 0x00000001;
+  const uint OPEN_EXISTING = 3;
+  const uint FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
+  const int JobObjectExtendedLimitInformation = 9;
+  const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000;
+
+  [StructLayout(LayoutKind.Sequential)]
+  struct JOBOBJECT_BASIC_LIMIT_INFORMATION {
+   public long PerProcessUserTimeLimit;
+   public long PerJobUserTimeLimit;
+   public uint LimitFlags;
+   public UIntPtr MinimumWorkingSetSize;
+   public UIntPtr MaximumWorkingSetSize;
+   public uint ActiveProcessLimit;
+   public UIntPtr Affinity;
+   public uint PriorityClass;
+   public uint SchedulingClass;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  struct IO_COUNTERS {
+   public ulong ReadOperationCount;
+   public ulong WriteOperationCount;
+   public ulong OtherOperationCount;
+   public ulong ReadTransferCount;
+   public ulong WriteTransferCount;
+   public ulong OtherTransferCount;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
+   public JOBOBJECT_BASIC_LIMIT_INFORMATION BasicLimitInformation;
+   public IO_COUNTERS IoInfo;
+   public UIntPtr ProcessMemoryLimit;
+   public UIntPtr JobMemoryLimit;
+   public UIntPtr PeakProcessMemoryUsed;
+   public UIntPtr PeakJobMemoryUsed;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  struct SID_AND_ATTRIBUTES {
+   public IntPtr Sid;
+   public uint Attributes;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  struct TOKEN_MANDATORY_LABEL {
+   public SID_AND_ATTRIBUTES Label;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  struct SECURITY_ATTRIBUTES {
+   public int nLength;
+   public IntPtr lpSecurityDescriptor;
+   [MarshalAs(UnmanagedType.Bool)] public bool bInheritHandle;
+  }
+
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  struct STARTUPINFO {
+   public int cb;
+   public string lpReserved;
+   public string lpDesktop;
+   public string lpTitle;
+   public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
+   public short wShowWindow, cbReserved2;
+   public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  struct STARTUPINFOEX {
+   public STARTUPINFO StartupInfo;
+   public IntPtr lpAttributeList;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  struct PROCESS_INFORMATION {
+   public IntPtr hProcess, hThread;
+   public int dwProcessId, dwThreadId;
+  }
+
+  [DllImport("kernel32.dll")]
+  static extern IntPtr GetCurrentProcess();
+
+  [DllImport("advapi32.dll", SetLastError = true)]
+  [return: MarshalAs(UnmanagedType.Bool)]
+  static extern bool OpenProcessToken(IntPtr ProcessHandle, uint DesiredAccess, out IntPtr TokenHandle);
+
+  [DllImport("advapi32.dll", SetLastError = true)]
+  [return: MarshalAs(UnmanagedType.Bool)]
+  static extern bool GetTokenInformation(IntPtr TokenHandle, int TokenInformationClass, IntPtr TokenInformation, int TokenInformationLength, out int ReturnLength);
+
+  [DllImport("advapi32.dll", SetLastError = true)]
+  [return: MarshalAs(UnmanagedType.Bool)]
+  static extern bool SetTokenInformation(IntPtr TokenHandle, int TokenInformationClass, IntPtr TokenInformation, int TokenInformationLength);
+
+  [DllImport("advapi32.dll", SetLastError = true)]
+  [return: MarshalAs(UnmanagedType.Bool)]
+  static extern bool DuplicateTokenEx(IntPtr hExistingToken, uint dwDesiredAccess, IntPtr lpTokenAttributes, int ImpersonationLevel, int TokenType, out IntPtr phNewToken);
+
+  [DllImport("advapi32.dll", SetLastError = true)]
+  [return: MarshalAs(UnmanagedType.Bool)]
+  static extern bool SaferCreateLevel(uint dwScopeId, uint dwLevelId, uint OpenFlags, out IntPtr pLevelHandle, IntPtr lpReserved);
+
+  [DllImport("advapi32.dll", SetLastError = true)]
+  [return: MarshalAs(UnmanagedType.Bool)]
+  static extern bool SaferComputeTokenFromLevel(IntPtr LevelHandle, IntPtr InAccessToken, out IntPtr OutAccessToken, uint dwFlags, IntPtr lpReserved);
+
+  [DllImport("advapi32.dll", SetLastError = true)]
+  [return: MarshalAs(UnmanagedType.Bool)]
+  static extern bool SaferCloseLevel(IntPtr hLevelHandle);
+
+  [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  [return: MarshalAs(UnmanagedType.Bool)]
+  static extern bool ConvertStringSidToSidW(string StringSid, out IntPtr Sid);
+
+  [DllImport("advapi32.dll")]
+  [return: MarshalAs(UnmanagedType.Bool)]
+  static extern bool EqualSid(IntPtr pSid1, IntPtr pSid2);
+
+  [DllImport("advapi32.dll")]
+  static extern IntPtr GetSidSubAuthorityCount(IntPtr pSid);
+
+  [DllImport("advapi32.dll")]
+  static extern IntPtr GetSidSubAuthority(IntPtr pSid, uint nSubAuthority);
+
+  [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  [return: MarshalAs(UnmanagedType.Bool)]
+  static extern bool CreateProcessAsUserW(
+   IntPtr hToken, string lpApplicationName, StringBuilder lpCommandLine,
+   IntPtr lpProcessAttributes, IntPtr lpThreadAttributes,
+   [MarshalAs(UnmanagedType.Bool)] bool bInheritHandles,
+   uint dwCreationFlags, IntPtr lpEnvironment, string lpCurrentDirectory,
+   ref STARTUPINFOEX lpStartupInfo, out PROCESS_INFORMATION lpProcessInformation);
+
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern SafeFileHandle CreateFileW(
+   string lpFileName, uint dwDesiredAccess, uint dwShareMode, IntPtr lpSecurityAttributes,
+   uint dwCreationDisposition, uint dwFlagsAndAttributes, IntPtr hTemplateFile);
+
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern IntPtr CreateJobObjectW(IntPtr lpJobAttributes, string lpName);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  [return: MarshalAs(UnmanagedType.Bool)]
+  static extern bool SetInformationJobObject(IntPtr hJob, int JobObjectInfoClass, ref JOBOBJECT_EXTENDED_LIMIT_INFORMATION lpJobObjectInfo, uint cbJobObjectInfoLength);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  [return: MarshalAs(UnmanagedType.Bool)]
+  static extern bool AssignProcessToJobObject(IntPtr hJob, IntPtr hProcess);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  [return: MarshalAs(UnmanagedType.Bool)]
+  static extern bool TerminateJobObject(IntPtr hJob, uint uExitCode);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern uint ResumeThread(IntPtr hThread);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  [return: MarshalAs(UnmanagedType.Bool)]
+  static extern bool CancelIoEx(SafeFileHandle hFile, IntPtr lpOverlapped);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  [return: MarshalAs(UnmanagedType.Bool)]
+  static extern bool CreatePipe(out IntPtr hReadPipe, out IntPtr hWritePipe, ref SECURITY_ATTRIBUTES lpPipeAttributes, uint nSize);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  [return: MarshalAs(UnmanagedType.Bool)]
+  static extern bool SetHandleInformation(IntPtr hObject, uint dwMask, uint dwFlags);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  [return: MarshalAs(UnmanagedType.Bool)]
+  static extern bool ReadFile(IntPtr hFile, byte[] lpBuffer, uint nNumberOfBytesToRead, out uint lpNumberOfBytesRead, IntPtr lpOverlapped);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  [return: MarshalAs(UnmanagedType.Bool)]
+  static extern bool InitializeProcThreadAttributeList(IntPtr lpAttributeList, int dwAttributeCount, int dwFlags, ref IntPtr lpSize);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  [return: MarshalAs(UnmanagedType.Bool)]
+  static extern bool UpdateProcThreadAttribute(IntPtr lpAttributeList, uint dwFlags, IntPtr Attribute, IntPtr lpValue, IntPtr cbSize, IntPtr lpPreviousValue, IntPtr lpReturnSize);
+
+  [DllImport("kernel32.dll")]
+  static extern void DeleteProcThreadAttributeList(IntPtr lpAttributeList);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  [return: MarshalAs(UnmanagedType.Bool)]
+  static extern bool GetExitCodeProcess(IntPtr hProcess, out uint lpExitCode);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  [return: MarshalAs(UnmanagedType.Bool)]
+  static extern bool TerminateProcess(IntPtr hProcess, uint uExitCode);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  [return: MarshalAs(UnmanagedType.Bool)]
+  static extern bool CloseHandle(IntPtr hObject);
+
+  [DllImport("kernel32.dll")]
+  static extern IntPtr LocalFree(IntPtr hMem);
 
   internal static string TryParseVersionFromPackageJsonBytes(byte[] bytes) =>
    TryParseJsonStringProperty(bytes, "version");
@@ -3003,12 +4051,8 @@ namespace AGDNS {
    return trimmed;
   }
 
-  internal static bool IsSubPath(string rootDir, string childPath) {
-   string root = Path.GetFullPath(rootDir).TrimEnd('\\') + "\\";
-   string child = Path.GetFullPath(childPath);
-   return child.StartsWith(root, StringComparison.OrdinalIgnoreCase) ||
-          string.Equals(child.TrimEnd('\\'), root.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
-  }
+  internal static bool IsSubPath(string rootDir, string childPath) =>
+   PatcherIsolation.IsPathWithin(rootDir, childPath);
 
   static readonly Guid WinTrustActionGenericVerifyV2 = new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");
 
@@ -3101,23 +4145,20 @@ namespace AGDNS {
    }
   }
 
-  internal static (PatchSignatureState State, string Detail) InspectAuthenticode(string filePath) {
-   var res = InspectAuthenticodeDetailed(filePath);
-   return (res.State, res.Detail);
-  }
-
-  internal static (PatchSignatureState State, string Detail, string Publisher, int HResult) InspectAuthenticodeDetailed(string filePath) {
-   if (!IsPeFileForAuthenticode(filePath)) {
-    return (PatchSignatureState.NotApplicable, null, null, 0);
-   }
+  static int VerifyWinTrustFileHandle(string full, SafeFileHandle existingHandle) {
    IntPtr filePtr = IntPtr.Zero;
    var wtd = new WINTRUST_DATA();
+   bool gotRef = false;
    try {
-    string full = Path.GetFullPath(filePath);
+    IntPtr rawHandle = IntPtr.Zero;
+    if (existingHandle != null) {
+     existingHandle.DangerousAddRef(ref gotRef);
+     rawHandle = existingHandle.DangerousGetHandle();
+    }
     var fileInfo = new WINTRUST_FILE_INFO {
      cbStruct = (uint)Marshal.SizeOf<WINTRUST_FILE_INFO>(),
      pcwszFilePath = full,
-     hFile = IntPtr.Zero,
+     hFile = rawHandle,
      pgKnownSubject = IntPtr.Zero
     };
     filePtr = Marshal.AllocCoTaskMem(Marshal.SizeOf<WINTRUST_FILE_INFO>());
@@ -3132,8 +4173,27 @@ namespace AGDNS {
      dwStateAction = 1, // WTD_STATEACTION_VERIFY
      dwProvFlags = 0x00001010 // WTD_CACHE_ONLY_URL_RETRIEVAL | WTD_REVOCATION_CHECK_NONE (never stall offline)
     };
+    return WinVerifyTrust(IntPtr.Zero, WinTrustActionGenericVerifyV2, ref wtd);
+   } finally {
+    if (wtd.hWVTStateData != IntPtr.Zero) {
+     wtd.dwStateAction = 2; // WTD_STATEACTION_CLOSE
+     try { WinVerifyTrust(IntPtr.Zero, WinTrustActionGenericVerifyV2, ref wtd); } catch { }
+    }
+    if (filePtr != IntPtr.Zero) {
+     try { Marshal.DestroyStructure<WINTRUST_FILE_INFO>(filePtr); } catch { }
+     Marshal.FreeCoTaskMem(filePtr);
+    }
+    if (gotRef) existingHandle.DangerousRelease();
+   }
+  }
 
-    int hr = WinVerifyTrust(IntPtr.Zero, WinTrustActionGenericVerifyV2, ref wtd);
+  internal static (PatchSignatureState State, string Detail, string Publisher, int HResult) InspectAuthenticodeDetailed(string filePath) {
+   if (!IsPeFileForAuthenticode(filePath)) {
+    return (PatchSignatureState.NotApplicable, null, null, 0);
+   }
+   try {
+    string full = Path.GetFullPath(filePath);
+    int hr = VerifyWinTrustFileHandle(full, null);
     const int TRUST_E_NOSIGNATURE = unchecked((int)0x800B0100);
     const int TRUST_E_SUBJECT_FORM_UNKNOWN = unchecked((int)0x800B0003);
     const int TRUST_E_PROVIDER_UNKNOWN = unchecked((int)0x800B0001);
@@ -3150,15 +4210,6 @@ namespace AGDNS {
     return (PatchSignatureState.InvalidOrTampered, string.IsNullOrWhiteSpace(publisher) ? $"Signature invalid (0x{hr:X8})" : $"Signature invalid ({publisher}, 0x{hr:X8})", publisher, hr);
    } catch (Exception ex) {
     return (PatchSignatureState.NotApplicable, ex.Message, null, 0);
-   } finally {
-    if (wtd.hWVTStateData != IntPtr.Zero) {
-     wtd.dwStateAction = 2; // WTD_STATEACTION_CLOSE
-     try { WinVerifyTrust(IntPtr.Zero, WinTrustActionGenericVerifyV2, ref wtd); } catch { }
-    }
-    if (filePtr != IntPtr.Zero) {
-     try { Marshal.DestroyStructure<WINTRUST_FILE_INFO>(filePtr); } catch { }
-     Marshal.FreeCoTaskMem(filePtr);
-    }
    }
   }
  }

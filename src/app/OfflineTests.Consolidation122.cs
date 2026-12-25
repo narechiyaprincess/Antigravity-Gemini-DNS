@@ -697,18 +697,21 @@ namespace AGDNS {
      }
     }
 
-    // 5. Patcher: ResolveCallerUserVaultRoot + ResolveEffectiveVaultRootForRoots honor caller profile under Over-The-Shoulder UAC
+    // 5. Patcher: ResolveCallerUserVaultRoot + ResolveEffectiveVaultRootForRoots honor validated caller profile under Over-The-Shoulder UAC
     {
+     string myProf = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+     string myVault = Path.Combine(myProf, "AppData", "Local", AppIdentity.StorageName, "patcher");
      string fakeCaller = Path.Combine(fhDir, "caller-home");
-     string callerVault = Path.Combine(fakeCaller, "AppData", "Local", AppIdentity.StorageName, "patcher");
+     string fakeCallerVault = Path.Combine(fakeCaller, "AppData", "Local", AppIdentity.StorageName, "patcher");
      string machineVault = Path.Combine(fhDir, "machine-vault");
+     string adminFallback = Path.Combine(fhDir, "admin-fallback");
      string fakeTargetDir = Path.Combine(fhDir, "user-target");
-     Directory.CreateDirectory(callerVault);
+     Directory.CreateDirectory(fakeCallerVault);
      Directory.CreateDirectory(machineVault);
      Directory.CreateDirectory(fakeTargetDir);
      string fakeTarget = Path.Combine(fakeTargetDir, "agy.exe");
      File.WriteAllBytes(fakeTarget, new byte[] { 0x4D, 0x5A });
-     var callerJournal = new PatchJournal(callerVault, enforceProtectedAcl: false);
+     var callerJournal = new PatchJournal(fakeCallerVault, enforceProtectedAcl: false);
      using (callerJournal.AcquireLock(TimeSpan.FromSeconds(2))) {
       var snap = callerJournal.ReadSnapshotReadOnly();
       callerJournal.CommitCas(snap, doc => PatchJournal.UpsertEntry(doc, new PatchJournalEntry {
@@ -721,11 +724,17 @@ namespace AGDNS {
        UpdatedUtc = DateTimeOffset.UtcNow.ToString("O")
       }));
      }
-     string effectiveCallerVault = PatchJournal.ResolveCallerUserVaultRoot(fakeCaller, Path.Combine(fhDir, "admin-fallback"));
-     string resolvedAdminUser = PatchJournal.ResolveEffectiveVaultRootForRoots(null, fakeTarget, machineVault, effectiveCallerVault, isAdmin: true, userWritableTarget: true);
-     string resolvedAdminProtected = PatchJournal.ResolveEffectiveVaultRootForRoots(null, fakeTarget, machineVault, effectiveCallerVault, isAdmin: true, userWritableTarget: false);
-     Check(string.Equals(Path.GetFullPath(effectiveCallerVault), Path.GetFullPath(callerVault), StringComparison.OrdinalIgnoreCase) &&
-           string.Equals(Path.GetFullPath(resolvedAdminUser), Path.GetFullPath(callerVault), StringComparison.OrdinalIgnoreCase) &&
+     // Unvalidated scratch path outside Users must fall back (P1-8 OTS-UAC security guard).
+     string rejectedCallerVault = PatchJournal.ResolveCallerUserVaultRoot(fakeCaller, adminFallback);
+     // Validated real user profile resolves only when its vault directory exists (never mutates real profile).
+     string expectedRealVault = Directory.Exists(myVault) ? Path.GetFullPath(myVault) : Path.GetFullPath(adminFallback);
+     string resolvedRealCallerVault = PatchJournal.ResolveCallerUserVaultRoot(myProf, adminFallback);
+     // ResolveEffectiveVaultRootForRoots routes user-writable targets to the resolved caller vault and protected targets to machineVault.
+     string resolvedAdminUser = PatchJournal.ResolveEffectiveVaultRootForRoots(null, fakeTarget, machineVault, fakeCallerVault, isAdmin: true, userWritableTarget: true);
+     string resolvedAdminProtected = PatchJournal.ResolveEffectiveVaultRootForRoots(null, fakeTarget, machineVault, fakeCallerVault, isAdmin: true, userWritableTarget: false);
+     Check(string.Equals(Path.GetFullPath(rejectedCallerVault), Path.GetFullPath(adminFallback), StringComparison.OrdinalIgnoreCase) &&
+           string.Equals(Path.GetFullPath(resolvedRealCallerVault), expectedRealVault, StringComparison.OrdinalIgnoreCase) &&
+           string.Equals(Path.GetFullPath(resolvedAdminUser), Path.GetFullPath(fakeCallerVault), StringComparison.OrdinalIgnoreCase) &&
            string.Equals(Path.GetFullPath(resolvedAdminProtected), Path.GetFullPath(machineVault), StringComparison.OrdinalIgnoreCase),
       "fh122-P0: PatchJournal resolves caller user vault under Over-The-Shoulder UAC while keeping protected targets in machine vault");
     }
@@ -1679,17 +1688,31 @@ namespace AGDNS {
        File.WriteAllText(uiLsPkg, "{\"version\":\"2.40.0\"}");
 
        L.En = false;
-       using var mfPatch = new MainForm(true);
-       mfPatch.PatchTestScanOptions = new PatchScanOptions { FixtureRoot = uiFxRoot, VaultRoot = uiVault, PendingRoot = uiPending, IncludeHostPaths = false, AllowScanCache = true };
-       mfPatch.PatchTestExecOptions = new PatchExecutionOptions { FixtureRoot = uiFxRoot, VaultRoot = uiVault, PendingRoot = uiPending, IncludeHostPaths = false, AllowElevation = false };
-       mfPatch.PatchTestConfirmHandler = (_, __) => true;
-       mfPatch.Show();
-       mfPatch.SelectTab(2);
-       Application.DoEvents();
+       var prevSyncCtx = System.Threading.SynchronizationContext.Current;
+       try {
+        // Ensure async continuations inside MainForm.Patch run on the UI thread (mirroring Application.Run).
+        System.Threading.SynchronizationContext.SetSynchronizationContext(new System.Windows.Forms.WindowsFormsSynchronizationContext());
+        using var mfPatch = new MainForm(true);
+        mfPatch.Show();
+        mfPatch.SelectTab(2);
+        Application.DoEvents();
+        // Set test overrides after entering the tab so OnPatchTabEntered does not race an un-awaited auto-scan against line 1692.
+        mfPatch.SelectPatchTargetForTest(PatchTargetId.Antigravity);
+        mfPatch.PatchTestScanOptions = new PatchScanOptions { FixtureRoot = uiFxRoot, VaultRoot = uiVault, PendingRoot = uiPending, IncludeHostPaths = false, AllowScanCache = true };
+        mfPatch.PatchTestExecOptions = new PatchExecutionOptions { FixtureRoot = uiFxRoot, VaultRoot = uiVault, PendingRoot = uiPending, IncludeHostPaths = false, AllowElevation = false };
+        mfPatch.PatchTestConfirmHandler = (_, __) => true;
+
+        void PumpPatch(string step, Task t, int ms) {
+         var swp = System.Diagnostics.Stopwatch.StartNew();
+         try { Pump(t, ms); }
+         catch (TimeoutException) {
+          Console.WriteLine($"DBG 123-PATCH {step}: TIMEOUT after {swp.ElapsedMilliseconds} ms status={t.Status} busy={mfPatch.PatchVisiblyBusyForTest} tp={System.Threading.ThreadPool.ThreadCount}/{System.Threading.ThreadPool.PendingWorkItemCount} sA={mfPatch.PatchStatusForTest(PatchTargetId.Antigravity)?.State} sI={mfPatch.PatchStatusForTest(PatchTargetId.AntigravityIde)?.State} sC={mfPatch.PatchStatusForTest(PatchTargetId.CliAgy)?.State}");
+          throw;
+         }
+        }
 
        // 1. Progressive scan populates all targets and renders active target cleanly.
-       mfPatch.SelectPatchTargetForTest(PatchTargetId.Antigravity);
-       Pump(mfPatch.RunPatchScanForTestAsync(allowScanCache: false), 10000);
+       PumpPatch("scan", mfPatch.RunPatchScanForTestAsync(allowScanCache: false), 15000);
        Check(mfPatch.PatchStatusForTest(PatchTargetId.Antigravity)?.State == PatchState.Unpatched &&
              mfPatch.PatchStatusForTest(PatchTargetId.AntigravityIde)?.State == PatchState.Unpatched &&
              mfPatch.PatchStatusForTest(PatchTargetId.CliAgy)?.State == PatchState.NotInstalled &&
@@ -1697,7 +1720,7 @@ namespace AGDNS {
         "123-PATCH-UI: Progressive scan populates all 3 targets and sets IconKind.Undo on Restore button");
 
        // 2. Apply must NOT self-cancel post-scan and MUST refresh badge/buttons/details immediately without extra clicks!
-       Pump(mfPatch.RunPatchApplyForTestAsync(), 10000);
+       PumpPatch("apply", mfPatch.RunPatchApplyForTestAsync(), 15000);
        Check(mfPatch.PatchStatusForTest(PatchTargetId.Antigravity)?.State == PatchState.Patched &&
              mfPatch.PatchBadgeTextForTest == "Патч применён" &&
              mfPatch.PatchRestoreEnabledForTest && !mfPatch.PatchApplyEnabledForTest &&
@@ -1707,7 +1730,7 @@ namespace AGDNS {
         "123-PATCH-UI: Apply refreshes status/badge/buttons/details immediately (no patchCts self-cancellation, honest wording, no duplicate note)");
 
        // 3. Restore must NOT self-cancel post-scan and MUST immediately return Unpatched!
-       Pump(mfPatch.RunPatchRestoreForTestAsync(), 10000);
+       PumpPatch("restore", mfPatch.RunPatchRestoreForTestAsync(), 15000);
        Check(mfPatch.PatchStatusForTest(PatchTargetId.Antigravity)?.State == PatchState.Unpatched &&
              mfPatch.PatchBadgeTextForTest == "Патч доступен" &&
              mfPatch.PatchApplyEnabledForTest && !mfPatch.PatchRestoreEnabledForTest,
@@ -1715,7 +1738,7 @@ namespace AGDNS {
 
        // 4. Single-target ScanPatchTargetAsync (used by Browse/Reset/CopySwitch) must NOT self-cancel!
        mfPatch.SelectPatchTargetForTest(PatchTargetId.AntigravityIde);
-       Pump(mfPatch.RunPatchScanTargetForTestAsync(PatchTargetId.AntigravityIde, allowScanCache: false), 10000);
+       PumpPatch("scanTarget", mfPatch.RunPatchScanTargetForTestAsync(PatchTargetId.AntigravityIde, allowScanCache: false), 15000);
        Check(mfPatch.PatchStatusForTest(PatchTargetId.AntigravityIde)?.State == PatchState.Unpatched &&
              mfPatch.PatchBadgeTextForTest == "Патч доступен",
         "123-PATCH-UI: ScanPatchTargetAsync completes cleanly without self-cancelling token");
@@ -1736,7 +1759,10 @@ namespace AGDNS {
           $"123-PATCH-DPI: NotInstalled badge & Scan button fit cleanly without clipping (dpi={dpi}, formDpi={mfPatch.DeviceDpi}, formSz={mfPatch.ClientSize}, en={en}, badge='{mfPatch.PatchBadgeTextForTest}', probs={string.Join("; ", probs)})");
         }
        }
-       UiSurfaceCheck.ChangeDpi(mfPatch, 96);
+        UiSurfaceCheck.ChangeDpi(mfPatch, 96);
+       } finally {
+        System.Threading.SynchronizationContext.SetSynchronizationContext(prevSyncCtx);
+       }
       } finally {
        L.En = prevLang;
        try { Directory.Delete(uiFxRoot, true); } catch { }

@@ -91,6 +91,18 @@ namespace AGDNS {
     Check(q.Length==1&&q[0].Action=="diagnose","O2-05 history: query filters by subsystem action and failure");
     var qp=h.Query(fromUtc:now.AddMinutes(-1));
     Check(qp.Length>=1&&qp.All(e=>DateTime.Parse(e.Utc)>=now.AddMinutes(-1)),"O2-05 history: query filters by period");
+    string rpath=Path.Combine(dir,"reasons.json");
+    var hr=new OperationHistory(rpath);
+    hr.Append("enable","NATIVE_VERIFIED_APPLICATION_UNKNOWN",true,"free.pereval.top",now);
+    hr.Append("enable","ALL_PROVIDERS_UNAVAILABLE",false,"free.pereval.top",now,new[]{"free.pereval.top:DOH_NO_VALIDATED_ENDPOINT (153.80.200.170=DNS_TIMEOUT)"});
+    string rawReasons=File.ReadAllText(rpath,Encoding.UTF8);
+    var loadedR=hr.Load();
+    Check(loadedR.Length==2&&loadedR[0].Reasons==null&&!rawReasons.Split('\n')[0].Contains("\"Reasons\"")&&
+     loadedR[1].Reasons!=null&&loadedR[1].Reasons.Length==1&&loadedR[1].Reasons[0].Contains("153.80.200.170=DNS_TIMEOUT"),
+     "1.2.5 P1-2 history: additive Reasons persisted on refusal and omitted when absent");
+    string repMasked=SupportReport.Prepare(new ReportInput{GeneratedUtc=now,Operations=loadedR,MaskSensitive=true},new RedactionContext());
+    Check(repMasked.Contains("DOH_NO_VALIDATED_ENDPOINT")&&repMasked.Contains("DNS_TIMEOUT")&&!repMasked.Contains("153.80.200.170"),
+     "1.2.5 P1-2 report: SupportReport includes refusal reason codes and masks IPs when MaskSensitive is enabled");
    }finally{try{Directory.Delete(dir,true);}catch{}}
   }
  }

@@ -48,7 +48,8 @@ namespace AGDNS {
   protected override void OnTextChanged(EventArgs e){AccessibleName=Text;base.OnTextChanged(e);}
   // A caption always shows all of its words: the type gives way (down to 6.5 pt) before an ellipsis.
   protected override void OnPaint(PaintEventArgs e){
-   using(var fit=Theme.Fit(e.Graphics,Text,Font.SizeInPoints,6.5f,ClientSize.Width))
+   float k=DeviceDpi/96f;
+   using(var fit=Theme.Fit(e.Graphics,Text,Theme.LogicalPoints(Font,k),6.5f,ClientSize.Width,scale:k))
     TextRenderer.DrawText(e.Graphics,Text,fit,ClientRectangle,ForeColor,(TextAlign==ContentAlignment.MiddleCenter?TextFormatFlags.HorizontalCenter:TextFormatFlags.Left)|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.NoPadding|TextFormatFlags.EndEllipsis);
   }
  }
@@ -112,19 +113,30 @@ namespace AGDNS {
    var d=data;
    if(!d.HasMetrics){PaintEmpty(g,k);return;}
    float title=TitleH*k,grid=GridH*k,spread=SpreadH*k;
-   float spare=Math.Max(0,Height-title-grid-spread);
-   float gap=Math.Min(12*k,Math.Max(2*k,spare*0.34f));
-   float top=Math.Min(8*k,Math.Max(0,(spare-2*gap)*0.42f));
+   float minNeed=title+grid+spread;
+   float gap,top;
+   if(Height<minNeed+4*k){
+    float avail=Math.Max(0f,Height-2f*k);
+    float scale=Math.Clamp(avail/minNeed,0.75f,1f);
+    title*=scale;grid*=scale;spread*=scale;
+    float left=Math.Max(0f,Height-title-grid-spread);
+    gap=Math.Min(2f*k,left/3f);
+    top=Math.Max(0f,(left-2f*gap)/2f);
+   }else{
+    float spare=Height-minNeed;
+    gap=Math.Min(12*k,Math.Max(2*k,spare*0.34f));
+    top=Math.Min(8*k,Math.Max(0,(spare-2*gap)*0.42f));
+   }
    PaintStatus(g,new RectangleF(0,top,Width,title),k);
    PaintReadout(g,new RectangleF(0,top+title+gap,Width,grid),k);
-   PaintSpread(g,new RectangleF(0,top+title+gap+grid+gap,Width,spread),k);
+   PaintSpread(g,new RectangleF(0,top+title+gap+grid+gap,Width,Math.Max(1f,Height-(top+title+gap+grid+gap))),k);
   }
   // No numbers to show: a vertically centred stopwatch tile, verdict and hint line so the card looks balanced and intentional.
   void PaintEmpty(Graphics g,float k){
    var d=data;
    float tile=32*k,ib=16*k;
    int left=(int)Math.Round(tile+12*k),right=(int)Math.Round(Width-18*k),textW=Math.Max(1,right-left);
-   var vf=Theme.CachedPaintFont(9f,k,true);var hf=Theme.CachedPaintFont(8f,k);
+   var vf=Theme.CachedPaintFont(Theme.BodyPt,k,true);var hf=Theme.CachedPaintFont(Theme.MetaPt,k);
    int vh=TextRenderer.MeasureText(g,"Ag",vf,Size.Empty,One).Height;
    const TextFormatFlags hintFlags=TextFormatFlags.Left|TextFormatFlags.Top|TextFormatFlags.WordBreak|TextFormatFlags.NoPadding;
    int hintH=string.IsNullOrEmpty(d.Hint)?0:Math.Min((int)Math.Round(36*k),TextRenderer.MeasureText(g,d.Hint,hf,new Size(textW,int.MaxValue/4),hintFlags).Height);
@@ -146,7 +158,7 @@ namespace AGDNS {
   void PaintStatus(Graphics g,RectangleF r,float k){
    var d=data;float x=r.X;
    if(d.Dot!=Color.Empty){float dd=7*k;using(var b=new SolidBrush(d.Stale?Theme.Mix(d.Dot,Theme.Field,.45f):d.Dot))g.FillEllipse(b,x,r.Y+(r.Height-dd)/2f,dd,dd);x+=dd+7*k;}
-   var vf=Theme.CachedPaintFont(8.5f,k,true);var af=Theme.CachedPaintFont(7.5f,k);
+   var vf=Theme.CachedPaintFont(Theme.SupportPt,k,true);var af=Theme.CachedPaintFont(Theme.MicroPt,k);
    string age=d.Age??"";   // a measurement of an earlier run is told by its muted figures; the age says how old it is
    float edge=r.Right;
    int aw=Math.Min((int)(r.Width*.55f),TextW(g,age,af));
@@ -225,12 +237,12 @@ namespace AGDNS {
   // The three labels' rectangles (x relative to the band, width in px) inside a band of this width: the left one at the left edge, the middle one centred on the band,
   // the right one at the right edge. The first variant in which neighbours keep a gap is used; the painter uses the same code.
 
-  static RectangleF[] SpreadLabelRects(Graphics g,Font sf,Font nf,float width,float k,long lo,long med,long hi,bool stale,out int variant){
-   float gap=8*k;variant=3;RectangleF[] rects=null;
+  static RectangleF[] SpreadLabelRects(Graphics g,Font sf,Font nf,float width,float k,long lo,long med,long hi,bool stale,out Seg[][] parts){
+   float gap=8*k;parts=null;RectangleF[] rects=null;
    for(int v=0;v<=3;v++){
     var p=SpreadLabels(sf,nf,lo,med,hi,stale,v);float w1=LabelW(g,p[0]),w2=LabelW(g,p[1]),w3=LabelW(g,p[2]);
     rects=new[]{new RectangleF(0,0,w1,1),new RectangleF(width/2f-w2/2f,0,w2,1),new RectangleF(width-w3,0,w3,1)};
-    variant=v;
+    parts=p;
     if(rects[0].Right+gap<=rects[1].Left&&rects[1].Right+gap<=rects[2].Left)break;
    }
    return rects;
@@ -238,7 +250,7 @@ namespace AGDNS {
   void PaintSpread(Graphics g,RectangleF r,float k){
    var s=data.Samples;bool stale=data.Stale;
    var sf=Theme.CachedPaintFont(7f,k);var nf=Theme.CachedPaintFont(7.5f,k,true);
-   float rowH=11*k;
+   float rowH=Math.Max(1f,Math.Min(11*k,r.Height));
    if(s.Length<2){   // nothing to draw a ruler of: the caption and what is known
     string caption=L.En?"spread":"разброс";int capW=TextW(g,caption,sf);float ry=r.Y+(r.Height-rowH)/2f;
     TextRenderer.DrawText(g,caption,sf,Rectangle.Round(new RectangleF(r.X,ry,capW+2,rowH)),Theme.Muted,Mid);
@@ -249,12 +261,15 @@ namespace AGDNS {
    }
    var ordered=s.OrderBy(v=>v).ToArray();long lo=ordered[0],hi=ordered[ordered.Length-1],med=ordered[(ordered.Length-1)/2],max=NiceMax(hi);
    // the numbers under the ruler
-   float labY=r.Bottom-rowH;
-   var rects=SpreadLabelRects(g,sf,nf,r.Width,k,lo,med,hi,stale,out int variant);
-   var parts=SpreadLabels(sf,nf,lo,med,hi,stale,variant);
-   for(int i=0;i<3;i++){float px=r.X+rects[i].X;foreach(var p in parts[i]){int pw=TextW(g,p.Text,p.Font);TextRenderer.DrawText(g,p.Text,p.Font,new Rectangle((int)Math.Round(px),(int)labY,pw+2,(int)rowH),p.Ink,One|TextFormatFlags.VerticalCenter);px+=pw;}}
+   int textH=TextRenderer.MeasureText(g,"Ag",nf,Size.Empty,One).Height;
+   float labelH=Math.Max(rowH,Math.Min(r.Height,textH));
+   float bottomPad=r.Height>=labelH+10*k?1*k:0f;
+   float labY=Math.Max(r.Y,r.Bottom-labelH-bottomPad);
+   var rects=SpreadLabelRects(g,sf,nf,r.Width,k,lo,med,hi,stale,out var parts);
+   for(int i=0;i<3;i++){float px=r.X+rects[i].X;foreach(var p in parts[i]){int pw=TextW(g,p.Text,p.Font);TextRenderer.DrawText(g,p.Text,p.Font,new Rectangle((int)Math.Round(px),(int)Math.Floor(labY),pw+2,(int)Math.Ceiling(labelH)),p.Ink,One|TextFormatFlags.VerticalCenter);px+=pw;}}
    // the ruler
-   float cy=r.Y+(r.Height-rowH)/2f;
+   float rulerSpace=Math.Max(1f,labY-r.Y);
+   float cy=r.Y+rulerSpace/2f;
    var track=new RectangleF(r.X,cy-2.5f*k,r.Width,5*k);
    float X(long v)=>track.X+track.Width*Math.Min(1f,v/(float)max);
    float medX=track.X+(X(med)-track.X)*glideA.Value;

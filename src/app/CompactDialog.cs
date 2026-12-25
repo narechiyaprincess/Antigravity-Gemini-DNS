@@ -20,6 +20,53 @@ namespace AGDNS {
   [DllImport("user32.dll")]static extern IntPtr SendMessage(IntPtr hwnd,int message,IntPtr wParam,IntPtr lParam);
   Panel chromeBar;Label chromeTitle;CaptionButton chromeClose;
   Label msgBody;PillButton[] msgButtons;bool msgSingleRight,msgStackedButtons;int msgLogicalWidth=380;IWin32Window msgOwner;PillButton defaultFocusButton;
+  readonly List<(Control Control,float Points,bool Bold,bool Mono)> dialogFonts=new();
+  float dialogFontScale;
+  protected void CaptureDialogFonts(Control root,params Control[] exclude){
+   dialogFonts.Clear();
+   dialogFontScale=0f;
+   var skip=exclude!=null&&exclude.Length>0?new HashSet<Control>(exclude):null;
+   void Walk(Control parent){
+    foreach(Control c in parent.Controls){
+     if((skip==null||!skip.Contains(c))&&c is (Label or PillButton or LinkRow or ToggleRow or DarkCheckBox or DarkListBox or TextBox or RichTextBox or PathLabel)){
+      var f=c.Font;
+      if(f!=null){
+       bool isMono=string.Equals(f.FontFamily.Name,Theme.MonoFont,StringComparison.OrdinalIgnoreCase);
+       bool isEmbedded=f.FontFamily.Name.StartsWith("AGDNS Sans",StringComparison.OrdinalIgnoreCase);
+       if((isEmbedded||isMono)&&f.Unit==GraphicsUnit.Point)
+        dialogFonts.Add((c,f.SizeInPoints,Theme.IsBoldWeight(f),isMono));
+      }
+     }
+     if(c.HasChildren)Walk(c);
+    }
+   }
+   if(root!=null)Walk(root);
+  }
+  protected void ScaleDialogFonts(float scaleOverride=0f,bool force=false){
+   if(dialogFonts.Count==0)return;
+   float k=scaleOverride>0f?scaleOverride:EffectiveScale();
+   if(!force&&Math.Abs(k-dialogFontScale)<0.001f)return;
+   dialogFontScale=k;
+   HashSet<Font> replaced=null;
+   foreach(var (control,points,bold,mono) in dialogFonts){
+    if(control.IsDisposed)continue;
+    var old=control.Font;
+    var next=mono?Theme.CachedMonoFont(points,k):Theme.CachedPaintFont(points,k,bold);
+    if(ReferenceEquals(old,next))continue;
+    control.Font=next;
+    if(old!=null&&!Theme.IsCachedFont(old)&&!ReferenceEquals(old,Font))(replaced??=new HashSet<Font>()).Add(old);
+   }
+   if(replaced!=null){
+    void ExcludeInUse(Control parent){
+     foreach(Control c in parent.Controls){
+      if(!c.IsDisposed&&c.Font!=null)replaced.Remove(c.Font);
+      if(c.HasChildren)ExcludeInUse(c);
+     }
+    }
+    ExcludeInUse(this);
+    foreach(var f in replaced)f.Dispose();
+   }
+  }
   float EffectiveScale(){
    if(IsHandleCreated)return Theme.ScaleOf(this);
    if(msgOwner is Control oc&&oc.IsHandleCreated)return Theme.ScaleOf(oc);
@@ -28,6 +75,7 @@ namespace AGDNS {
   void LayoutMessageDialog(float scaleOverride=0f){
    if(msgBody==null||msgButtons==null||msgButtons.Length==0)return;
    float k=scaleOverride>0f?scaleOverride:EffectiveScale();
+   ScaleDialogFonts(k);
    RescaleDialogChrome(k);
    var work=Screen.FromControl(msgOwner is Control oc&&oc.IsHandleCreated?oc:(Control)this).WorkingArea;
    int margin=(int)Math.Round(16*k);
@@ -159,6 +207,7 @@ namespace AGDNS {
   }
   protected override void OnDpiChanged(DpiChangedEventArgs e){
    base.OnDpiChanged(e);
+   ScaleDialogFonts();
    RescaleDialogChrome(Theme.ScaleOf(this));
    FitToWorkArea();
   }
@@ -177,6 +226,7 @@ namespace AGDNS {
   }
   protected override void OnShown(EventArgs e){
    base.OnShown(e);
+   ScaleDialogFonts();
    FitToWorkArea();
    if(!ShowWithoutActivation&&defaultFocusButton!=null&&defaultFocusButton.Enabled&&defaultFocusButton.CanFocus){
     ActiveControl=defaultFocusButton;
@@ -214,12 +264,13 @@ namespace AGDNS {
 
   static CompactDialog BuildAlertDialog(IWin32Window owner,string title,string message,string okText,bool danger){
    var dlg=CreateMessageDialog(owner,title,message);
-   var ok=new PillButton{Text=okText??(L.En?"OK":"Понятно"),Fill=danger?Theme.Danger:Theme.Accent,TabIndex=0,AccessibleRole=AccessibleRole.PushButton};
+   var ok=new PillButton{Text=okText??(L.En?"OK":"Понятно"),Font=Theme.FontBody(true),Fill=danger?Theme.Danger:Theme.Accent,TabIndex=0,AccessibleRole=AccessibleRole.PushButton};
    ok.Click+=(_,__)=>{dlg.DialogResult=DialogResult.OK;dlg.Close();};
    dlg.Controls.Add(ok);
    dlg.msgButtons=new[]{ok};
    dlg.msgSingleRight=true;
    dlg.defaultFocusButton=ok;
+   dlg.CaptureDialogFonts(dlg);
    dlg.LayoutMessageDialog();
    dlg.onEnter=()=>{dlg.DialogResult=DialogResult.OK;dlg.Close();return true;};
    return dlg;
@@ -227,14 +278,15 @@ namespace AGDNS {
 
   static CompactDialog BuildConfirmDialog(IWin32Window owner,string title,string message,string yesText,string noText,bool danger,bool defaultNo){
    var dlg=CreateMessageDialog(owner,title,message);
-   var no=new PillButton{Text=noText??(L.En?"Cancel":"Отмена"),Fill=Theme.Raised,TabIndex=defaultNo?0:1,AccessibleRole=AccessibleRole.PushButton};
-   var yes=new PillButton{Text=yesText??(L.En?"Continue":"Продолжить"),Fill=danger?Theme.Danger:Theme.Accent,TabIndex=defaultNo?1:0,AccessibleRole=AccessibleRole.PushButton};
+   var no=new PillButton{Text=noText??(L.En?"Cancel":"Отмена"),Font=Theme.FontBody(true),Fill=Theme.Raised,TabIndex=defaultNo?0:1,AccessibleRole=AccessibleRole.PushButton};
+   var yes=new PillButton{Text=yesText??(L.En?"Continue":"Продолжить"),Font=Theme.FontBody(true),Fill=danger?Theme.Danger:Theme.Accent,TabIndex=defaultNo?1:0,AccessibleRole=AccessibleRole.PushButton};
    no.Click+=(_,__)=>{dlg.DialogResult=DialogResult.Cancel;dlg.Close();};
    yes.Click+=(_,__)=>{dlg.DialogResult=DialogResult.OK;dlg.Close();};
    dlg.Controls.Add(no);dlg.Controls.Add(yes);
    dlg.msgButtons=new[]{no,yes};
    dlg.msgSingleRight=false;
    dlg.defaultFocusButton=defaultNo?no:yes;
+   dlg.CaptureDialogFonts(dlg);
    dlg.LayoutMessageDialog();
    dlg.onEnter=()=>{dlg.DialogResult=defaultNo?DialogResult.Cancel:DialogResult.OK;dlg.Close();return true;};
    return dlg;
@@ -244,9 +296,9 @@ namespace AGDNS {
    var dlg=CreateMessageDialog(owner,title,message);
    dlg.msgLogicalWidth=410;
    dlg.choiceIndex=2;
-   var b0=new PillButton{Text=primaryText??(L.En?"Continue":"Продолжить"),Fill=primaryDanger?Theme.Danger:Theme.Accent,TabIndex=0,AccessibleRole=AccessibleRole.PushButton};
-   var b1=new PillButton{Text=secondaryText??(L.En?"Check again":"Проверить снова"),Fill=Theme.Raised,TabIndex=1,AccessibleRole=AccessibleRole.PushButton};
-   var b2=new PillButton{Text=cancelText??(L.En?"Cancel":"Отмена"),Fill=Theme.Raised,TabIndex=2,AccessibleRole=AccessibleRole.PushButton};
+   var b0=new PillButton{Text=primaryText??(L.En?"Continue":"Продолжить"),Font=Theme.FontBody(true),Fill=primaryDanger?Theme.Danger:Theme.Accent,TabIndex=0,AccessibleRole=AccessibleRole.PushButton};
+   var b1=new PillButton{Text=secondaryText??(L.En?"Check again":"Проверить снова"),Font=Theme.FontBody(true),Fill=Theme.Raised,TabIndex=1,AccessibleRole=AccessibleRole.PushButton};
+   var b2=new PillButton{Text=cancelText??(L.En?"Cancel":"Отмена"),Font=Theme.FontBody(true),Fill=Theme.Raised,TabIndex=2,AccessibleRole=AccessibleRole.PushButton};
    b0.Click+=(_,__)=>{dlg.choiceIndex=0;dlg.DialogResult=DialogResult.Yes;dlg.Close();};
    b1.Click+=(_,__)=>{dlg.choiceIndex=1;dlg.DialogResult=DialogResult.Retry;dlg.Close();};
    b2.Click+=(_,__)=>{dlg.choiceIndex=2;dlg.DialogResult=DialogResult.Cancel;dlg.Close();};
@@ -255,6 +307,7 @@ namespace AGDNS {
    dlg.msgStackedButtons=true;
    int safeIdx=Math.Clamp(defaultButtonIndex,0,2);
    dlg.defaultFocusButton=dlg.msgButtons[safeIdx];
+   dlg.CaptureDialogFonts(dlg);
    dlg.LayoutMessageDialog();
    dlg.onEnter=()=>{dlg.msgButtons[safeIdx].InvokeOnClickForDialog();return true;};
    return dlg;

@@ -359,13 +359,14 @@ namespace AGDNS {
 
   // Chromium: the policy wins over the user's own setting. BuiltInDnsClientEnabled=0 does NOT disable DoH!
   // A built-in secure resolver is used when mode is "secure"/"custom" with servers, or "automatic" with servers given explicitly;
-  // "automatic" without servers only upgrades the system resolver, which Chromium disables when Windows has NRPT rules.
+  // Without an explicit off setting a local file cannot prove how automatic upgrades behave on this installation.
   static BrowserVerdict Classify(string mode,string templates,bool policy,bool? builtInDnsClientEnabled=null,string policySource=null) {
    mode=(mode??"").Trim().ToLowerInvariant();bool servers=!string.IsNullOrWhiteSpace(templates);
    string src=policy?"POLICY":"USER";
    if(mode=="secure"||mode=="custom")return servers?V(BypassStatus.Bypasses,src+"_ON",policy,builtInDnsClientEnabled,policySource:policySource):V(BypassStatus.Unknown,"SECURE_NO_TEMPLATES",policy,builtInDnsClientEnabled,policySource:policySource);
-   if(mode=="automatic"||(mode.Length==0&&servers))return servers?V(BypassStatus.Bypasses,src+"_ON",policy,builtInDnsClientEnabled,policySource:policySource):V(BypassStatus.Follows,src+"_AUTOMATIC",policy,builtInDnsClientEnabled,policySource:policySource);
-   return V(BypassStatus.Follows,src+"_OFF",policy,builtInDnsClientEnabled,policySource:policySource);
+   if(mode=="automatic"||(mode.Length==0&&servers))return servers?V(BypassStatus.Bypasses,src+"_ON",policy,builtInDnsClientEnabled,policySource:policySource):V(BypassStatus.Unknown,src+"_AUTOMATIC",policy,builtInDnsClientEnabled,policySource:policySource);
+   if(mode=="off")return V(BypassStatus.Follows,src+"_OFF",policy,builtInDnsClientEnabled,policySource:policySource);
+   return V(BypassStatus.Unknown,"DEFAULT_UNKNOWN",policy,builtInDnsClientEnabled,policySource:policySource);
   }
 
   static string ExtractOperaCustomServers(JsonElement dohObj) {
@@ -539,10 +540,7 @@ namespace AGDNS {
      }
     }
 
-    if(DetectYandexDnscrypt(k,env,rootElem))
-     return V(BypassStatus.Bypasses,"USER_DNSCRYPT_ON",false,builtInEffective,policySource:"Preferences");
-
-    return k.Full?V(BypassStatus.Follows,"NO_CUSTOM_DNS",false,builtInEffective,policySource:"Local State"):V(BypassStatus.Unknown,"NOT_VERIFIED",false,builtInEffective,policySource:"Local State");
+    return k.Full?V(BypassStatus.Unknown,"NO_CUSTOM_DNS",false,builtInEffective,policySource:"Local State"):V(BypassStatus.Unknown,"NOT_VERIFIED",false,builtInEffective,policySource:"Local State");
    }finally{stateDoc?.Dispose();}
   }
 
@@ -693,10 +691,12 @@ namespace AGDNS {
    if(m.Count>0){
     if(!int.TryParse(m[m.Count-1].Groups[1].Value,out int mode))return V(BypassStatus.Unknown,"DEFAULT_UNKNOWN");
     if(mode==2||mode==3)return V(BypassStatus.Bypasses,"USER_ON",policySource:"prefs.js");
-    if(mode==0||mode==5)return V(BypassStatus.Follows,"USER_OFF",policySource:"prefs.js");
-    return V(BypassStatus.Unknown,"DEFAULT_UNKNOWN");
+    if(mode==5)return V(BypassStatus.Follows,"USER_OFF",policySource:"prefs.js");
+    // Firefox mode 0 defers to the rollout preference. Only explicit mode 5 overrides it.
+    if(mode!=0)return V(BypassStatus.Unknown,"DEFAULT_UNKNOWN");
    }
    var rm=Regex.Matches(combined,@"(?m)^[ \t]*user_pref\(\s*""doh-rollout\.mode""\s*,\s*(\d+)\s*\)\s*;");
+   if(rm.Count==0&&m.Count>0)return V(BypassStatus.Follows,"USER_OFF",policySource:"prefs.js");
    if(rm.Count>0&&int.TryParse(rm[rm.Count-1].Groups[1].Value,out int rmode)){
     if(rmode==2||rmode==3)return V(BypassStatus.Bypasses,"USER_ROLLOUT_ON",policySource:"prefs.js");
     if(rmode==0||rmode==5)return V(BypassStatus.Follows,"USER_OFF",policySource:"prefs.js");
@@ -723,19 +723,23 @@ namespace AGDNS {
    string Resolve(string path,bool rel)=>rel?Path.Combine(root,path.Replace('/','\\')):path.Replace('/','\\');
    string hash=MozillaInstallHash(installDir);
    if(!string.IsNullOrEmpty(hash)){
+    bool hasInstallMap=false;
     if(!string.IsNullOrEmpty(installsIni)){
      var inst=ParseIni(installsIni);
+     hasInstallMap=inst.Sections.Count>0;
      for(int i=0;i<inst.Sections.Count;i++)
       if(string.Equals(inst.Names[i],hash,StringComparison.OrdinalIgnoreCase)&&inst.Sections[i].TryGetValue("Default",out var d)&&d.Length>0)
        return Resolve(d,!Path.IsPathRooted(d));
     }
     if(ini!=null){
      var p=ParseIni(ini);
+     hasInstallMap|=p.Names.Any(n=>n.StartsWith("Install",StringComparison.OrdinalIgnoreCase));
      string want="Install"+hash;
      for(int i=0;i<p.Sections.Count;i++)
       if(string.Equals(p.Names[i],want,StringComparison.OrdinalIgnoreCase)&&p.Sections[i].TryGetValue("Default",out var d)&&d.Length>0)
        return Resolve(d,!Path.IsPathRooted(d));
     }
+    if(hasInstallMap)return null;
    }
    if(ini==null)return null;
    var parsed=ParseIni(ini);

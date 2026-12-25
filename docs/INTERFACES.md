@@ -1,9 +1,9 @@
 # Интерфейсы: CLI, окружение, пути, доступы
 
-> **Нет HTTP-эндпоинтов и нет `.env`.** Это портативное Windows-приложение, а не сервис: внешние адреса — это
-> DoH-шаблоны и IP провайдеров из `profiles.json`, «эндпоинты» для эксплуатации — команды exe, переменные
-> окружения для сборки/тестов и пути в `%ProgramData%`/`%LocalAppData%`. Секретов в репозитории нет
-> (ключ подписи каталога не входит — см. `docs/COMPATIBILITY-IDENTIFIERS.md`).
+> Публичного HTTP API нет. Бета-центр может открыть локальные слушатели CONNECT, UDP DNS и TCP 443.
+> Внешние обращения включают запросы к DNS-провайдерам, сетевые пробы и проверку обновлений.
+> Учитывайте [ограничения экспериментального релея](BETA_AND_UPDATES_GUIDE.md). Ключ подписи каталога в поставку не входит.
+
 
 ## Команды продукта (релизный exe)
 
@@ -29,12 +29,27 @@
 | `--verify-scripts` / `--export-scripts <dir>` | проверить staged-скрипты / выгрузить их | нет |
 | `--version` / `--help [--en]` | версия / справка на русском (по умолчанию) или английском (`--en`; релиз скрывает `#if TESTS`-команды) | нет |
 | `--antigravity`, `--ide`, `--cli`, `--gemini-desktop` (`--gemini`), `--browser`, `--no-core`, `--google` | выбор из 5 профилей служб (`--google` — устаревший алиас `--gemini` + `--browser`) | — |
-| `--patcher-scan [--patcher-rules <file>] [--patcher-vault <dir>] [--patcher-pending-root <dir>] [--patcher-test-root <dir>]` | скан состояния целей патчера (`antigravity`, `ide`, `cli`), только чтение | нет |
+| `--patcher-status [antigravity\|ide\|cli]` / `--patcher-scan [antigravity\|ide\|cli]` | Сводка (включая общий предикат `Severity`: `Ok` / `Warning` / `Fail`) / полный анализ (строго только чтение, не удаляет маркеры pending). | нет |
 | `--patcher-dry-run <antigravity\|ide\|cli> [--rule <id>] [--patcher-test-root <dir>]` | предпросмотр байтовых/текстовых правок без записи | нет |
 | `--patcher-apply <antigravity\|ide\|cli> --rule <id> [--expected-hash <sha256>]` | применить проверенное правило с резервной копией в vault и очисткой кэша | **UAC** (если нет прав записи) |
 | `--patcher-restore <antigravity\|ide\|cli>` | откатить цель по хешу оригинала из vault | **UAC** (если нет прав записи) |
 | `--catalog-local-ui\|status\|import\|rollback <dir> <roots.json> [<signed.json>]` | локальный тестовый подписанный каталог (без изменения native policy и TrustGrant) | нет |
 | `--minimized` | окно свёрнутым (для автозапуска) | нет |
+
+### Бета-функции
+
+В окне приложения откройте **Настройки → Бета-функции → Настроить и проверить**. Исключения находятся в разделе прокси, сведения о версиях — в диагностике приложений. [Справка](BETA_AND_UPDATES_GUIDE.md).
+
+Команды выполняются по явному запуску. У диагностических команд допустим `--en`. Поддержка `--beta-egress` включена в `BetaCli.cs` и справку `--help` / `--help --en`.
+
+| Команда | Эффект |
+|---|---|
+| `--beta-diag` / `--beta-log-scan` | Разовое чтение журналов клиентов по вашей явной команде (игнорирует фоновый переключатель `BetaClientLogDiagnostics` для UI/отчётов). Обе команды пишут пояснение в `stderr`; `--beta-diag` дополнительно возвращает `LogReadMode` и `LogReadNotice` в JSON (схема `stdout` у `--beta-log-scan` не меняется). |
+| `--beta-targets` / `--beta-egress` | Инвентаризация установок / сведения о сетевых интерфейсах и прокси. |
+| `--beta-pac-preview` | В 1.2.5 печатает только отметку `BETA_EXTENSION_DEFERRED_1_2_5` (активный PAC отложен, скрипт не выдаётся). |
+| `--beta-check-bypass <host[:port]>` | Совпадение даёт exit 0, отсутствие совпадения — 1. Проверьте также массив Errors. |
+| `--beta-report-save <path>` | Записывает отчёт, существующий файл может быть заменён. Выбирайте новый путь. |
+| `--beta-native-host` | Служебный цикл Native Messaging через stdin/stdout. В 1.2.5 эксперимент отложен: `set_mode=proxy` отклоняется, статус всегда `off`. Не используйте для проверки доступности браузера. |
 
 Служебные (вызывает только сам продукт): `--network-worker [--session]`, `--integration`,
 `--operation-id <32hex> --not-after-ms <ms> [--prepared-revision <64hex> --prepared-until-ms <ms> --route-expected <64hex>]`,

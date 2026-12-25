@@ -155,7 +155,7 @@ namespace AGDNS {
    if (string.IsNullOrWhiteSpace(canonicalTemplate)) return false;
    foreach (var p in ProfileCatalog.BuiltIn.Profiles) {
     try {
-     if (string.Equals(PolicyCompiler.Endpoint(p.Template), canonicalTemplate, StringComparison.OrdinalIgnoreCase)) return true;
+     if (DohTemplatePolicy.AreEqual(PolicyCompiler.Endpoint(p.Template), canonicalTemplate)) return true;
     } catch { }
    }
    return false;
@@ -232,7 +232,7 @@ namespace AGDNS {
     error = L.T("Свой профиль с таким названием уже существует: ") + nm;
     return false;
    }
-   if (existingList.Any(e => !string.Equals(e.Id, cleanId, StringComparison.OrdinalIgnoreCase) && string.Equals(e.Template, cleanTmpl, StringComparison.OrdinalIgnoreCase))) {
+   if (existingList.Any(e => !string.Equals(e.Id, cleanId, StringComparison.OrdinalIgnoreCase) && DohTemplatePolicy.AreEqual(e.Template, cleanTmpl))) {
     error = L.T("Свой профиль с этой DoH-ссылкой уже существует: ") + cleanTmpl;
     return false;
    }
@@ -509,22 +509,28 @@ namespace AGDNS {
    }
    return Mutate(path, list => {
     var working = replace ? new List<CustomProfileEntry>() : new List<CustomProfileEntry>(list);
-    int added = 0;
+    int added = 0, updated = 0;
     foreach (var item in incoming) {
      if (!TryValidateEntry(item.Id, item.Name, string.Join(",", item.Servers ?? Array.Empty<string>()), item.Template, item.Note, working, out var entry, out string vErr))
       return new CustomProfileOpResult { Ok = false, Code = "IMPORT_CONFLICT", Message = vErr };
      int idx = working.FindIndex(e => string.Equals(e.Id, entry.Id, StringComparison.OrdinalIgnoreCase));
-     if (idx >= 0) working[idx] = entry;
-     else {
+     if (idx >= 0) {
+      working[idx] = entry;
+      updated++;
+     } else {
       if (working.Count >= MaxProfiles)
        return new CustomProfileOpResult { Ok = false, Code = "TOO_MANY_PROFILES", Message = L.F("Достигнут лимит своих профилей ({0}).", MaxProfiles) };
       working.Add(entry);
+      added++;
      }
-     added++;
     }
     list.Clear();
     list.AddRange(working);
-    return new CustomProfileOpResult { Ok = true, Code = "IMPORTED", Message = L.F("Импортировано профилей: {0}.", added), ImportedCount = added };
+    int total = added + updated;
+    string msg = updated > 0
+     ? L.F("Импортировано профилей: {0}.", total) + $" (+{added} / ~{updated})"
+     : L.F("Импортировано профилей: {0}.", added);
+    return new CustomProfileOpResult { Ok = true, Code = "IMPORTED", Message = msg, ImportedCount = total };
    });
   }
 
@@ -533,7 +539,7 @@ namespace AGDNS {
    if (settings == null || string.IsNullOrWhiteSpace(settings.CustomTemplate)) return null;
    string canonTmpl = TryCanonicalTemplate(settings.CustomTemplate, out var c, out _) ? c : settings.CustomTemplate.Trim();
    var existing = Load(path);
-   var match = existing.FirstOrDefault(e => string.Equals(e.Template, canonTmpl, StringComparison.OrdinalIgnoreCase));
+   var match = existing.FirstOrDefault(e => DohTemplatePolicy.AreEqual(e.Template, canonTmpl));
    if (match != null) return match;
    string baseName = string.IsNullOrWhiteSpace(settings.CustomName) ? "" : settings.CustomName.Trim();
    if (IsBuiltInOrReservedName(baseName)) baseName = "My " + (baseName.Length > 24 ? baseName.Substring(0, 24) : baseName);

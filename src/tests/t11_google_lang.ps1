@@ -49,10 +49,11 @@ function Get-Network {
     $serversToTest = if ($script:Servers -and $script:Servers.Count -gt 0) { $script:Servers } else { @('179.254.166.171', '164.5.224.81') }
     $answers = [ordered]@{}; $i = 0
     foreach ($t in @(Get-Hosts $script:Targets)) { $answers[$t] = @('179.254.166.' + (174 + $i)); $i++ }
-    $candidates = @(foreach ($srv in $serversToTest) { [pscustomobject]@{ Server = $srv; DohValidated = $true; PlainValidated = $true; TargetA = @('179.254.166.174'); TargetAnswers = [pscustomobject]$answers } })
+    $candidates = @(foreach ($srv in $serversToTest) { [pscustomobject]@{ Server = $srv; Template = [string]$script:Template; DohValidated = $true; PlainValidated = $true; TargetA = @('179.254.166.174'); TargetAnswers = [pscustomobject]$answers; TargetValidatedAddresses = [pscustomobject]$answers } })
     return [pscustomobject]@{ TimestampUtc = [DateTime]::UtcNow.ToString('o'); Resolver = $script:Template; Target = @($script:Targets)[0]; Protocol = 'RFC8484 HTTP/2 with default TLS validation'; Candidates = $candidates }
 }
 function Get-SystemAnswers([string]$Domain, [string]$Type = 'A') {
+    if ($Type -eq 'AAAA') { return @() }
     $script:AskedHosts.Add($Domain)
     $idx = [array]::IndexOf(@(Get-Hosts $script:Targets), $Domain); if ($idx -lt 0) { return @() }
     return @('179.254.166.' + (174 + $idx))
@@ -99,7 +100,7 @@ Assert-Condition ($askedSuffix.Count -eq 0 -and (Same-Set @($script:AskedHosts |
 # G04-G05: changing scope on a working bridge, older journals
 # ==============================================================================
 $res = Invoke-Enable $core; $j = Read-StateSafe
-Assert-Condition ($res -eq 'NO_ERROR' -and $j.Phase -eq 'Active' -and (Same-Set @($j.Targets) $core) -and $script:MockRules.Count -eq 2 -and (Get-StatusSafe).State -eq 'DNS active') 'T11_G04a' 'All of Google -> Antigravity on a working bridge: back to the two core rules' 'R-GOOGLE'
+Assert-Condition ($res -eq 'NO_ERROR' -and $j.Phase -eq 'Active' -and (Same-Set @($j.Targets) $core) -and $script:MockRules.Count -eq $core.Count -and (Get-StatusSafe).State -eq 'DNS active') 'T11_G04a' 'All of Google -> Antigravity on a working bridge: back to the core rules' 'R-GOOGLE'
 $res = Invoke-Enable $all; $j = Read-StateSafe
 Assert-Condition ($res -eq 'NO_ERROR' -and (Same-Set @($j.Targets) $all) -and $script:MockRules.Count -eq $all.Count) 'T11_G04b' 'Antigravity -> all of Google on a working bridge: every suffix rule is added' 'R-GOOGLE'
 $null = New-Bridge 'g05' $core

@@ -23,7 +23,7 @@ namespace AGDNS {
   public const int MaxServers=4,MaxEntries=16;
   public static readonly TimeSpan MaxAge=TimeSpan.FromDays(30);
   static bool Parse(string utc,out DateTime t)=>DateTime.TryParse(utc,null,System.Globalization.DateTimeStyles.RoundtripKind,out t);
-  public static SavedAddr Find(List<SavedAddr> list,string template)=>list==null?null:list.FirstOrDefault(s=>s!=null&&string.Equals(s.Template,template,StringComparison.OrdinalIgnoreCase));
+  public static SavedAddr Find(List<SavedAddr> list,string template)=>list==null?null:list.FirstOrDefault(s=>s!=null&&DohTemplatePolicy.AreEqual(s.Template,template));
   public static DateTime? FoundAt(SavedAddr s)=>s!=null&&Parse(s.Utc,out var t)?(DateTime?)t.ToUniversalTime():null;
   // Addresses that may be tried again: not older than MaxAge (and not from the future), public, distinct, at most four.
   public static string[] Usable(SavedAddr s,DateTime nowUtc) {
@@ -38,7 +38,7 @@ namespace AGDNS {
    if(list==null||string.IsNullOrWhiteSpace(template))return;
    var clean=(servers??new string[0]).Where(Program.PublicIp).Distinct().Take(MaxServers).ToArray();
    if(clean.Length==0)return;
-   list.RemoveAll(s=>s==null||string.Equals(s.Template,template,StringComparison.OrdinalIgnoreCase));
+   list.RemoveAll(s=>s==null||DohTemplatePolicy.AreEqual(s.Template,template));
    list.Add(new SavedAddr{Template=template,Servers=clean,Utc=foundUtc.ToUniversalTime().ToString("o")});
    if(list.Count>MaxEntries)list.RemoveRange(0,list.Count-MaxEntries);
   }
@@ -84,7 +84,7 @@ namespace AGDNS {
 
   // The real network: the pins go through the same candidate check the engine uses, the name through Bootstrap.
   public static Task<AddressPlan> ResolveLiveAsync(string template,string[] pins,CancellationToken ct=default,SavedAddr saved=null)=>ResolveAsync(template,pins,
-   async(servers,tmpl)=>(await Program.NetworkCandidates(servers,tmpl,false,ct)).Where(c=>c.DohValidated).Select(c=>c.Server).ToArray(),
+   async(servers,tmpl)=>(await Program.NetworkCandidates(servers,tmpl,false,ct)).Where(c=>c.DohValidated&&!c.ProxyRefused).Select(c=>c.Server).ToArray(),
    tmpl=>Bootstrap.PinnedAsync(tmpl,ct),null,saved);
 
   // Human-readable origin of the addresses for the main page.

@@ -93,6 +93,7 @@ namespace AGDNS {
  internal static class Theme {
   public const int ContentInset=14,SectionGap=10,FieldHeight=36,SurfaceRadius=12;
   public const int RadiusSm=6,RadiusMd=8,RadiusCtrl=10;
+  public const float StatusPt=14.5f,PageTitlePt=11.5f,ActionPt=10f,RowTitlePt=9.5f,BodyPt=9f,LinkTitlePt=8.75f,SupportPt=8.5f,SecondaryPt=8.25f,MetaPt=8f,RowSubPt=7.5f,MicroPt=7.5f,BadgePt=7f;
   public const int HoverMs=120,PressMs=80,ColorMs=160,StatusMs=180;
   public const int TooltipInitialDelayMs=850,TooltipReshowDelayMs=450;
   public static ToolTip CreateToolTip(int autoPopMs=8000)=>new ToolTip{InitialDelay=TooltipInitialDelayMs,ReshowDelay=TooltipReshowDelayMs,AutoPopDelay=autoPopMs};
@@ -127,7 +128,6 @@ namespace AGDNS {
    AccentPressed=Color.FromArgb(35,80,190),
    StatusInfo=Color.FromArgb(132,174,250),
    Focus=Color.FromArgb(154,190,255),
-   FocusGap=Bg,
    Orange=Color.FromArgb(255,138,61),
    Green=Color.FromArgb(52,218,158),
    GreenSolid=Color.FromArgb(19,118,84),
@@ -144,7 +144,6 @@ namespace AGDNS {
    StatusWarnBg=Color.FromArgb(42,35,22),
    StatusErrorBg=Color.FromArgb(46,24,30),
    StatusInfoBg=Color.FromArgb(20,34,60),
-   StatusNeutralBg=Raised,
    TrackOff=Color.FromArgb(42,52,70),
    TrackDisabled=Color.FromArgb(26,32,44),
    KnobDisabled=Color.FromArgb(100,112,132),
@@ -221,6 +220,7 @@ namespace AGDNS {
    }
    return new Font(family,size,style,unit);
   }
+  public static float LogicalPoints(Font font,float scale)=>font.Unit==GraphicsUnit.Pixel?font.Size*72f/(96f*scale):font.SizeInPoints;
   public static Font CreatePixelFont(Font source,float px){
    if(source==null)return CreateFont(Family(9f,false),px,FontStyle.Regular,GraphicsUnit.Pixel);
    return new Font(source.FontFamily,px,source.Style,GraphicsUnit.Pixel);
@@ -229,17 +229,23 @@ namespace AGDNS {
   public static Font FItalic(float pt)=>CreateFont(Family(pt,false),pt,FontStyle.Italic);
   // Owner-drawn text uses the same target DPI as its geometry, independent of the paint HDC.
   public static Font PaintFont(float pt,float scale,bool bold=false)=>CreateFont(Family(pt,bold),pt*scale*96f/72f,FontStyle.Regular,GraphicsUnit.Pixel);
+  public static Font PaintItalicFont(float pt,float scale)=>CreateFont(Family(pt,false),pt*scale*96f/72f,FontStyle.Italic,GraphicsUnit.Pixel);
   public static Font PaintMonoFont(float pt,float scale)=>new Font(MonoFont,pt*scale*96f/72f,GraphicsUnit.Pixel);
-  static readonly ConcurrentDictionary<(string family,float px),Font> fontCache=new ConcurrentDictionary<(string,float),Font>();
+  static readonly ConcurrentDictionary<(string family,float px,FontStyle style),Font> fontCache=new ConcurrentDictionary<(string,float,FontStyle),Font>();
   // Thread-safe cached fonts for paint paths; callers must not dispose the returned Font.
   public static Font CachedPaintFont(float pt,float scale,bool bold=false){
    string fam=Family(pt,bold);
    float px=(float)Math.Round(pt*scale*96f/72f,2);
-   return fontCache.GetOrAdd((fam,px),k=>CreateFont(k.family,k.px,FontStyle.Regular,GraphicsUnit.Pixel));
+   return fontCache.GetOrAdd((fam,px,FontStyle.Regular),k=>CreateFont(k.family,k.px,k.style,GraphicsUnit.Pixel));
   }
   public static Font CachedMonoFont(float pt,float scale){
    float px=(float)Math.Round(pt*scale*96f/72f,2);
-   return fontCache.GetOrAdd((MonoFont,px),k=>new Font(k.family,k.px,GraphicsUnit.Pixel));
+   return fontCache.GetOrAdd((MonoFont,px,FontStyle.Regular),k=>new Font(k.family,k.px,k.style,GraphicsUnit.Pixel));
+  }
+  internal static bool IsCachedFont(Font font){
+   if(font==null)return false;
+   foreach(var f in fontCache.Values)if(ReferenceEquals(f,font))return true;
+   return false;
   }
   // Unified typography tokens: restrained native hierarchy without oversized headers.
   public static Font FontStatus()=>F(14.5f,true);
@@ -247,8 +253,8 @@ namespace AGDNS {
   public static Font FontSection()=>F(8f,true);
   public static Font FontBody(bool bold=false)=>F(9f,bold);
   public static Font FontSupport(bool bold=false)=>F(8.5f,bold);
-  public static Font FontSecondary()=>F(8.25f);
-  public static Font FontMeta()=>F(8f);
+  public static Font FontSecondary(bool bold=false)=>F(8.25f,bold);
+  public static Font FontMeta(bool bold=false)=>F(8f,bold);
   public static Font FontMono(float pt=8.5f)=>new Font(MonoFont,pt);
   [StructLayout(LayoutKind.Sequential)]struct ParaFormat2{
    public int cbSize;public uint dwMask;public short wNumbering,wEffects;
@@ -523,13 +529,16 @@ namespace AGDNS {
  internal sealed class DarkMenuRenderer:ToolStripProfessionalRenderer{
   public DarkMenuRenderer():base(new DarkColors()){RoundedEdges=false;}
   protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e){
-   using(var pen=new Pen(Theme.Line,1f))e.Graphics.DrawRectangle(pen,0,0,e.ToolStrip.Width-1,e.ToolStrip.Height-1);
+   float k=Theme.ScaleOf(e.ToolStrip),w=Math.Max(1f,k),half=w/2f;
+   using(var pen=new Pen(Theme.Line,w))e.Graphics.DrawRectangle(pen,half,half,Math.Max(1f,e.ToolStrip.Width-w),Math.Max(1f,e.ToolStrip.Height-w));
   }
   protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e){
-   var r=new Rectangle(3,1,Math.Max(1,e.Item.Width-6),Math.Max(1,e.Item.Height-2));
+   float k=Theme.ScaleOf(e.ToolStrip);
+   int mx=(int)Math.Round(3*k),my=(int)Math.Round(1*k);
+   var r=new Rectangle(mx,my,Math.Max(1,e.Item.Width-2*mx),Math.Max(1,e.Item.Height-2*my));
    if(e.Item.Selected&&e.Item.Enabled){
     var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
-    using(var p=Theme.Round(r,Theme.RadiusSm))using(var b=new SolidBrush(Theme.NavSel))g.FillPath(b,p);
+    using(var p=Theme.Round(r,Theme.RadiusSm*k))using(var b=new SolidBrush(Theme.NavSel))g.FillPath(b,p);
    }else{
     using(var b=new SolidBrush(Theme.Card))e.Graphics.FillRectangle(b,0,0,e.Item.Width,e.Item.Height);
    }
@@ -539,8 +548,9 @@ namespace AGDNS {
    base.OnRenderItemText(e);
   }
   protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e){
-   int y=e.Item.Height/2;
-   using(var pen=new Pen(Theme.Divider,1f))e.Graphics.DrawLine(pen,8,y,Math.Max(8,e.Item.Width-8),y);
+   float k=Theme.ScaleOf(e.ToolStrip);
+   int y=e.Item.Height/2,pad=(int)Math.Round(8*k);
+   using(var pen=new Pen(Theme.Divider,Math.Max(1f,k)))e.Graphics.DrawLine(pen,pad,y,Math.Max(pad,e.Item.Width-pad),y);
   }
  }
 
@@ -555,12 +565,26 @@ namespace AGDNS {
  internal class RoundPanel:Panel{
   public Color Fill=Theme.Card;public float Radius=Theme.SurfaceRadius;public Color Border=Theme.Line;
   public Color GradientTop=Color.Empty;public Color TopSheen=Color.Empty;
+  public bool RoundTop=true,RoundBottom=true;
+  public bool DrawTopBorder=true,DrawBottomBorder=true;
   public RoundPanel(){SetStyle(ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.ResizeRedraw|ControlStyles.UserPaint|ControlStyles.SupportsTransparentBackColor,true);BackColor=Color.Transparent;}
+  static GraphicsPath BuildPath(RectangleF b,float r,bool top,bool bot){
+   if(top&&bot)return Theme.Round(b,r);
+   var p=new GraphicsPath();
+   float d=Math.Max(0.1f,Math.Min(r*2f,Math.Min(b.Width,b.Height)));
+   if(r<=0.2f||(!top&&!bot)){p.AddRectangle(b);return p;}
+   if(top){p.AddArc(b.X,b.Y,d,d,180,90);p.AddArc(b.Right-d,b.Y,d,d,270,90);}
+   else{p.AddLine(b.X,b.Y,b.Right,b.Y);}
+   if(bot){p.AddArc(b.Right-d,b.Bottom-d,d,d,0,90);p.AddArc(b.X,b.Bottom-d,d,d,90,90);}
+   else{p.AddLine(b.Right,b.Bottom,b.X,b.Bottom);}
+   p.CloseFigure();
+   return p;
+  }
   protected override void OnPaint(PaintEventArgs e){
    var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
    float k=Theme.ScaleOf(this);
    var bounds=new RectangleF(0,0,Math.Max(1,Width-1),Math.Max(1,Height-1));
-   using(var p=Theme.Round(bounds,Radius*k)){
+   using(var p=BuildPath(bounds,Radius*k,RoundTop,RoundBottom)){
     if(GradientTop!=Color.Empty)Theme.FillGradientCard(g,p,bounds,GradientTop,Fill);
     else using(var b=new SolidBrush(Fill))g.FillPath(b,p);
     if(TopSheen!=Color.Empty&&Width>6){
@@ -568,7 +592,32 @@ namespace AGDNS {
      using(var pen=new Pen(TopSheen,1f))g.DrawLine(pen,1f,1f,Width-2f,1f);
      g.Restore(saved);
     }
-    if(Border.A>0)using(var pen=new Pen(Border))g.DrawPath(pen,p);
+    if(Border.A>0){
+     using var pen=new Pen(Border);
+     if(DrawTopBorder&&DrawBottomBorder){g.DrawPath(pen,p);}
+     else{
+      float r=Math.Min(Radius*k,Math.Min(bounds.Width,bounds.Height)/2f);
+      float d=r*2f;
+      if(RoundTop&&DrawTopBorder){
+       g.DrawArc(pen,bounds.X,bounds.Y,d,d,180,90);
+       g.DrawLine(pen,bounds.X+r,bounds.Y,bounds.Right-r,bounds.Y);
+       g.DrawArc(pen,bounds.Right-d,bounds.Y,d,d,270,90);
+       g.DrawLine(pen,bounds.X,bounds.Y+r,bounds.X,bounds.Bottom);
+       g.DrawLine(pen,bounds.Right,bounds.Y+r,bounds.Right,bounds.Bottom);
+      }else if(RoundBottom&&DrawBottomBorder){
+       g.DrawLine(pen,bounds.X,bounds.Y,bounds.X,bounds.Bottom-r);
+       g.DrawLine(pen,bounds.Right,bounds.Y,bounds.Right,bounds.Bottom-r);
+       g.DrawArc(pen,bounds.Right-d,bounds.Bottom-d,d,d,0,90);
+       g.DrawLine(pen,bounds.Right-r,bounds.Bottom,bounds.X+r,bounds.Bottom);
+       g.DrawArc(pen,bounds.X,bounds.Bottom-d,d,d,90,90);
+      }else{
+       if(DrawTopBorder)g.DrawLine(pen,bounds.X,bounds.Y,bounds.Right,bounds.Y);
+       if(DrawBottomBorder)g.DrawLine(pen,bounds.X,bounds.Bottom,bounds.Right,bounds.Bottom);
+       g.DrawLine(pen,bounds.X,bounds.Y,bounds.X,bounds.Bottom);
+       g.DrawLine(pen,bounds.Right,bounds.Y,bounds.Right,bounds.Bottom);
+      }
+     }
+    }
    }
   }
  }

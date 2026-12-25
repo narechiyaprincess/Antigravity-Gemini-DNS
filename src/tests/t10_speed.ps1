@@ -92,7 +92,7 @@ Clear-SvcRequests; Reset-SystemAnswers @('A', 'AAAA') @('www.microsoft.com')
 $d1 = @(& $script:RealGetSystemAnswers $core[0] 'A'); $d2 = @(& $script:RealGetSystemAnswers $core[0] 'AAAA'); $d3 = @(& $script:RealGetSystemAnswers $core[1] 'AAAA'); $d4 = @(& $script:RealGetSystemAnswers 'www.microsoft.com' 'A')
 $requests = @(Get-SvcRequests)
 $r1 = if ($requests.Count -gt 0) { $requests[0] | ConvertFrom-Json } else { $null }
-Assert-Condition ($requests.Count -eq 1 -and @($r1.Hosts) -contains 'www.microsoft.com' -and (Same-Set @($r1.Types) @(1, 28)) -and $d2[0] -eq '10.0.1.6' -and $d3[0] -eq '10.0.2.6' -and $d4[0] -eq '10.0.3.4' -and $d1[0] -eq '10.0.1.4') 'T10_S03' 'Diagnose: A and AAAA for every host plus the control host in a single request' 'R-SPEED' -FailureMessage ($requests -join ' || ')
+Assert-Condition ($requests.Count -eq 1 -and @($r1.Hosts) -contains 'www.microsoft.com' -and (Same-Set @($r1.Types) @(1, 28)) -and $d2[0] -eq '10.0.1.6' -and $d3[0] -eq '10.0.2.6' -and $d4[0] -eq ('10.0.' + ($core.Count + 1) + '.4') -and $d1[0] -eq '10.0.1.4') 'T10_S03' 'Diagnose: A and AAAA for every host plus the control host in a single request' 'R-SPEED' -FailureMessage ($requests -join ' || ')
 
 $script:SvcMode = 'nobatch'
 Clear-SvcRequests; Reset-SystemAnswers
@@ -107,7 +107,7 @@ $script:EngineService = $false
 
 # the engine resets the cache right before each check
 $eng = Get-Src 'Engine.ps1'
-Assert-Condition ($eng -match 'Reset-SystemAnswers\s*\r?\n\s*(?:\$answerEntries=@\()?foreach\(\$t in (?:\(Get-Hosts \)?\$s\.Targets|\$verifyHosts)\)\{' -and $eng -match "Reset-SystemAnswers @\('A','AAAA'\) @\('www\.microsoft\.com'\)") 'T10_S05' 'Apply-State resets the answer cache right before its resolver check; Diagnose asks for A, AAAA and the control host in one go' 'R-SPEED'
+Assert-Condition ($eng -match 'Reset-SystemAnswers @\(''A'',''AAAA''\)\s*\r?\n\s*(?:\$answerEntries=@\()?foreach\(\$t in (?:\(Get-Hosts \)?\$s\.Targets|\$verifyHosts)\)\{' -and $eng -match "Reset-SystemAnswers @\('A','AAAA'\) @\('www\.microsoft\.com'\)") 'T10_S05' 'Apply-State resets the answer cache right before its resolver check; Diagnose asks for A, AAAA and the control host in one go' 'R-SPEED'
 
 # ==============================================================================
 # S06: a restore brings its own status

@@ -9,7 +9,7 @@ $cat=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'profiles.json') -Raw -En
 # the two protected target names come from the catalog at run time (no copies in this file)
 $script:HostA=$cat.targets[0];$script:HostB=$cat.targets[1]
 $script:Tests=0;$script:Gaps=@();$script:FakeRules=@();$script:FakeDoh=@();$script:Writes=0;$script:FailDohAt=0;$script:DohAdds=0;$script:FailAfterRule=$false;$script:BadNetwork=$false;$script:StaleEffective=$null
-$script:DefaultTargets=@($script:Targets)
+$script:DefaultTargets=@($script:HostA,$script:HostB) # reproduce the exact legacy collisions and mutation counts
 function Check($Value,$Label){if(!$Value){throw ('FAIL '+$Label)};$script:Tests++;Write-Output ('PASS '+$Label)}
 # A reported gap: the behaviour is real, the expectation was not met by the current engine. It is listed, never hidden and never counted as PASS.
 function Gap($Label,$Detail){$script:Gaps+= $Label;Write-Output ('GAP '+$Label+' :: '+$Detail)}
@@ -25,10 +25,13 @@ function Get-Rules {return $script:FakeRules}
 function Get-Effective {if($null -ne $script:StaleEffective){return @($script:StaleEffective)};return @($script:FakeRules | Select-Object Namespace,NameServers)}
 function Get-Doh {return $script:FakeDoh}
 function Test-HostsConflict {return $false}
+# Never let DnsClient module discovery auto-import live cmdlets over the mocks.
+function Test-NrptCmdletsAvailable {return $true}
+function Test-DohCmdletsAvailable {return $true}
 function Assert-Capabilities($Encrypted){}
 function Initialize-StateDirectory {[IO.Directory]::CreateDirectory($script:Root) | Out-Null}
-function Get-Network {return [pscustomobject]@{Candidates=@(foreach($ip in $script:Servers){[pscustomobject]@{Server=$ip;DohValidated=(!$script:BadNetwork);PlainValidated=(!$script:BadNetwork);TargetA=@('179.254.166.174');TargetAnswers=[pscustomobject]@{$script:HostA=@('179.254.166.174');$script:HostB=@('179.254.166.175')}}})}}
-function Get-SystemAnswers($Domain) {if($Domain -eq $script:HostB){return @('179.254.166.175')};return @('179.254.166.174')}
+function Get-Network {return [pscustomobject]@{Candidates=@(foreach($ip in $script:Servers){$ans=[pscustomobject]@{$script:HostA=@('179.254.166.174');$script:HostB=@('179.254.166.175')};[pscustomobject]@{Server=$ip;Template=[string]$script:Template;DohValidated=(!$script:BadNetwork);PlainValidated=(!$script:BadNetwork);TargetA=@('179.254.166.174');TargetAnswers=$ans;TargetValidatedAddresses=$ans}})}}
+function Get-SystemAnswers($Domain,$Type='A') {if($Type -eq 'AAAA'){return @()};if($Domain -eq $script:HostB){return @('179.254.166.175')};return @('179.254.166.174')}
 function Get-DnsClientServerAddress {return @()}
 function Add-DnsClientDohServerAddress {
  param($ServerAddress,$DohTemplate,$AllowFallbackToUdp,$AutoUpgrade,$ErrorAction)
@@ -50,8 +53,9 @@ function Remove-DnsClientNrptRule {param($Name,[switch]$Force,$ErrorAction);$scr
 Reset-Mocks
 $core=@($cat.targets);$gemini=@($cat.geminiTargets);$google=@($cat.googleTargets)
 $legacyGoogle=@('.google.com','.googleapis.com','.gstatic.com','.googleusercontent.com','.google')
-Check ($core.Count -eq 2 -and $gemini.Count -eq 2 -and $google.Count -eq 14) 'ENG-GAP-01 fixture: catalog has 2 core + 2 Gemini + 14 Google suffixes (from profiles.json)'
-$script:Targets=@($core+$gemini+$legacyGoogle)
+Check ($core.Count -eq 4 -and $gemini.Count -eq 2 -and $google.Count -eq 14) 'ENG-GAP-01 fixture: catalog has 4 core + 2 Gemini + 14 Google suffixes'
+$script:Targets=@($script:DefaultTargets+$gemini+$legacyGoogle)
+Check ((Test-KnownScope $script:Targets) -and !(Test-KnownScope @($script:DefaultTargets+$core[2]))) 'ENG-GAP-01 exact old Core + Gemini + legacy Google is known but a three-host partial Core is not'
 $owner='0123456789abcdef0123456789abcdef';$servers=@('192.0.2.10','192.0.2.11');$tmpl=$script:Template
 $legacyRules=@($script:Targets | ForEach-Object {[pscustomobject]@{Namespace=$_;Name=('{'+[guid]::NewGuid().ToString()+'}');Fingerprint=$null}})
 $script:FakeRules=@($legacyRules | ForEach-Object {[pscustomobject]@{Name=$_.Name;Namespace=@($_.Namespace);NameServers=$servers;DisplayName=('AgDns '+$owner);Comment=('AgDns:'+$owner);NameEncoding='Disable';DnsSecValidationRequired=$false}})

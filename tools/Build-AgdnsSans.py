@@ -6,10 +6,15 @@ Source: Official Google Sans variable TrueType fonts (SIL Open Font License 1.1)
 from https://github.com/google/fonts/tree/main/ofl/googlesans
 
 Generates four crisp static TrueType fonts tailored for Windows WinForms / GDI+ / ClearType:
-  - AGDNSSans-Regular.ttf  (family "AGDNS Sans",        Regular,  wght=400, opsz=17.0)
-  - AGDNSSans-Medium.ttf   (family "AGDNS Sans Medium", Regular,  wght=500, opsz=17.3)
-  - AGDNSSans-SemiBold.ttf (family "AGDNS Sans",        Bold,     wght=600, opsz=18.0)
-  - AGDNSSans-Italic.ttf   (family "AGDNS Sans",        Italic,   wght=400, opsz=17.0)
+  - AGDNSSans-Regular.ttf  (family "AGDNS Sans",          Regular, wght=400, opsz=17.0, xHeight=526)
+  - AGDNSSans-Medium.ttf   (family "AGDNS Sans Medium",   Regular, wght=500, opsz=17.3, xHeight=526)
+  - AGDNSSans-SemiBold.ttf (family "AGDNS Sans SemiBold", Regular, wght=600, opsz=18.0, xHeight=510)
+  - AGDNSSans-Italic.ttf   (family "AGDNS Sans",          Italic,  wght=400, opsz=17.0, xHeight=526)
+
+Note: Medium and SemiBold intentionally use separate GDI family names with
+subfamily "Regular" (is_bold=False) so Windows GDI/TextRenderer selects the exact
+static weight with zero faux-bolding; typographic family/subfamily (name IDs 16/17)
+stay "AGDNS Sans" / "Medium" and "SemiBold".
 
 Key desktop-UI adaptations:
   1. Subsetted to Latin, Latin-1, Latin Extended-A, full Cyrillic (RU/UK/BE),

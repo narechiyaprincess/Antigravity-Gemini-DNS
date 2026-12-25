@@ -21,17 +21,18 @@ namespace AGDNS {
    var sbGap=new Panel{Dock=DockStyle.Right,Width=4,BackColor=Theme.Card};
    card.Controls.Add(Details);card.Controls.Add(sbGap);card.Controls.Add(detailsScroll);Details.BringToFront();
    var scopeCard=new RoundPanel{Dock=DockStyle.Top,Height=42,Padding=new Padding(10,5,10,5),Fill=Theme.Card,Border=Theme.Divider,Radius=Theme.RadiusCtrl};
-   var scopeLbl=new Label{Dock=DockStyle.Fill,Text=L.En?"1. Scope: only selected Google/Antigravity domains use the selected resolver.":"1. Область: через выбранный резолвер идут только выбранные домены.",ForeColor=Theme.TextSub,Font=Theme.FontMeta(),UseMnemonic=false};
+   var scopeLbl=new Label{Dock=DockStyle.Fill,Text=L.En?"1. Scope: only selected Google/Antigravity domains use the selected resolver.":"1. Область: через выбранный резолвер идут только выбранные домены Google/Antigravity.",ForeColor=Theme.TextSub,Font=Theme.FontMeta(),UseMnemonic=false};
    scopeCard.Controls.Add(scopeLbl);
    var spacer1=new Panel{Dock=DockStyle.Top,Height=6,BackColor=Theme.Bg};
    var trustCard=new RoundPanel{Dock=DockStyle.Top,Height=42,Padding=new Padding(10,5,10,5),Fill=Theme.StatusInfoBg,Border=Theme.Divider,Radius=Theme.RadiusCtrl};
-   var trustLbl=new Label{Dock=DockStyle.Fill,Text=L.En?"2. Verification: TLS and addresses are checked locally; nothing is sent to third parties.":"2. Проверка: TLS и адреса проверяются локально; данные никуда не передаются.",ForeColor=Theme.Text,Font=Theme.FontMeta(),UseMnemonic=false};
+   var trustLbl=new Label{Dock=DockStyle.Fill,Text=L.En?"2. External probes: DoH/DNS A & AAAA queries are sent to this provider (including control check www.microsoft.com), and TLS connects to the returned addresses.":"2. Внешние запросы: A и AAAA (включая контрольное имя www.microsoft.com) отправляются этому провайдеру; TLS проверяется по полученным адресам.",ForeColor=Theme.Text,Font=Theme.FontMeta(),UseMnemonic=false};
    trustCard.Controls.Add(trustLbl);
    var spacer2=new Panel{Dock=DockStyle.Top,Height=6,BackColor=Theme.Bg};
    content.Controls.Add(card);content.Controls.Add(spacer2);content.Controls.Add(trustCard);content.Controls.Add(spacer1);content.Controls.Add(scopeCard);Controls.Add(content);
-   var headline=new Label{Text=L.En?"Confirm DNS provider":"Подтверждение DNS-провайдера",Dock=DockStyle.Top,Height=40,Padding=new Padding(14,8,14,4),Font=Theme.F(11.5f,true),ForeColor=Theme.Text,UseMnemonic=false};Controls.Add(headline);
+   var headline=new Label{Text=L.En?"Confirm DNS provider":"Подтверждение DNS-провайдера",Dock=DockStyle.Top,Height=40,Padding=new Padding(14,8,14,4),Font=Theme.FontPageTitle(),ForeColor=Theme.Text,UseMnemonic=false};Controls.Add(headline);
    fitHeadline=()=>{
     float k=Theme.ScaleOf(this);
+    ScaleDialogFonts(k);
     int padH=(int)Math.Round(14*k),padT=(int)Math.Round(8*k),padB=(int)Math.Round(4*k);
     headline.Padding=new Padding(padH,padT,padH,padB);
     int availW=Math.Max(1,ClientSize.Width-padH*2);
@@ -48,11 +49,11 @@ namespace AGDNS {
    DpiChangedAfterParent+=(_,__)=>fitHeadline();
    var actions=new TableLayoutPanel{Dock=DockStyle.Bottom,Height=58,Padding=new Padding(10,10,10,14),ColumnCount=2,RowCount=1,BackColor=Theme.Bg};
    actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,36));actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,64));actions.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-   CancelChoice.Text=L.En?"Cancel":"Отмена";CancelChoice.Font=Theme.F(9.5f,true);CancelChoice.SetFill(Theme.Raised);CancelChoice.ForeColor=Theme.Text;CancelChoice.Dock=DockStyle.Fill;CancelChoice.Margin=new Padding(4,0,4,0);CancelChoice.TabIndex=0;CancelChoice.AccessibleRole=AccessibleRole.PushButton;
-   Allow.Text=L.En?"Allow & connect":"Разрешить и подключить";Allow.Font=Theme.F(9.5f,true);Allow.SetFill(Theme.Accent);Allow.ForeColor=Theme.ActionOn;Allow.Dock=DockStyle.Fill;Allow.Margin=new Padding(4,0,4,0);Allow.TabIndex=1;Allow.AccessibleRole=AccessibleRole.PushButton;
+   CancelChoice.Text=L.En?"Cancel":"Отмена";CancelChoice.Font=Theme.FontBody(true);CancelChoice.SetFill(Theme.Raised);CancelChoice.ForeColor=Theme.Text;CancelChoice.Dock=DockStyle.Fill;CancelChoice.Margin=new Padding(4,0,4,0);CancelChoice.TabIndex=0;CancelChoice.AccessibleRole=AccessibleRole.PushButton;
+   Allow.Text=L.En?"Allow & connect":"Разрешить и подключить";Allow.Font=Theme.FontBody(true);Allow.SetFill(Theme.Accent);Allow.ForeColor=Theme.ActionOn;Allow.Dock=DockStyle.Fill;Allow.Margin=new Padding(4,0,4,0);Allow.TabIndex=1;Allow.AccessibleRole=AccessibleRole.PushButton;
    CancelChoice.Click+=(_,__)=>Finish(false);Allow.Click+=(_,__)=>Finish(true);
    actions.Controls.Add(CancelChoice,0,0);actions.Controls.Add(Allow,1,0);Controls.Add(actions);
-   BuildDialogChrome();headline.BringToFront();content.BringToFront();ResumeLayout(true);
+   BuildDialogChrome();headline.BringToFront();content.BringToFront();CaptureDialogFonts(this);ResumeLayout(true);
    fitHeadline();detailsScroll.SyncFromTarget();Details.SelectionStart=0;Details.SelectionLength=0;
   }
   protected override void OnDpiChanged(DpiChangedEventArgs e){base.OnDpiChanged(e);fitHeadline?.Invoke();}

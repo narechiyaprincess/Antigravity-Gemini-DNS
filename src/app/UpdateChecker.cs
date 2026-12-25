@@ -1052,7 +1052,8 @@ namespace AGDNS {
   }
 
   static async Task<HttpResponseMessage> SendWithSafeRedirectsAsync(HttpClient client,string initialUrl,string userAgent,string accept,CancellationToken ct,IUpdateFeed feed=null) {
-   Uri current=new Uri(initialUrl,UriKind.Absolute);
+   if(string.IsNullOrWhiteSpace(initialUrl)||!Uri.TryCreate(initialUrl,UriKind.Absolute,out Uri current)||!IsSafeAssetRedirectUri(current,feed))
+    throw new InvalidOperationException("UNSAFE_REDIRECT");
    for(int hop=0;hop<=MaxRedirects;hop++){
     using var req=new HttpRequestMessage(HttpMethod.Get,current);
     req.Headers.TryAddWithoutValidation("User-Agent",userAgent);
@@ -1127,7 +1128,8 @@ namespace AGDNS {
   }
 
   static async Task<HttpResponseMessage> SendApiGetWithSafeRedirectsAsync(HttpClient client,string initialUrl,string userAgent,string ifNoneMatch,CancellationToken ct,IUpdateFeed feed=null) {
-   Uri current=new Uri(initialUrl,UriKind.Absolute);
+   if(string.IsNullOrWhiteSpace(initialUrl)||!Uri.TryCreate(initialUrl,UriKind.Absolute,out Uri current)||!IsSafeApiRedirectUri(current,feed?.Channel,feed))
+    throw new InvalidOperationException("UNSAFE_REDIRECT");
    bool isGitHub=feed==null||feed.Kind!=UpdateFeedKind.StaticJsonManifest;
    string safeETag=SanitizeSingleFeedETag(ifNoneMatch);
    for(int hop=0;hop<=MaxApiRedirects;hop++){
@@ -1211,22 +1213,20 @@ namespace AGDNS {
    lock(flight.Gate){
     shared=flight.InFlight;
     if(shared==null||shared.IsCompleted){
-     shared=RunFlightAndClearAsync(flight,checkFactory);
+     shared=RunFlightAsync(checkFactory);
      flight.InFlight=shared;
+     _=shared.ContinueWith(t=>{
+      lock(flight.Gate){
+       if(ReferenceEquals(flight.InFlight,t))flight.InFlight=null;
+      }
+     },CancellationToken.None,TaskContinuationOptions.ExecuteSynchronously,TaskScheduler.Default);
     }
    }
    return await shared.WaitAsync(ct).ConfigureAwait(false);
   }
 
-  static async Task<UpdateCheckResult> RunFlightAndClearAsync(UpdateCheckFlight flight,Func<CancellationToken,Task<UpdateCheckResult>> checkFactory) {
-   try{
-    return await checkFactory(CancellationToken.None).ConfigureAwait(false);
-   }finally{
-    lock(flight.Gate){
-     if(flight.InFlight!=null&&flight.InFlight.IsCompleted)flight.InFlight=null;
-    }
-   }
-  }
+  static async Task<UpdateCheckResult> RunFlightAsync(Func<CancellationToken,Task<UpdateCheckResult>> checkFactory)=>
+   await checkFactory(CancellationToken.None).ConfigureAwait(false);
 
   public static Task<UpdateCheckResult> CheckAsync(string currentVersion,CancellationToken ct,HttpMessageHandler handlerOverride=null,TimeSpan? timeout=null)=>
    CheckAsync(currentVersion,ct,handlerOverride,timeout,null,null,null,null);
@@ -2125,11 +2125,14 @@ namespace AGDNS {
    string opId=Guid.NewGuid().ToString("N").Substring(0,12);
    string targetFull=null,stagedFull=null,backupPath=null,newTmpPath=null,origSha=null,receiptPath=null,ackPath=null;
    bool targetSafeToRelaunch=false,targetWasReadOnly=false;
+   Process launchedProcess=null;
+   bool ready=false;
    errorLogPath??=LastUpdateErrorLog;
    string FailEarly(string code,string detail) {
     WriteUpdateErrorLog(errorLogPath,code,detail);
     if(targetSafeToRelaunch&&launchUpdated&&parentPid>0&&!string.IsNullOrWhiteSpace(targetFull)&&File.Exists(targetFull)&&WaitForProcessExit(parentPid,20000,parentStartUtcTicks)){
-     TryStartOriginalExe(targetFull,minimized);
+     string stageDir=!string.IsNullOrWhiteSpace(stagedFull)?Path.GetDirectoryName(stagedFull):null;
+     TryStartOriginalExe(targetFull,minimized,stageDir);
     }
     return code;
    }
@@ -2226,16 +2229,18 @@ namespace AGDNS {
      if(minimized)psi.ArgumentList.Add("--minimized");
      errorCode="RELAUNCH_FAILED";
      try{if(!string.IsNullOrEmpty(ackPath))File.Delete(ackPath);}catch{}
-     using var process=Process.Start(psi)??throw new IOException("Could not start the updated executable.");
+     launchedProcess=Process.Start(psi)??throw new IOException("Could not start the updated executable.");
      // Readiness is an explicit ack binding OperationId + new EXE hash, never mere process survival.
-     bool ready=false;
-     var ackDeadline=DateTime.UtcNow.AddSeconds(15);
+     var ackDeadline=DateTime.UtcNow.AddSeconds(25);
      while(DateTime.UtcNow<ackDeadline){
-      if(process.HasExited)break;
+      if(launchedProcess.HasExited)break;
       if(TryReadReadyAck(ackPath,opId,expectedSha256)){ready=true;break;}
       Thread.Sleep(100);
      }
-     if(!ready)throw new IOException("UPDATE_NOT_READY");
+     if(!ready){
+      StopProcessForRollback(launchedProcess);
+      throw new IOException("UPDATE_NOT_READY");
+     }
      errorCode="";
     }
     try{File.Delete(backupPath);}catch{}
@@ -2246,6 +2251,7 @@ namespace AGDNS {
    }catch(Exception ex){
     if(string.IsNullOrEmpty(errorCode))errorCode=ex.Message=="POST_VERIFY_MISMATCH"?"POST_VERIFY_MISMATCH":"REPLACE_FAILED";
     WriteUpdateErrorLog(errorLogPath,errorCode,ex.Message);
+    if(!ready)StopProcessForRollback(launchedProcess);
     if(backupPath!=null&&File.Exists(backupPath)){
      try{
       string curTargetSha=File.Exists(targetFull)?RetryFileFunc(()=>ComputeFileSha256(targetFull)):"";
@@ -2271,14 +2277,21 @@ namespace AGDNS {
     if(launchUpdated&&origSha!=null&&errorCode!="TARGET_CHANGED"){
      try{
       if(string.Equals(ComputeFileSha256(targetFull),origSha,StringComparison.OrdinalIgnoreCase)){
-       TryStartOriginalExe(targetFull,minimized);
+       string stageDir=!string.IsNullOrWhiteSpace(stagedFull)?Path.GetDirectoryName(stagedFull):null;
+       TryStartOriginalExe(targetFull,minimized,stageDir);
       }
      }catch{}
     }
     return false;
    }finally{
+    launchedProcess?.Dispose();
     try{if(!string.IsNullOrEmpty(newTmpPath)&&File.Exists(newTmpPath))File.Delete(newTmpPath);}catch{}
    }
+  }
+
+  static void StopProcessForRollback(Process process) {
+   if(process==null)return;
+   try{if(!process.HasExited){process.Kill(entireProcessTree:true);process.WaitForExit(3000);}}catch{}
   }
 
   static void RetryFileOp(Action op) {
@@ -2295,10 +2308,34 @@ namespace AGDNS {
    }
   }
 
-  static void TryStartOriginalExe(string targetFull,bool minimized) {
+  internal static bool IsStageDirName(string stageDir) {
+   if(string.IsNullOrWhiteSpace(stageDir))return false;
+   try{
+    string trimmed=stageDir.TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar);
+    string name=Path.GetFileName(trimmed);
+    return !string.IsNullOrEmpty(name)&&StageDirNameRx.IsMatch(name);
+   }catch{return false;}
+  }
+
+#if TESTS
+  internal static Action<ProcessStartInfo> TryStartOriginalExeHookForTest;
+  internal static Task<HttpResponseMessage> SendWithSafeRedirectsForTestAsync(HttpClient client,string initialUrl,string userAgent,string accept,CancellationToken ct,IUpdateFeed feed=null)=>
+   SendWithSafeRedirectsAsync(client,initialUrl,userAgent,accept,ct,feed);
+  internal static Task<HttpResponseMessage> SendApiGetWithSafeRedirectsForTestAsync(HttpClient client,string initialUrl,string userAgent,string ifNoneMatch,CancellationToken ct,IUpdateFeed feed=null)=>
+   SendApiGetWithSafeRedirectsAsync(client,initialUrl,userAgent,ifNoneMatch,ct,feed);
+#endif
+
+  static void TryStartOriginalExe(string targetFull,bool minimized,string stageDir=null) {
    try{
     var psi=new ProcessStartInfo(targetFull){UseShellExecute=false,WorkingDirectory=Path.GetDirectoryName(targetFull)??""};
+    if(IsStageDirName(stageDir)){
+     psi.ArgumentList.Add("--post-update-cleanup");
+     psi.ArgumentList.Add(Path.GetFullPath(stageDir));
+    }
     if(minimized)psi.ArgumentList.Add("--minimized");
+#if TESTS
+    if(TryStartOriginalExeHookForTest!=null){TryStartOriginalExeHookForTest(psi);return;}
+#endif
     Process.Start(psi)?.Dispose();
    }catch{}
   }

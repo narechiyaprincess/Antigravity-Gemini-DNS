@@ -5,6 +5,10 @@ using System.Threading;
 using System.Windows.Forms;
 
 namespace AGDNS {
+ internal sealed partial class LogoBox {
+  internal PowerLineStatus? PulsePowerForTest;
+  partial void OverridePulsePowerForTests(ref PowerLineStatus power){if(PulsePowerForTest.HasValue)power=PulsePowerForTest.Value;}
+ }
  public static partial class OfflineTests {
   static void RunVisualBrandTests(){
    using(var table=new BenchTable()){
@@ -30,6 +34,11 @@ namespace AGDNS {
       using var logo=new LogoBox{Size=new Size(180,180),Location=new Point(20,20)};
       host.Controls.Add(logo);host.Show();Application.DoEvents();
       bool canPulse=Motion.Enabled;
+      logo.PulsePowerForTest=PowerLineStatus.Offline;
+      logo.Badge=LogoBadge.Applied;
+      for(int i=0;i<20;i++){Application.DoEvents();Thread.Sleep(5);}
+      Check(logo.RingPulseValueForTest==0f,"O7-03: on battery the badge never starts a ring pulse");
+      logo.PulsePowerForTest=PowerLineStatus.Online;
       logo.Badge=LogoBadge.Verified;
       if(canPulse){
        for(int i=0;i<100&&logo.RingPulseValueForTest<=0f;i++){Application.DoEvents();Thread.Sleep(5);}

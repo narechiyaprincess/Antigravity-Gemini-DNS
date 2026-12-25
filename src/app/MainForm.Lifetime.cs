@@ -14,8 +14,7 @@ namespace AGDNS {
   [DllImport("user32.dll")]static extern bool SetForegroundWindow(IntPtr hwnd);
   [DllImport("dwmapi.dll")]static extern int DwmFlush();
   bool firstFramePublished,firstFrameCloaked;
-  System.Windows.Forms.Timer startupTimer;
-  long lastTrayClickTick;
+  System.Windows.Forms.Timer startupTimer,trayClickTimer;
   protected override bool ShowWithoutActivation=>windowSession?.ShowWithoutActivation??false;
   void InitTray(bool visible=true){
    var menu=new ContextMenuStrip();
@@ -31,16 +30,19 @@ namespace AGDNS {
    if(trayDoctor!=null)trayDoctor.Padding=pad;
    menu.Items.Add(new ToolStripSeparator());
    menu.Items.Add(exit);
-   trayOn=new Icon(iconOn,SystemInformation.SmallIconSize);trayOff=new Icon(iconOff,SystemInformation.SmallIconSize);
+   trayOff=new Icon(iconOff,SystemInformation.SmallIconSize);
    tray=new NotifyIcon{Icon=trayOff,Text="AGDNS",Visible=visible,ContextMenuStrip=menu};
+   trayClickTimer=new System.Windows.Forms.Timer{Interval=Math.Max(150,SystemInformation.DoubleClickTime)};
+   trayClickTimer.Tick+=(_,__)=>{
+    trayClickTimer?.Stop();
+    if(!IsDisposed&&!Disposing&&!exiting&&Visible&&WindowState!=FormWindowState.Minimized)Hide();
+   };
    tray.MouseClick+=(_,e)=>{
     if(e.Button!=MouseButtons.Left)return;
-    long now=Environment.TickCount64;
-    if(now-lastTrayClickTick<=SystemInformation.DoubleClickTime){ShowWindow();return;}
-    lastTrayClickTick=now;
-    ToggleWindow();
+    if(!Visible||WindowState==FormWindowState.Minimized){trayClickTimer?.Stop();ShowWindow();return;}
+    if(trayClickTimer!=null){trayClickTimer.Stop();trayClickTimer.Interval=Math.Max(150,SystemInformation.DoubleClickTime);trayClickTimer.Start();}
    };
-   tray.MouseDoubleClick+=(_,e)=>{if(e.Button==MouseButtons.Left){lastTrayClickTick=Environment.TickCount64;ShowWindow();}};
+   tray.MouseDoubleClick+=(_,e)=>{if(e.Button==MouseButtons.Left){trayClickTimer?.Stop();ShowWindow();}};
    tray.BalloonTipClicked+=(_,__)=>{if(updateBalloonPending){updateBalloonPending=false;ShowWindow();if(updateState==null||!updateState.CanSelfUpdate)ShowUpdateDetailsDialog();}};
    tray.BalloonTipClosed+=(_,__)=>{updateBalloonPending=false;};
   }
@@ -132,7 +134,7 @@ namespace AGDNS {
    }
   }
   bool PatchWriteBusy=>patchBusyKind==PatchBusyKind.Applying||patchBusyKind==PatchBusyKind.Restoring;
-  bool PatchReadBusy=>patchBusyKind==PatchBusyKind.Scanning||patchBusyKind==PatchBusyKind.DryRun||patchBusyKind==PatchBusyKind.ClosingApps||patchPreflightActive||patchBgScanning;
+  bool PatchReadBusy=>!PatchWriteBusy&&(patchBusyKind==PatchBusyKind.Scanning||patchBusyKind==PatchBusyKind.DryRun||patchBusyKind==PatchBusyKind.ClosingApps||patchPreflightActive||patchBgScanning);
   string pendingLaunchEnvAlert;
   void FlushDeferredLaunchEnvironmentNotice(){
    if(string.IsNullOrEmpty(pendingLaunchEnvAlert)||IsDisposed||!Visible||!windowSession.Interactive)return;
@@ -161,7 +163,7 @@ namespace AGDNS {
   }
   internal bool AbortedBusyOnClose{get;private set;}
   void OnFormClosing(object s,FormClosingEventArgs e){
-   SaveWindowPosition();
+   SaveWindowPosition(showAlert:e.CloseReason==CloseReason.UserClosing);
    if(PatchWriteBusy&&windowSession.Interactive&&e.CloseReason==CloseReason.UserClosing){
     e.Cancel=true;exiting=false;
     if(!Visible)ShowWindow();
@@ -169,23 +171,28 @@ namespace AGDNS {
     return;
    }
    if(windowSession.Interactive&&!exiting&&e.CloseReason==CloseReason.UserClosing&&settings.CloseToTray&&tray!=null){
-    if(patchPreflightActive)patchCts?.Cancel();
+    if(patchPreflightActive&&!PatchWriteBusy)patchCts?.Cancel();
     e.Cancel=true;Hide();
     if(!settings.TrayHintShown){settings.TrayHintShown=true;SaveSettings();try{tray.ShowBalloonTip(3000,"AGDNS",L.T("Программа осталась в трее. Выход — в меню значка."),ToolTipIcon.Info);}catch{}}
     return;
    }
    // Windows shutdown or log-off is never held by a dialog: the operation is cancelled and its journal is recovered on the next start.
-   if(busy||benchRunning||elevatedBusy){
+   bool activeUpdate=updateInstalling&&!updateLaunching;
+   if(busy||benchRunning||elevatedBusy||activeUpdate){
     if(windowSession.Interactive&&e.CloseReason==CloseReason.UserClosing){
      if(!Visible)ShowWindow();
      if(!CompactDialog.Confirm(this,Text,L.T("Операция ещё идёт. Прервать её и закрыть программу?"),L.En?"Yes":"Да",L.En?"No":"Нет",danger:true,defaultNo:true)){e.Cancel=true;exiting=false;return;}
     }
     if(busy||elevatedBusy)AbortedBusyOnClose=true;
     reportCts?.Cancel();currentCts?.Cancel();benchCts?.Cancel();
+    if(!updateLaunching)updateCts?.Cancel();
    }
    else if(reportRunning||doctorRunning){reportCts?.Cancel();doctorCts?.Cancel();}
+   else if(!updateLaunching&&updateChecking){updateCts?.Cancel();}
    if(PatchWriteBusy)AbortedBusyOnClose=true;
    if(PatchReadBusy){patchCts?.Cancel();patchBgCts?.Cancel();}
+   trayClickTimer?.Stop();
+   try{betaSvc?.StopAll();}catch{}
   }
   void OnUserPreferenceChanged(object s,Microsoft.Win32.UserPreferenceChangedEventArgs e){
    Motion.Configure(windowSession.Interactive,settings.AnimationsEnabled);
@@ -212,10 +219,10 @@ namespace AGDNS {
     try{reportCts?.Cancel();reportCts?.Dispose();}catch(ObjectDisposedException){}
     try{doctorCts?.Cancel();doctorCts?.Dispose();}catch(ObjectDisposedException){}
     try{lifeCts.Cancel();lifeCts.Dispose();}catch(ObjectDisposedException){}
-    showRegistration?.Unregister(null);showRegistration=null;StopHealth();assistedBackend?.Dispose();
-    currentCts=null;benchCts=null;patchCts=null;patchBgCts=null;updateCts=null;reportCts=null;doctorCts=null;startupTimer?.Stop();startupTimer?.Dispose();startupTimer=null;updateTimer?.Stop();updateTimer?.Dispose();updateTimer=null;benchCooldownTimer?.Stop();benchCooldownTimer?.Dispose();benchCooldownTimer=null;benchTimer.Dispose();pingTimer?.Dispose();if(tray!=null){tray.Visible=false;var tm=tray.ContextMenuStrip;tray.ContextMenuStrip=null;tm?.Font?.Dispose();tm?.Dispose();tray.Dispose();}
+    showRegistration?.Unregister(null);showRegistration=null;StopHealth();assistedBackend?.Dispose();if(betaSvc!=null){betaSvc.StateUpdated-=OnBetaServiceStateUpdated;betaSvc.Dispose();betaSvc=null;}
+    currentCts=null;benchCts=null;patchCts=null;patchBgCts=null;updateCts=null;reportCts=null;doctorCts=null;trayClickTimer?.Stop();trayClickTimer?.Dispose();trayClickTimer=null;startupTimer?.Stop();startupTimer?.Dispose();startupTimer=null;updateTimer?.Stop();updateTimer?.Dispose();updateTimer=null;benchCooldownTimer?.Stop();benchCooldownTimer?.Dispose();benchCooldownTimer=null;benchTimer.Dispose();pingTimer?.Dispose();if(tray!=null){tray.Visible=false;var tm=tray.ContextMenuStrip;tray.ContextMenuStrip=null;tm?.Font?.Dispose();tm?.Dispose();tray.Dispose();}
     serviceBrowserIcon?.Dispose();serviceBrowserIcon=null;scopeSel.BrowserIcon=null;
-    Icon=null;iconOn?.Dispose();iconOff?.Dispose();iconOn=iconOff=null;trayOn?.Dispose();trayOff?.Dispose();foreach(var dot in trayDots.Values)dot.Dispose();trayDots.Clear();
+    Icon=null;iconOn?.Dispose();iconOff?.Dispose();iconOn=iconOff=null;trayOff?.Dispose();foreach(var dot in trayDots.Values)dot.Dispose();trayDots.Clear();
    }
    base.Dispose(disposing);
    if(disposing){serviceFonts?.Dispose();serviceFonts=null;}
@@ -247,20 +254,21 @@ namespace AGDNS {
    if(keyData==Keys.Escape&&changelogPanel!=null&&changelogPanel.Visible){CloseChangelogScreen();return true;}
    if(keyData==Keys.Escape&&browserPanel!=null&&browserPanel.Visible){CloseBrowserPanel(false);return true;}
    if(keyData==Keys.Escape&&detailsPanel!=null&&detailsPanel.Visible){detailsPanel.Visible=false;LeaveOverlayFocus();return true;}
+   if(keyData==Keys.Escape&&betaOpen){ShowBetaSettings(false);return true;}
    if(keyData==Keys.Escape&&doctorRunning){doctorCts?.Cancel();return true;}
    if(keyData==Keys.Escape&&reportRunning){reportCts?.Cancel();return true;}
    if(keyData==Keys.Escape&&busy){reportCts?.Cancel();currentCts?.Cancel();return true;}
-   if(keyData==Keys.Escape&&PatchReadBusy){patchCts?.Cancel();patchBgCts?.Cancel();return true;}
    if(keyData==Keys.Escape&&PatchWriteBusy)return true;
+   if(keyData==Keys.Escape&&PatchReadBusy){patchCts?.Cancel();patchBgCts?.Cancel();return true;}
    if(keyData==Keys.Escape&&(updateChecking||updateInstalling)){updateCts?.Cancel();return true;}
    if(keyData==Keys.F6){var _=DoctorAsync();return true;}
    if(keyData==Keys.F5&&!busy){var _=RefreshStatus();return true;}
    if((keyData&Keys.Control)==Keys.Control){int n=(int)(keyData&Keys.KeyCode)-(int)Keys.D1;if(n>=0&&n<NavBar.Count&&(keyData&~Keys.KeyCode)==Keys.Control){nav.Selected=n;return true;}}
    return base.ProcessCmdKey(ref msg,keyData);
   }
-  void SaveWindowPosition(){
+  void SaveWindowPosition(bool showAlert=true){
    if(!windowSession.Interactive||WindowState!=FormWindowState.Normal||!Visible)return;
-   if(settings.WinX!=Left||settings.WinY!=Top){settings.WinX=Left;settings.WinY=Top;SaveSettings();}
+   if(settings.WinX!=Left||settings.WinY!=Top){settings.WinX=Left;settings.WinY=Top;SaveSettings(showAlert:showAlert);}
   }
   internal static bool TitleBarOnScreen(Rectangle r,Rectangle[] screens)=>screens.Any(s=>s.Contains(new Point(r.Left+40,r.Top+10))&&s.Contains(new Point(r.Right-40,r.Top+10)));
   void RestoreWindowPosition(){
@@ -270,8 +278,9 @@ namespace AGDNS {
    StartPosition=FormStartPosition.Manual;Location=r.Location;
   }
   internal Icon TrayIconFor(bool active,TrayState state){
-   var key=(active,state);
-   if(!trayDots.TryGetValue(key,out var icon)){icon=TrayColor.Compose(active?iconOn:iconOff,state,SystemInformation.SmallIconSize.Width);trayDots[key]=icon;}
+   int size=SystemInformation.SmallIconSize.Width;
+   var key=(active,state,size);
+   if(!trayDots.TryGetValue(key,out var icon)){icon=TrayColor.Compose(active?iconOn:iconOff,state,size);trayDots[key]=icon;}
    return icon;
   }
  }

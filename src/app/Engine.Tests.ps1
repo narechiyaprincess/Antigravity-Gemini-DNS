@@ -3,6 +3,8 @@ $ErrorActionPreference='Stop'
 if(!$ScratchPath){throw 'Provide -ScratchPath under a disposable work directory'}
 . (Join-Path $PSScriptRoot 'Engine.ps1') -LibraryOnly
 $script:RealHostsConflict=${function:Test-HostsConflict}
+# Pin a deterministic two-server fixture so dual-DoH apply/compensation/rollback checks remain independent of the catalog default's server count.
+$script:Servers=@('179.254.166.171','164.5.224.81');$script:Template='https://dns.malw.link/dns-query';$script:ProfileName='dns.malw.link'
 $script:Tests=0;$script:AllRoots=@();$script:FakeRules=@();$script:FakeDoh=@();$script:Writes=0;$script:FailAfterRule=$false;$script:FailDohAt=0;$script:DohAdds=0;$script:RuleReads=0;$script:EffectiveReads=0;$script:DohReads=0
 function Check($Value,$Label){if(!$Value){throw ('FAIL '+$Label)};$script:Tests++;Write-Output ('PASS '+$Label)}
 function Reject($Call,$Expected,$Label){$caught=$false;try{& $Call | Out-Null}catch{if($_.Exception.Message -notlike ('*'+$Expected+'*')){throw};$caught=$true};Check $caught $Label}
@@ -19,15 +21,18 @@ function Get-Doh {$script:DohReads++;return $script:FakeDoh}
 function Get-GpoNrptRules {return @()}
 function Get-HostsFilePath {return (Join-Path $script:Root 'hosts-fixture')}
 function Test-HostsConflict {return $false}
+# Never let DnsClient module discovery auto-import live cmdlets over the mocks.
+function Test-NrptCmdletsAvailable {return $true}
+function Test-DohCmdletsAvailable {return $true}
 function Assert-Capabilities($Encrypted){}
 function Initialize-StateDirectory {[IO.Directory]::CreateDirectory($script:Root) | Out-Null}
 function Get-Network {
  $script:NetworkCalls++
  $answers=@{'daily-cloudcode-pa.googleapis.com'=@('179.254.166.174');'generativelanguage.googleapis.com'=@('179.254.166.175')}
- foreach($target in $script:GeminiHosts){if(!$answers.ContainsKey($target)){$answers[$target]=@('179.254.166.174')}}
- return [pscustomobject]@{Candidates=@(foreach($ip in $script:Servers){[pscustomobject]@{Server=$ip;DohValidated=(!$script:BadNetwork);PlainValidated=(!$script:BadNetwork);TargetA=@('179.254.166.174');TargetAnswers=[pscustomobject]$answers}})}
+ foreach($target in @($script:CoreHosts)+@($script:GeminiHosts)){if(!$answers.ContainsKey($target)){$answers[$target]=@('179.254.166.174')}}
+ return [pscustomobject]@{Candidates=@(foreach($ip in $script:Servers){[pscustomobject]@{Server=$ip;Template=[string]$script:Template;DohValidated=(!$script:BadNetwork);PlainValidated=(!$script:BadNetwork);TargetA=@('179.254.166.174');TargetAnswers=[pscustomobject]$answers;TargetValidatedAddresses=[pscustomobject]$answers}})}
 }
-function Get-SystemAnswers($Domain) {if($Domain -eq 'generativelanguage.googleapis.com'){return @('179.254.166.175')};return @('179.254.166.174')}
+function Get-SystemAnswers($Domain,$Type='A') {if($Type -eq 'AAAA'){return @()};if($Domain -eq 'generativelanguage.googleapis.com'){return @('179.254.166.175')};return @('179.254.166.174')}
 function Get-DnsClientServerAddress {return @()}
 function Add-DnsClientDohServerAddress {
  param($ServerAddress,$DohTemplate,$AllowFallbackToUdp,$AutoUpgrade,$ErrorAction)
@@ -46,6 +51,8 @@ function Add-DnsClientNrptRule {
 function Remove-DnsClientNrptRule {param($Name,[switch]$Force,$ErrorAction);$script:Writes++;$script:FakeRules=@($script:FakeRules | Where-Object {$_.Name -ne $Name})}
 
 Reset-Mocks
+# Field regressions below replay the previous two-host scope. All suites reusing the mock declarations above use the current catalog.
+$script:Targets=@('daily-cloudcode-pa.googleapis.com','generativelanguage.googleapis.com')
 Reject {Enable-State $false $false} 'TRUST_DECISION_REQUIRED' 'trust gate before writes'
 Check ($script:Writes -eq 0) 'trust refusal preserves system'
 $firstResult=Enable-State $true $false
@@ -217,9 +224,9 @@ Check ($script:FakeRules.Count -eq 0 -and $script:FakeDoh.Count -eq 0) 'legacy j
 Reset-Mocks
 Enable-State $true $false | Out-Null
 Check ((Diagnose).State -eq 'DNS active') 'distinct answers validated against their own API domain'
-function Get-SystemAnswers($Domain) {return @('179.254.166.174')}
+function Get-SystemAnswers($Domain,$Type='A') {if($Type -eq 'AAAA'){return @()};return @('179.254.166.174')}
 Check (!(Diagnose).Status.Active -and (Diagnose).Code -eq 'NRPT_NOT_EFFECTIVE') 'wrong second-domain answer clears active status'
-function Get-SystemAnswers($Domain) {if($Domain -eq 'generativelanguage.googleapis.com'){return @('179.254.166.175')};return @('179.254.166.174')}
+function Get-SystemAnswers($Domain,$Type='A') {if($Type -eq 'AAAA'){return @()};if($Domain -eq 'generativelanguage.googleapis.com'){return @('179.254.166.175')};return @('179.254.166.174')}
 Reset-Mocks
 Enable-State $true $false | Out-Null
 foreach($phase in @('Applying','Restoring','Failed')){$s=Read-State;$s.Phase=$phase;Save-State $s;Check (!(Get-Status).Active -and (Get-Status).Code -eq 'RECOVERY_REQUIRED') ('uncommitted '+$phase+' never reports connected')}
@@ -342,10 +349,29 @@ Check ($stRetry.Active -and $script:Writes -eq $writesBeforeRetry -and $script:F
 Restore-State (Read-State) | Out-Null
 Check ($script:FakeRules.Count -eq 2 -and @($script:FakeRules | Where-Object {$_.Comment -eq 'Corp'}).Count -eq 1 -and @($script:FakeRules | Where-Object {$_.Name -eq '{00000000-0000-0000-0000-0000000000d1}'}).Count -eq 1) 'O1-04: restore removes only journal-owned rules; retained suspect and broader foreign rule intact'
 
+# Case 10b (1.2.5 T7): a marker-matching rule with a foreign fingerprint is never auto-deleted (Absent/Restored).
+Reset-Mocks
+$owner7='abcdef0123456789abcdef0123456789'
+$expected7=[pscustomobject]@{Name='{00000000-0000-0000-0000-0000000000e1}';Namespace=@('daily-cloudcode-pa.googleapis.com');NameServers=@('192.0.2.99');DisplayName=('AgDns '+$owner7);Comment=('AgDns:'+$owner7);NameEncoding='Disable';DnsSecValidationRequired=$false}
+$tampered7=[pscustomobject]@{Name='{00000000-0000-0000-0000-0000000000e1}';Namespace=@('daily-cloudcode-pa.googleapis.com');NameServers=@('203.0.113.9');DisplayName=('AgDns '+$owner7);Comment=('AgDns:'+$owner7);NameEncoding='Disable';DnsSecValidationRequired=$false}
+$restored7=[pscustomobject]@{Schema=2;LeaseVersion=1;LeaseManaged=$false;Leases=@();Owner=$owner7;Phase='Restored';Protocol='DoH';Template=$script:Template;Servers=@('192.0.2.99');Targets=@('daily-cloudcode-pa.googleapis.com');Rules=@([pscustomobject]@{Namespace='daily-cloudcode-pa.googleapis.com';Name=$expected7.Name;Fingerprint=(Rule-Fingerprint $expected7)});Doh=@([pscustomobject]@{Server='192.0.2.99';Template=$script:Template;Created=$true;Ownership='Owned'})}
+$script:FakeRules=@($tampered7)
+$removedRestored=@(Remove-StaleAgdnsRules @($tampered7) $restored7)
+$removedAbsent=@(Remove-StaleAgdnsRules @($tampered7) $null)
+Check ($removedRestored.Count -eq 0 -and $removedAbsent.Count -eq 0 -and @($script:FakeRules | Where-Object {$_.Name -eq $tampered7.Name}).Count -eq 1) '1.2.5 T7: marker-matching rule with foreign fingerprint is retained by cleanup with Restored and Absent journals'
+$script:FakeRules=@([pscustomobject]@{Name=$expected7.Name;Namespace=@('daily-cloudcode-pa.googleapis.com');NameServers=@('192.0.2.99');DisplayName=('AgDns '+$owner7);Comment=('AgDns:'+$owner7);NameEncoding='Disable';DnsSecValidationRequired=$false})
+$removedConfirmed=@(Remove-StaleAgdnsRules $script:FakeRules $restored7)
+Check ($removedConfirmed.Count -eq 1 -and @($script:FakeRules).Count -eq 0) '1.2.5 T7: full journal fingerprint still confirms cleanup of the exact old rule'
+Reset-Mocks
+$tampered7b=[pscustomobject]@{Name='{00000000-0000-0000-0000-0000000000e2}';Namespace=@('daily-cloudcode-pa.googleapis.com');NameServers=@('203.0.113.9');DisplayName=('AgDns '+$owner7);Comment=('AgDns:'+$owner7);NameEncoding='Disable';DnsSecValidationRequired=$false}
+$script:FakeRules=@($tampered7b)
+$res7=Invoke-ResolveConflicts
+Check ($res7.ResolvedStale.Count -eq 0 -and ($res7.StaleAgdnsSuspectsRetained -contains $tampered7b.Name) -and @($script:FakeRules | Where-Object {$_.Name -eq $tampered7b.Name}).Count -eq 1) '1.2.5 T7: default resolve-conflicts auto-cleanup retains marker-only unconfirmed rule'
+
 # Case 7: Active VPN adapter intercepting DNS answers surfaces VPN_DNS_BLOCKED and rolls back cleanly
 Reset-Mocks
 $origGetAns=${function:Get-SystemAnswers};$origVpn=${function:Get-ActiveVpnAdapters}
-function Get-SystemAnswers([string]$Domain,[string]$Type='A') { return @('10.8.0.53') }
+function Get-SystemAnswers([string]$Domain,[string]$Type='A') { if($Type -eq 'AAAA'){return @()};return @('10.8.0.53') }
 function Get-ActiveVpnAdapters { return @('AmneziaVPN Wintun Tunnel') }
 Reject {Enable-State $true $false} 'VPN_DNS_BLOCKED' 'active VPN DNS interception reports VPN_DNS_BLOCKED and rolls back'
 Check ($script:FakeRules.Count -eq 0 -and $script:FakeDoh.Count -eq 0 -and (Read-State).Phase -eq 'Restored') 'VPN DNS block triggers full rollback'
@@ -372,7 +398,7 @@ $normal=Analyze-DnsRules $rules $effective $state
 Check (!$normal.HasBlockingConflict) 'matching effective owned rows are not conflicts'
 $effective[0].NameServers=@('192.0.2.53')
 $override=Analyze-DnsRules $rules $effective $state
-Check ($override.HasAnyConflict -and $override.CanPartialActivate -and $override.ConflictCode -eq 'NRPT_GPO_CONFLICT') 'same namespace with overriding effective servers is foreign policy'
+Check ($override.HasAnyConflict -and !$override.CanPartialActivate -and $override.HasBlockingConflict -and $override.ConflictCode -eq 'NRPT_GPO_CONFLICT') 'same namespace with overriding effective servers is foreign policy'
 Check (!(Test-VpnDnsInterception @([pscustomobject]@{A=@()}) @('Wintun')) -and
  (Test-VpnDnsInterception @([pscustomobject]@{A=@('10.10.0.53')}) @('Wintun'))) 'empty DNS result does not establish VPN interception'
 
@@ -404,6 +430,7 @@ function Get-Effective { & $origGetEff1242 }
 Reset-Mocks
 $origGetAns1242=${function:Get-SystemAnswers};$script:AnsLagCalls=0
 function Get-SystemAnswers([string]$Domain,[string]$Type='A') {
+ if($Type -eq 'AAAA'){return @()}
  $script:AnsLagCalls++
  if($script:AnsLagCalls -le 2){return @()}
  return @(& $origGetAns1242 $Domain $Type)
@@ -424,9 +451,9 @@ $savedRestEffDelay=$script:RestoreEffectiveRetryDelayMs
 $script:RestoreEffectiveRetryDelayMs=0
 Enable-State $true $false | Out-Null
 $staleEffCopy=@($script:FakeRules | Select-Object Namespace,NameServers)
-$origGetEffRest=${function:Get-Effective};$script:RestEffLagCalls=0
+$origGetEffRest=${function:Get-Effective};$script:RestEffLagCalls=0;$script:RestEffDohCounts=@()
 function Get-Effective {
- $script:RestEffLagCalls++
+ $script:RestEffLagCalls++;$script:RestEffDohCounts+=@($script:FakeDoh).Count
  if($script:RestEffLagCalls -le 2){return @($staleEffCopy)}
  return @(& $origGetEffRest)
 }
@@ -434,7 +461,8 @@ $restLagRes=Restore-State (Read-State)
 function Get-Effective { & $origGetEffRest }
 $script:RestoreEffectiveRetryDelayMs=$savedRestEffDelay
 $restLagJournal=Read-State
-Check ($restLagRes.Code -eq 'ROLLED_BACK' -and @($script:FakeDoh).Count -eq 0 -and @($restLagJournal.Doh | Where-Object {$_.Ownership -eq 'Relinquished'}).Count -eq 0 -and $script:RestEffLagCalls -eq 3) '1.2.4.2 T-W2a: Restore-State retries async Get-Effective lag and removes Owned DoH cleanly without Relinquished leak'
+# Two stale reads, one settled read, then a fresh reference check before each of the two removals.
+Check ($restLagRes.Code -eq 'ROLLED_BACK' -and @($script:FakeDoh).Count -eq 0 -and @($restLagJournal.Doh | Where-Object {$_.Ownership -eq 'Relinquished'}).Count -eq 0 -and $script:RestEffLagCalls -eq 5 -and ($script:RestEffDohCounts -join ',') -eq '2,2,2,2,1') '1.2.4.2 T-W2a: Restore-State retries async Get-Effective lag and removes Owned DoH cleanly without Relinquished leak'
 
 # T-W5: 3-IP rotating SNI pool (198.51.100.11 -> .12 -> .13) passes Apply-State via union + TLS check while direct Google / bogus IP still fail
 Reset-Mocks
@@ -445,19 +473,32 @@ function Get-Network {
  $script:RotNetCall++
  $ip=if($script:RotNetCall -eq 1){'198.51.100.11'}else{'198.51.100.12'}
  $ans=@{'daily-cloudcode-pa.googleapis.com'=@($ip);'generativelanguage.googleapis.com'=@($ip)}
- return [pscustomobject]@{Candidates=@(foreach($s in $script:Servers){[pscustomobject]@{Server=$s;DohValidated=$true;PlainValidated=$true;TargetA=@($ip);TargetAnswers=[pscustomobject]$ans}})}
+ return [pscustomobject]@{Candidates=@(foreach($s in $script:Servers){[pscustomobject]@{Server=$s;Template=[string]$script:Template;DohValidated=$true;PlainValidated=$true;TargetA=@($ip);TargetAnswers=[pscustomobject]$ans;TargetValidatedAddresses=[pscustomobject]$ans}})}
 }
-function Get-SystemAnswers([string]$Domain,[string]$Type='A') { return @('198.51.100.13') }
+function Get-SystemAnswers([string]$Domain,[string]$Type='A') { if($Type -eq 'AAAA'){return @()};return @('198.51.100.13') }
 function Test-RotatingPoolTls([string]$HostName,[string[]]$Addresses) { $script:RotTlsCalls++; return (@($Addresses | Where-Object {$_ -in @('198.51.100.11','198.51.100.12','198.51.100.13')}).Count -eq @($Addresses).Count) }
 $rotApply=Enable-State $true $false
 Check ($rotApply.Active -and $rotApply.State -eq 'DNS active' -and $script:RotTlsCalls -ge 1) '1.2.4.2 T-W5: 3-IP rotating SNI pool passes Apply-State when Windows rotates to TLS-verified 3rd IP'
 Restore-State (Read-State) | Out-Null
 # Direct Google IP bypass must NOT be accepted by rotating-pool TLS fallback
-function Get-SystemAnswers([string]$Domain,[string]$Type='A') { return @('142.250.74.78') }
+function Get-SystemAnswers([string]$Domain,[string]$Type='A') { if($Type -eq 'AAAA'){return @()};return @('142.250.74.78') }
 Reject {Enable-State $true $false} 'NRPT_NOT_EFFECTIVE' '1.2.4.2 T-W5: direct Google IP bypass still fails NRPT_NOT_EFFECTIVE even with rotating-pool TLS enabled'
 function Get-Network { & $origNetW5 }
 function Get-SystemAnswers([string]$Domain,[string]$Type='A') { & $origSysW5 $Domain $Type }
 function Test-RotatingPoolTls([string]$HostName,[string[]]$Addresses) { & $origTlsW5 $HostName $Addresses }
 $script:ApplyAnswerRetryDelayMs=$savedAnsDelayW5
+
+# Exercise the old-to-current migration, including refusal to silently install a partial Core set.
+Reset-Mocks
+$legacyApplied=Enable-State $true $false
+$priorOwner=(Read-State).Owner
+$script:Targets=@($script:CoreHosts)
+$upgraded=Enable-State $true $false
+Check ($legacyApplied.Targets.Count -eq 2 -and $upgraded.Active -and !$upgraded.Partial -and $upgraded.Targets.Count -eq 4 -and (Read-State).Owner -ne $priorOwner -and (Same-Set @($script:FakeRules | ForEach-Object {$_.Namespace}) $script:CoreHosts)) '1.2.5 exact legacy Core reconnect upgrades both extra endpoints under a new owner'
+$writes=$script:Writes
+$again=Enable-State $true $false
+Check ($again.Active -and $writes -eq $script:Writes) '1.2.5 migrated Core reconnect is idempotent'
+Restore-State (Read-State) | Out-Null
+Check (@($script:FakeRules).Count -eq 0 -and @($script:FakeDoh).Count -eq 0) '1.2.5 upgraded Core restore leaves no rules or DoH registrations'
 
 Write-Output ('ENGINE_OFFLINE_PASS '+$script:Tests)

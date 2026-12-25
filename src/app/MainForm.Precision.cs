@@ -16,7 +16,7 @@ namespace AGDNS {
   static readonly TimeSpan ProviderEvidenceFreshness=TimeSpan.FromMinutes(15);
   // The caption above the service selector: concise label without duplicating hero verification state.
   string ScopeNote=>busy
-   ?(busyAction=="restore"||busyAction=="rollback"?L.T("Отключение DNS-моста…"):L.T("Обновление DNS-моста…"))
+   ?(busyAction=="restore"?L.T("Отключение DNS-моста…"):busyAction=="rollback"?RollbackTitle():L.T("Обновление DNS-моста…"))
    :HasPendingScopeChange
    ?L.T("Изменения применятся после нажатия на мост")
    :(ServiceHasWarnings||partialBridge)
@@ -36,7 +36,7 @@ namespace AGDNS {
   string ProviderRoleTag(){
    if(profiles.Count==0)return "";
    if(isActive&&!string.IsNullOrEmpty(activeTemplate)){
-    bool same=string.Equals(activeTemplate,Current.Template,StringComparison.OrdinalIgnoreCase);
+    bool same=DohTemplatePolicy.AreEqual(activeTemplate,Current.Template);
     if(same)return Current.Custom?L.T("свой · на мосте"):L.T("на мосте");
     return Current.Custom?L.T("свой · другой на мосте"):L.T("другой на мосте");
    }
@@ -44,7 +44,7 @@ namespace AGDNS {
   }
   // Provider health comes from the endpoint probe, never from a stored benchmark or TCP latency.
   (string text,Color dot) ProviderStatus(){
-   if(isActive&&!string.IsNullOrEmpty(activeTemplate)&&!string.Equals(activeTemplate,Current.Template,StringComparison.OrdinalIgnoreCase))
+   if(isActive&&!string.IsNullOrEmpty(activeTemplate)&&!DohTemplatePolicy.AreEqual(activeTemplate,Current.Template))
     return (L.En?"Not on bridge":"Не на мосте",Theme.Amber);
    var report=health?.Code==HealthMonitor.ProviderDown?health:lastCheck;
    if(!isActive){

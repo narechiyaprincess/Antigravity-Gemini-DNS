@@ -98,11 +98,11 @@ Assert-Condition $hasValidateSet 'T1_F02_05' 'Engine.ps1 declares strict Validat
 # ==============================================================================
 $progContent = Get-Content (Join-Path $sourceRoot 'Program.cs') -Raw
 # T1_F03_01: Program.cs parses --servers and passes to candidate preflight
-$parsesCliServers = ($progContent -match 'args\.Contains\("--servers"\)' -or $progContent -match 'Array\.IndexOf\(args,\s*"--servers"\)')
+$parsesCliServers = ($progContent -match 'args\.Contains\("--servers"\)' -or $progContent -match 'Array\.IndexOf\(args,\s*"--servers"\)' -or $progContent -match 'FindCliFlagIndex\(args,\s*"--servers"\)')
 Assert-Condition $parsesCliServers 'T1_F03_01' 'Program.cs parses --servers argument from CLI' 'F03' -DefectId 'F03' -FailureMessage 'Program.cs checks only --network and ignores --servers'
 
 # T1_F03_02: Program.cs parses --template and passes to candidate preflight
-$parsesCliTemplate = ($progContent -match 'args\.Contains\("--template"\)' -or $progContent -match 'Array\.IndexOf\(args,\s*"--template"\)')
+$parsesCliTemplate = ($progContent -match 'args\.Contains\("--template"\)' -or $progContent -match 'Array\.IndexOf\(args,\s*"--template"\)' -or $progContent -match 'FindCliFlagIndex\(args,\s*"--template"\)')
 Assert-Condition $parsesCliTemplate 'T1_F03_02' 'Program.cs parses --template argument from CLI' 'F03' -DefectId 'F03' -FailureMessage 'Program.cs checks only --network and ignores --template'
 
 # T1_F03_03: CheckCandidate passes template to Wire.Doh
@@ -171,7 +171,7 @@ try {
     Enable-State $true $false | Out-Null
 } catch {}
 $rulesRemaining = $script:MockRules.Count
-Assert-EqualValues $rulesRemaining 2 'T1_F04_04' 'Preflight network failure preserves existing active NRPT rules' 'F04'
+Assert-EqualValues $rulesRemaining $script:CoreHosts.Count 'T1_F04_04' 'Preflight network failure preserves existing active NRPT rules' 'F04'
 
 # T1_F04_05: Write-ahead journal moves from Applying to Active
 Reset-MockEnvironment (Join-Path $ScratchPath 't1_f04_05')
@@ -276,8 +276,9 @@ Assert-Condition $readmeHasBaselineSection 'T1_F09_04' 'README.md names the exec
 $launcher = @(Get-ChildItem -LiteralPath $repoRoot -Filter '*.lnk') | Select-Object -First 1
 $launcherTarget = if ($launcher) { (New-Object -ComObject WScript.Shell).CreateShortcut($launcher.FullName).TargetPath } else { '' }
 $shortcutWorking = if ($launcher) { (New-Object -ComObject WScript.Shell).CreateShortcut($launcher.FullName).WorkingDirectory } else { '' }
-$shortcutExists = (-not $launcher) -or ((Test-Path -LiteralPath $launcherTarget) -and ($shortcutWorking -eq [IO.Path]::GetDirectoryName($launcherTarget)) -and ($launcherTarget -like '*AGDNS.exe'))
-Assert-Condition $shortcutExists 'T1_F09_05' 'Optional root shortcut opens an existing AGDNS.exe with an explicit working directory' 'F09' -FailureMessage ('target: ' + $launcherTarget)
+$launcherName = if ($launcherTarget) { [IO.Path]::GetFileName($launcherTarget) } else { '' }
+$shortcutExists = (-not $launcher) -or ((Test-Path -LiteralPath $launcherTarget -PathType Leaf) -and ($shortcutWorking -eq [IO.Path]::GetDirectoryName($launcherTarget)) -and ($launcherName -match '^AGDNS(-[\w.-]+)?\.exe$'))
+Assert-Condition $shortcutExists 'T1_F09_05' 'Optional root shortcut opens an existing AGDNS.exe or AGDNS-*.exe with an explicit working directory' 'F09' -FailureMessage ('target: ' + $launcherTarget)
 
 # ==============================================================================
 # P1: Provider 1 Contract - dns.malw.link (5 tests)
@@ -293,15 +294,15 @@ $p1TemplateMatch = ($catalogRaw -match 'https://dns\.malw\.link/dns-query')
 Assert-Condition $p1TemplateMatch 'T1_P1_02' 'P1 template matches https://dns.malw.link/dns-query' 'P1'
 
 # T1_P1_03: P1 targets match Googleapis cloud endpoints
-$p1TargetsMatch = ($catalogRaw -match 'daily-cloudcode-pa\.googleapis\.com' -and 
-                   $catalogRaw -match 'generativelanguage\.googleapis\.com')
-Assert-Condition $p1TargetsMatch 'T1_P1_03' 'P1 targets match daily-cloudcode-pa and generativelanguage' 'P1'
+$p1TargetsMatch = ((($catalogRaw | ConvertFrom-Json).targets -join ',') -ceq 'daily-cloudcode-pa.googleapis.com,generativelanguage.googleapis.com,aicode.googleapis.com,cloudcode-pa.googleapis.com')
+Assert-Condition $p1TargetsMatch 'T1_P1_03' 'P1 legacy hosts retain their order, followed by aicode and cloudcode-pa' 'P1'
 
 # T1_P1_04: P1 activation produces Active state and 2 NRPT rules
 Reset-MockEnvironment (Join-Path $ScratchPath 't1_p1_04')
+$script:Servers = @('179.254.166.171', '164.5.224.81'); $script:Template = 'https://dns.malw.link/dns-query'; $script:ProfileName = 'dns.malw.link'
 Enable-State $true $false | Out-Null
 $p1State = Read-State
-$p1Active = ($p1State.Phase -eq 'Active' -and $script:MockRules.Count -eq 2 -and $script:MockDoh.Count -eq 2)
+$p1Active = ($p1State.Phase -eq 'Active' -and $script:MockRules.Count -eq $script:CoreHosts.Count -and $script:MockDoh.Count -eq 2)
 Assert-Condition $p1Active 'T1_P1_04' 'P1 activation creates 2 NRPT rules and 2 DoH registrations' 'P1'
 
 # T1_P1_05: P1 restore removes all owned rules cleanly

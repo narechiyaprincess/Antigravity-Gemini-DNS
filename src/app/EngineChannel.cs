@@ -15,6 +15,7 @@ namespace AGDNS {
  // stdout stays reserved for the engine's final JSON result; non-request stderr lines are kept as error text.
  internal static class EngineChannel {
   internal const int Version=1;
+  internal static bool CanPinExtraHost(string tls)=>tls!=null&&tls.StartsWith("TLS_OK",StringComparison.Ordinal)&&!Program.ProxyBlocked(tls);
   // Both directions are bounded like the worker protocol: a request or an answer never exceeds 1 MiB.
   internal const int MaximumLine=1024*1024;
   internal static readonly JsonSerializerOptions Compact=new JsonSerializerOptions{IncludeFields=true};
@@ -30,12 +31,13 @@ namespace AGDNS {
    readonly Process process; readonly Task pump; readonly StringBuilder errors=new StringBuilder(); readonly object writeGate=new object();
    readonly CancellationTokenSource channelCts;
    readonly bool allowZapretMutation;
-   readonly bool allowBrowserMutation;
+   readonly bool allowBrowserMutation,allowBrowserRollback;
    IDisposable session; bool closed,errorsTruncated; int disposed,activeMutations;
-   internal Attached(Process process,CancellationToken ct=default,bool allowZapretMutation=false,bool allowBrowserMutation=false) {
+   internal Attached(Process process,CancellationToken ct=default,bool allowZapretMutation=false,bool allowBrowserMutation=false,bool allowBrowserRollback=false) {
     this.process=process;
     this.allowZapretMutation=allowZapretMutation;
     this.allowBrowserMutation=allowBrowserMutation;
+    this.allowBrowserRollback=allowBrowserRollback;
     channelCts=CancellationTokenSource.CreateLinkedTokenSource(ct);
     pump=Task.Run(PumpAsync);
    }
@@ -95,7 +97,7 @@ namespace AGDNS {
      if(operation=="system"||operation=="system-batch"||operation=="system-hosts"||operation=="system-hosts-batch"||operation=="network"||operation=="alt-extra-resolve"||operation=="tls-check")EnsureSession(root,operation);
      bool isMut=operation=="zapret-apply"||operation=="zapret-rollback"||operation=="browser-inject"||operation=="browser-rollback";
      if(isMut)Interlocked.Increment(ref activeMutations);
-     try{result=Dispatch(operation,root,channelCts.Token,allowZapretMutation,allowBrowserMutation);ok=true;}
+     try{result=Dispatch(operation,root,channelCts.Token,allowZapretMutation,allowBrowserMutation||(allowBrowserRollback&&operation=="browser-rollback"));ok=true;}
      finally{if(isMut)Interlocked.Decrement(ref activeMutations);}
     }catch(Exception ex){error=Describe(ex);}
     Write(new{Id=id,Ok=ok,Svc=Version,Result=result,Error=ok?null:error});
@@ -126,7 +128,7 @@ namespace AGDNS {
     bool done=pump.IsCompleted;
     if(!done){try{done=pump.Wait(500);}catch{done=pump.IsCompleted;}}
     var owned=Interlocked.Exchange(ref session,null);try{owned?.Dispose();}catch{}
-    if(done){try{channelCts.Dispose();}catch{}}
+    if(done&&Volatile.Read(ref activeMutations)==0){try{channelCts.Dispose();}catch{}}
     else{pump.ContinueWith(_=>{try{channelCts.Dispose();}catch{}},TaskScheduler.Default);}
    }
   }
@@ -222,8 +224,7 @@ namespace AGDNS {
     try {
      string machineRoot=ValidateMachineRoot(Text(root,"MachineRoot"));
      if(operation=="browser-inject") {
-      string[] browserIds=root.TryGetProperty("BrowserIds",out var bi)&&bi.ValueKind==JsonValueKind.Array
-       ?bi.EnumerateArray().Where(x=>x.ValueKind==JsonValueKind.String).Select(x=>x.GetString()).ToArray():Array.Empty<string>();
+      string[] browserIds=Texts(root,"BrowserIds");
       bool quicCompat=root.TryGetProperty("QuicCompat",out var qc)&&qc.ValueKind==JsonValueKind.True;
       bool firefoxSplit=!root.TryGetProperty("FirefoxSplitMode",out var fs)||fs.ValueKind!=JsonValueKind.False;
       return BrowserPolicyInjector.ExecuteElevatedInject(browserIds,quicCompat,firefoxSplit,machineRoot);
@@ -292,7 +293,7 @@ namespace AGDNS {
         foreach(string ip in r.Addresses.Take(2)){
          if(!AddressPolicy.ProtectedDestination(ip)||Wire.IsDirectGoogleIpv4(ip))continue;
          string tls=await Program.Tls(ip,h,budget.Token).ConfigureAwait(false);
-         if(tls!=null&&tls.StartsWith("TLS_OK",StringComparison.Ordinal))return (object)new{Host=h,Address=ip};
+         if(CanPinExtraHost(tls))return (object)new{Host=h,Address=ip};
         }
        }catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}
        catch{}
@@ -320,7 +321,7 @@ namespace AGDNS {
       return new{AllOk=false,Verified=Array.Empty<string>()};
      var jobs=addrs.Select(async ip=>{
       var res=await Probing.TlsAsync(ip,443,host,3500,ct).ConfigureAwait(false);
-      return (Ip:ip,Ok:res!=null&&res.Ok);
+      return (Ip:ip,Ok:res!=null&&res.Ok&&!res.AntiBot&&!res.RateLimited);
      }).ToArray();
      var outcomes=Task.WhenAll(jobs).GetAwaiter().GetResult();
      return new{AllOk=outcomes.All(o=>o.Ok),Verified=outcomes.Where(o=>o.Ok).Select(o=>o.Ip).ToArray()};

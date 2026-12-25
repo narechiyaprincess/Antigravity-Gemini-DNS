@@ -39,20 +39,23 @@ namespace AGDNS {
   Task<UpdateCheckResult> activeUpdateTask;
   int updateCheckGeneration;
   string activeUpdateChannel="";
-  bool updateChecking,updateInstalling;
+  bool updateChecking,updateInstalling,updateLaunching;
   string updateInstallStage="",updateInstallSub="";
   string dismissedUpdateVersion="";
 
   bool ShouldShowUpdateBanner{
    get{
     if(AnyOverlayVisible)return false;
-    // TabInfo already shows the dedicated Updates card (install/details/progress/cancel);
-    // hiding the bottom banner on TabInfo avoids duplicating every action and preserves zero-scroll Info layout.
+    // TabInfo already shows the dedicated Updates card (install/details/progress/cancel).
     if(nav!=null&&nav.Selected==TabInfo)return false;
-    if(updateInstalling)return true;
-    if(updateState==null||updateState.State!=UpdateState.UpdateAvailable||!updateState.CanSelfUpdate)return false;
-    if(!string.IsNullOrWhiteSpace(dismissedUpdateVersion)&&string.Equals(dismissedUpdateVersion,updateState.LatestVersion,StringComparison.OrdinalIgnoreCase))return false;
-    return true;
+    // Only show the floating bottom banner on working tabs while an update is actively installing;
+    // when an update is merely available, the subtle pulsing dot and tooltip on the Info tab notify the user cleanly.
+    if(updateInstalling){
+     string curVer=updateState?.LatestVersion??"";
+     if(!string.IsNullOrEmpty(curVer)&&string.Equals(dismissedUpdateVersion,curVer,StringComparison.OrdinalIgnoreCase))return false;
+     return true;
+    }
+    return false;
    }
   }
 
@@ -101,7 +104,7 @@ namespace AGDNS {
     VisitedLinkColor=Theme.StatusInfo,
     LinkBehavior=LinkBehavior.HoverUnderline,
     BackColor=Color.Transparent,
-    Font=Theme.F(8.25f,true),
+    Font=Theme.FontSecondary(true),
     UseMnemonic=false,
     Visible=false
    };
@@ -116,7 +119,7 @@ namespace AGDNS {
     VisitedLinkColor=Theme.Green,
     LinkBehavior=LinkBehavior.HoverUnderline,
     BackColor=Color.Transparent,
-    Font=Theme.F(8.25f,true),
+    Font=Theme.FontSecondary(true),
     UseMnemonic=false,
     Visible=false
    };
@@ -131,7 +134,7 @@ namespace AGDNS {
     VisitedLinkColor=Theme.AccentHover,
     LinkBehavior=LinkBehavior.HoverUnderline,
     BackColor=Color.Transparent,
-    Font=Theme.F(8.25f,true),
+    Font=Theme.FontSecondary(true),
     UseMnemonic=false,
     Visible=false
    };
@@ -146,7 +149,7 @@ namespace AGDNS {
     VisitedLinkColor=Theme.Muted,
     LinkBehavior=LinkBehavior.HoverUnderline,
     BackColor=Color.Transparent,
-    Font=Theme.F(8.25f,true),
+    Font=Theme.FontSecondary(true),
     UseMnemonic=false,
     Visible=false
    };
@@ -238,7 +241,7 @@ namespace AGDNS {
    changelogScreenMeta.UseMnemonic=false;
    changelogPanel.Controls.Add(changelogScreenMeta);
    Btn(changelogPanel,changelogBackBtn,L.T("Назад"),new Rectangle(W-18-88,10,88,28),Theme.Raised,CloseChangelogScreen);
-   changelogBackBtn.Icon=IconKind.Back;changelogBackBtn.Font=Theme.F(8.5f,true);changelogBackBtn.ForeColor=Theme.Text;
+   changelogBackBtn.Icon=IconKind.Back;changelogBackBtn.Font=Theme.FontSupport(true);changelogBackBtn.ForeColor=Theme.Text;
 
    changelogHost=new Panel{BackColor=Theme.Bg};
    changelogBox=new RichTextBox{
@@ -250,7 +253,7 @@ namespace AGDNS {
     WordWrap=true,
     BackColor=Theme.Bg,
     ForeColor=Theme.LogText,
-    Font=Theme.F(8.75f),
+    Font=Theme.FontSupport(),
     AccessibleName=L.T("История изменений")
    };
    changelogScroll=DarkVScrollBar.Attach(changelogBox);
@@ -276,8 +279,10 @@ namespace AGDNS {
    if(detailsPanel!=null)detailsPanel.Visible=false;
    if(browserPanel!=null)CloseBrowserPanel(false);
    changelogPanel.Visible=true;
+   ScalePageFonts();
    FitChangelogScreen();
    LayoutChangelogScreen();
+   PopulateChangelogBox();
    changelogPanel.BringToFront();
    changelogScroll?.ScrollToTop();
    EnterOverlayFocus(changelogBackBtn);
@@ -325,7 +330,7 @@ namespace AGDNS {
    changelogBox.AccessibleName=L.T("История изменений");
    IReadOnlyList<ReleaseNoteBlock> blocks=null;
    try{blocks=AppChangelog.CurrentBlocks();}catch{blocks=null;}
-   ReleaseNotesFormatter.RenderToRichTextBox(changelogBox,blocks,8.75f,L.T("История изменений недоступна."));
+   ReleaseNotesFormatter.RenderToRichTextBox(changelogBox,blocks,8.5f,L.T("История изменений недоступна."),LayoutScale);
    changelogScroll?.ScrollToTop();
   }
 
@@ -411,11 +416,8 @@ namespace AGDNS {
   internal UpdateBanner UpdateBannerForTest=>updateBanner;
   internal string DismissedUpdateVersionForTest=>dismissedUpdateVersion;
   internal void DismissUpdateBannerForTest()=>DismissUpdateBanner();
-  internal Segmented UpdateChannelControlForTest=>updateChannelSel;
-  internal LinkRow UpdateChannelRowForTest=>updateChannelRow;
   internal string SettingsChannelForTest=>settings.Channel;
   internal string SettingsUpdateETagForTest=>settings.LastUpdateETag;
-  internal void SelectUpdateChannelForTest(int index)=>updateChannelSel.ClickForTest(index);
   internal static Action<string> OpenUrlHookForTest;
   internal System.Net.Http.HttpMessageHandler UpdateCheckHandlerForTest;
   internal System.Net.Http.HttpMessageHandler UpdateDownloadHandlerForTest;
@@ -464,6 +466,12 @@ namespace AGDNS {
    RenderUpdateState();
    if(IsHandleCreated)FitServiceViewport();else LayoutInfo();
   }
+  internal UpdateDetailsDialog CreateUpdateDetailsDialogForTest() {
+   if(IsDisposed||Disposing||updateState==null)return null;
+   bool canSwitchStable=updateState.CanSwitchToStable&&settings.UpdateChannel==UpdateChecker.ChannelStable;
+   if(updateState.State!=UpdateState.UpdateAvailable&&!canSwitchStable)return null;
+   return new UpdateDetailsDialog(updateState,!UpdateRestartBlocked&&!updateChecking&&!updateInstalling);
+  }
 #endif
 
   async Task CheckUpdatesOnLaunchAsync() {
@@ -483,7 +491,9 @@ namespace AGDNS {
   }
 
   void ShowUpdateDetailsDialog() {
-   if(IsDisposed||Disposing||updateState==null||updateState.State!=UpdateState.UpdateAvailable)return;
+   if(IsDisposed||Disposing||updateState==null)return;
+   bool canSwitchStable=updateState.CanSwitchToStable&&settings.UpdateChannel==UpdateChecker.ChannelStable;
+   if(updateState.State!=UpdateState.UpdateAvailable&&!canSwitchStable)return;
    using var dlg=new UpdateDetailsDialog(updateState,!UpdateRestartBlocked&&!updateChecking&&!updateInstalling);
    if(dlg.ShowDialog(this)==DialogResult.Yes&&!IsDisposed&&!Disposing) {
     _=InstallUpdateAsync();
@@ -493,7 +503,7 @@ namespace AGDNS {
   UpdateCheckResult lastConfirmedUpdate;
   async Task RunUpdateCheckAsync(bool isManual) {
    if(updateInstalling||IsDisposed||Disposing)return;
-   string requestedChannel=settings.UpdateChannel;
+   const string requestedChannel=UpdateChecker.ChannelStable;
    if(activeUpdateTask!=null&&!activeUpdateTask.IsCompleted&&string.Equals(activeUpdateChannel,requestedChannel,StringComparison.OrdinalIgnoreCase)) {
     try{await activeUpdateTask;}catch{}
     return;
@@ -560,7 +570,7 @@ namespace AGDNS {
      SaveSettings();
      if(Visible&&WindowState!=FormWindowState.Minimized) {
       if(!updateState.CanSelfUpdate)
-       updateToast.ShowToast(updateState.IsBeta?L.F("Доступна бета {0}",updateState.LatestVersion):L.F("Доступна версия {0}",updateState.LatestVersion),Theme.AccentHover,4500);
+       updateToast.ShowToast(L.F("Доступна версия {0}",updateState.LatestVersion),Theme.AccentHover,4500);
      } else if(settings.Notify&&tray!=null&&windowSession.Interactive) {
       updateBalloonPending=true;
       try{tray.ShowBalloonTip(5000,"AGDNS",L.F("Доступно обновление AGDNS {0} — нажмите, чтобы открыть",updateState.LatestVersion),ToolTipIcon.Info);}catch{}
@@ -670,9 +680,7 @@ namespace AGDNS {
    }else{
     string prompt=isSwitchToStable
      ?L.F("Перейти с бета-сборки {0} на стабильную версию {1}? Приложение скачает релиз по HTTPS, проверит SHA-256 и перезапустится. Ваши настройки и состояние DNS-моста сохранятся.",string.IsNullOrWhiteSpace(targetRelease.CurrentVersion)?AppInfo.Version:targetRelease.CurrentVersion,targetRelease.LatestVersion)
-     :(targetRelease.IsBeta
-      ?L.F("Установить бета-версию {0}? Приложение скачает сборку по HTTPS, проверит SHA-256 и перезапустится. Ваши настройки и состояние DNS-моста сохранятся.",targetRelease.LatestVersion)
-      :(L.T("Установить версию ")+targetRelease.LatestVersion+L.T("? Приложение скачает релиз по HTTPS, проверит SHA-256 и перезапустится. Ваши настройки и состояние DNS-моста сохранятся.")));
+     :L.T("Установить версию ")+targetRelease.LatestVersion+L.T("? Приложение скачает релиз по HTTPS, проверит SHA-256 и перезапустится. Ваши настройки и состояние DNS-моста сохранятся.");
     string confirmBtn=isSwitchToStable?L.T("Перейти"):(L.En?"Install":"Установить");
     bool confirmedInstall;
 #if TESTS
@@ -688,6 +696,7 @@ namespace AGDNS {
    }
 
    updateInstalling=true;
+   dismissedUpdateVersion="";
    updateProgressBar.ResetProgress();
    updateInstallStage=L.T("Скачивание обновления…");
    updateInstallSub=targetRelease.LatestVersion;
@@ -700,19 +709,35 @@ namespace AGDNS {
    UpdateStageResult staged=null;
    bool helperStarted=false;
    try {
+    string prevProgressStage="";
     var progress=new Progress<UpdateProgress>(p=>{
      if(IsDisposed||Disposing||!updateInstalling)return;
-     if(p.Stage=="verify"||p.Stage=="checksum"){
+     string stage=p.Stage??"";
+     if(stage=="verify"||stage=="checksum"){
       updateInstallStage=L.T("Проверка SHA-256…");
       updateInstallSub=targetRelease.AssetName;
-      updateProgressBar.Progress=p.Stage=="verify"?0.95f:0.08f;
-     }else if(p.Stage=="download"){
+      updateProgressBar.Progress=stage=="verify"?0.95f:0.08f;
+      RenderUpdateState();
+      LayoutInfo();
+     }else if(stage=="download"){
       updateInstallStage=p.Percent>=0?L.F("Скачивание {0}%…",p.Percent):L.T("Скачивание обновления…");
       updateInstallSub=p.Percent>=0?targetRelease.LatestVersion+" · "+p.Percent+"%":targetRelease.LatestVersion;
-      updateProgressBar.Progress=p.Percent>=0?Math.Clamp(p.Percent/100f,0.05f,0.92f):0.35f;
+      float prog=p.Percent>=0?Math.Clamp(p.Percent/100f,0.05f,0.92f):0.35f;
+      updateProgressBar.Progress=prog;
+      if(prevProgressStage=="download"&&updateProgressBar.Visible){
+       if(updateStatusTitle!=null){updateStatusTitle.Text=updateInstallStage;updateStatusTitle.Invalidate();}
+       if(updateStatusSub!=null){updateStatusSub.Text=updateInstallSub;updateStatusSub.Invalidate();}
+       updateProgressBar.Invalidate();
+       updateBanner?.SetInstalling(updateInstallStage,prog);
+      }else{
+       RenderUpdateState();
+       LayoutInfo();
+      }
+     }else{
+      RenderUpdateState();
+      LayoutInfo();
      }
-     RenderUpdateState();
-     LayoutInfo();
+     prevProgressStage=stage;
     });
     System.Net.Http.HttpMessageHandler dlHandler=null;
     Func<string,CancellationToken,Task<string>> verProbe=null;
@@ -722,7 +747,7 @@ namespace AGDNS {
     verProbe=UpdateVersionProbeForTest;
     stageRoot=UpdateStagingRootForTest;
 #endif
-    staged=await UpdateChecker.DownloadAndStageAsync(targetRelease,progress,token,handlerOverride:dlHandler,updatesRoot:stageRoot,versionProbeOverride:verProbe,channel:settings.Channel,allowChannelSwitchDowngrade:isSwitchToStable);
+    staged=await UpdateChecker.DownloadAndStageAsync(targetRelease,progress,token,handlerOverride:dlHandler,updatesRoot:stageRoot,versionProbeOverride:verProbe,channel:UpdateChecker.ChannelStable,allowChannelSwitchDowngrade:isSwitchToStable);
     if(IsDisposed||Disposing||token.IsCancellationRequested){
      updateInstalling=false;updateInstallStage="";updateInstallSub="";
      if(!IsDisposed&&!Disposing){updateState=targetRelease;RenderUpdateState();if(IsHandleCreated)FitServiceViewport();else LayoutInfo();}
@@ -775,6 +800,7 @@ namespace AGDNS {
      return;
     }
     helperStarted=true;
+    updateLaunching=true;
     exiting=true;
     CrashGuard.MarkClean();
     Application.Exit();
@@ -812,6 +838,11 @@ namespace AGDNS {
 
   void RenderUpdateState() {
    if(updateStatusTitle==null)return;
+   if(updateState?.State==UpdateState.UpdateAvailable&&(updateState.IsBeta||UpdateChecker.IsPrereleaseVersion(updateState.LatestVersion))){
+    updateState=new UpdateCheckResult{State=UpdateState.NotChecked,CurrentVersion=AppInfo.Version};
+    lastConfirmedUpdate=null;
+    nav.UpdateAvailable=false;
+   }
    var st=updateState??new UpdateCheckResult{State=UpdateState.NotChecked,CurrentVersion=AppInfo.Version};
    updateStatusIcon.State=updateInstalling?UpdateState.Checking:st.State;
    updateCheckBtn.Enabled=!updateChecking&&!updateInstalling;
@@ -822,7 +853,7 @@ namespace AGDNS {
    // and never clutter the card with a competing GitHub link when direct self-update is available.
    bool showRelease=!updateInstalling&&((st.State==UpdateState.UpdateAvailable&&!st.CanSelfUpdate)||(isInstallErr&&!string.IsNullOrWhiteSpace(st.ReleaseUrl)));
    bool showInstall=!updateInstalling&&((st.State==UpdateState.UpdateAvailable&&st.CanSelfUpdate)||canSwitchStable);
-   bool showDetails=!updateInstalling&&st.State==UpdateState.UpdateAvailable;
+   bool showDetails=!updateInstalling&&(st.State==UpdateState.UpdateAvailable||canSwitchStable);
    updateDetailsLink.Visible=showDetails;
    updateInstallLink.Text=canSwitchStable?L.T("Перейти на стабильную"):L.T("Скачать и установить");
    Color installInk=canSwitchStable?Theme.AccentHover:Theme.Green;
@@ -836,41 +867,50 @@ namespace AGDNS {
     if(updateInstalling){
      updateBanner.SetInstalling(string.IsNullOrEmpty(updateInstallStage)?L.T("Скачивание обновления…"):updateInstallStage,updateProgressBar.Progress);
     }else if(st.State==UpdateState.UpdateAvailable&&st.CanSelfUpdate){
-     updateBanner.SetAvailable(st.LatestVersion,st.IsBeta,!updateChecking&&!updateInstalling);
+     updateBanner.SetAvailable(st.LatestVersion,false,!updateChecking&&!updateInstalling);
     }
     if(!IsHandleCreated)updateBanner.Visible=ShouldShowUpdateBanner;
    }
+   if(nav!=null){
+    nav.UpdateTooltipText=(!updateInstalling&&st.State==UpdateState.UpdateAvailable&&!string.IsNullOrWhiteSpace(st.LatestVersion))
+     ?L.F("Доступно обновление AGDNS {0} — нажмите, чтобы открыть",st.LatestVersion):"";
+   }
    pages[TabInfo]?.Invalidate();
    if(updateInstalling){
+    updateStatusTitle.ForeColor=Theme.StatusInfo;
     updateStatusTitle.Text=string.IsNullOrEmpty(updateInstallStage)?L.T("Скачивание обновления…"):updateInstallStage;
     updateStatusSub.Text=updateInstallSub;
     return;
    }
    string cur=string.IsNullOrEmpty(st.CurrentVersion)?AppInfo.Version:st.CurrentVersion;
-   bool betaChan=settings.UpdateChannel==UpdateChecker.ChannelBeta;
    switch(st.State){
     case UpdateState.Checking:
+     updateStatusTitle.ForeColor=Theme.StatusInfo;
      updateStatusTitle.Text=L.T("Проверка обновлений…");
-     updateStatusSub.Text=betaChan?L.T("Канал Бета · GitHub Releases"):"GitHub Releases";
+     updateStatusSub.Text="GitHub Releases";
      break;
     case UpdateState.UpToDate:
+     updateStatusTitle.ForeColor=Theme.Green;
      updateStatusTitle.Text=L.T("Актуальная версия");
-     updateStatusSub.Text=betaChan?(L.T("Версия")+" "+cur+" · "+L.T("Бета")):(L.T("Версия")+" "+cur);
+     updateStatusSub.Text=(L.T("Версия")+" "+cur);
      break;
     case UpdateState.UpdateAvailable:
-     updateStatusTitle.Text=st.IsBeta?L.F("Доступна бета {0}",st.LatestVersion):L.F("Доступна версия {0}",st.LatestVersion);
-     updateStatusSub.Text=st.IsBeta?L.F("Текущая: {0} · канал Бета",cur):L.F("Текущая: {0}",cur);
+     updateStatusTitle.ForeColor=Theme.StatusInfo;
+     updateStatusTitle.Text=L.F("Доступна версия {0}",st.LatestVersion);
+     updateStatusSub.Text=L.F("Текущая: {0}",cur);
      break;
     case UpdateState.AheadOfRelease:
+     updateStatusTitle.ForeColor=Theme.Green;
      if(canSwitchStable){
       updateStatusTitle.Text=L.T("Установлена бета-сборка");
       updateStatusSub.Text=cur+" · "+L.T("Релиз")+": "+st.LatestVersion;
      }else{
       updateStatusTitle.Text=L.T("Сборка новее релиза");
-      updateStatusSub.Text=cur+"  ·  GitHub: "+st.LatestVersion;
+      updateStatusSub.Text=L.T("Версия")+" "+cur+"  ·  GitHub: "+st.LatestVersion;
      }
      break;
     case UpdateState.Error:
+     updateStatusTitle.ForeColor=Theme.Amber;
      // O5-06 presenter: apply-phase failures name the visible stage and the next action, not a generic GitHub error.
      if(st.ErrorCode=="UPDATE_NOT_READY"||st.ErrorCode=="REPLACE_FAILED"||st.ErrorCode=="POST_VERIFY_MISMATCH"){
       updateStatusTitle.Text=L.T("Новая версия не прошла проверку запуска");
@@ -889,10 +929,10 @@ namespace AGDNS {
      }
      updateStatusTitle.Text=isInstallErr?L.T("Не удалось установить обновление"):L.T("Не удалось проверить обновления");
      updateStatusSub.Text=st.ErrorCode switch{
-      "NO_RELEASE"=>betaChan?L.T("Релизы не найдены"):L.T("Стабильные релизы не найдены"),
+      "NO_RELEASE"=>L.T("Стабильные релизы не найдены"),
       "NO_STABLE_RELEASE"=>L.T("Стабильный релиз не опубликован"),
-      "BETA_ON_STABLE_CHANNEL"=>L.T("Бета-сборка недоступна на стабильном канале"),
-      "CHANNEL_UNKNOWN"=>L.T("Неизвестный канал обновлений"),
+      "BETA_ON_STABLE_CHANNEL"=>L.T("Бета-сборка недоступна при подписке на стабильные релизы"),
+      "CHANNEL_UNKNOWN"=>L.T("Неизвестный тип подписки"),
       "NO_UPDATE_AVAILABLE"=>L.T("Обновление больше не требуется"),
       "RATE_LIMIT"=>L.T("Превышен лимит запросов GitHub"),
       "TIMEOUT"=>L.T("Превышено время ожидания"),
@@ -914,25 +954,30 @@ namespace AGDNS {
      };
      break;
     default:
+     updateStatusTitle.ForeColor=Theme.Text;
      updateStatusTitle.Text=L.T("Обновления");
-     updateStatusSub.Text=betaChan?L.T("Канал Бета · GitHub Releases"):L.T("Проверить на GitHub");
+     updateStatusSub.Text=L.T("Проверить на GitHub");
      break;
    }
   }
 
-  int LayoutInfo() {
+  int LayoutInfo()=>LayoutInfo(null);
+  int LayoutInfo(int? forcedAvailW) {
    if(infoTitle==null)return 0;
    var page=pages[TabInfo];
    float s=LayoutScale;int R(float v)=>(int)Math.Round(v*s);
    int pad=R(16);
-   int availW=page.ClientSize.Width>0?page.ClientSize.Width:R(W);
+   int availW=forcedAvailW??(page.ClientSize.Width>0?page.ClientSize.Width:R(W));
    int pageH=page.ClientSize.Height>0?page.ClientSize.Height:R(PageBottom-HeaderH);
+   // Windows can cap a high-DPI window to a short work area. Tighten spacing,
+   // keeping the same text size and the complete changelog and credit.
+   bool compact=pageH<R(440);
    int iw=Math.Max(1,availW-2*pad);
    bool isInstallErr=updateState.State==UpdateState.Error&&IsInstallUpdateError(updateState.ErrorCode);
    bool canSwitchStable=!updateInstalling&&updateState.CanSwitchToStable&&settings.UpdateChannel==UpdateChecker.ChannelStable;
    bool showRelease=!updateInstalling&&((updateState.State==UpdateState.UpdateAvailable&&!updateState.CanSelfUpdate)||(isInstallErr&&!string.IsNullOrWhiteSpace(updateState.ReleaseUrl)));
    bool showInstall=!updateInstalling&&((updateState.State==UpdateState.UpdateAvailable&&updateState.CanSelfUpdate)||canSwitchStable);
-   bool showDetails=!updateInstalling&&updateState.State==UpdateState.UpdateAvailable;
+   bool showDetails=!updateInstalling&&(updateState.State==UpdateState.UpdateAvailable||canSwitchStable);
    bool showCancel=updateInstalling&&updateCancelLink!=null;
    int scroll=page.AutoScrollPosition.Y;
    string key=availW+"|"+pageH+"|"+scroll+"|"+s+"|"+versionLabel.Text+"|"+infoText.Text+"|"+updateStatusTitle.Text+"|"+updateStatusSub.Text+"|"+updateInstalling+"|"+showDetails+"|"+showRelease+"|"+showInstall+"|"+updateInstallLink.Text+"|"+showCancel+"|"+changelogSectionLabel.Text+"|"+changelogDateLabel.Text+"|"+changelogSummaryLabel.Text+"|"+changelogOpenRow.Text+"|"+githubLinkRow.Subtitle+"|"+newsLinkRow.Text+"|"+infoAuthorLabel.Text;
@@ -959,7 +1004,7 @@ namespace AGDNS {
    int hDesc=Fit(infoText,iw);
 
    // 2. Updates Functional Card
-   int updPadX=R(13),updPadY=R(9);
+   int updPadX=R(13),updPadY=updateInstalling||compact?R(6):R(9);
    int btnSz=R(30),iconSz=R(20);
    int updInnerLeft=pad+updPadX;
    int textLeft=updInnerLeft+iconSz+R(11);
@@ -972,10 +1017,13 @@ namespace AGDNS {
    int wDetails=showDetails?Math.Min(actionsW,updateDetailsLink.GetPreferredSize(Size.Empty).Width+R(2)):0;
    int wOpen=showRelease?Math.Min(actionsW,updateOpenLink.GetPreferredSize(Size.Empty).Width+R(2)):0;
    int wCancel=showCancel?Math.Min(actionsW,updateCancelLink.GetPreferredSize(Size.Empty).Width+R(2)):0;
-   int hInstall=showInstall?Fit(updateInstallLink,Math.Max(1,wInstall)):0;
-   int hDetails=showDetails?Fit(updateDetailsLink,Math.Max(1,wDetails)):0;
-   int hOpen=showRelease?Fit(updateOpenLink,Math.Max(1,wOpen)):0;
-   int hCancel=showCancel?Fit(updateCancelLink,Math.Max(1,wCancel)):0;
+   // Action links have already been given their preferred width. Measuring across
+   // unrelated DPIs here can reserve two lines for a one-line link.
+   int ActionHeight(LinkLabel link,int width)=>link.GetPreferredSize(new Size(Math.Max(1,width),0)).Height;
+   int hInstall=showInstall?ActionHeight(updateInstallLink,wInstall):0;
+   int hDetails=showDetails?ActionHeight(updateDetailsLink,wDetails):0;
+   int hOpen=showRelease?ActionHeight(updateOpenLink,wOpen):0;
+   int hCancel=showCancel?ActionHeight(updateCancelLink,wCancel):0;
    var visLinks=new List<(LinkLabel Link,int W,int H)>(3);
    if(showInstall)visLinks.Add((updateInstallLink,wInstall,hInstall));
    if(showDetails)visLinks.Add((updateDetailsLink,wDetails,hDetails));
@@ -989,9 +1037,9 @@ namespace AGDNS {
      if(lx>0&&lx+w>actionsW){hUpdLinks+=rowH+R(3);lx=0;rowH=0;}
      lx+=w+linkGap;rowH=Math.Max(rowH,h);
     }
-    hUpdLinks+=rowH+R(6);
+    hUpdLinks+=rowH+(updateInstalling?R(2):R(6));
    }
-   int progH=updateInstalling?R(5)+R(7):0;
+   int progH=updateInstalling?R(4)+R(5):0;
    int headBlockH=hUpdTitle+R(1)+hUpdSub;
    int updInnerH=Math.Max(btnSz,headBlockH+progH+hUpdLinks);
    int updCardH=updPadY+updInnerH+updPadY;
@@ -1004,13 +1052,13 @@ namespace AGDNS {
    int chOpenH=R(32);
 
    // 4. External Links (GitHub & Telegram)
-   int linkRowH=R(44),linkRowGap=R(5);
+   int linkRowH=compact?R(38):R(44),linkRowGap=R(5);
 
    // 5. Footer
    int hAuthor=Fit(infoAuthorLabel,iw);
 
    // Consistent vertical rhythm (13-16 px major section spacing)
-   int topPad=R(6),botPad=R(5),sectionGap=R(13);
+   int topPad=R(6),botPad=R(5),sectionGap=compact?R(7):R(13);
 
    page.SuspendLayout();
    try{
@@ -1047,7 +1095,7 @@ namespace AGDNS {
     if(visLinks.Count>0){
      int uniformLinkH=0;
      for(int i=0;i<visLinks.Count;i++)uniformLinkH=Math.Max(uniformLinkH,visLinks[i].H);
-     int lx=textLeft,ly=curY+R(5);
+     int lx=textLeft,ly=curY+(updateInstalling?R(2):R(5));
      for(int i=0;i<visLinks.Count;i++){
       var item=visLinks[i];
       if(lx>textLeft&&lx+item.W>textLeft+actionsW){ly+=uniformLinkH+R(3);lx=textLeft;}
@@ -1093,16 +1141,31 @@ namespace AGDNS {
     page.ResumeLayout(false);
    }
    bool wantScroll=infoLayoutNeed>pageH;
+   // Reserve vertical scrollbar width before WinForms computes HorizontalScroll, so a transient wide row never creates a horizontal scrollbar.
+   if(wantScroll&&!page.VerticalScroll.Visible&&!infoLayoutReentering){
+    int sbW=SystemInformation.GetVerticalScrollBarWidthForDpi(DeviceDpi);
+    int targetW=Math.Max(1,availW-sbW);
+    infoLayoutReentering=true;
+    try{
+     infoLayoutKey=null;
+     LayoutInfo(targetW);
+     page.AutoScrollMinSize=new Size(0,infoLayoutNeed);
+     page.PerformLayout();
+     if(page.ClientSize.Width!=targetW){infoLayoutKey=null;LayoutInfo(null);}
+    }finally{infoLayoutReentering=false;}
+    page.Invalidate();
+    return infoLayoutNeed;
+   }
    Size wantMin=wantScroll?new Size(0,infoLayoutNeed):Size.Empty;
    bool scrollReset=!wantScroll&&page.AutoScrollPosition!=Point.Empty;
    if(scrollReset)page.AutoScrollPosition=Point.Empty;
-   if(page.AutoScrollMinSize!=wantMin||scrollReset){
+   if(page.AutoScrollMinSize!=wantMin||scrollReset||page.HorizontalScroll.Visible){
     page.AutoScrollMinSize=wantMin;
     page.PerformLayout();
    }
    if(!infoLayoutReentering&&(page.ClientSize.Width!=availW||scrollReset)){
     infoLayoutReentering=true;
-    try{infoLayoutKey=null;return LayoutInfo();}
+    try{infoLayoutKey=null;return LayoutInfo(null);}
     finally{infoLayoutReentering=false;}
    }
    page.Invalidate();
@@ -1268,7 +1331,7 @@ namespace AGDNS {
    string sub="";
    readonly Anim hoverA,downA;
    [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public string Subtitle{get=>sub;set{if(sub!=value){sub=value;Invalidate();}}}
-   public InfoLinkRow(){AccessibleRole=AccessibleRole.Link;Cursor=Cursors.Hand;Font=Theme.F(8.75f,true);Height=46;hoverA=new Anim(this,0f,Theme.HoverMs);downA=new Anim(this,0f,Theme.PressMs);}
+   public InfoLinkRow(){AccessibleRole=AccessibleRole.Link;Cursor=Cursors.Hand;Font=Theme.F(Theme.LinkTitlePt,true);Height=46;hoverA=new Anim(this,0f,Theme.HoverMs);downA=new Anim(this,0f,Theme.PressMs);}
    protected override void OnMouseEnter(EventArgs e){hoverA.To(1f);base.OnMouseEnter(e);}
    protected override void OnMouseLeave(EventArgs e){hoverA.To(0f);downA.To(0f);base.OnMouseLeave(e);}
    protected override void OnMouseDown(MouseEventArgs e){if(e.Button==MouseButtons.Left)downA.To(1f);base.OnMouseDown(e);}
@@ -1304,7 +1367,7 @@ namespace AGDNS {
     }
 
     int left=(int)Math.Round(inX+badgeSz+12*k);
-    var titleFont=Theme.CachedPaintFont(8.75f,k,true);
+    var titleFont=Theme.CachedPaintFont(Theme.LinkTitlePt,k,true);
     RowKit.Texts(g,Text,sub,titleFont,new Rectangle(left,0,Math.Max(1,(int)(Width-left-32*k)),Height),Theme.Text,Theme.Muted,k);
 
     Color arrInk=Theme.Mix(Theme.Muted,Theme.Text,hoverA.Value);

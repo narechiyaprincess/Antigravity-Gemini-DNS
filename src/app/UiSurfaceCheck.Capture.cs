@@ -1,16 +1,32 @@
 using System;
 using System.Collections.Immutable;
 using System.Threading;
+using System.Runtime.InteropServices;
+using System.Drawing;
 
 namespace AGDNS {
  public static partial class UiSurfaceCheck {
   internal static PatchTargetStatus[] PatchCaptureStates(){
    var noRules=ImmutableArray<PatchRuleSummary>.Empty;
+   var rules=ImmutableArray.Create(
+    new PatchRuleSummary("fixture-full",L.En?"2.40+ x64 · Full region bypass (recommended)":"2.40+ x64 · Полный обход региона (рекомендуется)","",true,""),
+    new PatchRuleSummary("fixture-alt",L.En?"Alternative":"Альтернативное правило","",true,""));
    return new[]{
-    new PatchTargetStatus(PatchTargetId.Antigravity,"Antigravity",PatchState.Patched,"",@"C:\Users\demo\AppData\Local\Programs\Antigravity\resources\bin\language_server.exe","2.38.0","Fixture",new string('A',64),219886387,true,false,true,null,null,null,null,noRules,Architecture:"x64",SignatureState:PatchSignatureState.InvalidatedByPatch,SignaturePublisher:"Google LLC"),
+    new PatchTargetStatus(PatchTargetId.Antigravity,"Antigravity",PatchState.Patched,"",@"C:\Users\demo\AppData\Local\Programs\Antigravity\resources\bin\language_server.exe","2.42.0","Fixture",new string('A',64),251658240,true,false,true,null,null,null,null,rules,Architecture:"x64",SignatureState:PatchSignatureState.InvalidatedByPatch,SignaturePublisher:"Google LLC"),
     new PatchTargetStatus(PatchTargetId.AntigravityIde,"Antigravity IDE",PatchState.IncompatibleVersion,"",@"C:\Users\demo\AppData\Local\Programs\Antigravity IDE\resources\app\out\main.js","2.10.0","Fixture",new string('B',64),12897485,false,false,false,null,PatcherCodes.NoVerifiedRuleForBuild,null,null,noRules,Architecture:"JS"),
     new PatchTargetStatus(PatchTargetId.CliAgy,"CLI (agy)",PatchState.NotInstalled,"",null,null,null,null,0,false,false,false,null,PatcherCodes.NotInstalled,null,null,noRules)
    };
+  }
+  internal static PatchTargetStatus[] PatchCaptureMatchedStates(){
+   var states=PatchCaptureStates();
+   var desktop=states[0];
+   var ide=states[1];
+   var js=new PatchRuleSummary("fixture-js",L.En?"JS · Region bypass (recommended)":"JS · Обход региона (рекомендуется)","",true,"");
+   states[1]=desktop with{TargetId=ide.TargetId,DisplayName=ide.DisplayName,TargetPath=ide.TargetPath,Version=ide.Version,
+    Architecture=ide.Architecture,FileSize=ide.FileSize,AvailableRules=ImmutableArray.Create(js,desktop.AvailableRules[1])};
+   states[2]=desktop with{TargetId=states[2].TargetId,DisplayName=states[2].DisplayName,Version="1.5.30",FileSize=92345678,
+    TargetPath=@"C:\Users\demo\AppData\Local\agy\bin\agy.exe",AvailableRules=ImmutableArray.Create(new PatchRuleSummary("fixture-cli","CLI · x64","",true,""))};
+   return states;
   }
   internal static PatchTargetStatus[] PatchCaptureReadyStates(){
    var noRules=ImmutableArray<PatchRuleSummary>.Empty;
@@ -22,7 +38,31 @@ namespace AGDNS {
    };
   }
 
+  [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr dc,IntPtr obj);
+  [DllImport("gdi32.dll")] static extern uint GetFontData(IntPtr dc,uint table,uint offset,[Out] byte[] bytes,uint size);
+  // A managed FontFamily name alone does not detect a silent font substitution by GDI.
+  internal static void VerifyEmbeddedFace(Graphics graphics,Font font,string face){
+   using var stream=typeof(EmbeddedFonts).Assembly.GetManifestResourceStream("Font.AGDNSSans-"+face+".ttf");
+   var expected=new byte[stream.Length];
+   stream.ReadExactly(expected);
+   var actual=new byte[expected.Length];
+   var hfont=font.ToHfont();
+   try{
+    var dc=graphics.GetHdc();
+    try{
+     var previous=SelectObject(dc,hfont);
+     if(previous==IntPtr.Zero)throw new InvalidOperationException("GDI_FONT_SELECTION "+face);
+     try{
+      if(GetFontData(dc,0,0,null,0)!=expected.Length||GetFontData(dc,0,0,actual,(uint)actual.Length)!=expected.Length||
+         !actual.AsSpan().SequenceEqual(expected))throw new InvalidOperationException("GDI_FONT_SUBSTITUTION "+face+" "+font.Name);
+     }finally{SelectObject(dc,previous);}
+    }finally{graphics.ReleaseHdc(dc);}
+   }finally{DeleteObject(hfont);}
+   Console.WriteLine("GDI_FONT_PASS "+face+" bytes="+expected.Length+" size="+font.Size+" "+font.Unit);
+  }
+
   internal static void CheckVisualContracts(MainForm form){
+   form.VerifyPageFonts();
    var nav=(NavBar)form.NavControl;
    for(int x=0;x<nav.Width;x++){
     int index=NavBar.CellAt(x,nav.Width);

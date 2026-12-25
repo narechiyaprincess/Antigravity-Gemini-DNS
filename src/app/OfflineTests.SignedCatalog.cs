@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Immutable;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
@@ -50,6 +51,7 @@ namespace AGDNS {
     foreach(string phase in new[]{"validated","flushed"}) {
      try{store.Install(Sign(2,"test.2"),now,p=>true,p=>true,x=>{if(x==phase)throw new IOException("simulated interruption");});throw new Exception("Checkpoint not reached");}catch(IOException e){Check(e.Message=="simulated interruption","signed catalog: interruption injected "+phase);}
      Check(File.ReadAllText(store.StatePath)==baseline&&new CatalogStore(directory,verifier,seed).Select(now).Pack.Revision=="test.1","signed catalog: interrupted update retains exact previous generation "+phase);
+     Check(!Directory.EnumerateFiles(directory,"*.pending").Any(),"signed catalog: interrupted save cleans up .pending temp file "+phase);
     }
     Reject(()=>store.Install(Sign(2),now.AddMinutes(-1),p=>true,p=>true),"signed catalog: wall clock rollback blocks updates");
     Check(store.Select(now.AddMinutes(-1)).Source=="SEED","signed catalog: clock recovery uses seed without accepting expired remote data");
@@ -78,10 +80,74 @@ namespace AGDNS {
     Check(store.Select(now).Reason=="STATE_UNREADABLE_UPDATES_BLOCKED","signed catalog: corrupt state gives seed and explicit blocked update reason");
     Reject(()=>store.Install(Sign(5),now,p=>true,p=>true),"signed catalog: corrupt watermark cannot be reset by import");
     Check(File.ReadAllText(store.StatePath)=="corrupt","signed catalog: corruption diagnostics retained");
+    RunCatalogReparseAndSaveCleanupContracts(directory,verifier,seed,now,Sign);
     RunRuntimeCatalogContracts(directory,root,verifier,seed,now,Sign);
    } finally {
     // Every path here is created by this test under its unique temporary directory.
     foreach(string path in Directory.GetFiles(directory))File.Delete(path);Directory.Delete(directory);
+   }
+  }
+  static bool TryCreateCatalogJunction(string linkPath,string targetDir) {
+   try {
+    var psi=new ProcessStartInfo("cmd.exe",$"/c mklink /J \"{linkPath}\" \"{targetDir}\""){CreateNoWindow=true,UseShellExecute=false,RedirectStandardOutput=true,RedirectStandardError=true};
+    using var p=Process.Start(psi);
+    if(p==null)return false;
+    p.WaitForExit(5000);
+    return p.ExitCode==0&&Directory.Exists(linkPath);
+   }catch{return false;}
+  }
+  static void RunCatalogReparseAndSaveCleanupContracts(string directory,CatalogVerifier verifier,ScenarioPack seed,DateTimeOffset now,
+   Func<long,string,CatalogManifest,ECDsa,SignedCatalogDocument> sign) {
+   string realDir=Path.Combine(directory,"reparse-real");
+   string junctionDir=Path.Combine(directory,"reparse-junction");
+   string saveDir=Path.Combine(directory,"save-cleanup");
+   Directory.CreateDirectory(realDir);
+   Directory.CreateDirectory(saveDir);
+   try {
+    Check(TryCreateCatalogJunction(junctionDir,realDir),"signed catalog reparse: NTFS directory junction created in %TEMP%");
+    string localDocPath=Path.Combine(realDir,"local-doc.json");
+    File.WriteAllText(localDocPath,PolicyJson.Write(sign(1,"reparse.1",null,null)));
+    Check(CatalogStore.ReadLocal(localDocPath).Manifest.Sequence==1,"signed catalog reparse: ReadLocal reads real path cleanly");
+
+    bool readLocalRejected=false;
+    try{CatalogStore.ReadLocal(Path.Combine(junctionDir,"local-doc.json"));}
+    catch(PatcherException ex)when(ex.Code==PatcherCodes.SymlinkOrReparseRejected){readLocalRejected=true;}
+    Check(readLocalRejected,"signed catalog reparse: ReadLocal refuses path traversing reparse junction");
+
+    var jStore=new CatalogStore(junctionDir,verifier,seed);
+    var sel=jStore.Select(now);
+    Check(sel.Source=="SEED"&&sel.Reason=="STATE_UNREADABLE_UPDATES_BLOCKED","signed catalog reparse: Select fail-closes to seed on reparse store dir");
+
+    bool installRejected=false;
+    try{jStore.Install(sign(1,"reparse.1",null,null),now,p=>true,p=>true);}
+    catch(PatcherException ex)when(ex.Code==PatcherCodes.SymlinkOrReparseRejected){installRejected=true;}
+    Check(installRejected&&!File.Exists(Path.Combine(realDir,"catalog.lock"))&&!File.Exists(Path.Combine(realDir,"catalog-state.json")),
+     "signed catalog reparse: Install refuses junction before lock/state creation");
+
+    bool rollbackRejected=false;
+    try{jStore.Rollback(now);}
+    catch(PatcherException ex)when(ex.Code==PatcherCodes.SymlinkOrReparseRejected){rollbackRejected=true;}
+    Check(rollbackRejected,"signed catalog reparse: Rollback refuses junction");
+
+    // Verify Save cleans up .pending temp file if File.Replace fails (ReadOnly statePath).
+    var cleanStore=new CatalogStore(saveDir,verifier,seed);
+    cleanStore.Install(sign(1,"save.1",null,null),now,p=>true,p=>true);
+    string savedBefore=File.ReadAllText(cleanStore.StatePath);
+    File.SetAttributes(cleanStore.StatePath,File.GetAttributes(cleanStore.StatePath)|FileAttributes.ReadOnly);
+    bool replaceFailed=false;
+    try{
+     cleanStore.Install(sign(2,"save.2",null,null),now,p=>true,p=>true);
+    }catch(Exception ex)when(ex is UnauthorizedAccessException||ex is IOException){
+     replaceFailed=true;
+    }finally{
+     try{if(File.Exists(cleanStore.StatePath))File.SetAttributes(cleanStore.StatePath,File.GetAttributes(cleanStore.StatePath)&~FileAttributes.ReadOnly);}catch{}
+    }
+    Check(replaceFailed&&!Directory.EnumerateFiles(saveDir,"*.pending").Any()&&File.ReadAllText(cleanStore.StatePath)==savedBefore,
+     "signed catalog save: replace failure cleans up .pending temp file and preserves prior state");
+   } finally {
+    try{if(Directory.Exists(junctionDir))Directory.Delete(junctionDir);}catch{}
+    try{if(Directory.Exists(realDir)){foreach(string f in Directory.GetFiles(realDir))File.Delete(f);Directory.Delete(realDir);}}catch{}
+    try{if(Directory.Exists(saveDir)){foreach(string f in Directory.GetFiles(saveDir))File.Delete(f);Directory.Delete(saveDir);}}catch{}
    }
   }
   static void RunRuntimeCatalogContracts(string directory,CatalogRoot root,CatalogVerifier verifier,ScenarioPack seed,DateTimeOffset now,

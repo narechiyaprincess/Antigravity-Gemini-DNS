@@ -404,7 +404,36 @@ namespace AGDNS {
      Check(form.StatusText==(en?"Connecting bridge…":"Подключение…")&&!form.BridgeEnabled&&form.LogoSpinning,"UI polish connecting state "+en);
      form.SmokeState("disconnecting");
      Check(form.StatusText==(en?"Disconnecting bridge…":"Отключение…")&&!form.BridgeEnabled&&form.LogoSpinning,"UI polish disconnecting state "+en);
+     form.SmokeState("active");
+     var setBusy=typeof(MainForm).GetMethod("SetBusy",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic,null,new[]{typeof(bool),typeof(string)},null);
+     setBusy.Invoke(form,new object[]{true,"rollback"});
+     Check(!form.BridgeEnabled&&form.StatusText!=(en?"Disconnecting bridge…":"Отключение…"),"conflict rollback is distinct from disconnect "+en);
+     form.SetBusyForTest(false);
+     Check(form.BridgeEnabled&&form.StatusText==(en?"Bridge connected":"Мост подключён"),"rollback clears transient title even before status read "+en);
     }
+    var pendingStatus=new TaskCompletionSource<(int,string)>();
+    int statusCalls=0;
+    form.StatusSource=_=>++statusCalls==1?pendingStatus.Task:Task.FromResult((0,HealthyStatus));
+    var oldRead=form.RefreshForTest();
+    form.SetBusyForTest(true);form.InvalidateNetworkEvidence();form.SetBusyForTest(false);
+    var freshRead=form.RefreshForTest();
+    pendingStatus.SetResult((0,"{\"JournalPhase\":\"Restored\",\"Active\":false}"));
+    try{Pump(Task.WhenAll(oldRead,freshRead));}
+    catch(TimeoutException){
+     var rf=typeof(MainForm).GetField("refreshing",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)?.GetValue(form);
+     var bs=typeof(MainForm).GetField("busy",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)?.GetValue(form);
+     var os=typeof(MainForm).GetField("opSerial",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)?.GetValue(form);
+     var ss=typeof(MainForm).GetField("statusReadSerial",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)?.GetValue(form);
+     var sr=typeof(MainForm).GetField("statusRead",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)?.GetValue(form) as TaskCompletionSource<bool>;
+     throw new TimeoutException($"Offline UI task exceeded its deadline: old={oldRead.Status} fresh={freshRead.Status} calls={statusCalls} refreshing={rf} busy={bs} opSerial={os} statusReadSerial={ss} statusReadNull={sr==null} statusReadStatus={sr?.Task.Status.ToString()} sync={System.Threading.SynchronizationContext.Current?.GetType().Name??"null"} handle={form.IsHandleCreated} disposed={form.IsDisposed} active={form.BridgeActive}");
+    }
+    Check(statusCalls==2&&form.BridgeActive,"post-operation read survives a stale in-flight status");
+    form.StatusSource=null;
+    var beforeSwitch=form.CaptureDiagnosticContext();
+    form.SettleForTest(HealthyStatus.Replace("203.0.113.9","127.0.0.1"),beforeSwitch.Revision,form.SessionNetworkForTest());
+    Check(!form.EvidenceUncertain&&!form.NetworkMaybeChanged(),"verified switch to new pins does not invalidate itself");
+    form.SettleForTest(HealthyStatus,form.CaptureDiagnosticContext().Revision,"different-network");
+    Check(form.EvidenceUncertain,"changed network still invalidates verified switch");
     // Retry idempotency & rapid click guard on UI
     int mutateCount=0;var prevHook=form.MutateHook;
     var releaseMutate=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -501,6 +530,54 @@ namespace AGDNS {
      var runAdminParams=runAdminM?.GetParameters().Select(p=>p.Name).ToArray()??Array.Empty<string>();
      Check(runAdminParams.Contains("expectedRevision")&&runAdminParams.Contains("expectedUntilMs")&&runAdminParams.Contains("expectedRouteContext")&&runAdminParams.Contains("expectedRouteDestinations"),
       "1.2.4.2 T-W4: RunAdmittedAdminMutationAsync accepts expectedRevision, expectedUntilMs, expectedRouteContext, and expectedRouteDestinations");
+    }
+
+    // 1.2.5 Neon P1 #2: per-address prepare refusal reasons, sub-budget callback, and custom-profile masking
+    {
+     bool subTimedOut=false;
+     var planTo=LiveAssistedBackend.ResolvePreparedAddressesAsync(
+      "https://dns.example.test/dns-query",new[]{"193.233.112.1"},null,false,
+      async(pins,tmpl,ct)=>{await Task.Delay(5000,ct);return Array.Empty<string>();},
+      async(tmpl,ct)=>{await Task.Delay(10,ct);return Array.Empty<string>();},
+      CancellationToken.None,overallBudget:TimeSpan.FromMilliseconds(1200),preflightSubBudget:TimeSpan.FromMilliseconds(100),
+      onPreflightTimeout:()=>subTimedOut=true).GetAwaiter().GetResult();
+     Check(subTimedOut&&planTo.Error!=null,"1.2.5 P1-2: ResolvePreparedAddressesAsync signals preflight sub-budget timeout");
+
+     var cands=new[]{
+      new Candidate{Server="153.80.200.170",DohValidated=false,Probes=new[]{new Reply{Code="DNS_TIMEOUT"}}},
+      new Candidate{Server="143.20.64.55",DohValidated=false,TargetTlsFailed=true}
+     };
+     string pubSummary=LiveAssistedBackend.FormatPrepareAddressReasons(new[]{"153.80.200.170","143.20.64.55","31.58.216.201"},cands,false,true,maskAddresses:false);
+     Check(pubSummary.Contains("153.80.200.170=DNS_TIMEOUT")&&pubSummary.Contains("143.20.64.55=TARGET_TLS_FAILURE")&&pubSummary.Contains("31.58.216.201=PREFLIGHT_SUBBUDGET_TIMEOUT"),
+      "1.2.5 P1-2: built-in profile prepare summary reports exact reason per address");
+     string custSummary=LiveAssistedBackend.FormatPrepareAddressReasons(new[]{"153.80.200.170","143.20.64.55"},cands,false,false,maskAddresses:true);
+     Check(!custSummary.Contains("153.80.200.170")&&!custSummary.Contains("143.20.64.55")&&custSummary.Contains("pin1=DNS_TIMEOUT")&&custSummary.Contains("pin2=TARGET_TLS_FAILURE"),
+      "1.2.5 P1-2: custom profile prepare summary masks literal IPs while keeping per-pin reasons");
+
+     var fDetail=new AssistedFixture{RequestPrepareHook=r=>throw new FormatException("DOH_NO_VALIDATED_ENDPOINT: 153.80.200.170=DNS_TIMEOUT")};
+     var rDetail=new AssistedCoordinator(fDetail,()=>fDetail.Now).RunCandidates(new[]{AssistedRequestFixture()},AcceptAssisted,_=>false).GetAwaiter().GetResult();
+     Check(rDetail.Outcome==AssistedOutcome.Refused&&rDetail.Code=="ALL_PROVIDERS_UNAVAILABLE"&&rDetail.Attempts.Length==1&&
+      rDetail.Attempts[0].Code=="DOH_NO_VALIDATED_ENDPOINT"&&rDetail.Attempts[0].Detail.Contains("153.80.200.170=DNS_TIMEOUT"),
+      "1.2.5 P1-2: RunCandidates preserves clean CodeTable token in Attempt.Code and per-address reason in Attempt.Detail");
+
+     var fmtBuiltIn=MainForm.FormatAttemptReasons(rDetail.Attempts);
+     Check(fmtBuiltIn!=null&&fmtBuiltIn.Length==1&&fmtBuiltIn[0].Contains("DOH_NO_VALIDATED_ENDPOINT")&&fmtBuiltIn[0].Contains("153.80.200.170=DNS_TIMEOUT"),
+      "1.2.5 P1-2: FormatAttemptReasons preserves built-in profile per-address refusal reason");
+     var fmtCustom=MainForm.FormatAttemptReasons(ImmutableArray.Create(new AssistedAttempt(AppSettings.CustomProfileId,"DOH_NO_VALIDATED_ENDPOINT","DOH_NO_VALIDATED_ENDPOINT: 153.80.200.170=DNS_TIMEOUT")));
+     Check(fmtCustom!=null&&fmtCustom.Length==1&&fmtCustom[0].StartsWith("custom:DOH_NO_VALIDATED_ENDPOINT",StringComparison.Ordinal)&&!fmtCustom[0].Contains("153.80.200.170"),
+      "1.2.5 P1-2: FormatAttemptReasons masks custom profile identity and IPs");
+
+     form.SmokeState("active");
+     form.ShowConnectionUnavailable(rDetail);
+     var failReasonField=typeof(MainForm).GetField("lastFailureReason",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic);
+     Check(((string)failReasonField.GetValue(form)??"").Contains("153.80.200.170=DNS_TIMEOUT"),
+      "1.2.5 P1-2: ShowConnectionUnavailable retains per-address failure reason instead of clearing it");
+
+     Check(MainForm.FormatDisconnectRollbackWarning(false,true,false).Contains("пользовательских")
+      &&MainForm.FormatDisconnectRollbackWarning(false,true,true).Contains("User settings")
+      &&MainForm.FormatDisconnectRollbackWarning(true,false,false).Contains("браузера")
+      &&MainForm.FormatDisconnectRollbackWarning(true,true,true).Contains("Browser and user settings"),
+      "polish125: FormatDisconnectRollbackWarning surfaces user-backup and browser rollback warnings");
     }
 
     form.Close();

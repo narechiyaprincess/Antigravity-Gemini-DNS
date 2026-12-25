@@ -153,9 +153,9 @@ namespace AGDNS {
   static readonly AsyncLocal<NetworkSession> currentSession=new();
   internal static bool HasSession=>currentSession.Value!=null;
   internal static bool IsCurrentSessionDead=>currentSession.Value?.IsDead??false;
-  internal static IDisposable OpenSession() {
+  internal static IDisposable OpenSession(CancellationToken ct = default) {
    if(IsWorker||currentSession.Value!=null)return NoSession.Instance;
-   var session=new NetworkSession(); // fail closed: never silently fall back to a process per request
+   var session=new NetworkSession(ct); // fail closed: never silently fall back to a process per request
    currentSession.Value=session;
    return new SessionScope(session);
   }
@@ -175,8 +175,8 @@ namespace AGDNS {
    readonly TaskCompletionSource<bool> failure=new(TaskCreationOptions.RunContinuationsAsynchronously);
    readonly ConcurrentDictionary<int,TaskCompletionSource<string>> pending=new();
    int seq,disposed; volatile bool dead;
-   internal NetworkSession() {
-    if(!admission.Wait(2000))throw new NetworkAdmissionTimeoutException();
+   internal NetworkSession(CancellationToken ct = default) {
+    if(!admission.Wait(2000, ct))throw new NetworkAdmissionTimeoutException();
     bool spawned=false;
     try {
      job=CreateJob(); // acquire job before spawning; failures cannot orphan an unowned worker

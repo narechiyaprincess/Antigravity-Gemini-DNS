@@ -73,7 +73,7 @@ namespace AGDNS {
     string note=spec==null||p.Custom?null:string.Join("\n",new[]{spec.Reserve?L.T("Резервный профиль: используйте, если основной пул недоступен в вашей сети."):null,spec.Experimental?L.T("Экспериментальный профиль: не рекомендуется, пока замер не покажет «Работает»."):null,spec.KnownIssueFor(L.En),spec.NoteFor(L.En)}.Where(x=>!string.IsNullOrWhiteSpace(x)));
     ProfileResult kept=null;
     if(old.TryGetValue(p.SelectionId,out var prev)&&prev!=null
-     &&string.Equals(prev.Template??"",p.Template??"",StringComparison.OrdinalIgnoreCase)
+     &&(string.Equals(DohTemplatePolicy.Normalize(prev.Template),DohTemplatePolicy.Normalize(p.Template),StringComparison.Ordinal))
      &&(prev.Servers??Array.Empty<string>()).SequenceEqual(p.Servers??Array.Empty<string>(),StringComparer.OrdinalIgnoreCase)){
      kept=prev;
     }
@@ -96,7 +96,7 @@ namespace AGDNS {
   }
   void MarkSelectedRow(){
    var id=profiles.Count>0?Current.SelectionId:null;
-   bool bridgeLive=isActive&&needsRestore&&!recoveryNeeded;
+   bool bridgeLive=isActive&&needsRestore&&!recoveryNeeded&&activeTemplate!=null&&DohTemplatePolicy.AreEqual(activeTemplate,Current.Template);
    string inspected=inspectedBenchId;
    foreach(var r in benchRows){
     r.Selected=r.Id==id;
@@ -116,6 +116,7 @@ namespace AGDNS {
    if(benchRunning){benchCts?.Cancel();BenchStatus(()=>L.T("Отменяю…"));return;}
    if(DateTime.UtcNow<benchCooldownUntil){int wait=Math.Max(1,(int)(benchCooldownUntil-DateTime.UtcNow).TotalSeconds+1);BenchStatus(()=>L.T("Повторный замер через ")+wait+L.T(" с."));return;}
    int runSerial=++benchRunSerial;
+   long startRevision=Volatile.Read(ref evidenceSerial);
    PerfLog.Mark("bench begin");var uiClock=Stopwatch.StartNew();benchRunning=true;benchNetwork=BenchmarkContext();benchCts?.Dispose();benchCts=CancellationTokenSource.CreateLinkedTokenSource(lifeCts.Token);benchStarted=DateTime.UtcNow;benchDone=0;var benchmarkToken=benchCts.Token;
    bool includeReserve=bench.ReserveExpanded||(profiles.Count>0&&Current.Reserve);
    var specs=profiles.Where(p=>!p.Retired&&(includeReserve||!p.Reserve)).Select(p=>p.ToSpec()).ToList();
@@ -143,13 +144,18 @@ namespace AGDNS {
    }
    if(IsDisposed)return;
    if(run!=null){
-    lastBench=run;lastBenchStale=benchNetwork==null||benchNetwork!=BenchmarkContext();ApplyBenchResults(run);
+    ResetEvidenceContextCache();
+    lastBench=run;lastBenchStale=!MeasurementCurrent(benchNetwork,BenchmarkContext(),startRevision,Volatile.Read(ref evidenceSerial));
+    if(lastBenchStale)foreach(var result in run.Results)result.Best=false;
+    ApplyBenchResults(run);
     if(run.Results.Any(r=>r.Attempts>0)){if(windowSession.Interactive)Benchmark.AppendHistory(run);benchHistory.Add(run);while(benchHistory.Count>Benchmark.HistoryLimit)benchHistory.RemoveAt(0);UpdatePrecisionProfile();}
     // the Top-3 working profiles of this measurement: the first ones a switch checks (a synthetic or cancelled run leaves the pool as it was)
-    var pool=ProviderPool.From(run,DateTime.UtcNow,BenchmarkContext());if(pool.Count>0){settings.Pool=pool;SaveSettings();}
+    if(!lastBenchStale){
+     var pool=ProviderPool.From(run,DateTime.UtcNow,benchNetwork);if(pool.Count>0){settings.Pool=pool;SaveSettings();}
+    }
     var best=run.Results.FirstOrDefault(r=>r.Best);
     bool partial=run.Results.Any(r=>r.Truncated);
-    BenchStatus(()=>run.Cancelled?L.T("Замер отменён. Показаны результаты до остановки.")
+    BenchStatus(()=>lastBenchStale?(L.En?"Network changed. Measure again.":"Сеть изменилась. Повторите замер."):run.Cancelled?L.T("Замер отменён. Показаны результаты до остановки.")
      :best!=null?L.T("Лучший: ")+DisplayProfile(best.Id)+" · "+best.Score+L.T(" баллов · медиана ")+(best.MedianMs<0?"—":best.MedianMs+L.T(" мс"))+(run.Truncated?L.T(" · не все профили успели (лимит ")+(options.TotalBudgetMs/1000)+L.T(" с)"):partial?L.T(" · часть проверок не завершена"):"")
      :partial?L.T("Замер неполный: часть проверок не завершена. Попробуйте ещё раз.")
      :L.T("Подходящего профиля нет: ни один не прошёл проверку всех доменов на этой сети."));
@@ -191,6 +197,7 @@ namespace AGDNS {
     MarkBenchStale();
    }
   }
+  internal static bool MeasurementCurrent(string start,string end,long revision,long current)=>start!=null&&start==end&&revision==current;
   void MarkBenchStale(){
    lastBenchStale=true;
    foreach(var row in benchRows)row.Stale=true;
@@ -202,7 +209,7 @@ namespace AGDNS {
   }
   bool CachedWinnerMatches(){
    var selected=profiles.FirstOrDefault(p=>p.SelectionId==lastBench?.Winner);var measured=lastBench?.Results?.FirstOrDefault(r=>r.Id==lastBench.Winner);
-   if(selected==null||!Benchmark.CanSelect(measured)||!string.Equals(measured.Template,selected.Template,StringComparison.OrdinalIgnoreCase))return false;
+   if(selected==null||!Benchmark.CanSelect(measured)||!DohTemplatePolicy.AreEqual(measured.Template,selected.Template))return false;
    if(selected.Custom&&(selected.Servers==null||selected.Servers.Length==0))return true;
    return (measured.Servers??Array.Empty<string>()).SequenceEqual(selected.Servers??Array.Empty<string>(),StringComparer.OrdinalIgnoreCase);
   }
@@ -232,12 +239,14 @@ namespace AGDNS {
    catch(Exception e){failed=true;Log("Смена профиля не удалась: "+e.Message);}
    if(IsDisposed)return;
    bool outcomeRecorded=!handled||failed||lastCode!=prevCode||lastStatus!=prevStatus||!ReferenceEquals(detailFn,prevDetail);
-   if(outcomeRecorded&&needsRestore&&!recoveryNeeded&&!string.IsNullOrEmpty(prevId)&&!string.IsNullOrEmpty(activeTemplate)&&!string.Equals(activeTemplate,Current.Template,StringComparison.OrdinalIgnoreCase)){
-    int revertIdx=profiles.FindIndex(p=>p.SelectionId==prevId);
+   if(outcomeRecorded&&needsRestore&&!recoveryNeeded&&!string.IsNullOrEmpty(activeTemplate)&&!DohTemplatePolicy.AreEqual(activeTemplate,Current.Template)){
+    // Status can silently adopt an external switch without changing saved preferences.
+    int revertIdx=profiles.FindIndex(p=>p.SelectionId==prevId&&DohTemplatePolicy.AreEqual(p.Template,activeTemplate));
+    if(revertIdx<0)revertIdx=profiles.FindIndex(p=>DohTemplatePolicy.AreEqual(p.Template,activeTemplate));
     if(revertIdx<0)revertIdx=prevIdx;
     if(revertIdx>=0&&revertIdx<profiles.Count){
      profileSelect.SetSelectedSilently(revertIdx);
-     settings.Profile=prevId;SaveSettings();UpdateDetailsText();MarkSelectedRow();
+     settings.Profile=Current.SelectionId;SaveSettings();UpdateDetailsText();UpdateBenchButtons();
     }
    }
   }
@@ -273,7 +282,7 @@ namespace AGDNS {
    if(!readUi.CanMeasure)return;
    string curSel=Current?.SelectionId;
    bool includeReserve=force||!windowSession.Interactive||profileSelect.ReserveExpanded;
-   var jobs=profiles.Where(p=>!(isActive&&string.Equals(p.Template,activeTemplate,StringComparison.OrdinalIgnoreCase))&&(includeReserve||!p.Reserve||string.Equals(p.SelectionId,curSel,StringComparison.OrdinalIgnoreCase))).OrderBy(p=>p.Reserve?1:0).Select(p=>(Template:p.Template,Servers:ServersFor(p))).Where(j=>j.Servers.Length>0).ToList();
+   var jobs=profiles.Where(p=>!(isActive&&DohTemplatePolicy.AreEqual(p.Template,activeTemplate))&&(includeReserve||!p.Reserve||string.Equals(p.SelectionId,curSel,StringComparison.OrdinalIgnoreCase))).OrderBy(p=>p.Reserve?1:0).Select(p=>(Template:p.Template,Servers:ServersFor(p))).Where(j=>j.Servers.Length>0).ToList();
    lock(pings)jobs=jobs.Where(j=>force||!pings.TryGetValue(j.Template,out var old)||DateTime.UtcNow-old.Utc>=BridgeSpeed.Fresh).ToList();
    if(jobs.Count==0)return;
    pingsRunning=true;PerfLog.Mark("pings begin ("+jobs.Count+")");string host=Program.Target;long revision=Volatile.Read(ref evidenceSerial);var gate=new SemaphoreSlim(3);

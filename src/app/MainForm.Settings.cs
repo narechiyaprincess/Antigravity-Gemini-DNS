@@ -31,10 +31,6 @@ namespace AGDNS {
      int left=langRow.Left+(int)(26*LayoutScale),right=langSel.Right,y=langRow.Bottom-1;
      if(right>left)e.Graphics.DrawLine(pen,left,y,right,y);
     }
-    if(updateChannelRow!=null&&updateChannelSel!=null&&updateChannelRow.Visible){
-     int left=updateChannelRow.Left+(int)(26*LayoutScale),right=updateChannelSel.Right,y=updateChannelRow.Bottom-1;
-     if(right>left)e.Graphics.DrawLine(pen,left,y,right,y);
-    }
    };
    b.Controls.Add(MakeLabel(L.T("ПРОГРАММА"),Theme.Muted,Theme.FontSection(),new Rectangle(inPad,10,iw,16)));
    langRow.Icon=IconKind.Globe;langRow.ShowIconTile=false;langRow.Text=L.T("Язык");langRow.Subtitle="";langRow.Font=Theme.FontBody();langRow.Cursor=Cursors.Default;langRow.AccessibleRole=AccessibleRole.StaticText;langRow.Bounds=new Rectangle(inPad,28,iw-150,31);langRow.ShowChevron=false;langRow.Divider=false;langRow.TabStop=false;b.Controls.Add(langRow);
@@ -53,11 +49,8 @@ namespace AGDNS {
    tgAutoUpdate.Icon=IconKind.Download;tgAutoUpdate.ShowIconTile=false;tgAutoUpdate.Text=L.T("Проверять обновления");tgAutoUpdate.Subtitle="";tgAutoUpdate.Font=Theme.FontBody();tgAutoUpdate.Divider=true;tgAutoUpdate.Bounds=new Rectangle(inPad,183,iw,31);b.Controls.Add(tgAutoUpdate);
    settingsTip.SetToolTip(tgAutoUpdate,L.T("При запуске и каждые 6 часов на GitHub"));
    tgAutoUpdate.Checked=settings.AutoCheckUpdates;tgAutoUpdate.CheckedChanged+=(_,__)=>{settings.AutoCheckUpdates=tgAutoUpdate.Checked;SaveSettings();};
-   updateChannelRow.Icon=IconKind.Layers;updateChannelRow.ShowIconTile=false;updateChannelRow.Text=L.T("Канал обновлений");updateChannelRow.Subtitle="";updateChannelRow.Font=Theme.FontBody();updateChannelRow.Cursor=Cursors.Default;updateChannelRow.AccessibleRole=AccessibleRole.StaticText;updateChannelRow.Bounds=new Rectangle(inPad,214,iw-150,31);updateChannelRow.ShowChevron=false;updateChannelRow.Divider=false;updateChannelRow.TabStop=false;b.Controls.Add(updateChannelRow);
-   updateChannelSel.Items=new[]{L.T("Релиз"),L.T("Бета")};updateChannelSel.Font=Theme.F(8.25f,true);updateChannelSel.AccessibleName=L.T("Канал обновлений");updateChannelSel.Bounds=new Rectangle(inPad+iw-142,216,142,26);b.Controls.Add(updateChannelSel);updateChannelSel.BringToFront();
-   string chTip=L.T("Стабильный канал — только проверенные релизы; Бета — ранние тестовые сборки");
-   settingsTip.SetToolTip(updateChannelRow,chTip);
-   settingsTip.SetToolTip(updateChannelSel,chTip);
+   betaRow.Icon=IconKind.Layers;betaRow.ShowIconTile=false;betaRow.Text=L.T("Бета-функции");betaRow.Subtitle="";betaRow.Font=Theme.FontBody();betaRow.ShowChevron=true;betaRow.Cursor=Cursors.Hand;betaRow.AccessibleRole=AccessibleRole.Link;betaRow.TabStop=true;betaRow.Divider=true;betaRow.Bounds=new Rectangle(inPad,214,iw,31);
+   betaRow.Click+=(_,__)=>ShowBetaSettings(true);b.Controls.Add(betaRow);
    resetSettingsRow.Icon=IconKind.Refresh;resetSettingsRow.ShowIconTile=false;resetSettingsRow.Text=L.T("Сбросить настройки по умолчанию");resetSettingsRow.Subtitle="";resetSettingsRow.Font=Theme.FontBody();resetSettingsRow.Divider=false;resetSettingsRow.ShowChevron=true;resetSettingsRow.Bounds=new Rectangle(inPad,245,iw,31);b.Controls.Add(resetSettingsRow);
    resetSettingsRow.Click+=(_,__)=>ResetSettingsToDefaults();
   }
@@ -80,7 +73,7 @@ namespace AGDNS {
    BuildProfiles();
    int idx=profiles.FindIndex(p=>p.SelectionId==prevId);
    if(idx<0){
-    if((isActive||needsRestore)&&!string.IsNullOrWhiteSpace(activeTemplate)&&profiles.All(p=>!string.Equals(p.Template,activeTemplate,StringComparison.OrdinalIgnoreCase))){
+    if((isActive||needsRestore)&&!string.IsNullOrWhiteSpace(activeTemplate)&&profiles.All(p=>!DohTemplatePolicy.AreEqual(p.Template,activeTemplate))){
      idx=AddRetiredItem(string.IsNullOrWhiteSpace(prevName)?(string.IsNullOrWhiteSpace(prevId)?activeTemplate:prevId):prevName,activeTemplate);
     }else{
      settings.Profile=ProfileCatalog.BuiltIn.Default;
@@ -89,7 +82,7 @@ namespace AGDNS {
     }
    }
    profileSelect.SetSelectedSilently(idx<0?0:idx);
-   bool curChanged=!string.Equals(Current?.Template,prevTmpl,StringComparison.OrdinalIgnoreCase)||
+   bool curChanged=!string.Equals(DohTemplatePolicy.Normalize(Current?.Template),DohTemplatePolicy.Normalize(prevTmpl),StringComparison.Ordinal)||
                    !(Current?.Servers??Array.Empty<string>()).SequenceEqual(prevSrvs,StringComparer.OrdinalIgnoreCase);
    if(curChanged)InvalidateNetworkEvidence();
    else lock(pings){pings.Clear();pingPending.Clear();}
@@ -103,12 +96,12 @@ namespace AGDNS {
    bool? decision=null;ConfirmResetSettingsForTests(bridgeActive,ref decision);
    if(decision==null){
     string msg=bridgeActive
-     ?L.T("Мост сейчас активен — его работа и системные правила DNS не будут затронуты.\n\nСбросить только безопасные настройки интерфейса (язык, трей, уведомления, кэш замеров и браузер) к значениям по умолчанию? Сохранённое доверие к активному провайдеру, свои профили (custom-profiles.json), автозапуск и хранилище патчера сохранятся.")
-     :L.T("Сбросить настройки программы, кэш замеров и сохранённое доверие к провайдерам к значениям по умолчанию?\n\nСвои профили (custom-profiles.json), автозапуск Windows и хранилище патчера не затрагиваются.");
+     ?L.T("Мост сейчас активен — его работа и системные правила DNS не будут затронуты.\n\nСбросить интерфейс (язык, трей, уведомления, кэш замеров и браузер) и локальные бета-настройки с путями патчера к значениям по умолчанию? Сохранённое доверие к активному провайдеру, свои профили (custom-profiles.json) и автозапуск сохранятся.")
+     :L.T("Сбросить настройки программы, кэш замеров, локальные бета-настройки, пути патчера и сохранённое доверие к провайдерам к значениям по умолчанию?\n\nСвои профили (custom-profiles.json) и автозапуск Windows не затрагиваются.");
     decision=CompactDialog.Confirm(this,L.T("Сброс настроек"),msg,L.En?"Reset":"Сбросить",L.En?"Cancel":"Отмена",danger:true,defaultNo:true);
    }
    if(decision!=true)return false;
-   string keepProfile=bridgeActive?(profiles.FirstOrDefault(p=>!p.Retired&&string.Equals(p.Template,activeTemplate,StringComparison.OrdinalIgnoreCase))?.SelectionId??settings.Profile):null;
+   string keepProfile=bridgeActive?(profiles.FirstOrDefault(p=>!p.Retired&&DohTemplatePolicy.AreEqual(p.Template,activeTemplate))?.SelectionId??settings.Profile):null;
    settings.ResetToDefaults(preserveActiveBridgeScope:bridgeActive,preserveProfile:keepProfile);
    if(windowSession.Interactive){
     AppSettings.ClearLocalUserCache(AppSettings.UserDataDir);
@@ -122,7 +115,10 @@ namespace AGDNS {
    Motion.SetUserEnabled(settings.AnimationsEnabled);
    tgFailover.Checked=settings.AutoFailover;
    tgAutoUpdate.Checked=settings.AutoCheckUpdates;
-   updateChannelSel.SelectedIndex=settings.UpdateChannel==UpdateChecker.ChannelBeta?1:0;
+   betaTogglesUpdating=true;
+   try{tgBetaFeatures.Checked=settings.BetaFeaturesEnabled;tgBetaAutoReserve.Checked=settings.BetaAutoReserve;tgBetaHideExperimental.Checked=settings.BetaHideExperimentalProfiles;SyncBetaQuickTogglesFromSettings();}finally{betaTogglesUpdating=false;}
+   try{betaSvc?.Sync(settings);}catch{}
+   UpdateBetaToggleState();UpdateBetaPreview();
    CancelPendingUpdateCheck();
    dismissedUpdateVersion="";lastConfirmedUpdate=null;
    updateState=new UpdateCheckResult{State=UpdateState.NotChecked,CurrentVersion=AppInfo.Version,Channel=settings.UpdateChannel};
@@ -143,7 +139,7 @@ namespace AGDNS {
    langSel.SelectedIndex=settings.Language=="en"?1:0;
    ApplyLanguage(settings.Language=="en");
    RenderPatchTarget();
-   if(bridgeActive&&!string.IsNullOrEmpty(activeTemplate)&&profiles.All(p=>!string.Equals(p.Template,activeTemplate,StringComparison.OrdinalIgnoreCase))){
+   if(bridgeActive&&!string.IsNullOrEmpty(activeTemplate)&&profiles.All(p=>!DohTemplatePolicy.AreEqual(p.Template,activeTemplate))){
     int ret=AddRetiredItem(string.IsNullOrWhiteSpace(keepProfile)?activeTemplate:keepProfile,activeTemplate);
     profileSelect.SetSelectedSilently(ret);
    }
@@ -158,25 +154,6 @@ namespace AGDNS {
    settings.Language=want;SaveSettings();
    ApplyLanguage(want=="en");
   }
-  void OnUpdateChannelSelected(){
-   string want=updateChannelSel.SelectedIndex==1?UpdateChecker.ChannelBeta:UpdateChecker.ChannelStable;
-   if(settings.UpdateChannel==want)return;
-   if(busy||benchRunning||updateInstalling||PatchBusyOrPreflight){
-    updateChannelSel.SelectedIndex=settings.UpdateChannel==UpdateChecker.ChannelBeta?1:0;
-    return;
-   }
-   settings.Channel=want;
-   settings.ClearUpdateCache();
-   CancelPendingUpdateCheck();
-   dismissedUpdateVersion="";
-   lastConfirmedUpdate=null;
-   updateState=new UpdateCheckResult{State=UpdateState.NotChecked,CurrentVersion=AppInfo.Version,Channel=want};
-   nav.UpdateAvailable=false;
-   SaveSettings();
-   RenderUpdateState();
-   if(IsHandleCreated)FitServiceViewport();else LayoutInfo();
-   if(windowSession.Interactive)_=RunUpdateCheckAsync(isManual:true);
-  }
   internal void ApplyLanguage(bool en){
    bool keepLangFocus=langSel.Focused;
    L.En=en;
@@ -187,10 +164,6 @@ namespace AGDNS {
     settingsTip.SetToolTip(tgAnimations,L.T("Плавные переходы окон, меню, вкладок и статусов"));
     settingsTip.SetToolTip(tgFailover,L.T("Только предложение, без переключения"));
     settingsTip.SetToolTip(tgAutoUpdate,L.T("При запуске и каждые 6 часов на GitHub"));
-    string chTip=L.T("Стабильный канал — только проверенные релизы; Бета — ранние тестовые сборки");
-    settingsTip.SetToolTip(updateChannelRow,chTip);
-    settingsTip.SetToolTip(updateChannelSel,chTip);
-    updateChannelSel.AccessibleName=L.T("Канал обновлений");
     settingsTip.SetToolTip(tgElevated,elevatedInfo?.State==ElevatedStartupState.Stale?L.T("Запускаемая при входе копия в Program Files не совпадает с текущей версией. Включите переключатель для обновления с UAC."):"");
     profileCaption.Text=L.En?"DNS profile":"DNS-профиль";scopeCaption.Text=ScopeNote;scopeSel.AccessibleDescription=ScopeNote;
     BuildProfiles();int pi=profiles.FindIndex(x=>x.SelectionId==settings.Profile);profileSelect.SetSelectedSilently(pi<0?0:pi);
@@ -199,7 +172,7 @@ namespace AGDNS {
     scopeSel.Tips=ScopeTips();
     if(titleFn!=null)statusLabel.Text=titleFn();
     if(benchFn!=null)benchStatus.Text=benchFn();
-    RelabelInfoPage();RelabelLogsPanel();RelabelDiagnosticView();
+    RelabelInfoPage();RelabelBetaPage();RelabelLogsPanel();RelabelDiagnosticView();
     UpdateDetailsText();UpdateButtons();UpdateAutostartNote();UpdateBrowserRow();UpdateCustomProfilesRow();RelabelPatchPage();
     LayoutSettings();FitServiceViewport();
     if(lastBench!=null)ApplyBenchResults(lastBench);
@@ -235,6 +208,10 @@ namespace AGDNS {
     path=dlg.FileName;
    }
    if(string.IsNullOrWhiteSpace(path)||!File.Exists(path))return;
+   if(elevatedInfo!=null&&(elevatedInfo.State==ElevatedStartupState.On||elevatedInfo.State==ElevatedStartupState.Stale)){
+    Tell(L.T("Сначала отключите «Запуск от имени администратора», чтобы выбрать другой файл автозапуска."));
+    return;
+   }
    if(!AutostartHelper.SetEnabled(true,path)){Tell(L.T("Не удалось обновить запись автозапуска в реестре."));return;}
    settings.AutostartPath=AutostartHelper.SamePath(path,Environment.ProcessPath??"")?"":path;
    if(!string.IsNullOrEmpty(settings.PreviousCopy)&&AutostartHelper.SamePath(settings.PreviousCopy,path))settings.PreviousCopy="";
@@ -256,6 +233,7 @@ namespace AGDNS {
    bool dual=elevatedActive&&target!=null;
    bool other=target!=null&&!AutostartHelper.SamePath(target,AutostartExe??"");
    tgAutostart.Subtitle=(dual||other)?L.T("Требуется восстановление"):"";
+   tgAutostart.SubtitleWarningIcon=dual||other;
    tgAutostart.SubtitleColor=(dual||other)?Theme.Amber:Theme.Muted;
    if(settingsTip!=null){
     settingsTip.SetToolTip(tgAutostart,dual?L.T("Найдена лишняя запись автозапуска (Run) при задаче администратора"):other?L.T("Запись автозапуска указывает на другую программу или недоступна. Нажмите, чтобы обновить запись на текущую копию AGDNS."):"");
@@ -272,6 +250,7 @@ namespace AGDNS {
    settingsLayingOut=true;
    try{
     var page=pages[TabSettings];
+    if(betaOpen){LayoutBeta();return;}
     int savedY=-page.AutoScrollPosition.Y;
     if(page.AutoScrollMinSize!=Size.Empty)page.AutoScrollMinSize=Size.Empty;
     int need=LayoutSettingsCore();
@@ -335,12 +314,8 @@ namespace AGDNS {
    tgFailover.Bounds=new Rectangle(inPad,yB,iwPx,hFail);yB+=hFail;
    int hUpd=RowH(tgAutoUpdate,tgAutoUpdate.Text,tgAutoUpdate.Subtitle,togTextW);
    tgAutoUpdate.Bounds=new Rectangle(inPad,yB,iwPx,hUpd);yB+=hUpd;
-   int chW=Math.Min(R(142),Math.Max(R(110),iwPx/2));
-   int chRowW=Math.Max(1,iwPx-chW-R(8));
-   int hChan=Math.Max(R(30),RowH(updateChannelRow,updateChannelRow.Text,updateChannelRow.Subtitle,chRowW-R(26)));
-   updateChannelRow.Bounds=new Rectangle(inPad,yB,chRowW,hChan);
-   updateChannelSel.Bounds=new Rectangle(inPad+iwPx-chW,yB+(hChan-R(26))/2,chW,R(26));
-   yB+=hChan;
+   int hBeta=R(29);
+   betaRow.Bounds=new Rectangle(inPad,yB,iwPx,hBeta);yB+=hBeta;
    int hReset=R(29);
    resetSettingsRow.Bounds=new Rectangle(inPad,yB,iwPx,hReset);yB+=hReset;
    int cardBH=yB+R(5);
@@ -387,6 +362,7 @@ namespace AGDNS {
      ElevatedStartupState.Stale=>L.T("Копия устарела: включите, чтобы обновить"),
      ElevatedStartupState.Unknown=>info.Detail=="STARTUP_OPERATION_UNCONFIRMED"?L.T("Предыдущая операция автозапуска не подтверждена"):L.T("Не удалось проверить задачу"),
      _=>""};
+    tgElevated.SubtitleWarningIcon=info.State==ElevatedStartupState.Stale||info.State==ElevatedStartupState.Unknown;
     tgElevated.SubtitleColor=info.State==ElevatedStartupState.Stale||info.State==ElevatedStartupState.Unknown?Theme.Amber:Theme.Muted;
     if(info.State==ElevatedStartupState.On||info.State==ElevatedStartupState.Stale){autostartUpdating=true;try{tgAutostart.Checked=true;}finally{autostartUpdating=false;}}
    }finally{elevatedUpdating=false;}
@@ -451,8 +427,12 @@ namespace AGDNS {
     autostartUpdating=true;try{tgAutostart.Checked=want;}finally{autostartUpdating=false;}
    }
    if(!want&&elevatedInfo!=null&&(elevatedInfo.State==ElevatedStartupState.On||elevatedInfo.State==ElevatedStartupState.Stale)){_=SwitchElevatedAsync(false,true);return;}
-   if(want&&elevatedInfo!=null&&elevatedInfo.State==ElevatedStartupState.On){
+   if(want&&elevatedInfo!=null&&(elevatedInfo.State==ElevatedStartupState.On||elevatedInfo.State==ElevatedStartupState.Stale)){
     autostartUpdating=true;try{tgAutostart.Checked=true;}finally{autostartUpdating=false;}
+    if(elevatedInfo.State==ElevatedStartupState.Stale){
+     Log("Автозапуск администратора устарел; запись Run не создана во избежание дублирования. Включите «Запуск от имени администратора» для обновления.");
+     if(windowSession.Interactive)Tell(L.T("Копия автозапуска устарела. Включите «Запуск от имени администратора» в Настройках, чтобы обновить её."));
+    }
     UpdateAutostartNote();return;
    }
    try{
@@ -483,11 +463,11 @@ namespace AGDNS {
    }
    UpdateAutostartNote();
   }
-  bool SaveSettings(bool retainForSession=true){
+  bool SaveSettings(bool retainForSession=true,bool showAlert=true){
    bool ok=settings.Save();if(!ok&&!IsDisposed){string message=L.En?"Settings were not saved. Check folder access and retry.":"Настройки не сохранены. Проверьте доступ к папке и повторите.";
     if(retainForSession)message+=L.En?" Changes apply to this session only.":" Изменения действуют только в этом сеансе.";
     Log(message+" ("+settings.LastSaveError+")");
-    if(windowSession.Interactive)CompactDialog.Alert(this,Text,message,danger:true);
+    if(showAlert&&windowSession.Interactive)CompactDialog.Alert(this,Text,message,danger:true);
    }
    return ok;
   }

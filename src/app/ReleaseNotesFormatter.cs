@@ -71,28 +71,50 @@ namespace AGDNS {
         SendMessage(box.Handle, EM_SETPARAFORMAT, (IntPtr)1, ref pf);
       } catch { }
     }
-    static readonly Regex HtmlCommentRx = new Regex(@"<!--[\s\S]*?-->", RegexOptions.Compiled);
-    static readonly Regex DangerousBlockRx = new Regex(@"<(script|style|iframe|object|embed|svg|noscript|template)\b[^>]*>[\s\S]*?</\1>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    static readonly Regex DangerousVoidRx = new Regex(@"<(script|style|iframe|object|embed|svg|img|picture|source|video|audio|input|form|meta|link)\b[^>]*/?>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    static readonly Regex HtmlAnchorRx = new Regex(@"<a\b[^>]*\bhref\s*=\s*(?:""([^""]*)""|'([^']*)'|([^\s>]+))[^>]*>([\s\S]*?)</a>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    static readonly Regex HtmlListItemOpenRx = new Regex(@"<li\b[^>]*>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    static readonly Regex HtmlHeadingRx = new Regex(@"<h([1-6])\b[^>]*>([\s\S]*?)</h\1>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    static readonly Regex HtmlBreakRx = new Regex(@"<(?:br\b[^>]*/?|/(?:p|div|li|tr|blockquote|section|article|summary|details|pre|ul|ol))>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    static readonly Regex AnyHtmlTagRx = new Regex(@"</?[a-zA-Z][^>]*>", RegexOptions.Compiled);
+    static readonly TimeSpan RxTimeout = TimeSpan.FromMilliseconds(250);
+    static readonly Regex HtmlCommentRx = new Regex(@"<!--[\s\S]*?-->", RegexOptions.Compiled, RxTimeout);
+    static readonly Regex DangerousBlockRx = new Regex(@"<(script|style|iframe|object|embed|svg|noscript|template)\b[^>]*>[\s\S]*?</\1>", RegexOptions.IgnoreCase | RegexOptions.Compiled, RxTimeout);
+    static readonly Regex DangerousVoidRx = new Regex(@"<(script|style|iframe|object|embed|svg|img|picture|source|video|audio|input|form|meta|link)\b[^>]*/?>", RegexOptions.IgnoreCase | RegexOptions.Compiled, RxTimeout);
+    static readonly Regex HtmlAnchorRx = new Regex(@"<a\b[^>]*\bhref\s*=\s*(?:""([^""]*)""|'([^']*)'|([^\s>]+))[^>]*>([\s\S]*?)</a>", RegexOptions.IgnoreCase | RegexOptions.Compiled, RxTimeout);
+    static readonly Regex HtmlListItemOpenRx = new Regex(@"<li\b[^>]*>", RegexOptions.IgnoreCase | RegexOptions.Compiled, RxTimeout);
+    static readonly Regex HtmlHeadingRx = new Regex(@"<h([1-6])\b[^>]*>([\s\S]*?)</h\1>", RegexOptions.IgnoreCase | RegexOptions.Compiled, RxTimeout);
+    static readonly Regex HtmlBreakRx = new Regex(@"<(?:br\b[^>]*/?|/(?:p|div|li|tr|blockquote|section|article|summary|details|pre|ul|ol))>", RegexOptions.IgnoreCase | RegexOptions.Compiled, RxTimeout);
+    static readonly Regex AnyHtmlTagRx = new Regex(@"</?[a-zA-Z][^>]*>", RegexOptions.Compiled, RxTimeout);
 
-    static readonly Regex LinkedBadgeImgRx = new Regex(@"\[\s*!\[[^\]]*\]\([^)]*\)\s*\]\([^)]*\)", RegexOptions.Compiled);
-    static readonly Regex MarkdownImgRx = new Regex(@"!\[[^\]]*\]\([^)]*\)", RegexOptions.Compiled);
-    static readonly Regex MarkdownLinkRx = new Regex(@"\[([^\]]+)\]\(([^)\s]+)(?:\s+""[^""]*"")?\)", RegexOptions.Compiled);
-    static readonly Regex BoldRx = new Regex(@"\*\*(.+?)\*\*|__(.+?)__", RegexOptions.Compiled);
-    static readonly Regex ItalicRx = new Regex(@"(?<!\*)\*([^*\n]+)\*(?!\*)|(?<![\w_])_([^_\n]+)_(?![\w_])", RegexOptions.Compiled);
-    static readonly Regex StrikeRx = new Regex(@"~~(.+?)~~", RegexOptions.Compiled);
-    static readonly Regex InlineCodeRx = new Regex(@"`([^`\n]+)`", RegexOptions.Compiled);
-    static readonly Regex HeadingLineRx = new Regex(@"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$", RegexOptions.Compiled);
-    static readonly Regex QuoteLineRx = new Regex(@"^\s{0,3}>\s?(.*)$", RegexOptions.Compiled);
-    static readonly Regex BulletLineRx = new Regex(@"^(\s*)[-*+•]\s+(.+)$", RegexOptions.Compiled);
-    static readonly Regex OrderedLineRx = new Regex(@"^(\s*)(\d+)\.\s+(.+)$", RegexOptions.Compiled);
-    static readonly Regex HrLineRx = new Regex(@"^\s{0,3}(?:[-*_]\s*){3,}$", RegexOptions.Compiled);
-    static readonly Regex MultiSpaceRx = new Regex(@"[ \t]{2,}", RegexOptions.Compiled);
+    static readonly Regex LinkedBadgeImgRx = new Regex(@"\[\s*!\[[^\]]*\]\([^)]*\)\s*\]\([^)]*\)", RegexOptions.Compiled, RxTimeout);
+    static readonly Regex MarkdownImgRx = new Regex(@"!\[[^\]]*\]\([^)]*\)", RegexOptions.Compiled, RxTimeout);
+    static readonly Regex MarkdownLinkRx = new Regex(@"\[([^\]]+)\]\(([^)\s]+)(?:\s+""[^""]*"")?\)", RegexOptions.Compiled, RxTimeout);
+    static readonly Regex BoldRx = new Regex(@"\*\*(.+?)\*\*|__(.+?)__", RegexOptions.Compiled, RxTimeout);
+    static readonly Regex ItalicRx = new Regex(@"(?<!\*)\*([^*\n]+)\*(?!\*)|(?<![\w_])_([^_\n]+)_(?![\w_])", RegexOptions.Compiled, RxTimeout);
+    static readonly Regex StrikeRx = new Regex(@"~~(.+?)~~", RegexOptions.Compiled, RxTimeout);
+    static readonly Regex InlineCodeRx = new Regex(@"`([^`\n]+)`", RegexOptions.Compiled, RxTimeout);
+    static readonly Regex HeadingLineRx = new Regex(@"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$", RegexOptions.Compiled, RxTimeout);
+    static readonly Regex QuoteLineRx = new Regex(@"^\s{0,3}>\s?(.*)$", RegexOptions.Compiled, RxTimeout);
+    static readonly Regex BulletLineRx = new Regex(@"^(\s*)[-*+•]\s+(.+)$", RegexOptions.Compiled, RxTimeout);
+    static readonly Regex OrderedLineRx = new Regex(@"^(\s*)(\d+)\.\s+(.+)$", RegexOptions.Compiled, RxTimeout);
+    static readonly Regex OrderedBulletTextRx = new Regex(@"^(\d+\.)\s+(.*)$", RegexOptions.Compiled | RegexOptions.Singleline, RxTimeout);
+    static readonly Regex HrLineRx = new Regex(@"^\s{0,3}(?:[-*_]\s*){3,}$", RegexOptions.Compiled, RxTimeout);
+    static readonly Regex MultiSpaceRx = new Regex(@"[ \t]{2,}", RegexOptions.Compiled, RxTimeout);
+
+    static string SafeReplace(Regex rx, string input, string replacement) {
+      try { return rx.Replace(input, replacement); }
+      catch (RegexMatchTimeoutException) { return input; }
+    }
+
+    static string SafeReplace(Regex rx, string input, MatchEvaluator evaluator) {
+      try { return rx.Replace(input, evaluator); }
+      catch (RegexMatchTimeoutException) { return input; }
+    }
+
+    static Match SafeMatch(Regex rx, string input) {
+      try { return rx.Match(input); }
+      catch (RegexMatchTimeoutException) { return Match.Empty; }
+    }
+
+    static bool SafeIsMatch(Regex rx, string input) {
+      try { return rx.IsMatch(input); }
+      catch (RegexMatchTimeoutException) { return false; }
+    }
 
     static bool IsSafeHttpsUrl(string url) {
       return !string.IsNullOrWhiteSpace(url) &&
@@ -103,9 +125,9 @@ namespace AGDNS {
 
     static string CleanInline(string raw) {
       if (string.IsNullOrEmpty(raw)) return "";
-      string s = LinkedBadgeImgRx.Replace(raw, "");
-      s = MarkdownImgRx.Replace(s, "");
-      s = MarkdownLinkRx.Replace(s, m => {
+      string s = SafeReplace(LinkedBadgeImgRx, raw, "");
+      s = SafeReplace(MarkdownImgRx, s, "");
+      s = SafeReplace(MarkdownLinkRx, s, m => {
         string label = (m.Groups[1].Value ?? "").Trim();
         string url = (m.Groups[2].Value ?? "").Trim();
         if (string.IsNullOrEmpty(label)) return IsSafeHttpsUrl(url) ? url : "";
@@ -113,38 +135,38 @@ namespace AGDNS {
         if (string.Equals(label, url, StringComparison.OrdinalIgnoreCase)) return label;
         return label;
       });
-      s = BoldRx.Replace(s, m => m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value);
-      s = StrikeRx.Replace(s, "$1");
-      s = InlineCodeRx.Replace(s, "$1");
-      s = ItalicRx.Replace(s, m => m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value);
-      s = AnyHtmlTagRx.Replace(s, "");
+      s = SafeReplace(BoldRx, s, m => m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value);
+      s = SafeReplace(StrikeRx, s, "$1");
+      s = SafeReplace(InlineCodeRx, s, "$1");
+      s = SafeReplace(ItalicRx, s, m => m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value);
+      s = SafeReplace(AnyHtmlTagRx, s, "");
       s = WebUtility.HtmlDecode(s);
       s = s.Replace('\u00A0', ' ');
-      s = MultiSpaceRx.Replace(s, " ");
+      s = SafeReplace(MultiSpaceRx, s, " ");
       return s.Trim();
     }
 
     static string PreCleanHtml(string raw) {
       string s = raw.Replace("\r\n", "\n").Replace("\r", "\n");
-      s = HtmlCommentRx.Replace(s, "");
-      s = DangerousBlockRx.Replace(s, "");
-      s = LinkedBadgeImgRx.Replace(s, "");
-      s = MarkdownImgRx.Replace(s, "");
-      s = HtmlHeadingRx.Replace(s, m => {
+      s = SafeReplace(HtmlCommentRx, s, "");
+      s = SafeReplace(DangerousBlockRx, s, "");
+      s = SafeReplace(LinkedBadgeImgRx, s, "");
+      s = SafeReplace(MarkdownImgRx, s, "");
+      s = SafeReplace(HtmlHeadingRx, s, m => {
         int lvl = int.TryParse(m.Groups[1].Value, out int n) ? Math.Clamp(n, 1, 6) : 2;
-        string inner = AnyHtmlTagRx.Replace(m.Groups[2].Value, "").Trim();
+        string inner = SafeReplace(AnyHtmlTagRx, m.Groups[2].Value, "").Trim();
         return inner.Length == 0 ? "\n" : "\n" + new string('#', lvl) + " " + inner + "\n";
       });
-      s = HtmlAnchorRx.Replace(s, m => {
+      s = SafeReplace(HtmlAnchorRx, s, m => {
         string href = m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Success ? m.Groups[2].Value : m.Groups[3].Value;
-        string inner = AnyHtmlTagRx.Replace(m.Groups[4].Value, "").Trim();
+        string inner = SafeReplace(AnyHtmlTagRx, m.Groups[4].Value, "").Trim();
         if (string.IsNullOrEmpty(inner)) return IsSafeHttpsUrl(href) ? href : "";
         return inner;
       });
-      s = DangerousVoidRx.Replace(s, "");
-      s = HtmlListItemOpenRx.Replace(s, "\n- ");
-      s = HtmlBreakRx.Replace(s, "\n");
-      s = AnyHtmlTagRx.Replace(s, "");
+      s = SafeReplace(DangerousVoidRx, s, "");
+      s = SafeReplace(HtmlListItemOpenRx, s, "\n- ");
+      s = SafeReplace(HtmlBreakRx, s, "\n");
+      s = SafeReplace(AnyHtmlTagRx, s, "");
       s = WebUtility.HtmlDecode(s);
       return s;
     }
@@ -184,12 +206,12 @@ namespace AGDNS {
             if (codeLine.Length > 0) blocks.Add(new ReleaseNoteBlock(ReleaseNoteBlockKind.Paragraph, codeLine));
             continue;
           }
-          if (trimmed.Length == 0 || HrLineRx.IsMatch(trimmed)) {
+          if (trimmed.Length == 0 || SafeIsMatch(HrLineRx, trimmed)) {
             FlushPara();
             FlushQuote();
             continue;
           }
-          var hm = HeadingLineRx.Match(rawLine);
+          var hm = SafeMatch(HeadingLineRx, rawLine);
           if (hm.Success) {
             FlushPara();
             FlushQuote();
@@ -200,7 +222,7 @@ namespace AGDNS {
             }
             continue;
           }
-          var qm = QuoteLineRx.Match(rawLine);
+          var qm = SafeMatch(QuoteLineRx, rawLine);
           if (qm.Success) {
             FlushPara();
             string qPart = qm.Groups[1].Value.Trim();
@@ -211,7 +233,7 @@ namespace AGDNS {
             continue;
           }
           FlushQuote();
-          var bm = BulletLineRx.Match(rawLine);
+          var bm = SafeMatch(BulletLineRx, rawLine);
           if (bm.Success) {
             FlushPara();
             string item = CleanInline(bm.Groups[2].Value);
@@ -221,7 +243,7 @@ namespace AGDNS {
             }
             continue;
           }
-          var om = OrderedLineRx.Match(rawLine);
+          var om = SafeMatch(OrderedLineRx, rawLine);
           if (om.Success) {
             FlushPara();
             string item = CleanInline(om.Groups[3].Value);
@@ -268,7 +290,7 @@ namespace AGDNS {
         switch (b.Kind) {
           case ReleaseNoteBlockKind.Bullet:
             if (b.IndentLevel > 0) sb.Append("  ");
-            if (Regex.IsMatch(b.Text, @"^\d+\.\s")) sb.Append(b.Text);
+            if (SafeIsMatch(OrderedBulletTextRx, b.Text)) sb.Append(b.Text);
             else sb.Append("• ").Append(b.Text);
             break;
           default:
@@ -282,7 +304,7 @@ namespace AGDNS {
     public static string FormatPlainText(string raw, string emptyFallback = null) =>
       FormatPlainText(Parse(raw, emptyFallback));
 
-    public static void RenderToRichTextBox(RichTextBox box, IReadOnlyList<ReleaseNoteBlock> blocks, float basePt = 8.25f, string emptyFallback = null) {
+    public static void RenderToRichTextBox(RichTextBox box, IReadOnlyList<ReleaseNoteBlock> blocks, float basePt = 8.25f, string emptyFallback = null, float scale = 1f) {
       if (box == null || box.IsDisposed) return;
       IReadOnlyList<ReleaseNoteBlock> effective = blocks;
       if (effective == null || effective.Count == 0) {
@@ -299,11 +321,12 @@ namespace AGDNS {
         box.ReadOnly = false;
         box.Text = string.Empty;
         box.Clear();
-        using var headFont = Theme.F(basePt + 0.5f, true);
-        using var subFont = Theme.F(basePt, true);
-        using var bodyFont = Theme.F(basePt, false);
-        using var bulletFont = Theme.F(basePt, false);
-        using var quoteFont = Theme.FItalic(basePt);
+        float s = Math.Clamp(scale <= 0f ? 1f : scale, 0.5f, 4f);
+        using var headFont = Theme.PaintFont(basePt + 0.5f, s, true);
+        using var subFont = Theme.PaintFont(basePt, s, true);
+        using var bodyFont = Theme.PaintFont(basePt, s, false);
+        using var bulletFont = Theme.PaintFont(basePt, s, false);
+        using var quoteFont = Theme.PaintItalicFont(basePt, s);
 
         void AppendStyled(string text, Font font, Color color) {
           box.SelectionStart = box.TextLength;
@@ -311,6 +334,16 @@ namespace AGDNS {
           box.SelectionFont = font;
           box.SelectionColor = color;
           box.AppendText(text);
+        }
+
+        float hdcDpi = 96f;
+        try { using var mg = box.CreateGraphics(); hdcDpi = Math.Max(96f, mg.DpiX); } catch { }
+        float twipScale = Math.Max(0.5f, s * 96f / hdcDpi);
+        int Tw(int baseTwips) => Math.Max(0, (int)Math.Round(baseTwips * twipScale));
+        int MinTabStop(string marker, Font markerFont, int fallbackTwips) {
+          int px = TextRenderer.MeasureText(marker, markerFont, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
+          int needed = (int)Math.Ceiling((px + 5f * s) * 1440f / hdcDpi);
+          return Math.Max(fallbackTwips, needed);
         }
 
         // Track per-paragraph ranges so ParaFormat2 applies clean hanging indents and uniform vertical spacing
@@ -330,39 +363,44 @@ namespace AGDNS {
           switch (b.Kind) {
             case ReleaseNoteBlockKind.Heading:
               AppendStyled(b.Text, headFont, Theme.Text);
-              paraFormats.Add((paraStart, box.TextLength - paraStart, 0, 0, isFirst ? 0 : (spacious ? 210 : 150), spacious ? 55 : 40, ls, 0));
+              paraFormats.Add((paraStart, box.TextLength - paraStart, 0, 0, isFirst ? 0 : Tw(spacious ? 210 : 150), Tw(spacious ? 55 : 40), ls, 0));
               break;
             case ReleaseNoteBlockKind.SubHeading:
               AppendStyled(b.Text, subFont, Theme.HeaderBrand);
-              int subBefore = isFirst ? 0 : (prevKind == ReleaseNoteBlockKind.Heading ? (spacious ? 55 : 40) : (spacious ? 120 : 95));
-              paraFormats.Add((paraStart, box.TextLength - paraStart, 0, 0, subBefore, spacious ? 40 : 30, ls, 0));
+              int subBefore = isFirst ? 0 : (prevKind == ReleaseNoteBlockKind.Heading ? Tw(spacious ? 55 : 40) : Tw(spacious ? 120 : 95));
+              paraFormats.Add((paraStart, box.TextLength - paraStart, 0, 0, subBefore, Tw(spacious ? 40 : 30), ls, 0));
               break;
-            case ReleaseNoteBlockKind.Quote:
+            case ReleaseNoteBlockKind.Quote: {
+              int startInd = Tw(50);
+              int tab = MinTabStop("│", subFont, Tw(170));
+              int off = Math.Max(Tw(120), tab - startInd);
               AppendStyled("│\t", subFont, Theme.MutedDim);
               AppendStyled(b.Text, quoteFont, Theme.TextSub);
-              paraFormats.Add((paraStart, box.TextLength - paraStart, 50, 120, isFirst ? 0 : 50, spacious ? 65 : 55, ls, 170));
+              paraFormats.Add((paraStart, box.TextLength - paraStart, startInd, off, isFirst ? 0 : Tw(50), Tw(spacious ? 65 : 55), ls, startInd + off));
               break;
+            }
             case ReleaseNoteBlockKind.Bullet: {
-              int baseIndent = b.IndentLevel > 0 ? 150 : 0;
-              int hang = 155;
-              if (Regex.IsMatch(b.Text, @"^\d+\.\s")) {
-                int sp = b.Text.IndexOf(' ');
-                string numPrefix = b.Text.Substring(0, sp);
-                string body = b.Text.Substring(sp + 1);
+              int baseIndent = b.IndentLevel > 0 ? Tw(150) : 0;
+              int hang = Tw(155);
+              var om = SafeMatch(OrderedBulletTextRx, b.Text);
+              if (om.Success) {
+                string numPrefix = om.Groups[1].Value;
+                string body = om.Groups[2].Value;
                 AppendStyled(numPrefix + "\t", subFont, Theme.Muted);
                 AppendStyled(body, bodyFont, Theme.LogText);
-                hang = 210;
+                hang = Math.Max(Tw(210), MinTabStop(numPrefix, subFont, Tw(210)));
               } else {
                 AppendStyled("–\t", bulletFont, Theme.MutedDim);
                 AppendStyled(b.Text, bodyFont, Theme.LogText);
+                hang = Math.Max(hang, MinTabStop("–", bulletFont, hang));
               }
-              paraFormats.Add((paraStart, box.TextLength - paraStart, baseIndent, hang, 0, spacious ? 52 : 38, ls, baseIndent + hang));
+              paraFormats.Add((paraStart, box.TextLength - paraStart, baseIndent, hang, 0, Tw(spacious ? 52 : 38), ls, baseIndent + hang));
               break;
             }
             default:
               AppendStyled(b.Text, bodyFont, Theme.LogText);
-              int pBefore = isFirst ? 0 : (prevKind == ReleaseNoteBlockKind.Quote ? 60 : 16);
-              paraFormats.Add((paraStart, box.TextLength - paraStart, 0, 0, pBefore, spacious ? 60 : 45, ls, 0));
+              int pBefore = isFirst ? 0 : (prevKind == ReleaseNoteBlockKind.Quote ? Tw(60) : Tw(16));
+              paraFormats.Add((paraStart, box.TextLength - paraStart, 0, 0, pBefore, Tw(spacious ? 60 : 45), ls, 0));
               break;
           }
         }
@@ -379,27 +417,39 @@ namespace AGDNS {
     }
   }
 
-  // Embedded factual offline changelog for AGDNS (1.2.4.2 and uniformly formatted previous 1.2.x releases, no GitHub access required).
+  // Embedded factual offline changelog for AGDNS (1.2.5 and uniformly formatted previous 1.2.x releases, no GitHub access required).
   internal static class AppChangelog {
-    public const string ReleaseDateRu = "16.12.2026";
-    public const string ReleaseDateEn = "2026-12-16";
+    public const string ReleaseDateRu = "25.12.2026";
+    public const string ReleaseDateEn = "2026-12-25";
 
     public static string ReleaseDate => L.En ? ReleaseDateEn : ReleaseDateRu;
 
     public static string CurrentSummary() {
       if (L.En) {
-        return "• 6h auto-update, 1-click banner & beta channel\n" +
-               "• Fixed NRPT/DoH races & Browser Inject\n" +
-               "• SNI pools, Doctor IPv6/cloudcode-pa & recovery";
+        return "• Local beta features in Settings\n" +
+               "• Recovery after a partial patch\n" +
+               "• DNS rule cleanup via ownership journal";
       }
-      return "• Автообновление 6 ч, плашка 1 клик и бета-канал\n" +
-             "• Исправлена гонка NRPT/DoH и Browser Inject\n" +
-             "• SNI-пулы, Doctor IPv6/cloudcode-pa и откат";
+      return "• Бета-функции в настройках\n" +
+             "• Восстановление после частичного патча\n" +
+             "• Автоочистка DNS-правил по журналу";
     }
 
     public static IReadOnlyList<ReleaseNoteBlock> CurrentBlocks() {
       if (L.En) {
         return new[] {
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Heading, "Version 1.2.5 — 2026-12-25"),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Local Beta Center in Settings"),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Choose tools in Settings → Beta features (grouped into Safe and Advanced). Open Settings and diagnostics to adjust a connection, remove earlier experimental browser files, or save a report. AGDNS updates stay stable."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Hid the direct-connection amber notice in Beta features while the master switch is off so disabled settings stay clear."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Patcher Stability & Safe Recovery"),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Added CLI (agy) 1.6.4+ x64 Go alignment-NOP variants (rcx-nop1..nop8) to agy-cli-region-1530-x64 so all 6 regional gates match cleanly across updates; added a verified non-elevated Medium-IL version probe (linked UAC token / SAFER fallback) so Google-signed agy.exe versions resolve even when AGDNS runs as administrator; shortened fallback rule labels and switched background patcher scans to sequential execution to cut peak RAM."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Shared restore authorization across Scanner, Executor, GUI, and CLI refuses overwriting updated binaries during Patched, Applying, Restoring, or Failed phases; expected-destination SHA-256 is verified right before File.Replace. Unversioned builds fail closed with UnknownVersion even when signed."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Multi-copy operations report the worst outcome (partial sibling never appears as full green success) and bind confirmation strictly to the reviewed copy list, version, rule, and short SHA-256."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "DNS Bridge Ownership & Catalog 2026.12.24.1"),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Hosts conflict cleanup edits only targeted hostnames inside mixed lines, preserves IP/comments/order/duplicates/BOM/newlines, and retains .bak on readback mismatch. PartialStrip NRPT and DoH rollback verify full policy fields and case-sensitive DoH path/query under one shared normalization contract."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Built-in catalog refreshed from live probes (2026-12-24): 5 primary and 6 distinct reserve profiles (20 full target domains: 4 core + 2 Gemini + 14 browser zones). Retired flapping doh.dagami.ru:2053, updated dead dns.dagami.ru pin to the live shared Dagami ingress, and reordered live sync.bezmezhau.com pin first."),
+
           new ReleaseNoteBlock(ReleaseNoteBlockKind.Heading, "Version 1.2.4.2 — 2026-12-16"),
           new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "1-Click Auto-Update & Opt-In Beta Channel"),
           new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Checks for updates every 6 hours (with ETag HTTP 304 caching plus a rate-limit-free github.com web fallback when api.github.com returns 403/429 or 5xx), and also after system resume from sleep or restoring from the tray."),
@@ -478,6 +528,18 @@ namespace AGDNS {
         };
       }
       return new[] {
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Heading, "Версия 1.2.5 — 25.12.2026"),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Локальный бета-центр в Настройках"),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Выберите нужные функции в «Настройках» → «Бета-функции» (разделы «Безопасные» и «Для опытных»). Кнопка «Настроить и проверить» открывает параметры подключения, удаление прежних экспериментальных файлов браузера и отчёт. AGDNS получает только стабильные обновления."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Предупреждение о прямом подключении в «Бета-функциях» скрывается, когда общий переключатель выключен."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Надёжность патчера и безопасное восстановление"),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "В правило agy-cli-region-1530-x64 добавлены варианты выравнивающих NOP Go (rcx-nop1..nop8) для CLI (agy) 1.6.4+ (все 6 участков совпадают при обновлениях без перехода на запасное переименование поля); добавлено безопасное чтение версии подписанного Google LLC agy.exe через подтверждённый не-повышенный Medium-IL токен (связанный UAC-токен / SAFER) при запуске AGDNS от имени администратора; сокращены подписи запасных правил, а фоновое сканирование переведено на последовательный обход для снижения расхода памяти."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Единая проверка допуска восстановления для сканера, исполнителя, GUI и CLI запрещает перезапись обновлённых файлов из фаз Patched, Applying, Restoring и Failed; целевой SHA-256 сверяется прямо перед File.Replace. Неизвестная версия отклоняется с UnknownVersion даже при наличии подписи."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Многокопийные операции возвращают худший исход (частичный патч дочерней копии не показывается как полный зелёный успех) и привязывают подтверждение к точному списку копий, версии, правилу и краткому SHA-256."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Владение DNS-политикой и каталог 2026.12.24.1"),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Очистка конфликтов hosts убирает только целевые имена в смешанных строках, сохраняет IP, комментарии, порядок, дубли, BOM и переводы строк, а также удерживает .bak при ошибке чтения. Откат PartialStrip NRPT и DoH проверяет все поля политики и регистр пути/query DoH по единому контракту."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Каталог обновлён по живому замеру (24.12.2026): 5 основных и 6 резервных профилей (20 доменов полного охвата: 4 базовых + 2 Gemini + 14 браузерных зон). Нестабильный doh.dagami.ru:2053 перенесён в retired, для dns.dagami.ru обновлён адрес на рабочий узел Dagami, для sync.bezmezhau.com актуализирован приоритетный live-адрес."),
+
         new ReleaseNoteBlock(ReleaseNoteBlockKind.Heading, "Версия 1.2.4.2 — 16.12.2026"),
         new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Автообновление в 1 клик и бета-канал"),
         new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Автопроверка обновлений каждые 6 часов (с ETag HTTP 304 и резервным чтением веб-страниц github.com без лимитов API при ответах 403/429 или 5xx), а также при выходе ПК из сна и разворачивании окна из трея."),

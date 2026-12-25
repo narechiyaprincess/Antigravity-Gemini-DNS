@@ -19,13 +19,13 @@ namespace AGDNS {
    using var session=NetworkLifetime.OpenSession();
    using var live=new BridgeSpeed.Live();
    return await BridgeSpeed.MeasureAsync(live,template,servers,host,token);
-  });
+  },token);
   // Keep the batch scope in the caller's async context: every profile task inherits this one worker.
   public IDisposable OpenProfileMeasurementSession()=>NetworkLifetime.OpenSession();
   public Task<SpeedResult> MeasureProfileAsync(string template,string[] servers,string host,CancellationToken token)=>Task.Run(async()=>{
    using var live=new BridgeSpeed.Live();
    return await BridgeSpeed.MeasureAsync(live,template,servers,host,token);
-  });
+  },token);
   public Task<(int Code,string Output)> ReadStatusAsync(string[] servers,string template,string profileName,CancellationToken token)
    =>Program.Engine("status",false,false,servers,template,profileName,token);
  }

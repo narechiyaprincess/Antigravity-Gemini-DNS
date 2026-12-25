@@ -34,18 +34,40 @@ namespace AGDNS {
    Assert(Snapshot(provider with{Up=false},target,pins)==null,"down selected interface cannot produce a usable route hash");
    Assert(Snapshot(provider,target,Array.Empty<string>())==null&&Snapshot(provider,target,new[]{"not-an-ip"})==null,"empty or invalid destination set is Unknown");
    Assert(RouteContext.CanonicalAddresses(Enumerable.Range(1,129).Select(i=>"8.8.0."+i))==null,"oversized route set refuses rather than truncates");
-   Candidate CandidateRow(string server,string address)=>new Candidate{Server=server,DohValidated=true,TargetAnswers=new Dictionary<string,string[]>{{"fixture.test",new[]{address}}}};
+   Candidate CandidateRow(string server,string address)=>new Candidate{Server=server,DohValidated=true,TargetAnswers=new Dictionary<string,string[]>{{"fixture.test",new[]{address}}},TargetValidatedAddresses=new Dictionary<string,string[]>{{"fixture.test",new[]{address}}}};
    var selected=CandidateRow("8.8.8.8","1.1.1.1");var other=CandidateRow("9.9.9.9","4.4.4.4");
    var bound=LiveAssistedBackend.PreparedRouteDestinations(pins,new[]{selected,other});
    Assert(bound.SequenceEqual(new[]{"1.1.1.1","8.8.8.8"}),"only selected validated provider target observations enter immutable preparation");
    selected.DohTlsV6="Not tested";selected.TargetAAAA=new[]{"2001:4860:4860::8888"};
    Assert(!LiveAssistedBackend.PreparedRouteDestinations(pins,new[]{selected}).Contains(selected.TargetAAAA[0]),"unvalidated optional IPv6 is not promoted to a verified route binding");
    selected.DohTlsV6="TLS_OK_HTTP_200";
+   selected.TargetAnswersV6=new System.Collections.Generic.Dictionary<string,string[]>{{"second.example",new[]{"2606:4700:4700::1111"}}};
+   // F12: raw TargetAnswersV6/TargetAAAA without TargetValidatedAddressesV6 must refuse, never promote unvalidated IPv6.
+   bool refusedV6=false;try{LiveAssistedBackend.PreparedRouteDestinations(pins,new[]{selected});}catch(FormatException){refusedV6=true;}
+   Assert(refusedV6,"F12: raw TargetAnswersV6/TargetAAAA without TargetValidatedAddressesV6 refused");
+   selected.TargetValidatedAddressesV6=new System.Collections.Generic.Dictionary<string,string[]>{{"fixture.test",new[]{selected.TargetAAAA[0]}},{"second.example",new[]{"2606:4700:4700::1111"}}};
+   Assert(LiveAssistedBackend.PreparedRouteDestinations(pins,new[]{selected}).Contains("2606:4700:4700::1111"),"additional IPv6 targets are bound before UAC");
    Assert(LiveAssistedBackend.PreparedRouteDestinations(pins,new[]{selected}).Contains(selected.TargetAAAA[0]),"explicitly validated first IPv6 destination is bound");
+   selected.ContextStale=true;
+   bool refusedStale=false;try{LiveAssistedBackend.PreparedRouteDestinations(pins,new[]{selected});}catch(FormatException){refusedStale=true;}
+   Assert(refusedStale,"F12: ContextStale candidate refused for route preparation");
+   selected.ContextStale=false;
    bool refused=false;try{LiveAssistedBackend.PreparedRouteDestinations(pins,new[]{CandidateRow("8.8.8.8","10.0.0.1")});}catch(FormatException){refused=true;}
    Assert(refused,"nonpublic target metadata cannot authorize route preview");
    refused=false;try{LiveAssistedBackend.PreparedRouteDestinations(pins,Array.Empty<Candidate>());}catch(FormatException){refused=true;}
    Assert(refused,"missing selected target observation refuses preparation");
+   // F12: A+B mixed where only A is validated must not silently promote B into route destinations;
+   // P9<->P25 and P11<->P27<->P29 share IPs with distinct endpoints.
+   {
+    var mixedAOnly=new Candidate{
+     Server="153.80.200.170",DohValidated=true,
+     TargetAnswers=new Dictionary<string,string[]>{{"fixture.test",new[]{"193.233.112.10","193.233.112.11"}}},
+     TargetValidatedAddresses=new Dictionary<string,string[]>{{"fixture.test",new[]{"193.233.112.10"}}},
+     TargetValidatedA=new Dictionary<string,string>{{"fixture.test","193.233.112.10"}}
+    };
+    var boundMixed=LiveAssistedBackend.PreparedRouteDestinations(new[]{"153.80.200.170"},new[]{mixedAOnly});
+    Assert(boundMixed.Contains("193.233.112.10")&&!boundMixed.Contains("193.233.112.11"),"F12: PreparedRouteDestinations binds only validated IP A, excluding unvalidated sibling B");
+   }
    Console.WriteLine("B203_ROUTE_AVAILABLE_PASS "+checks+"; native split/churn/next-hop qualification NOT VERIFIED");return 0;
   }
   internal static int RunStateSnapshotContracts() {

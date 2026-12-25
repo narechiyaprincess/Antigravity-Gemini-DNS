@@ -26,7 +26,12 @@ namespace AGDNS {
    foreach(var service in Services) {
     try {
      using var key=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\"+service);
-     if(key!=null)signals.Add("Registered service: "+service);
+     if(key!=null){
+      var state=ConflictResolver.QueryServiceRunState(service);
+      if(state==ConflictResolver.ServiceRunState.Running)signals.Add("Running service: "+service);
+      else if(state==ConflictResolver.ServiceRunState.Stopped)signals.Add("Registered service (stopped): "+service);
+      else signals.Add("Registered service: "+service);
+     }
     }catch{}
    }
    foreach(var (hive,subKey) in new[]{(Registry.LocalMachine,@"SOFTWARE\AmneziaVPN\AmneziaVPN"),(Registry.LocalMachine,@"SOFTWARE\AmneziaVPN.ORG\AmneziaVPN"),(Registry.CurrentUser,@"Software\AmneziaVPN.ORG\AmneziaVPN\Conf")}){

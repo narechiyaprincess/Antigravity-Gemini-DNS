@@ -14,12 +14,13 @@ namespace AGDNS {
 
   public sealed class ImportResult {
    public bool Ok;public string Code;public string Text;
+   public string ResetWarning;   // F26: non-empty when local-only fields would be reset by this import
    public AppSettings Applied;   // the settings after the import (only when Ok)
   }
 
   // the preferences as a file: {"Schema":"agdns-config","Version":1,"Settings":{...}}
   public static string Export(AppSettings s) {
-   string selection=s.ProfileIdentityVersion<1&&!string.IsNullOrWhiteSpace(s.CustomTemplate)&&string.Equals((s.Profile??" ").Trim(),(s.CustomName??" ").Trim(),StringComparison.OrdinalIgnoreCase)?AppSettings.CustomProfileId:s.Profile;
+   string selection=s.ProfileIdentityVersion<1&&!string.IsNullOrWhiteSpace(s.CustomTemplate)&&string.Equals((s.Profile??"").Trim(),(s.CustomName??"").Trim(),StringComparison.OrdinalIgnoreCase)?AppSettings.CustomProfileId:s.Profile;
    var prefs=new Dictionary<string,object>{
     ["Language"]=s.Language,["Notify"]=s.Notify,["CloseToTray"]=s.CloseToTray,["StartHidden"]=s.StartHidden,
     ["Core"]=s.Core,["Gemini"]=s.Gemini,["Ide"]=s.Ide,["Cli"]=s.Cli,["Google"]=s.Google,
@@ -47,7 +48,7 @@ namespace AGDNS {
     if(st.TryGetProperty(field,out var value)&&value.ValueKind!=JsonValueKind.String&&value.ValueKind!=JsonValueKind.Null)
      return Fail("BAD_SETTINGS",L.T("Неверный тип значения в файле: ")+field);
    var next=Clone(current);
-   if(current!=null&&!string.Equals(next.Channel,current.Channel,StringComparison.OrdinalIgnoreCase))
+   if(current!=null&&UpdateChecker.NormalizeChannel(current.Channel)==UpdateChecker.ChannelBeta)
     next.ClearUpdateCache();
    string lang=Str(st,"Language");
    if(lang!=null){if(lang!="ru"&&lang!="en")return Fail("BAD_LANGUAGE",L.T("Неизвестный язык в файле."));next.Language=lang;}
@@ -79,7 +80,7 @@ namespace AGDNS {
    }else{next.CustomName="";next.CustomServers="";next.CustomTemplate="";}
    next.ProfileIdentityVersion=st.TryGetProperty("ProfileIdentityVersion",out var identity)&&identity.ValueKind==JsonValueKind.Number&&identity.TryGetInt32(out var iv)?iv:0;
    next.NormalizeProfileIdentity();
-   return new ImportResult{Ok=true,Code="OK",Text=L.T("Настройки импортированы. Мост не подключён, автозапуск не изменён."),Applied=next};
+   return new ImportResult{Ok=true,Code="OK",Text=L.T("Настройки импортированы. Мост не подключён, автозапуск не изменён."),ResetWarning=LocalResetWarning(current),Applied=next};
   }
 
   internal static ImportResult ImportAndSave(string json,AppSettings current,Action<AppSettings> save) {
@@ -89,6 +90,24 @@ namespace AGDNS {
    catch(IOException){return Fail("SAVE_FAILED",L.T("Не удалось сохранить настройки."));}
    catch(UnauthorizedAccessException){return Fail("SAVE_FAILED",L.T("Не удалось сохранить настройки."));}
   }
+  // F26 (G13): import never carries local beta fields, the protected proxy, manual folders or
+  // patcher paths (unchanged rule); when any of them is set locally, say so before the write.
+  internal static string LocalResetWarning(AppSettings current) {
+   if(current==null)return null;
+   var d=new AppSettings();
+   bool localsSet=current.BetaFeaturesEnabled!=d.BetaFeaturesEnabled||current.BetaAutoReserve!=d.BetaAutoReserve
+    ||current.BetaHideExperimentalProfiles!=d.BetaHideExperimentalProfiles||current.BetaClientLogDiagnostics!=d.BetaClientLogDiagnostics
+    ||current.BetaLocalProxy!=d.BetaLocalProxy||current.BetaLocalDnsRelay!=d.BetaLocalDnsRelay||current.BetaLoopbackDoor!=d.BetaLoopbackDoor
+    ||current.BetaDnsRotation!=d.BetaDnsRotation||current.BetaStrictSystemRouting!=d.BetaStrictSystemRouting||current.BetaBuildWatcher!=d.BetaBuildWatcher
+    ||current.BetaBrowserExtension!=d.BetaBrowserExtension||current.BetaKeepLogsCompact!=d.BetaKeepLogsCompact
+    ||!string.IsNullOrEmpty(current.BetaUpstreamProxyProtected)||!string.IsNullOrEmpty(current.BetaDirectBypassRules)
+    ||!string.IsNullOrEmpty(current.BetaCustomDnsPool)||!string.IsNullOrEmpty(current.BetaDisabledDnsProviders)||!string.IsNullOrEmpty(current.BetaDnsProviderOrder)
+    ||(current.BetaManualInstalls!=null&&current.BetaManualInstalls.Count>0);
+   return localsSet
+    ?L.T("Внимание: локальные бета-настройки, защищённый адрес прокси, исключения и ручные папки установок будут сброшены — они не переносятся файлом настроек.")
+    :null;
+  }
+
   static ImportResult Fail(string code,string text)=>new ImportResult{Ok=false,Code=code,Text=text};
   static string Str(JsonElement e,string name)=>e.TryGetProperty(name,out var v)?(v.ValueKind==JsonValueKind.String?v.GetString():null):null;
 

@@ -22,6 +22,43 @@ function ConvertTo-Code($Value) {
     if ($code -cmatch '^[A-Z0-9_]{1,64}$') { $code }
 }
 
+function Get-AuditHistory([string]$Path) {
+    try {
+        # OperationHistory writes one UTF-8 JSON object per line. Older versions used an array.
+        $raw = [IO.File]::ReadAllText($Path).Trim()
+        $outcome = 'collected'
+        if ($raw.StartsWith('[')) {
+            $entries = ConvertFrom-Json -InputObject $raw -ErrorAction Stop
+        } else {
+            $entries = @(foreach ($line in ($raw -split '[\r\n]+')) {
+                if ([string]::IsNullOrWhiteSpace($line)) { continue }
+                try { ConvertFrom-Json -InputObject $line -ErrorAction Stop }
+                catch { $outcome = 'partial' }
+            })
+            if ($outcome -eq 'partial' -and !$entries.Count) { throw 'No readable operations' }
+        }
+        [pscustomobject]@{
+            Outcome = $outcome
+            Entries = @($entries | Where-Object { $_.Action -in @('enable','repair','restore','conflict-check') } |
+                Select-Object -Last 8 | ForEach-Object {
+                    $row = [ordered]@{ Utc = $_.Utc; Action = $_.Action; Code = (ConvertTo-Code $_.Code); Ok = $_.Ok }
+                    if ($_.PSObject.Properties['Reasons'] -and $_.Reasons) {
+                        $sanitized = @($_.Reasons | ForEach-Object {
+                            $s = [string]$_
+                            if ($s.Length -gt 160) { $s = $s.Substring(0, 160) }
+                            $s = [regex]::Replace($s, '\b(?:\d{1,3}\.){3}\d{1,3}\b', 'ip')
+                            $s = [regex]::Replace($s, '(?i)(?:\[[0-9a-f:]{2,}\]|(?<![0-9a-z_:])(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?![0-9a-z_:]))', 'ip')
+                            $s = [regex]::Replace($s, '[^\x20-\x7E]', '?')
+                            if ($s -match '^[A-Za-z0-9._:<>\-=\(\)\[\];,\?\s]{1,160}$') { $s }
+                        } | Where-Object { $_ })
+                        if ($sanitized.Count -gt 0) { $row['Reasons'] = $sanitized }
+                    }
+                    [pscustomobject]$row
+                })
+        }
+    } catch { [pscustomobject]@{ Outcome = 'missing-or-unreadable'; Entries = @() } }
+}
+
 function Invoke-AgDns([string]$Arguments, [scriptblock]$Project) {
     $result = [ordered]@{ ExitCode = $null; Outcome = 'read-error'; Data = $null }
     $p = [Diagnostics.Process]::new()
@@ -135,11 +172,14 @@ function Get-DiagnosticBundleV1 {
             }
         })
     } catch { @() }
+    $knownDohHosts = @('dns.google','cloudflare-dns.com','chrome.cloudflare-dns.com','dns.quad9.net','dns9.quad9.net','dns10.quad9.net','dns11.quad9.net','dns.adguard-dns.com','unfiltered.adguard-dns.com','dns.nextdns.io','dns.controld.com','freedns.controld.com','dns.mullvad.net','base.dns.mullvad.net','doh.opendns.com','doh.cleanbrowsing.org','common.dot.dns.yandex.net','safe.dot.dns.yandex.net','dns.sb','doh.libredns.gr','dns.comss.one','dns.dns-ai.ru','xbox-dns.ru','dns.geohide.ru')
     $dohSummary = try {
         @(Get-DnsClientDohServerAddress -ErrorAction Stop | ForEach-Object {
+            $tmplHost = try { ([uri]$_.DohTemplate).Host.ToLowerInvariant() } catch { '<invalid>' }
+            if ($tmplHost -ne '<invalid>' -and $tmplHost -notin $knownDohHosts) { $tmplHost = '<custom-host>' }
             [pscustomobject]@{
                 ServerClass = Get-AddressClass $_.ServerAddress
-                TemplateHost = $(try { ([uri]$_.DohTemplate).Host } catch { '<invalid>' })
+                TemplateHost = $tmplHost
                 AutoUpgrade = [bool]$_.AutoUpgrade
                 AllowFallbackToUdp = [bool]$_.AllowFallbackToUdp
             }
@@ -211,11 +251,7 @@ try {
             }
         })
     }
-    $history = try {
-        $path = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'AntigravityDnsUnlocker\operations.json'
-        $entries = Get-Content -Raw -LiteralPath $path | ConvertFrom-Json
-        [pscustomobject]@{ Outcome = 'collected'; Entries = @($entries | Where-Object { $_.Action -in @('enable','repair','restore','conflict-check') } | Select-Object -Last 8 Utc,Action,@{n='Code';e={ ConvertTo-Code $_.Code }},Ok) }
-    } catch { [pscustomobject]@{ Outcome = 'missing-or-unreadable'; Entries = @() } }
+    $history = Get-AuditHistory (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'AntigravityDnsUnlocker\operations.json')
     $windowsBuild = try {
         $version = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
         '{0}.{1}' -f [int]$version.CurrentBuild, [int]$version.UBR

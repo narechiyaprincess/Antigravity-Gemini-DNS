@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>AGDNS 1.2.5 — Release Cover</title>
+<style>
+  @font-face {
+    font-family: 'AGDNS Sans';
+    src: url('../../src/app/Assets/Fonts/AGDNSSans-Regular.ttf') format('truetype');
+    font-weight: 400;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'AGDNS Sans';
+    src: url('../../src/app/Assets/Fonts/AGDNSSans-Medium.ttf') format('truetype');
+    font-weight: 500;
+    font-style: normal;
+  }
+  @font-face {
+    font-family: 'AGDNS Sans';
+    src: url('../../src/app/Assets/Fonts/AGDNSSans-SemiBold.ttf') format('truetype');
+    font-weight: 600;
+    font-style: normal;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  html, body {
+    width: 1024px;
+    height: 469px;
+    overflow: hidden;
+    background: #070b14;
+    font-family: 'AGDNS Sans', 'Segoe UI', sans-serif;
+    color: #eef3fb;
+  }
+
+  .canvas {
+    position: relative;
+    width: 1024px;
+    height: 469px;
+    overflow: hidden;
+    background:
+      radial-gradient(620px 440px at 8% 12%, rgba(56, 130, 246, 0.27) 0%, rgba(30, 64, 145, 0.09) 48%, transparent 74%),
+      radial-gradient(520px 420px at 96% 16%, rgba(217, 119, 46, 0.24) 0%, rgba(180, 83, 24, 0.09) 46%, transparent 72%),
+      radial-gradient(460px 320px at 56% 94%, rgba(52, 211, 153, 0.10) 0%, transparent 72%),
+      linear-gradient(128deg, #090f1d 0%, #070b15 48%, #0a101d 100%);
+  }
+
+  .bg-grid {
+    position: absolute;
+    inset: 0;
+    background-image:
+      linear-gradient(rgba(148, 179, 224, 0.03) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(148, 179, 224, 0.03) 1px, transparent 1px);
+    background-size: 32px 32px;
+    mask-image: radial-gradient(ellipse 85% 85% at 50% 50%, rgba(0,0,0,0.85) 35%, transparent 100%);
+    pointer-events: none;
+  }
+
+  .bg-orbits {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+
+  .layout {
+    position: relative;
+    z-index: 2;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: stretch;
+    padding: 32px 34px 24px 44px;
+    gap: 28px;
+  }
+
+  .left {
+    width: 472px;
+    flex: 0 0 472px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+
+  .brand-row {
+    display: flex;
+    align-items: center;
+    gap: 13px;
+  }
+
+  .icon-box {
+    width: 44px;
+    height: 44px;
+    border-radius: 11px;
+    background: linear-gradient(145deg, #161f33 0%, #0c1220 100%);
+    border: 1px solid rgba(118, 166, 245, 0.28);
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.09);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .icon-box img {
+    width: 30px;
+    height: 30px;
+    object-fit: contain;
+    display: block;
+  }
+
+  .release-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    height: 28px;
+    padding: 0 13px;
+    border-radius: 999px;
+    background: rgba(17, 26, 44, 0.82);
+    border: 1px solid rgba(98, 152, 238, 0.30);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.07em;
+    color: #d4e3fa;
+    white-space: nowrap;
+  }
+
+  .release-pill .dot {
+    width: 6.5px;
+    height: 6.5px;
+    border-radius: 50%;
+    background: #34d399;
+    box-shadow: 0 0 8px rgba(52, 211, 153, 0.88);
+  }
+
+  .hero-block { margin-top: 12px; }
+
+  .title {
+    font-size: 38px;
+    font-weight: 600;
+    line-height: 1.08;
+    letter-spacing: -0.022em;
+    color: #f4f7fc;
+    white-space: nowrap;
+  }
+
+  .title .dns { color: #4298ff; }
+
+  .subtitle {
+    margin-top: 6px;
+    font-size: 19px;
+    font-weight: 500;
+    line-height: 1.24;
+    letter-spacing: -0.01em;
+    background: linear-gradient(90deg, #98c4ff 0%, #c8b8f0 55%, #f3aa64 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    white-space: nowrap;
+  }
+
+  .cards {
+    margin-top: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .card {
+    position: relative;
+    padding: 10px 14px 10px 17px;
+    border-radius: 10px;
+    background: linear-gradient(180deg, rgba(18, 25, 42, 0.90) 0%, rgba(13, 19, 32, 0.92) 100%);
+    border: 1px solid rgba(114, 148, 206, 0.18);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+  }
+
+  .card::before {
+    content: '';
+    position: absolute;
+    left: 6px;
+    top: 9px;
+    bottom: 9px;
+    width: 3px;
+    border-radius: 3px;
+  }
+
+  .card.blue::before { background: #3b9eff; box-shadow: 0 0 8px rgba(59, 158, 255, 0.55); }
+  .card.green::before { background: #34d399; box-shadow: 0 0 8px rgba(52, 211, 153, 0.50); }
+  .card.amber::before { background: #f59e0b; box-shadow: 0 0 8px rgba(245, 158, 11, 0.50); }
+
+  .card-title {
+    font-size: 13.7px;
+    font-weight: 600;
+    line-height: 1.24;
+    color: #eef3fb;
+    letter-spacing: -0.005em;
+  }
+
+  .card-desc {
+    margin-top: 3px;
+    font-size: 11px;
+    font-weight: 400;
+    line-height: 1.32;
+    color: #93a7c6;
+  }
+
+  .footer {
+    margin-top: 12px;
+    font-size: 10.9px;
+    font-weight: 500;
+    letter-spacing: 0.012em;
+    color: #7d92b3;
+    white-space: nowrap;
+  }
+
+  .right {
+    position: relative;
+    flex: 1;
+    height: 100%;
+  }
+
+  .shot {
+    position: absolute;
+    border-radius: 12px;
+    overflow: hidden;
+    background: #0d1220;
+    border: 1px solid rgba(132, 168, 224, 0.24);
+    box-shadow:
+      0 22px 48px rgba(0, 0, 0, 0.65),
+      0 4px 14px rgba(0, 0, 0, 0.42);
+  }
+
+  .shot img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  /* exact 2:3 ratio matching 470x705 */
+  .shot-primary {
+    width: 222px;
+    height: 333px;
+    left: 2px;
+    top: 8px;
+    z-index: 3;
+    border-color: rgba(88, 152, 245, 0.40);
+  }
+
+  .shot-secondary {
+    width: 208px;
+    height: 312px;
+    right: 0;
+    top: 68px;
+    z-index: 2;
+    border-color: rgba(245, 158, 11, 0.26);
+  }
+</style>
+</head>
+<body>
+  <div class="canvas">
+    <div class="bg-grid"></div>
+    <svg class="bg-orbits" viewBox="0 0 1024 469" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <circle cx="882" cy="240" r="245" stroke="rgba(162,196,245,0.065)" stroke-width="1"/>
+      <circle cx="882" cy="240" r="355" stroke="rgba(245,168,94,0.055)" stroke-width="1"/>
+      <circle cx="140" cy="82" r="210" stroke="rgba(76,148,255,0.065)" stroke-width="1"/>
+    </svg>
+
+    <div class="layout">
+      <div class="left">
+        <div>
+          <div class="brand-row">
+            <div class="icon-box">
+              <img src="app-icon.png" alt="AGDNS">
+            </div>
+            <div class="release-pill">
+              <span class="dot"></span>
+              <span id="pill-text">RELEASE v1.2.5 · 25.12.2026</span>
+            </div>
+          </div>
+
+          <div class="hero-block">
+            <h1 class="title">Antigravity-Gemini <span class="dns">DNS</span></h1>
+            <div class="subtitle" id="subtitle-text">Бета-центр, CLI agy 1.6.4+ и CAS-откат</div>
+          </div>
+
+          <div class="cards">
+            <div class="card blue">
+              <div class="card-title" id="c1-title">Локальный бета-центр в Настройках</div>
+              <div class="card-desc" id="c1-desc">«Безопасные» и «Для опытных» · выкл. по умолчанию · стабильный канал</div>
+            </div>
+            <div class="card green">
+              <div class="card-title" id="c2-title">Патчер + CLI (agy) 1.6.4+ и Medium-IL</div>
+              <div class="card-desc" id="c2-desc">Варианты rcx-nop1..nop8 · версия Google LLC от админа · CAS SHA-256</div>
+            </div>
+            <div class="card amber">
+              <div class="card-title" id="c3-title">DNS ownership, каталог 2026.12.24.1 и 16 браузеров</div>
+              <div class="card-desc" id="c3-desc">5 основных + 6 резервных · 14 зон Google/AI · точечный откат hosts и NRPT</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="footer" id="footer-text">Windows 10 (1809+) / 11 x64 · .NET 10 Portable · AGDNS Sans · MIT License</div>
+      </div>
+
+      <div class="right">
+        <div class="shot shot-primary">
+          <img id="img-patch" src="../screenshots/patcher-ru.png" alt="AGDNS Patch tab">
+        </div>
+        <div class="shot shot-secondary">
+          <img id="img-settings" src="../screenshots/settings-ru.png" alt="AGDNS Settings tab">
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const p = new URLSearchParams(window.location.search);
+      if ((p.get('lang') || '').toLowerCase() === 'en') {
+        document.documentElement.lang = 'en';
+        document.getElementById('pill-text').textContent = 'RELEASE v1.2.5 · 2026-12-25';
+        document.getElementById('subtitle-text').textContent = 'Beta Center, CLI agy 1.6.4+ & CAS Rollback';
+        document.getElementById('c1-title').textContent = 'Local Beta Center in Settings';
+        document.getElementById('c1-desc').textContent = 'Safe & Advanced groups · off by default · stable-only updates';
+        document.getElementById('c2-title').textContent = 'Patcher + CLI (agy) 1.6.4+ & Medium-IL';
+        document.getElementById('c2-desc').textContent = 'rcx-nop1..nop8 variants · Google LLC probe as admin · CAS SHA-256';
+        document.getElementById('c3-title').textContent = 'DNS Ownership, Catalog 2026.12.24.1 & 16 Browsers';
+        document.getElementById('c3-desc').textContent = '5 primary + 6 fallback · 14 Google/AI zones · exact hosts/NRPT rollback';
+        document.getElementById('img-patch').src = '../screenshots/patcher-en.png';
+        document.getElementById('img-settings').src = '../screenshots/settings-en.png';
+      }
+    })();
+  </script>
+</body>
+</html>

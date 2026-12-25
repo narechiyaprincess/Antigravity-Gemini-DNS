@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace AGDNS {
  // v1.3 Autonomy: the Top-3 pool, the bogus-answer classes and the failover guard. Clock passed in; the health probe is the test fake of RunHealthTests.
@@ -9,9 +11,103 @@ namespace AGDNS {
 
   static BenchRun RunOf(params ProfileResult[] results)=>new BenchRun{Id="t",Results=results,StartedUtc=DateTime.UtcNow.ToString("o")};
 
+  sealed class RotatingFailoverTransport:IBenchTransport {
+   public readonly List<string> Order=new();
+   public readonly List<long> StageStarts=new();
+   public readonly System.Diagnostics.Stopwatch Clock=System.Diagnostics.Stopwatch.StartNew();
+   public Task<TlsInfo> HandshakeAsync(ProfileSpec p,string server,int timeout,CancellationToken ct)=>Task.FromResult(new TlsInfo{Ok=true});
+   public Task<Reply> QueryAsync(ProfileSpec p,string server,string host,int type,int timeout,CancellationToken ct){
+    if(host==Program.Hosts[0])lock(Order){Order.Add(p.Id);StageStarts.Add(Clock.ElapsedMilliseconds);}
+    return Task.FromResult(new Reply{Host=host,Type=type,Transport="DoH",Server=server,Code="DNS_OK",Addresses=new[]{"193.233.112.11","193.233.112.12"},Milliseconds=15});
+   }
+   public Task<TlsInfo> AnswerTlsAsync(ProfileSpec p,string ip,string host,int timeout,CancellationToken ct){
+    if(p.Id=="partial-tls"&&ip.EndsWith(".12",StringComparison.Ordinal))return Task.FromResult(new TlsInfo{Error="HTTPS_TIMEOUT"});
+    var info=new TlsInfo{Ok=true};
+    info.ApplyHttpProbe(ip.EndsWith(".11",StringComparison.Ordinal)?"TLS_OK_HTTP_200":p.Id switch {
+     "pooled"=>"TLS_OK_HTTP_302_ANTIBOT","primary"=>"TLS_OK_HTTP_429_RATELIMIT","incomplete"=>"HTTPS_TIMEOUT",_=>"TLS_OK_HTTP_200"
+    });
+    return Task.FromResult(info);
+   }
+  }
+  static void RunRouting125Tests() {
+   ProfileSpec Spec(string id,bool reserve=false)=>new ProfileSpec{Id=id,Reserve=reserve,Template="https://"+id+".test/dns-query",Servers=new[]{"1.1.1.1"}};
+   Check(MainForm.MeasurementCurrent("A","A",1,1)&&!MainForm.MeasurementCurrent("A","B",1,1)
+    &&!MainForm.MeasurementCurrent("A","A",1,3)&&!MainForm.MeasurementCurrent(null,null,1,1),"Astra late benchmark: reject route change, A-B-A and missing context");
+   bool Hosts(bool granted=true,bool stopped=false,bool pending=false,bool native=false,bool browserOnly=false)=>
+    MainForm.CanTryHostsFallback(native,pending,stopped,AssistedOutcome.Refused,"DNS_TIMEOUT_OR_UNREACHABLE_OR_TLS_FAILURE",
+     Program.TargetsOf(!browserOnly,false,browserOnly),granted);
+   Check(Hosts()&&!Hosts(false)&&!Hosts(stopped:true)&&!Hosts(pending:true)&&!Hosts(native:true)&&!Hosts(browserOnly:true),
+    "Astra Win10 port 53 unavailable: require consent, exact names and no outstanding restore");
+   var transport=new RotatingFailoverTransport();
+   var limited=Program.SelectTlsResult(new[]{"TLS_OK_HTTP_200","TLS_OK_HTTP_429_RATELIMIT;RETRY_AFTER_5","TLS_OK_HTTP_429_RATELIMIT;RETRY_AFTER_900"},out _);
+   Check(Doctor.RetryAfterSeconds(limited)==900,"Astra Retry-After uses the longest observed interval");
+   var opts=new BenchOptions{Attempts=1,AttemptGapMs=0};
+   var profiles=new[]{Spec("reserve",true),Spec("primary"),Spec("pooled")};
+   var outcome=Sync(()=>ProviderSwitch.FindAsync(profiles,"failed",transport,opts,default,new[]{"pooled"}));
+   Check(outcome.Kind==SwitchKind.Offer&&outcome.Offer.ProfileId=="reserve"&&outcome.Checked==3&&
+    transport.Order.SequenceEqual(new[]{"pooled","primary","reserve"}),"routing125: a clean sibling IP never hides /sorry or 429 across Top-3, primary, reserve");
+   var exhausted=new RotatingFailoverTransport();
+   var none=Sync(()=>ProviderSwitch.FindAsync(new[]{Spec("pooled"),Spec("primary"),Spec("partial-tls",true)},"failed",exhausted,opts,default,new[]{"pooled"}));
+   Console.WriteLine("Astra Exhaustion startsMs="+string.Join(",",exhausted.StageStarts)+" totalMs="+exhausted.Clock.ElapsedMilliseconds+" calls="+string.Join(",",exhausted.Order));
+   Check(none.Kind==SwitchKind.NoWorking&&none.Checked==3&&exhausted.Order.SequenceEqual(new[]{"pooled","primary","partial-tls"}),"Astra exhaustion: 302, 429 and TLS timeout leave no offer or loop");
+   var run=Sync(()=>Benchmark.RunAsync(profiles.Append(Spec("incomplete")),opts,transport,null,default,true));
+   Check(run.Results.Single(x=>x.Id=="pooled").AntiBotDetected&&run.Results.Single(x=>x.Id=="primary").RateLimited&&
+    run.Results.Single(x=>x.Id=="incomplete").LayerHealth.Contains("L4:UNCHECKED"),"routing125: L4 keeps mixed IP warnings and requires complete HTTP observations for OK");
+   var candidate=CloneMeasuredProfile(run.Results.Single(x=>x.Id=="reserve"));
+   bool Rejected()=>ProviderPool.From(RunOf(candidate),DateTime.UtcNow).Count==0&&ProviderSwitch.Pick(RunOf(candidate),"failed")==null;
+   candidate.Rank=0;
+   Check(Rejected(),"routing125: missing rank cannot fill a short pool or win a switch");
+   candidate.Rank=1;candidate.Custom=true;
+   Check(Rejected(),"routing125: custom profiles remain manual-only");
+   candidate.Custom=false;candidate.Verdict="Flaky";
+   Check(Rejected(),"routing125: degraded but manually selectable results are not failover evidence");
+   candidate.Verdict="Good";
+   var cancelled=RunOf(candidate);cancelled.Cancelled=true;
+   Check(ProviderSwitch.Pick(cancelled,"failed")==null,"routing125: a cancelled run cannot authorize a switch");
+   Check(EngineChannel.CanPinExtraHost("TLS_OK_HTTP_200")&&EngineChannel.CanPinExtraHost("TLS_OK_HTTP_401")&&
+    !EngineChannel.CanPinExtraHost("TLS_OK_HTTP_429_RATELIMIT")&&!EngineChannel.CanPinExtraHost("TLS_OK_HTTP_302_ANTIBOT")&&
+    !EngineChannel.CanPinExtraHost("HTTPS_TIMEOUT")&&!EngineChannel.CanPinExtraHost(null),"routing125: extra hosts pins require TLS and refuse rate limits or Google /sorry");
+   var detail=Program.SelectTlsResult(new[]{"TLS_OK_HTTP_302_ANTIBOT","TLS_OK_HTTP_200","TLS_OK_HTTP_429_RATELIMIT;RETRY_AFTER_60"},out int chosen);
+   Check(chosen==1&&detail.StartsWith("TLS_OK_HTTP_200",StringComparison.Ordinal)&&Doctor.IsAntiBotRedirect(detail)&&Doctor.HttpStatusCodes(detail).Contains(429)&&
+    Program.HasProxyRefusal(new Candidate{TargetTls=new(){[Program.Target]=detail}})&&Program.HasProxyRefusal(new Candidate{PlainTls="TLS_OK_HTTP_429"})&&
+    !Program.HasProxyRefusal(new Candidate{DohTls="TLS_OK_HTTP_404"}),"routing125: keep the clean TLS pin and propagate mixed proxy warnings to preflight");
+
+   var v6=new NetFixStubTransport(type=>new[]{type==1?"193.233.112.11":"2606:4700:4700::1111"});
+   Task<string> Probe(string[] ips,string host,CancellationToken ct)=>Task.FromResult(ips[0].Contains(':')&&host!=Program.Target?"HTTPS_TIMEOUT":"TLS_OK_HTTP_200");
+   var partial=Sync(()=>Program.CheckCandidate("1.1.1.1",transport:v6,tlsProbe:Probe,ipv6Active:()=>true));
+   Check(!partial.DohValidated&&partial.DohTlsV6=="HTTPS_TIMEOUT"&&Program.SummarizeIpv6(new[]{partial},true).StartsWith("IPV6_TARGET_TLS_FAILURE",StringComparison.Ordinal),
+    "routing125: successful first AAAA cannot hide an active IPv6 TLS failure on another target");
+   var healthy=new Candidate{DohTlsV6="TLS_OK_HTTP_200",TargetAAAA=new[]{"2606:4700:4700::1111"}};
+   Check(Program.SummarizeIpv6(new[]{healthy,partial},true).StartsWith("IPV6_TARGET_TLS_FAILURE",StringComparison.Ordinal),
+    "routing125: a second pin with failing IPv6 is visible even if the first pin worked");
+   var err=Sync(()=>Program.CheckCandidate("1.1.1.1",transport:new AaaaErrorStubTransport("DNS_SERVFAIL"),tlsProbe:Probe,ipv6Active:()=>true));
+   Check(err.DohValidated&&Program.SummarizeIpv6(new[]{err},true).StartsWith("AAAA_UNAVAILABLE",StringComparison.Ordinal),
+    "routing125: AAAA SERVFAIL is distinct from NODATA and preserves working IPv4");
+   var encrypted=new NetFixStubTransport(t=>t==1?new[]{"193.233.112.11"}:Array.Empty<string>());
+   Candidate Plain(string[] a,string[] aaaa)=>Sync(()=>Program.CheckCandidate("1.1.1.1",includePlain:true,transport:encrypted,tlsProbe:Probe,ipv6Active:()=>true,
+    plainProbe:(h,t,s,tcp,ms,ct)=>Task.FromResult(new Reply{Host=h,Type=t,Server=s,Transport=tcp?"TCP":"UDP",Code=t==1||aaaa.Length>0?"DNS_OK":"DNS_NODATA",Addresses=t==1?a:aaaa})));
+   Check(!Plain(new[]{"193.233.112.11","142.250.74.78"},Array.Empty<string>()).PlainValidated,
+    "routing125: a single overlapping IP cannot hide extra direct Google A records on port 53");
+   Check(!Plain(new[]{"193.233.112.11"},new[]{"2606:4700:4700::1111"}).PlainValidated&&
+    !Plain(new[]{"193.233.112.11"},new[]{"fd00::1"}).PlainValidated,
+    "routing125: unexpected or private plain AAAA cannot ride on a valid IPv4 result");
+   Check(Plain(new[]{"193.233.112.11"},Array.Empty<string>()).PlainValidated,"routing125: corroborated IPv4-only port 53 fallback remains valid");
+   // A truncated UDP reply is retried over TCP. Its successful result and the independent TCP probe both report TCP.
+   Candidate Truncated(bool secondFails)=>Sync(()=>Program.CheckCandidate("1.1.1.1",includePlain:true,transport:encrypted,tlsProbe:Probe,ipv6Active:()=>true,
+    plainProbe:(h,t,s,tcp,ms,ct)=>Task.FromResult(new Reply{Host=h,Type=t,Server=s,Transport="TCP",
+     Code=t==28?"DNS_NODATA":tcp&&secondFails?"DNS_TIMEOUT":"DNS_OK",Addresses=t==1&&(!tcp||!secondFails)?new[]{"193.233.112.11"}:Array.Empty<string>()})));
+   Check(Truncated(false).PlainValidated&&!Truncated(true).PlainValidated,"routing125: UDP-to-TCP retry preserves the independent TCP check");
+   var mixed=Sync(()=>Benchmark.RunAsync(new[]{Spec("partial-tls")},opts,transport,null,default,true)).Results.Single();
+   Check(mixed.Reach==0.5&&mixed.LayerHealth.Contains("L3:PARTIAL")&&mixed.LayerHealth.Contains("L4:UNCHECKED"),"routing125: failed sibling TLS is not a complete L3 pass");
+  }
+
   static void RunAutonomyTests() {
+   RunRouting125Tests();
    RunForwarderPrototypeTests();
    RunAutoReservePolicyTests();
+   RunF13AutoSafetyTests();
+   RunF14PersistenceAndStateTests();
+   RunBeta125Tests();
    RunSoakTests();
    var now=new DateTime(2026,10,15,12,0,0,DateTimeKind.Utc);
 

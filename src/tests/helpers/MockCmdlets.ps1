@@ -87,6 +87,9 @@ function Test-HostsConflict {
     return $false
 }
 
+# Never let DnsClient module discovery auto-import live cmdlets over the mocks.
+function Test-NrptCmdletsAvailable {return $true}
+function Test-DohCmdletsAvailable {return $true}
 function Assert-Capabilities($Encrypted) {
     # No-op in mock environment
 }
@@ -200,6 +203,8 @@ function Get-Network {
         $answers = [PSCustomObject]@{
             'daily-cloudcode-pa.googleapis.com' = @('179.254.166.174')
             'generativelanguage.googleapis.com' = @('179.254.166.175')
+            'aicode.googleapis.com' = @('179.254.166.174')
+            'cloudcode-pa.googleapis.com' = @('179.254.166.174')
         }
         
         $c = [PSCustomObject]@{
@@ -208,6 +213,10 @@ function Get-Network {
             PlainValidated = $isValid
             TargetA        = @('179.254.166.174')
             TargetAnswers  = $answers
+            # F12 strict readback consumes only TLS-verified per-host addresses bound to the template.
+            Template = $(if ($script:Template) { $script:Template } else { 'https://dns.malw.link/dns-query' })
+            TargetValidatedAddresses = $answers
+            TargetValidatedAddressesV6 = [PSCustomObject]@{}
         }
         $candidates.Add($c)
     }
@@ -222,6 +231,7 @@ function Get-Network {
 }
 
 function Get-SystemAnswers([string]$Domain, [string]$Type='A') {
+    if ($Type -eq 'AAAA') { return @() }
     if ($Domain -eq 'generativelanguage.googleapis.com') {
         return @('179.254.166.175')
     }

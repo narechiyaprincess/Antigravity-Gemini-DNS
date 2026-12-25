@@ -1,6 +1,6 @@
 # Build Footprint Audit — AGDNS 1.2.1 (`AGDNS-121-BUILD-OPT-001`)
 
-> **Статус:** исторический отчёт этапа оптимизации сборки `1.2.1` (промежуточный срез `19,291,028 B`). Финальный опубликованный на GitHub артефакт `v1.2.1` (`AGDNS.exe`) имеет размер `19,296,582 B` (`SHA-256: b8302f14e1083b08b69bff084582bccd2693ece3c28ddf2b4f5aa691c57e8920`). Актуальный срез рабочего дерева — в [v1.2.2/AUDIT_AND_BASELINE.md](v1.2.2/AUDIT_AND_BASELINE.md).
+> **Статус:** исторический отчёт этапа оптимизации сборки `1.2.1` (промежуточный срез `19,291,028 B`). Финальный опубликованный на GitHub артефакт `v1.2.1` (`AGDNS.exe`) имеет размер `19,296,582 B` (`SHA-256: b8302f14e1083b08b69bff084582bccd2693ece3c28ddf2b4f5aa691c57e8920`). Актуальный срез рабочего дерева — в [v1.2.2/AUDIT_AND_BASELINE.md](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/blob/master/docs/v1.2.2/AUDIT_AND_BASELINE.md).
 
 ## 1. Audited Baseline Snapshot
 

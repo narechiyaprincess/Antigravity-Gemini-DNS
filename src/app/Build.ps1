@@ -34,7 +34,7 @@ try{
  }
  & $Dotnet publish (Join-Path $PSScriptRoot 'AGDNS.csproj') -c Release -r win-x64 --self-contained true -p:PublishTrimmed=true -p:TrimMode=full -p:PublishReadyToRun=true -p:PublishReadyToRunComposite=false -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:Deterministic=true "-p:PathMap=$PSScriptRoot=/_/src/app" -o $OutputDirectory "-p:BaseOutputPath=$bin/" "-p:BaseIntermediateOutputPath=$obj/" @versionArgs @restoreArgs --nologo
  if($LASTEXITCODE -ne 0){throw 'Publish failed'}
- Write-Output ('Portable folder: '+[IO.Path]::GetFullPath($OutputDirectory))
+ Write-Output ('Single-file EXE: '+[IO.Path]::GetFullPath((Join-Path $OutputDirectory 'AGDNS.exe')))
 }finally{
  foreach($n in $saved.Keys){[Environment]::SetEnvironmentVariable($n,$saved[$n],'Process')}
  if($ownRoot -and (Split-Path -Leaf $BuildRoot) -like 'AGDNSBuild-*' -and (Test-Path -LiteralPath $BuildRoot)){

@@ -6,7 +6,7 @@
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>disable</Nullable>
     <AssemblyName>AGDNS</AssemblyName>
-    <Version>1.2.4.2</Version>
+    <Version>1.2.5</Version>
     <Product>AGDNS</Product>
     <AssemblyTitle>AGDNS</AssemblyTitle>
     <Authors>narechiyaprincess</Authors>
@@ -19,7 +19,7 @@
     <PublishSingleFile>true</PublishSingleFile>
     <SelfContained>true</SelfContained>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
-    <!-- Self-contained single-file WinForms release with full IL trimming on framework libraries (product assembly rooted) and selective R2R on hot startup assemblies. -->
+    <!-- Self-contained single-file WinForms release with full IL trimming on framework libraries (product assembly rooted) and selective R2R on System.Private.CoreLib, AGDNS, System.Text.Json, and System.Console (A5 startup benchmark, see docs/v1.2.5/DECISIONS.md). -->
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
     <PublishTrimmed>true</PublishTrimmed>
     <TrimMode>full</TrimMode>

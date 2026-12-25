@@ -21,10 +21,10 @@ namespace AGDNS {
   void BuildChrome(){
    windowBar.BackColor=Theme.Bg;windowBar.TabStop=false;Controls.Add(windowBar);
    windowMark.TabStop=false;windowBar.Controls.Add(windowMark);
-   windowTitle.Text="AGDNS";windowTitle.Font=Theme.F(8.75f,true);windowTitle.ForeColor=Theme.HeaderBrand;
+   windowTitle.Text="AGDNS";windowTitle.Font=Theme.F(Theme.LinkTitlePt,true);windowTitle.ForeColor=Theme.HeaderBrand;
    windowTitle.Padding=Padding.Empty;windowTitle.Margin=Padding.Empty;
    windowTitle.TextAlign=ContentAlignment.MiddleLeft;windowTitle.BackColor=Theme.Bg;windowTitle.UseMnemonic=false;windowBar.Controls.Add(windowTitle);
-   windowVersion.Text=AppInfo.Version;windowVersion.Visible=true;windowVersion.Font=Theme.F(7.75f);windowVersion.ForeColor=Theme.HeaderVersion;
+   windowVersion.Text=AppInfo.Version;windowVersion.Visible=true;windowVersion.Font=Theme.FontMeta();windowVersion.ForeColor=Theme.HeaderVersion;
    windowVersion.Padding=Padding.Empty;windowVersion.Margin=Padding.Empty;
    windowVersion.TextAlign=ContentAlignment.MiddleLeft;windowVersion.BackColor=Theme.Bg;windowVersion.UseMnemonic=false;windowBar.Controls.Add(windowVersion);
    windowBar.Controls.Add(windowMinimize);windowBar.Controls.Add(windowClose);

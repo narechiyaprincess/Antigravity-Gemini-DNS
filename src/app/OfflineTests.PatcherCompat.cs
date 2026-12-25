@@ -3,48 +3,14 @@ using System.Security.Cryptography;
 using System.Text;
 
 namespace AGDNS {
- // O7-02: signed patcher compatibility metadata (isolated verifier, DEV test root generated per run).
+ // O7-06 lab prototype (TESTS-only): declarative exact-compatibility records bound to one synthetic
+ // artifact + the single test adapter. The dead production CompatMetadataVerifier (O7-02) was removed
+ // in 1.2.5 T8; see docs/v1.2.5/DECISIONS.md.
  public static partial class OfflineTests {
   static void RunPatcherCompatTests() {
    var now = new DateTimeOffset(2026, 12, 11, 0, 0, 0, TimeSpan.Zero);
    using var rootKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
    string pub = Convert.ToBase64String(rootKey.ExportSubjectPublicKeyInfo());
-   var goodRoot = new CatalogRoot("compat-test-root", pub, new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero), new DateTimeOffset(2027, 6, 1, 0, 0, 0, TimeSpan.Zero), false);
-   var revokedRoot = new CatalogRoot("compat-revoked-root", pub, new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero), new DateTimeOffset(2027, 6, 1, 0, 0, 0, TimeSpan.Zero), true);
-   string payload = PolicyJson.Write(new[] { new CompatEntry("cli-agy", "compatible", "OK"), new CompatEntry("ide", "unknown", "NO_RULE") });
-   CompatDocument Mk(long seq, DateTimeOffset exp, ECDsa signer, string keyId = "compat-test-root", string purpose = "patcher-compat", string body = null, int schema = 1) {
-    body = body ?? payload;
-    var manifest = new CompatManifest(schema, purpose, "stable", seq, keyId, "ECDSA-P256-SHA256-P1363",
-     new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero), exp, CompatMetadataVerifier.Hash(body), "test");
-    string sig = Convert.ToBase64String(signer.SignData(CompatMetadataVerifier.SignedBytes(manifest), HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation));
-    return new CompatDocument(manifest, body, sig);
-   }
-   var verifier = new CompatMetadataVerifier(new[] { goodRoot }, "stable");
-   var doc = Mk(5, new DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.Zero), rootKey);
-   Check(verifier.Verify(doc, now, 4).Length == 2 && verifier.AllowsNewAdmission(doc, now, 4, "cli-agy", out string admReason) && admReason == "",
-    "O7-02: signed compat metadata verifies and admits a compatible target");
-   Check(!verifier.AllowsNewAdmission(doc, now, 4, "ide", out string unkReason) && unkReason == "NO_RULE",
-    "O7-02: unknown-status entry does not admit and carries its reason code");
-   string CodeOf(Action a) { try { a(); return "NO_THROW"; } catch (FormatException e) { return e.Message; } }
-   Check(CodeOf(() => verifier.Verify(doc, now, 5)) == "COMPAT_REPLAY", "O7-02: replayed sequence is refused");
-   Check(CodeOf(() => verifier.Verify(Mk(6, new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero), rootKey), now, 4)) == "COMPAT_EXPIRY_OR_CLOCK", "O7-02: expired metadata is refused");
-   Check(CodeOf(() => verifier.Verify(Mk(6, new DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.Zero), rootKey, purpose: "scenario-catalog"), now, 4)) == "COMPAT_SCHEMA_PURPOSE_CHANNEL", "O7-02: wrong key purpose (scenario catalog key) is refused");
-   Check(CodeOf(() => verifier.Verify(Mk(6, new DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.Zero), rootKey, schema: 2), now, 4)) == "COMPAT_SCHEMA_PURPOSE_CHANNEL", "O7-02: unsupported schema version is refused");
-   using var forgedKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-   Check(CodeOf(() => verifier.Verify(Mk(6, new DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.Zero), forgedKey), now, 4)) == "COMPAT_SIGNATURE", "O7-02: signature from an unpinned key is refused");
-   var tampered = doc with { Payload = payload.Replace("compatible", "incompatible") };
-   Check(CodeOf(() => verifier.Verify(tampered, now, 4)) == "COMPAT_HASH", "O7-02: tampered payload fails the digest");
-   string pathPayload = "[{\"TargetId\":\"cli-agy\",\"Status\":\"compatible\",\"ReasonCode\":\"OK\",\"Path\":\"C:\\\\evil\\\\script.exe\"}]";
-   string pathCode = CodeOf(() => verifier.Verify(Mk(6, new DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.Zero), rootKey, body: pathPayload), now, 4));
-   Check(pathCode.StartsWith("COMPAT_PAYLOAD"), "O7-02: payload carrying paths/scripts is refused as non-compat data (got=" + pathCode + ")");
-   var revokedVerifier = new CompatMetadataVerifier(new[] { revokedRoot }, "stable");
-   var revokedDoc = Mk(6, new DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.Zero), rootKey, keyId: "compat-revoked-root");
-   Check(CodeOf(() => revokedVerifier.Verify(revokedDoc, now, 4)) == "COMPAT_UNKNOWN_OR_REVOKED_KEY" && !revokedVerifier.AllowsNewAdmission(revokedDoc, now, 4, "cli-agy", out _),
-    "O7-02: revoked metadata root blocks new admission (verified restore is vault-side and unaffected)");
-   var parsed = CompatMetadataVerifier.Parse(Encoding.UTF8.GetBytes(PolicyJson.Write(doc)));
-   Check(verifier.Verify(parsed, now, 4).Length == 2, "O7-02: document round-trips through the bounded parser");
-
-   // O7-06: declarative exact-compat record bound to one synthetic artifact + the single test adapter.
    {
     byte[] artifact = Encoding.UTF8.GetBytes("synthetic-exact-artifact-v1");
     string artSha = Convert.ToHexString(SHA256.HashData(artifact));

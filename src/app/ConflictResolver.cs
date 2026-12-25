@@ -140,7 +140,7 @@ namespace AGDNS {
   public bool HasAnyActionable=>Items.Any(i=>i.Severity!=ConflictSeverity.Info);
   public bool HasBlocking=>Items.Any(i=>i.Severity==ConflictSeverity.Blocking||i.Severity==ConflictSeverity.HardPolicy);
   public bool HasGpoBlock=>Items.Any(i=>i.Source=="GroupPolicy"||i.Id=="nrpt-gpo");
-  public bool HasAltHostsCandidate=>HasGpoBlock||Items.Any(i=>i.SuggestAltHosts);
+  public bool HasAltHostsCandidate=>!HasGpoBlock&&Items.Any(i=>i.SuggestAltHosts);
   public bool CanResolveStale=>Items.Any(i=>i.Severity==ConflictSeverity.AutoSafe);
   public bool CanResolveNrpt=>Items.Any(i=>i.Layer==ConflictLayer.Nrpt&&i.RequiresConsent);
   public bool CanResolveHosts=>Items.Any(i=>i.Layer==ConflictLayer.Hosts&&i.Severity==ConflictSeverity.Blocking);
@@ -288,8 +288,8 @@ namespace AGDNS {
      Id="nrpt-gpo",Layer=ConflictLayer.Nrpt,Severity=ConflictSeverity.HardPolicy,Source="GroupPolicy",
      Title=T("Политика Windows (NRPT GPO)","Windows Group Policy (NRPT)"),
      Detail=string.Join(", ",gpoTargets),
-     ActionHint=T("Групповая политика сильнее локального NRPT; используйте запасной режим hosts или измените GPO.","Group Policy overrides local NRPT; use Scoped Alternative hosts mode or update GPO."),
-     SuggestAltHosts=true,
+     ActionHint=T("Обратитесь к администратору групповой политики Windows.","Contact the Windows Group Policy administrator."),
+     SuggestAltHosts=false,
      AffectedTargets=gpoTargets
     });
    }
@@ -512,7 +512,7 @@ namespace AGDNS {
     ResolveZapret=report.CanResolveZapret,
     CleanDeadProxy=cleanDeadProxy,
     CleanIdeProxy=cleanIdeProxy,
-    EnableAltHosts=report.HasGpoBlock&&!report.CanResolveHosts,
+    EnableAltHosts=false,
     PermanentCleanup=onlyDeadAgUnlockerLeftover||onlyDeadLocalProxy
    };
    return plan;
@@ -527,7 +527,7 @@ namespace AGDNS {
     HasUserBackup=HasUserBackup()
    };
    ParseEngineStatus(input,statusJson);
-   await Task.Run(()=>{
+   await Task.Run(async ()=>{
     ct.ThrowIfCancellationRequested();
     try{input.Port53Holders=LocalPort53.Find(53,out _);}catch{}
     input.AgDnsProcessRunning=HasRunningProcess("ag_dns")||HasRunningProcess("ag_unlocker");
@@ -540,13 +540,17 @@ namespace AGDNS {
    var zapretIps=new List<string>(input.Servers??Array.Empty<string>());
    if(input.BridgeActive||input.AltHostsActive){
     foreach(string probeHost in ProfileCatalog.BuiltIn.Targets.Append("cloudcode-pa.googleapis.com").Distinct(StringComparer.OrdinalIgnoreCase)){
+     ct.ThrowIfCancellationRequested();
      try{
-      foreach(var addr in Dns.GetHostAddresses(probeHost)){
+      using var dnsCts=CancellationTokenSource.CreateLinkedTokenSource(ct);
+      dnsCts.CancelAfter(TimeSpan.FromSeconds(2));
+      var addrs=await Dns.GetHostAddressesAsync(probeHost,dnsCts.Token).ConfigureAwait(false);
+      foreach(var addr in addrs){
        if(addr.AddressFamily!=AddressFamily.InterNetwork)continue;
        string ip=addr.ToString();
        if(AddressPolicy.ProtectedDestination(ip)&&!Wire.IsDirectGoogleIpv4(ip)&&!zapretIps.Contains(ip,StringComparer.Ordinal))zapretIps.Add(ip);
       }
-     }catch{}
+     }catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}catch{}
     }
    }
    input.Zapret=InspectZapret(zapretIps.ToArray(),input.Template,input.Targets);
@@ -1310,7 +1314,13 @@ namespace AGDNS {
     if(TryParseLoopbackEndpoints(val).Length==0)continue;
     IdeBackupEntry addedEntry=null;
     try{
-     string raw=File.ReadAllText(path,Encoding.UTF8);
+     PatcherNativeIo.VerifyNoReparseInPath(path,allowMissingTail:false);
+     string raw;
+     using(var fs=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)){
+      if(fs.Length>256*1024){failed=true;continue;}
+      using var sr=new StreamReader(fs,Encoding.UTF8);
+      raw=sr.ReadToEnd();
+     }
      var map=ParseJsonObjectMap(raw);
      if(map==null||!map.TryGetValue(keyName,out var existing))continue;
      string origJsonValue=existing.GetRawText();
@@ -2387,9 +2397,14 @@ namespace AGDNS {
    }
    var effectiveServers=new List<string>(servers??Array.Empty<string>());
    if(verifierOverride==null){
+    var dnsBudget=System.Diagnostics.Stopwatch.StartNew();
+    const int overallBudgetMs=4000;
     foreach(string probeHost in ProfileCatalog.BuiltIn.Targets.Append("cloudcode-pa.googleapis.com").Distinct(StringComparer.OrdinalIgnoreCase)){
+     int remainingMs=overallBudgetMs-(int)dnsBudget.ElapsedMilliseconds;
+     if(remainingMs<=0)break;
      try{
-      foreach(var addr in Dns.GetHostAddresses(probeHost)){
+      using var dnsCts=new CancellationTokenSource(Math.Min(2000,remainingMs));
+      foreach(var addr in Dns.GetHostAddressesAsync(probeHost,dnsCts.Token).GetAwaiter().GetResult()){
        if(addr.AddressFamily!=AddressFamily.InterNetwork)continue;
        string ip=addr.ToString();
        if(AddressPolicy.ProtectedDestination(ip)&&!Wire.IsDirectGoogleIpv4(ip)&&!effectiveServers.Contains(ip,StringComparer.Ordinal))effectiveServers.Add(ip);

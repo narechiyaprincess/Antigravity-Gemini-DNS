@@ -120,4 +120,4 @@ foreach($t in $targets){
  "removed $t"
 }
 ''
-'Done. Next: verify release gate and docs\RELEASING.md checklist before tagging.'
+'Done. Next: verify release gate and docs\RELEASE_SIGNING_GUIDE.md checklist before tagging.'

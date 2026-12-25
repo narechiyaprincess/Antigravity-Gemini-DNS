@@ -17,44 +17,63 @@ namespace AGDNS {
   // act: 0 = off (grey) .. 1 = on (colour). orbit >= 0: angle of the satellite that runs along the orbit while an operation is in progress.
   // px: the size the mark is finally shown at (a supersampled render draws at s = px * factor); stroke weights follow px so small icons stay legible.
   public static void DrawLogo(Graphics g,float x,float y,float s,float act,float orbit,float px=0,bool tileVisible=true){
-   if(s<=0)return;if(px<=0)px=s;
-   var saved=g.Save();g.SmoothingMode=SmoothingMode.AntiAlias;g.PixelOffsetMode=PixelOffsetMode.HighQuality;
-   act=Math.Clamp(act,0f,1f);
-   var tile=new RectangleF(x+s*.03f,y+s*.03f,s*.94f,s*.94f);
-   if(tileVisible)using(var path=Theme.Round(tile,s*.206f))
-   using(var fill=new LinearGradientBrush(tile,Color.FromArgb(36,41,66),Color.FromArgb(8,9,15),90f)){
-    g.FillPath(fill,path);using(var pen=new Pen(Color.FromArgb(55,68,79),Math.Max(.6f,s/256)))g.DrawPath(pen,path);
-   }
-   // Exact polygon geometry from the visual-brand SVG, in its 224-unit construction space.
-   g.TranslateTransform(x+s/2,y+s/2);g.ScaleTransform(s*.8f/256,s*.8f/256);g.TranslateTransform(-112,-100);
-   bool micro=px<=20;
-   using(var mark=new GraphicsPath()){
-    mark.AddPolygon(micro?new[]{new PointF(92,22),new PointF(116,22),new PointF(56,178),new PointF(34,178)}:new[]{new PointF(96,22),new PointF(108,22),new PointF(52,178),new PointF(38,178)});
-    mark.AddPolygon(micro?new[]{new PointF(104,22),new PointF(132,22),new PointF(194,178),new PointF(150,178)}:new[]{new PointF(102,22),new PointF(122,22),new PointF(184,178),new PointF(158,178)});
-    using(var ring=new GraphicsPath()){
-     ring.AddEllipse(-92,-34,184,68);
-     using(var matrix=new Matrix()){matrix.Rotate(16);matrix.Translate(112,112,MatrixOrder.Append);ring.Transform(matrix);}
-     using(var gradient=new LinearGradientBrush(new PointF(23.56f,86.64f),new PointF(200.44f,137.36f),Theme.Mix(Color.FromArgb(112,120,140),Color.FromArgb(84,152,255),act),Theme.Mix(Color.FromArgb(144,149,160),Theme.Orange,act)))
-     using(var pen=new Pen(gradient,13)){
-      if(!micro){
-       var clip=g.Save();using(var exclusion=(GraphicsPath)mark.Clone())using(var gap=new Pen(Color.Black,8)){exclusion.Widen(gap);g.SetClip(exclusion,CombineMode.Exclude);g.DrawPath(pen,ring);}g.Restore(clip);
-      }
-      using(var ink=new SolidBrush(Theme.Mix(Color.FromArgb(168,174,188),Color.White,act)))g.FillPath(ink,mark);
-      if(micro){using(var ink=new SolidBrush(Theme.Mix(Color.FromArgb(168,174,188),Color.White,act)))g.FillRectangle(ink,66,110,86,13);}
-      else{
-       // Front half, including the dark separation around the interwoven orbit.
-       var front=g.Save();g.TranslateTransform(112,112);g.RotateTransform(16);
-       using(var gap=new Pen(Theme.Bg,21))g.DrawArc(gap,-92,-34,184,68,0,180);
-       g.Restore(front);
-       using(var arc=new GraphicsPath()){
-        arc.AddArc(-92,-34,184,68,0,180);using(var matrix=new Matrix()){matrix.Rotate(16);matrix.Translate(112,112,MatrixOrder.Append);arc.Transform(matrix);}g.DrawPath(pen,arc);
+   if(g==null||!float.IsFinite(x)||!float.IsFinite(y)||!float.IsFinite(s)||s<=0)return;
+   if(!float.IsFinite(px)||px<=0)px=s;
+   act=!float.IsFinite(act)?0f:Math.Clamp(act,0f,1f);
+   if(!float.IsFinite(orbit))orbit=-1f;
+   GraphicsState saved;
+   try{saved=g.Save();}catch(Exception ex) when(ex is ArgumentException||ex is ExternalException){return;}
+   try{
+    g.SmoothingMode=SmoothingMode.AntiAlias;g.PixelOffsetMode=PixelOffsetMode.HighQuality;
+    var tile=new RectangleF(x+s*.03f,y+s*.03f,s*.94f,s*.94f);
+    if(tileVisible&&tile.Width>0&&tile.Height>0)using(var path=Theme.Round(tile,s*.206f))
+    using(var fill=new LinearGradientBrush(tile,Color.FromArgb(36,41,66),Color.FromArgb(8,9,15),90f)){
+     g.FillPath(fill,path);using(var pen=new Pen(Color.FromArgb(55,68,79),Math.Max(.6f,s/256)))g.DrawPath(pen,path);
+    }
+    // Exact polygon geometry from the visual-brand SVG, in its 224-unit construction space.
+    g.TranslateTransform(x+s/2,y+s/2);g.ScaleTransform(s*.8f/256,s*.8f/256);g.TranslateTransform(-112,-100);
+    bool micro=px<=20;
+    using(var mark=new GraphicsPath()){
+     mark.AddPolygon(micro?new[]{new PointF(92,22),new PointF(116,22),new PointF(56,178),new PointF(34,178)}:new[]{new PointF(96,22),new PointF(108,22),new PointF(52,178),new PointF(38,178)});
+     mark.AddPolygon(micro?new[]{new PointF(104,22),new PointF(132,22),new PointF(194,178),new PointF(150,178)}:new[]{new PointF(102,22),new PointF(122,22),new PointF(184,178),new PointF(158,178)});
+     using(var ring=new GraphicsPath()){
+      ring.AddEllipse(-92,-34,184,68);
+      using(var matrix=new Matrix()){matrix.Rotate(16);matrix.Translate(112,112,MatrixOrder.Append);ring.Transform(matrix);}
+      using(var gradient=new LinearGradientBrush(new PointF(23.56f,86.64f),new PointF(200.44f,137.36f),Theme.Mix(Color.FromArgb(112,120,140),Color.FromArgb(84,152,255),act),Theme.Mix(Color.FromArgb(144,149,160),Theme.Orange,act)))
+      using(var pen=new Pen(gradient,13)){
+       if(!micro){
+        GraphicsState clip=null;
+        try{
+         clip=g.Save();
+         using(var exclusion=(GraphicsPath)mark.Clone())
+         using(var gap=new Pen(Color.Black,8)){exclusion.Widen(gap);g.SetClip(exclusion,CombineMode.Exclude);g.DrawPath(pen,ring);}
+        }catch(Exception ex) when(ex is ArgumentException||ex is ExternalException){
+         try{if(clip!=null)g.Restore(clip);clip=null;}catch{}
+         try{g.DrawPath(pen,ring);}catch(Exception ex2) when(ex2 is ArgumentException||ex2 is ExternalException){}
+        }finally{
+         if(clip!=null)try{g.Restore(clip);}catch{}
+        }
        }
-       if(orbit>=0){double a=orbit;float ox=(float)(92*Math.Cos(a)),oy=(float)(34*Math.Sin(a));var moving=g.Save();g.TranslateTransform(112,112);g.RotateTransform(16);using(var dot=new SolidBrush(Theme.Orange))g.FillEllipse(dot,ox-7,oy-7,14,14);g.Restore(moving);}
+       using(var ink=new SolidBrush(Theme.Mix(Color.FromArgb(168,174,188),Color.White,act)))g.FillPath(ink,mark);
+       if(micro){using(var ink=new SolidBrush(Theme.Mix(Color.FromArgb(168,174,188),Color.White,act)))g.FillRectangle(ink,66,110,86,13);}
+       else{
+        // Front half, including the dark separation around the interwoven orbit.
+        var front=g.Save();
+        try{g.TranslateTransform(112,112);g.RotateTransform(16);using(var gap=new Pen(Theme.Bg,21))g.DrawArc(gap,-92,-34,184,68,0,180);}
+        finally{try{g.Restore(front);}catch{}}
+        using(var arc=new GraphicsPath()){
+         arc.AddArc(-92,-34,184,68,0,180);using(var matrix=new Matrix()){matrix.Rotate(16);matrix.Translate(112,112,MatrixOrder.Append);arc.Transform(matrix);}g.DrawPath(pen,arc);
+        }
+        if(orbit>=0){double a=orbit;float ox=(float)(92*Math.Cos(a)),oy=(float)(34*Math.Sin(a));var moving=g.Save();try{g.TranslateTransform(112,112);g.RotateTransform(16);using(var dot=new SolidBrush(Theme.Orange))g.FillEllipse(dot,ox-7,oy-7,14,14);}finally{try{g.Restore(moving);}catch{}}}
+       }
       }
      }
     }
+   }catch(Exception ex) when(ex is ArgumentException||ex is ExternalException){
+    // Transient GDI+ failure during RDP/Secure Desktop transitions; skip frame cleanly.
+   }finally{
+    try{g.Restore(saved);}catch{}
    }
-   g.Restore(saved);
   }
 
   // The Telegram mark for the contact rows: a blue disc with the white paper plane.
@@ -73,14 +92,26 @@ namespace AGDNS {
   // Small sizes are drawn four times larger and reduced with a bicubic filter: thin strokes and the round ends come out clean instead of stair-stepped.
   public static Bitmap Render(int size,bool active)=>Render(size,active?1f:0f,-1f);
   public static Bitmap Render(int size,float act,float orbit){
+   if(size<=0)size=1;
+   act=!float.IsFinite(act)?0f:Math.Clamp(act,0f,1f);
+   if(!float.IsFinite(orbit))orbit=-1f;
    int f=size<=64?4:size<=160?2:1;
-   var b=new Bitmap(size,size,PixelFormat.Format32bppArgb);
-   using(var big=new Bitmap(size*f,size*f,PixelFormat.Format32bppPArgb)){
-    using(var g=Graphics.FromImage(big)){g.Clear(Color.Transparent);DrawLogo(g,0,0,size*f,act,orbit,size);}
-    using(var g=Graphics.FromImage(b)){g.Clear(Color.Transparent);g.InterpolationMode=InterpolationMode.HighQualityBicubic;g.PixelOffsetMode=PixelOffsetMode.HighQuality;g.CompositingQuality=CompositingQuality.HighQuality;
-     using(var ia=new ImageAttributes()){ia.SetWrapMode(WrapMode.TileFlipXY);g.DrawImage(big,new Rectangle(0,0,size,size),0,0,big.Width,big.Height,GraphicsUnit.Pixel,ia);}}
+   Bitmap b=null;
+   try{
+    b=new Bitmap(size,size,PixelFormat.Format32bppArgb);
+    using(var big=new Bitmap(size*f,size*f,PixelFormat.Format32bppPArgb)){
+     using(var g=Graphics.FromImage(big)){g.Clear(Color.Transparent);DrawLogo(g,0,0,size*f,act,orbit,size);}
+     using(var g=Graphics.FromImage(b)){g.Clear(Color.Transparent);g.InterpolationMode=InterpolationMode.HighQualityBicubic;g.PixelOffsetMode=PixelOffsetMode.HighQuality;g.CompositingQuality=CompositingQuality.HighQuality;
+      using(var ia=new ImageAttributes()){ia.SetWrapMode(WrapMode.TileFlipXY);g.DrawImage(big,new Rectangle(0,0,size,size),0,0,big.Width,big.Height,GraphicsUnit.Pixel,ia);}}
+    }
+    return b;
+   }catch(Exception ex) when(ex is ArgumentException||ex is ExternalException){
+    try{b?.Dispose();}catch{}
+    return new Bitmap(Math.Max(1,size),Math.Max(1,size),PixelFormat.Format32bppArgb);
+   }catch{
+    try{b?.Dispose();}catch{}
+    throw;
    }
-   return b;
   }
   public static Icon ToIcon(int size,bool active){
    using(var b=Render(size,active)){IntPtr h=b.GetHicon();try{return (Icon)Icon.FromHandle(h).Clone();}finally{DestroyIcon(h);}}
@@ -131,7 +162,13 @@ namespace AGDNS {
   };
   [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public LogoBadge Badge{get=>badge;set{if(badge!=value){bool fromNone=badge==LogoBadge.None;badge=value;if(value!=LogoBadge.None)badgeFillA.To(BadgeFillOf(value),fromNone);if(value!=LogoBadge.None&&RingPulseAllowed()){ringPulse.To(0f,true);ringPulse.To(1f);}Invalidate();}}}
   // O7-03 one-shot light pass inside the ring: full mode only, visible window, not on battery, animations on.
-  bool RingPulseAllowed()=>Motion.Enabled&&Visible&&FindForm()?.WindowState!=FormWindowState.Minimized&&System.Windows.Forms.SystemInformation.PowerStatus.PowerLineStatus!=PowerLineStatus.Offline;
+  partial void OverridePulsePowerForTests(ref PowerLineStatus power);
+  bool RingPulseAllowed(){
+   if(!Motion.Enabled||!Visible||FindForm()?.WindowState==FormWindowState.Minimized)return false;
+   var power=SystemInformation.PowerStatus.PowerLineStatus;
+   OverridePulsePowerForTests(ref power);
+   return power!=PowerLineStatus.Offline;
+  }
 
   public LogoBox(){act=new Anim(this,0f,Theme.StatusMs);badgeFillA=new ColorAnim(this,Theme.Raised,Theme.StatusMs);ringPulse=new Anim(this,0f,800);}
   protected override void Dispose(bool disposing){if(disposing){cachedBmp?.Dispose();cachedBmp=null;}base.Dispose(disposing);}

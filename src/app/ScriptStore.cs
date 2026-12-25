@@ -218,7 +218,7 @@ namespace AGDNS {
      if(exeSource==null){
       string imgPath=ImagePath();
       if(string.IsNullOrEmpty(imgPath))throw new IOException("SCRIPT_TAMPERED: cannot determine kernel image path of the running executable; nothing was staged.");
-      CheckRunningImage(exeBytes,imgPath,p.ExeSha256);
+      CheckRunningImageHash(p.ExeSha256,imgPath);
      }
     }
     p.Directory=Path.Combine(root,key.Substring(0,16).ToLowerInvariant());

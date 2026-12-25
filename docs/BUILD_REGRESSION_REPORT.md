@@ -1,6 +1,6 @@
 # Build Regression & Validation Report — AGDNS 1.2.1 (`AGDNS-121-BUILD-OPT-001`)
 
-> **Статус:** исторический отчёт проверки сборки этапа оптимизации `1.2.1` (`19,291,028 B`, `SHA-256: 78FFD228...`, до последующих правок рабочего дерева и смены шрифта на `Segoe UI`). Не заменяет актуальную верификацию текущего рабочего дерева ([v1.2.2/AUDIT_AND_BASELINE.md](v1.2.2/AUDIT_AND_BASELINE.md)) и нативную приёмку `1.2.2`.
+> **Статус:** исторический отчёт проверки сборки этапа оптимизации `1.2.1` (`19,291,028 B`, `SHA-256: 78FFD228...`, до последующих правок рабочего дерева и смены шрифта на `Segoe UI`). Не заменяет актуальную верификацию текущего рабочего дерева ([v1.2.2/AUDIT_AND_BASELINE.md](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/blob/master/docs/v1.2.2/AUDIT_AND_BASELINE.md)) и нативную приёмку `1.2.2`.
 
 ## 1. Zero-Regression Guarantee Summary
 

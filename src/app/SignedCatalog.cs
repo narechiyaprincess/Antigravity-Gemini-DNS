@@ -62,11 +62,15 @@ namespace AGDNS {
   }
   public string StatePath=>statePath;
   static byte[] ReadBounded(string path,int maximum) {
-   using var f=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete);
+   string full=Path.GetFullPath(path);
+   PatcherNativeIo.VerifyNoReparseInPath(full,allowMissingTail:false);
+   using var f=new FileStream(full,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete);
    if(f.Length>maximum)throw new FormatException("CATALOG_SIZE");byte[] bytes=new byte[(int)f.Length];f.ReadExactly(bytes);return bytes;
   }
   public static SignedCatalogDocument ReadLocal(string path)=>CatalogVerifier.Parse(ReadBounded(path,CatalogVerifier.MaximumDocumentBytes));
   CatalogSnapshot Load() {
+   PatcherNativeIo.VerifyNoReparseInPath(directory,allowMissingTail:true);
+   PatcherNativeIo.VerifyNoReparseInPath(statePath,allowMissingTail:true);
    if(!File.Exists(statePath))return new CatalogSnapshot(1,0,DateTimeOffset.MinValue,null,null);
    var s=PolicyJson.Read<CatalogSnapshot>(new UTF8Encoding(false,true).GetString(ReadBounded(statePath,2*CatalogVerifier.MaximumDocumentBytes+4096)));
    if(s.Schema!=1||s.HighWater<0||s.Current!=null&&(s.Current.Manifest==null||s.Current.Manifest.Sequence>s.HighWater)||s.LastKnownGood!=null&&(s.LastKnownGood.Manifest==null||s.LastKnownGood.Manifest.Sequence>s.HighWater))throw new FormatException("CATALOG_STATE_INVALID");
@@ -84,8 +88,12 @@ namespace AGDNS {
   }
   public CatalogSelection Install(SignedCatalogDocument document,DateTimeOffset now,Func<ScenarioPack,bool> dryRun,Func<ScenarioPack,bool> health,Action<string> checkpoint=null) {
    if(dryRun==null||health==null)throw new ArgumentNullException("Explicit policy dry-run and data health checks required");
+   PatcherNativeIo.VerifyNoReparseInPath(directory,allowMissingTail:true);
    Directory.CreateDirectory(directory);
-   using var exclusive=new FileStream(Path.Combine(directory,"catalog.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
+   PatcherNativeIo.VerifyNoReparseInPath(directory,allowMissingTail:false);
+   string lockPath=Path.Combine(directory,"catalog.lock");
+   PatcherNativeIo.VerifyNoReparseInPath(lockPath,allowMissingTail:true);
+   using var exclusive=new FileStream(lockPath,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
    var before=Load();if(now<before.LastAcceptedUtc)throw new FormatException("CATALOG_CLOCK_ROLLBACK");
    var pack=verifier.Verify(document,now);
    if(document.Manifest.Sequence<=before.HighWater)throw new FormatException("CATALOG_ROLLBACK");
@@ -105,18 +113,30 @@ namespace AGDNS {
    return new(pack,"CURRENT","SIGNED_DATA_ONLY_NO_TRUST_GRANT",next.HighWater);
   }
   public CatalogSelection Rollback(DateTimeOffset now) {
-   Directory.CreateDirectory(directory);using var exclusive=new FileStream(Path.Combine(directory,"catalog.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
+   PatcherNativeIo.VerifyNoReparseInPath(directory,allowMissingTail:true);
+   Directory.CreateDirectory(directory);
+   PatcherNativeIo.VerifyNoReparseInPath(directory,allowMissingTail:false);
+   string lockPath=Path.Combine(directory,"catalog.lock");
+   PatcherNativeIo.VerifyNoReparseInPath(lockPath,allowMissingTail:true);
+   using var exclusive=new FileStream(lockPath,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
    var s=Load();if(now<s.LastAcceptedUtc||s.LastKnownGood==null)throw new FormatException("CATALOG_NO_ROLLBACK");
    var pack=verifier.Verify(s.LastKnownGood,now);
    Save(s with{Current=s.LastKnownGood,LastAcceptedUtc=now,PendingHealth=false},null);
    return new(pack,"LKG","KNOWN_GOOD_ROLLBACK_HIGH_WATER_RETAINED",s.HighWater);
   }
   void Save(CatalogSnapshot snapshot,Action<string> checkpoint) {
+   PatcherNativeIo.VerifyNoReparseInPath(directory,allowMissingTail:false);
+   PatcherNativeIo.VerifyNoReparseInPath(statePath,allowMissingTail:true);
    byte[] bytes=Encoding.UTF8.GetBytes(PolicyJson.Write(snapshot));string temp=Path.Combine(directory,"catalog-"+Guid.NewGuid().ToString("N")+".pending");
-   using(var f=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None)){f.Write(bytes);f.Flush(true);}
-   // A killed process may leave .pending data; startup never consumes it. Keep failed preimages for diagnosis.
-   checkpoint?.Invoke("flushed");
-   if(File.Exists(statePath))File.Replace(temp,statePath,null);else File.Move(temp,statePath);
+   try {
+    using(var f=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None)){f.Write(bytes);f.Flush(true);}
+    checkpoint?.Invoke("flushed");
+    PatcherNativeIo.VerifyNoReparseInPath(statePath,allowMissingTail:true);
+    if(File.Exists(statePath))File.Replace(temp,statePath,null);else File.Move(temp,statePath);
+   } catch {
+    try{if(File.Exists(temp))File.Delete(temp);}catch{}
+    throw;
+   }
   }
  }
 }

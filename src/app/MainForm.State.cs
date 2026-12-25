@@ -22,7 +22,7 @@ namespace AGDNS {
   // bridge path makes no client observation; DNS/TLS layers never claim AppResponseObserved.
   internal StateSnapshot CaptureStateSnapshot(){
    var ctx=CaptureSnapshotContext();
-   VerificationState layerState=HasFreshBridgeCheck||ServiceReady?VerificationState.Verified
+   VerificationState layerState=BridgeVerified?VerificationState.Verified
     :(Checking||healthRunning)?VerificationState.Running
     :evidenceUncertain?VerificationState.Unknown:VerificationState.NotRun;
    var layers=new[]{new LayerVerification("dns",layerState,"",null,DateTimeOffset.UtcNow),new LayerVerification("tls",layerState,"",null,DateTimeOffset.UtcNow)};
@@ -42,16 +42,16 @@ namespace AGDNS {
    checksPassed=DiagnosisPassed(output);networkEvidenceUtc=DateTime.UtcNow;evidenceUncertain=!checksPassed;
   }
   async Task Run(string action){
-   currentCts?.Cancel();currentCts?.Dispose();currentCts=CancellationTokenSource.CreateLinkedTokenSource(lifeCts.Token);var token=currentCts.Token;SetBusy(true);
+   currentCts?.Cancel();currentCts?.Dispose();currentCts=CancellationTokenSource.CreateLinkedTokenSource(lifeCts.Token);var token=currentCts.Token;SetBusy(true);int serial=opSerial;
    try{
     var p=Current;var captured=CaptureDiagnosticContext();var result=await Program.Engine(action,false,false,p.Servers,p.Template,p.Custom?null:p.Name,token);
-    if(IsDisposed)return;
+    if(IsDisposed||serial!=opSerial)return;
     if(action=="diagnose"){Log("Диагностика:");LogBlock(result.Output);ApplyDiagnosticEvidence(result.Output,captured);lastDiagnosis=result;history.Append("diagnose",CodeOfOutput(result.Output),result.Code==0,p.Custom?"custom":p.Name);}
     // enable/restore already return post-operation status, avoiding a redundant engine start.
     var direct=StatusFromOperation(action,result.Code,result.Output);
     Present(direct??result.Output);
-   }catch(OperationCanceledException){if(!IsDisposed)Title(()=>L.T("Операция отменена"));}
-   finally{if(!IsDisposed)SetBusy(false);}
+   }catch(OperationCanceledException){if(!IsDisposed&&serial==opSerial)Title(()=>L.T("Операция отменена"));}
+   finally{if(!IsDisposed&&serial==opSerial)SetBusy(false);}
   }
   internal static string StatusFromOperation(string action,int code,string output){
    if(code!=0||string.IsNullOrWhiteSpace(output))return null;
@@ -81,10 +81,23 @@ namespace AGDNS {
     Detail(()=>L.T("Прошлый запуск прервался во время изменения DNS. Нажмите «Восстановить»."));
    }else Log("Прошлый сеанс завершился некорректно. По журналу мост активен; состояние будет проверено.");
   }
+  TaskCompletionSource<bool> statusRead;
+  int statusReadSerial;
   async Task RefreshStatus(bool conflictCheck=false){
-   if(busy||refreshing||exiting||IsDisposed||!readUi.CanReadStatus)return;
-   refreshing=true;int serial=opSerial;UpdateButtons();PerfLog.Mark("status begin");
+   if(busy||exiting||IsDisposed||!readUi.CanReadStatus)return;
+   int serial=opSerial;
+   while(refreshing){
+    // A read started before the mutation cannot supply its result. Serialize a fresh read behind it.
+    var inflight=statusRead;
+    if(inflight==null||statusReadSerial==serial)return;
+    await inflight.Task;
+    if(busy||exiting||IsDisposed||serial!=opSerial||!readUi.CanReadStatus)return;
+   }
+   var myRead=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+   statusRead=myRead;
+   statusReadSerial=serial;refreshing=true;
    try{
+    UpdateButtons();PerfLog.Mark("status begin");
     var p=Current;
     var r=await readUi.ReadStatusAsync(p.Servers,p.Template,p.Custom?null:p.Name,lifeCts.Token);
     if(!busy&&serial==opSerial&&!IsDisposed){
@@ -93,18 +106,24 @@ namespace AGDNS {
       string code=CodeOfOutput(r.Output);
       history.Append("conflict-check",string.IsNullOrEmpty(code)?"ENGINE_ERROR":CodeTable.TokenOf(code),r.Code==0&&known&&!HasBlockingPolicyConflict,p.Custom?"custom":p.Name);
      }
-     if(isActive&&!BridgeVerified&&!healthRunning&&!recoveryNeeded&&windowSession.Interactive&&healthSched!=null){
+     if(isActive&&!TransportConfirmed&&!healthRunning&&!recoveryNeeded&&windowSession.Interactive&&healthSched!=null){
       healthSched.Trigger(HealthTrigger.Manual);
       _=HealthTick();
      }
     }
    }catch(OperationCanceledException){}
    catch(Exception e){Log("Проверка состояния не удалась: "+e.Message);}
-   finally{refreshing=false;PerfLog.Mark("status end");if(!IsDisposed){if(!busy)checking=false;UpdateDetailsText();UpdateButtons();}}
+   finally{
+    refreshing=false;
+    myRead.TrySetResult(true);
+    if(ReferenceEquals(statusRead,myRead))statusRead=null;
+    PerfLog.Mark("status end");if(!IsDisposed){if(!busy&&serial==opSerial)checking=false;UpdateDetailsText();UpdateButtons();}
+   }
   }
   internal void ScheduleStatusResync(){
-   if(windowSession.Interactive&&IsHandleCreated&&!IsDisposed){
-    BeginInvoke(new Action(()=>{if(!IsDisposed&&!busy)_=RefreshStatus();}));
+   if(windowSession.Interactive&&!exiting&&IsHandleCreated&&!IsDisposed){
+    try{BeginInvoke(new Action(()=>{if(!exiting&&!IsDisposed&&!busy)_=RefreshStatus();}));}
+    catch(Exception ex)when(ex is InvalidOperationException||ex is ObjectDisposedException){}
    }
   }
   static string CodeOfOutput(string json){

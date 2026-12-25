@@ -4,6 +4,14 @@ param([Parameter(Mandatory=$true)][string]$ScratchPath,[string]$AppPath='')
 # status and the revision from two separate snapshots. These checks pin the count, not the wall time: everything here
 # runs in-process on the shared mock boundary, no exe, no socket, no Windows cmdlet, no journal outside the scratch.
 $ErrorActionPreference='Stop'
+# Direct-entrypoint F01 isolation guard (no-op re-init when already wrapped by run_engine_ps_tests.ps1).
+if(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'ISOLATION_FAIL: Engine.S3.Tests.ps1 must not run elevated (Administrator)'}
+if($PSVersionTable.PSEdition -ne 'Core'){$env:PSModulePath=[IO.Path]::Combine([Environment]::SystemDirectory,'WindowsPowerShell\v1.0\Modules')}
+Microsoft.PowerShell.Core\Import-Module -Name @('Microsoft.PowerShell.Management','Microsoft.PowerShell.Utility','Microsoft.PowerShell.Security') -ErrorAction Stop
+$global:PSModuleAutoLoadingPreference='None';$PSModuleAutoLoadingPreference='None'
+if(@(Microsoft.PowerShell.Core\Get-Module -ErrorAction SilentlyContinue | Where-Object {$_.Name -in @('NetSecurity','DnsClient','ScheduledTasks','NetAdapter','NetTCPIP','NetConnection','DnsServer') -or $_.Path -match '(?i)\\(?:NetSecurity|DnsClient|ScheduledTasks|NetAdapter|NetTCPIP|NetConnection|DnsServer)\\'}).Count -gt 0){throw 'ISOLATION_FAIL: forbidden network/task module already loaded'}
+if($null -eq (Microsoft.PowerShell.Core\Get-Command -Name 'Get-NetAdapter' -ErrorAction SilentlyContinue)){Set-Item -Path 'function:global:Get-NetAdapter' -Value ([scriptblock]::Create('[CmdletBinding()] param(); return @()'))}
+foreach($twName in 'Add-DnsClientNrptRule','Remove-DnsClientNrptRule','Set-DnsClientNrptRule','Get-DnsClientNrptRule','Get-DnsClientNrptPolicy','Add-DnsClientDohServerAddress','Remove-DnsClientDohServerAddress','Set-DnsClientDohServerAddress','Get-DnsClientDohServerAddress','Get-DnsClientServerAddress','Set-DnsClientServerAddress','Reset-DnsClientServerAddress','Clear-DnsClientCache','Set-DnsClientGlobalSetting','Set-NetIPInterface','Get-NetFirewallProfile','Get-NetFirewallRule','Get-NetFirewallApplicationFilter','Get-NetFirewallPortFilter','Get-NetFirewallSecurityFilter','Get-NetFirewallServiceFilter','Get-NetFirewallAddressFilter','New-NetFirewallRule','Remove-NetFirewallRule','Set-NetFirewallRule','Disable-NetFirewallRule','Enable-NetFirewallRule','Get-ScheduledTask','New-ScheduledTaskAction','New-ScheduledTaskTrigger','New-ScheduledTaskPrincipal','New-ScheduledTaskSettingsSet','Register-ScheduledTask','Unregister-ScheduledTask'){if($null -eq (Microsoft.PowerShell.Core\Get-Command -Name $twName -ErrorAction SilentlyContinue)){Set-Item -Path ('function:global:'+$twName) -Value ([scriptblock]::Create("[Console]::Error.WriteLine('TRIPWIRE $twName reached the host'); throw 'TRIPWIRE $twName reached the host'"))}}
 if(!$AppPath){$AppPath=Join-Path $PSScriptRoot '..\app'};$AppPath=(Resolve-Path $AppPath).Path
 . (Join-Path $AppPath 'Engine.ps1') -LibraryOnly
 $harness=Get-Content -LiteralPath (Join-Path $AppPath 'Engine.Tests.ps1') -Raw -Encoding UTF8
@@ -35,7 +43,7 @@ $applied=Enable-State $true $false
 Check (@($applied).Count -eq 1 -and $applied.State -eq 'DNS active') 'S3: connect returns exactly one status object'
 Check ($applied.ContextRevision -match '^[A-F0-9]{64}$') 'S3: connect returns the revision of its own verified snapshot'
 Check ($applied.ContextRevision -eq (Get-AssistedContext).Revision) 'S3: that revision is the independent assisted revision'
-Check ($script:FakeRules.Count -eq 2 -and $script:FakeDoh.Count -eq 2) 'S3: the bridge itself is unchanged (two rules, two DoH registrations)'
+Check ($script:FakeRules.Count -eq $script:CoreHosts.Count -and $script:FakeDoh.Count -eq 2) 'S3: the bridge itself is unchanged (one rule per core host, two DoH registrations)'
 
 # ==============================================================================
 # R03: a repeated connect (same profile, prepared window) costs one observation

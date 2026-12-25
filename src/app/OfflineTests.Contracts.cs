@@ -156,6 +156,8 @@ namespace AGDNS {
    }
    var c=ProfileCatalog.BuiltIn;var request=PolicyFixture();var plan=PolicyCompiler.Compile(request,PolicyNow);
    var distinctScopes=new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
+   var disabled=Program.TargetsOf(false,false,false,false,false);
+   Check(disabled.Length==0&&!Program.IsKnownScope(disabled)&&Program.ProbeHostsForTargets(disabled).Length==0,"Astra disabled mask=0 has no implicit probe scope");
    for(int mask=1;mask<32;mask++){
     bool core=(mask&1)!=0,ide=(mask&2)!=0,cli=(mask&4)!=0,gemini=(mask&8)!=0,browser=(mask&16)!=0;
     var expected=(core||ide||cli?c.Targets:Array.Empty<string>()).Concat(gemini?c.GeminiTargets:Array.Empty<string>())

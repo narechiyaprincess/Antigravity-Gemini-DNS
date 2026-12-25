@@ -1,14 +1,22 @@
 # Индекс документации AGDNS
 
 Единая точка навигации и реестр владельцев документации репозитория (SSOT).  
-Текущий релиз — **1.2.4.2** ([CHANGELOG.md](../CHANGELOG.md), [Заметки 1.2.4.2](v1.2.4/RELEASE_NOTES_1.2.4.2.md), [Релизы на GitHub](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases)). Локальные архивы и квитанции исторических кандидатов `1.2.2` разобраны в [исходной точке 1.3.0](v1.3.0/MASTER_SPECIFICATION.md#установленная-исходная-точка).
+[Стабильный выпуск 1.2.4.2](v1.2.4/RELEASE_NOTES_1.2.4.2.md) · [Публичные релизы](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases) · **1.2.5 (25.12.2026)** — финальные нативные проверки и приёмка фиксируются в [ACCEPTANCE.md](v1.2.5/ACCEPTANCE.md).
 
 > [!IMPORTANT]
 > Принцип единого источника истины (SSOT): каждая сущность (`QG-xx`, `F-xxx`, `R-xxx`, `EDD-xx`, `ADR-xxx`, `DEC-xxx`, `OVR-xx`, `IMP-xx`, `VS-xx`, `RB-xx`) имеет **одну каноническую запись**. Остальные документы ссылаются на неё по ID и относительной ссылке. Исторические отчёты явно помечены и не выдаются за текущее состояние.
 
 ---
 
-**Релизная ветка 1.2.4.x** · [Заметки 1.2.4.2](v1.2.4/RELEASE_NOTES_1.2.4.2.md) · [Заметки 1.2.4.1](v1.2.4/RELEASE_NOTES_1.2.4.1.md) · [Заметки 1.2.4](v1.2.4/RELEASE_NOTES_1.2.4.md) · [Обзор комплекта](v1.2.4/README.md) · [Автообновления и бета-канал](BETA_AND_UPDATES_GUIDE.md).
+**Пользователю** · [Установка и запуск](../README.md) · [Что включать в бета-функциях](BETA_AND_UPDATES_GUIDE.md) · [Изменения 1.2.5](v1.2.5/RELEASE_NOTES_1.2.5.md)
+
+**Разработчику** · [Архитектура](ARCHITECTURE.md) · [CLI](INTERFACES.md) · [Сборка](BUILD.md) · [Тесты](TESTING.md)
+
+**Проверка 1.2.5** · [Заметки выпуска 1.2.5](v1.2.5/RELEASE_NOTES_1.2.5.md) · [Решения](v1.2.5/DECISIONS.md) · [Приёмка](v1.2.5/ACCEPTANCE.md). Исторические промежуточные проходы: [Аудит R4](v1.2.5/opencode/AUDIT_R4.md), [Реестр 22.12](v1.2.5/review-2026-12-22/FINDINGS.md), [Полировка 22.12](v1.2.5/review-2026-12-22/POLISH.md). Очередь 1.3.0 приостановлена.
+
+**Архив ветки 1.2.4.x** · [Заметки 1.2.4.2](v1.2.4/RELEASE_NOTES_1.2.4.2.md) · [Заметки 1.2.4.1](v1.2.4/RELEASE_NOTES_1.2.4.1.md) · [Заметки 1.2.4](v1.2.4/RELEASE_NOTES_1.2.4.md) · [Обзор комплекта](v1.2.4/README.md).
+
+В 1.2.5 сохраняются пять вкладок, «Настройки → Бета-функции» и только стабильные обновления. См. [QG-03.1](PRODUCT_QUALITY_GUIDELINES.md).
 
 ## 1. Полная инвентаризация документации репозитория
 
@@ -16,18 +24,18 @@
 
 | Документ | Назначение | Владелец информации | Статус актуальности |
 |---|---|---|---|
-| [README.md](../README.md) / [README.en.md](../README.en.md) / [docs/EN/README.md](EN/README.md) | Публичный обзор, баннеры, установка, диагностика, патчер, Browser Inject, CLI (RU / EN) | Продукт / Релиз | Актуально для `1.2.4.2` |
-| [CHANGELOG.md](../CHANGELOG.md) | Публичная история изменений (`1.0.0`–`1.2.4.2`) | Релиз | Актуально до `1.2.4.2` |
+| [README.md](../README.md) / [README.en.md](../README.en.md) / [docs/EN/README.md](EN/README.md) | Публичный обзор, баннеры, установка, диагностика, патчер, Browser Inject, CLI (RU / EN) | Продукт / Релиз | Актуально для `1.2.5` |
+| [CHANGELOG.md](../CHANGELOG.md) | Публичная история изменений (`1.0.0`–`1.2.5`) | Релиз | Актуально до `1.2.5` |
 | [LICENSE](../LICENSE) | Лицензия проекта — **MIT License** | Юридический / Владелец | Актуально |
 | [SECURITY.md](../SECURITY.md) | Политика безопасности и раскрытия уязвимостей | Безопасность | Актуально |
-| [AGENTS.md](../AGENTS.md) | Инварианты и правила работы для AI-агентов и разработчиков | Инженерия | Актуально (подключены `INDEX.md`, `v1.2.4/`, `PRODUCT_QUALITY_GUIDELINES.md`, Visual Design Freeze) |
-| [PRODUCT_QUALITY_GUIDELINES.md](PRODUCT_QUALITY_GUIDELINES.md) | **Постоянная спецификация качества (`QG-01`–`QG-22`) и политика Visual Design Freeze** | Качество / Владелец | Утверждённые границы `1.2.x` |
-| [ARCHITECTURE.md](ARCHITECTURE.md) | Архитектура, слои, потоки, инварианты, карта файлов | Архитектура | Актуально для `1.2.4` (включая `BrowserPolicyInjector` и `AGDNS Sans`) |
+| [AGENTS.md](../AGENTS.md) | Инварианты и правила работы для AI-агентов и разработчиков | Инженерия | Актуально (подключены `INDEX.md`, `v1.2.5/`, `PRODUCT_QUALITY_GUIDELINES.md`, Visual Design Freeze) |
+| [PRODUCT_QUALITY_GUIDELINES.md](PRODUCT_QUALITY_GUIDELINES.md) | **Постоянная спецификация качества (`QG-01`–`QG-22`) и политика Visual Design Freeze** | Качество / Владелец | Утверждённые границы `1.2.x`; бета-функции в Настройках (QG-03.1) |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Архитектура, слои, потоки, инварианты, карта файлов | Архитектура | Актуально для `1.2.5` (5 вкладок, бета-функции в настройках, journal-authoritative автоочистка DNS) |
 | [OWNERSHIP.md](../src/OWNERSHIP.md) | Контракт владения DNS-политикой (`INV-01`..`INV-12`) и таблица 136 кодов | Движок / Безопасность | Актуально (`OWNERSHIP_DOC_PASS`) |
-| [INTERFACES.md](INTERFACES.md) | CLI-флаги, переменные окружения, пути, доступы | Интерфейсы | Актуально для `1.2.4` (включая `--browser-detect` и `--browser-inject*`) |
+| [INTERFACES.md](INTERFACES.md) | CLI-флаги, переменные окружения, пути, доступы | Интерфейсы | Актуально для `1.2.5` (включая `--browser-detect` и `--browser-inject*`) |
 | [COMPATIBILITY-IDENTIFIERS.md](COMPATIBILITY-IDENTIFIERS.md) | Идентификаторы совместимости (`AntigravityDnsUnlocker`, NRPT, Task, Mutex) | Совместимость | Актуально (включая IPC v2 `Local\AntigravityDnsUnlocker-UI/Show-v2-<sidHash>`) |
-| [BUILD.md](BUILD.md) | Сборка, упаковка, воспроизводимость | Build / Release | Актуально для `1.2.4.2` |
-| [BETA_AND_UPDATES_GUIDE.md](BETA_AND_UPDATES_GUIDE.md) | Автообновления (вкл. GitHub Web Fallback), канал «Бета», возврат на стабильную и шпаргалка срочных хотфиксов | Release / Продукт | Актуально для `1.2.4.2` (включено в `src.zip`) |
+| [BUILD.md](BUILD.md) | Сборка, упаковка, воспроизводимость | Build / Release | Актуально для `1.2.5` |
+| [BETA_AND_UPDATES_GUIDE.md](BETA_AND_UPDATES_GUIDE.md) | Автообновления (вкл. GitHub Web Fallback), локальные бета-функции и ограничения `1.2.5` | Release / Продукт | Актуально для `1.2.5` (включено в `src.zip`) |
 | [RELEASE_SIGNING_GUIDE.md](RELEASE_SIGNING_GUIDE.md) | Подтверждение авторства, SSH/GPG-подпись Git, `SHA256SUMS.txt`, Artifact Attestations, Authenticode и публикация | Release / Безопасность | Актуально (включено в `src.zip`) |
 | [TESTING.md](TESTING.md) | Уровни доказательств L1–L6, `test.ps1` (`FAST`/`STANDARD`/`RELEASE`), tripwire | QA / Верификация | Актуально |
 | [SUPPORT_WALKTHROUGH.md](SUPPORT_WALKTHROUGH.md) | Буклет поддержки RU/EN: Direct/DoH/ALT, правильная копия, stale, restore, redacted evidence, SHA | Поддержка | Актуально |
@@ -51,11 +59,26 @@
 | Материал | Назначение | Статус |
 |---|---|---|
 | [BUILD_FOOTPRINT_AUDIT.md](BUILD_FOOTPRINT_AUDIT.md), [BUILD_OPTIMIZATION_REPORT.md](BUILD_OPTIMIZATION_REPORT.md), [BUILD_REGRESSION_REPORT.md](BUILD_REGRESSION_REPORT.md) | Отчёты оптимизации сборки `AGDNS-121-BUILD-OPT-001` (`19 291 028 B` EXE) | **Исторические (помечены в Phase 0.1):** промежуточный срез до финальной сборки `v1.2.1` (`19 296 582 B`) и смены шрифта на `Segoe UI` |
-| `/donors/` *(в `.gitignore`, удалён из рабочего каталога)* | Политика изоляции сторонних справочных репозиториев | **Вне репозитория и вне MIT:** строго исключён из Git, сборки и `package-source.ps1`; запрещено любое заимствование кода/ассетов |
+| `/donors/` *(в `.gitignore`, локальный каталог)* | Политика изоляции сторонних справочных репозиториев | **Вне репозитория и вне MIT:** строго исключён из Git, сборки и `package-source.ps1`; запрещено любое заимствование кода/ассетов |
 
 ---
 
-## 2. Проектная документация AGDNS 1.2.2
+## 2. Проектная документация AGDNS 1.2.5
+
+| Документ | Канонические сведения |
+|---|---|
+| [Аудит R4](v1.2.5/opencode/AUDIT_R4.md) · [Задача](v1.2.5/opencode/AMBER.md) · [Старт OpenCode](v1.2.5/opencode/START_AMBER.txt) | Актуальный Release, контроль R1–R3, завершение R4, R5–R7 и техническая часть R8. Статус HOLD. |
+| [AUDIT.md](v1.2.5/AUDIT.md) · [INVENTORY.tsv](v1.2.5/INVENTORY.tsv) · [REPRO.md](v1.2.5/REPRO.md) | Исходный снимок, дефекты и границы доказательств. |
+| [Повторный аудит](v1.2.5/review-2026-12-22/README.md) · [Реестр](v1.2.5/review-2026-12-22/FINDINGS.md) · [Доказательства](v1.2.5/review-2026-12-22/EVIDENCE.md) | Состояние после Gemini и изменений UI от 22 декабря. Текущий допуск HOLD. |
+| [Донор](v1.2.5/review-2026-12-22/DONOR.md) · [Полировка](v1.2.5/review-2026-12-22/POLISH.md) | Применимость идей AI Unlocker, границы переноса и проверка UI. |
+| [ROADMAP.md](v1.2.5/ROADMAP.md) · [Оставшаяся работа](v1.2.5/review-2026-12-22/NEXT.md) · [ACCEPTANCE.md](v1.2.5/ACCEPTANCE.md) · [Форма](v1.2.5/review-2026-12-22/ACCEPTANCE.tsv) | Требования G01–G14, актуальный порядок R1–R8 и условия нового допуска. |
+| [GEMINI_RESULT.md](v1.2.5/GEMINI_RESULT.md) · [Стартовое задание](v1.2.5/START_GEMINI.txt) | Состояние G01–G14 на предыдущем EXE. Для нового файла повторите проверку. |
+| [TASK_1.2.5.md](v1.2.5/TASK_1.2.5.md) | Архив T0–T9. Решения по навигации и каналу заменены QG-03.1. |
+| [DECISIONS.md](v1.2.5/DECISIONS.md) | Решения исполнителя 1.2.5: удаление мёртвого `PatcherCompatMetadata.cs` (T8/R-P6), явные конечные `MaxVersion` (T4/R-P2), отказ от SHA-mask допуска (R-P3), частичный успех fallback-правила (T4/R-P1). |
+| [RELEASE_NOTES_1.2.5.md](v1.2.5/RELEASE_NOTES_1.2.5.md) | Актуальные заметки выпуска `1.2.5` (25.12.2026); статус нативных проверок — в [ACCEPTANCE.md](v1.2.5/ACCEPTANCE.md). |
+| [DNS](v1.2.5/DNS_AUDIT_1.2.5.md) · [Astra](v1.2.5/DNS_FINAL_ASTRA_REPORT.md) · [Neon](v1.2.5/DNS_FINAL_NEON_REPORT.md) · [Polish](v1.2.5/POLISH_125_REPORT.md) | Предыдущие проверки разных файлов EXE. Не переносить результаты автоматически. |
+
+## 3. Проектная документация AGDNS 1.2.2
 
 | Документ | Канонические сведения |
 |---|---|
@@ -67,10 +90,10 @@
 | [RELEASE_NOTES_1.2.2.md](v1.2.2/RELEASE_NOTES_1.2.2.md) | Готовые пользовательские Release Notes для публикации v1.2.2 на GitHub (RU + EN summary, требования, контрольные суммы, известные ограничения). |
 | [FINAL_RELEASE_AUDIT_1.2.2.md](v1.2.2/FINAL_RELEASE_AUDIT_1.2.2.md) | Финальный доказательный отчёт готовности v1.2.2: визуальные исправления, замеры производительности ДО/ПОСЛЕ, Release Acceptance Gates (`G01`–`G17`), состав поставки и итоговый вердикт. |
 
-## 3. Проектная документация AGDNS 1.3.0
+## 4. Проектная документация AGDNS 1.3.0
 
 [Канонический комплект 1.3.0](v1.3.0/README.md) содержит продуктовую концепцию, архитектуру, scope, дизайн-систему, roadmap и Definition of Done. Проектирование завершено, реализация и приёмка по этому комплекту не начинались. Исторический [финальный аудит 1.2.2](v1.2.2/FINAL_RELEASE_AUDIT_1.2.2.md) сохраняет квитанции в привязке к своим артефактам.
 
 1. Перед правками ознакомьтесь с [AGENTS.md](../AGENTS.md), [ARCHITECTURE.md](ARCHITECTURE.md), [src/OWNERSHIP.md](../src/OWNERSHIP.md) и [PRODUCT_QUALITY_GUIDELINES.md](PRODUCT_QUALITY_GUIDELINES.md).
-2. Для быстрой проверки используйте `src\tools\test.ps1 -Mode FAST`, для полной — `-Mode STANDARD`; сборка Release EXE выполняется через `src\app\Build.ps1`.
+2. После проверки изоляции по [TESTING.md](TESTING.md) используйте `src\tools\test.ps1 -Mode FAST`, для полной — `-Mode STANDARD`; сборка Release EXE выполняется через `src\app\Build.ps1`.
 3. Первая итерация 1.3.0 — M0 по [Master Roadmap](v1.3.0/MASTER_ROADMAP.md). Она закрепляет исходники, артефакт, профиль стенда и сопоставимые замеры до реализации.

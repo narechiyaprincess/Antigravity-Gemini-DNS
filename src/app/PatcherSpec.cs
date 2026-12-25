@@ -18,6 +18,9 @@ namespace AGDNS {
   NotInstalled,
   Unpatched,
   Patched,
+  // R-P1: a fallback-only rule (field rename) cannot prove the primary gates were covered,
+  // so a successful fallback application is reported as partial success, never as full Patched.
+  PartialPatched,
   ExternalPatch,
   StaleAfterUpdate,
   IncompatibleVersion,
@@ -63,6 +66,13 @@ namespace AGDNS {
    StaleOrMismatched,
    Unreadable,
    ReparseRejected
+  }
+
+  public enum PatchBackupState {
+   NotNeeded,
+   Valid,
+   Corrupted,
+   Missing
   }
 
   public enum PatchSiteMatchState {
@@ -116,15 +126,51 @@ namespace AGDNS {
   public const string WriteBlockedBySecurity = "WRITE_BLOCKED_BY_SECURITY";
   public const string InsufficientSpace = "INSUFFICIENT_DISK_SPACE";
   public const string Applied = "PATCH_APPLIED";
+  public const string PartialPatchApplied = "PATCH_APPLIED_PARTIAL";
   public const string Restored = "PATCH_RESTORED";
   public const string DryRunReady = "DRY_RUN_READY";
  }
 
+ public enum PatchSeverity {
+  Ok,
+  Warning,
+  Fail
+ }
+
  public static class PatcherMessages {
+  public static PatchSeverity StateSeverity(PatchState state) => state switch {
+   PatchState.RecoveryNeeded => PatchSeverity.Fail,
+   PatchState.PartialPatched or PatchState.ExternalPatch or PatchState.StaleAfterUpdate or PatchState.IncompatibleVersion => PatchSeverity.Warning,
+   _ => PatchSeverity.Ok
+  };
+
+  // Shared severity predicate across Doctor, --patcher-status CLI, and Patch tab GUI (B3 / A1).
+  public static PatchSeverity StatusSeverity(PatchTargetStatus status) {
+   if (status == null) return PatchSeverity.Ok;
+   var worst = StateSeverity(status.State);
+   if (string.Equals(status.ReasonCode, PatcherCodes.PendingOperationUnresolved, StringComparison.Ordinal)) {
+    worst = PatchSeverity.Fail;
+   } else if (string.Equals(status.ReasonCode, PatcherCodes.PartialPatchDetected, StringComparison.Ordinal) && worst < PatchSeverity.Warning) {
+    worst = PatchSeverity.Warning;
+   }
+   if (!status.IsCustomPath && !status.AdditionalCopies.IsDefaultOrEmpty) {
+    foreach (var copy in status.AdditionalCopies) {
+     if (copy == null) continue;
+     var cs = StateSeverity(copy.State);
+     if (cs > worst) worst = cs;
+    }
+    if (worst == PatchSeverity.Ok && PatchTargetStatus.IsPatchedState(status.State) && status.HasIncompleteAdditionalCopy) {
+     worst = PatchSeverity.Warning;
+    }
+   }
+   return worst;
+  }
+
   public static string StateLabel(PatchState state) => state switch {
    PatchState.NotInstalled => L.T("Приложение не найдено"),
    PatchState.Unpatched => L.T("Патч доступен"),
    PatchState.Patched => L.T("Патч применён"),
+   PatchState.PartialPatched => L.T("Патч применён частично"),
    PatchState.ExternalPatch => L.T("Патч применён (внешне)"),
    PatchState.StaleAfterUpdate => L.T("Устарело"),
    PatchState.IncompatibleVersion => L.T("Патч недоступен"),
@@ -165,8 +211,7 @@ namespace AGDNS {
     if (string.IsNullOrWhiteSpace(canonicalPath)) return null;
     string canon;
     try { canon = System.IO.Path.GetFullPath(canonicalPath.Trim().Trim('"', '\'')); } catch { canon = canonicalPath.Trim(); }
-    using (var sha = System.Security.Cryptography.SHA256.Create())
-     return Convert.ToHexString(sha.ComputeHash(Encoding.UTF8.GetBytes(canon.ToLowerInvariant()))).Substring(0, 16).ToLowerInvariant();
+    return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(canon.ToLowerInvariant()))).Substring(0, 16).ToLowerInvariant();
    }
 
    public static bool TryParseId(string raw, out PatchTargetId id) {
@@ -296,12 +341,13 @@ namespace AGDNS {
  ) {
   public ImmutableArray<string> AdditionalPaths { get; init; } = AdditionalPaths.IsDefault ? ImmutableArray<string>.Empty : AdditionalPaths;
   public ImmutableArray<PatchCopyStatus> AdditionalCopies { get; init; } = AdditionalCopies.IsDefault ? ImmutableArray<PatchCopyStatus>.Empty : AdditionalCopies;
+  public static bool IsPatchedState(PatchState state) => state == PatchState.Patched || state == PatchState.PartialPatched;
   public bool HasUnpatchedAdditionalCopy => !AdditionalCopies.IsDefaultOrEmpty && AdditionalCopies.Any(c => c.State == PatchState.Unpatched && c.CanApply);
-  public bool HasIncompleteAdditionalCopy => !IsCustomPath && !AdditionalCopies.IsDefaultOrEmpty && AdditionalCopies.Any(c => c.State != PatchState.Patched && c.State != PatchState.ExternalPatch);
+  public bool HasIncompleteAdditionalCopy => !IsCustomPath && !AdditionalCopies.IsDefaultOrEmpty && AdditionalCopies.Any(c => !IsPatchedState(c.State) && c.State != PatchState.ExternalPatch);
   public bool HasRestorableAdditionalCopy => !IsCustomPath && !AdditionalCopies.IsDefaultOrEmpty && AdditionalCopies.Any(c => c.CanRestore);
-  public bool CanSyncCopies => !IsCustomPath && (State == PatchState.Patched || State == PatchState.ExternalPatch) && HasUnpatchedAdditionalCopy;
+  public bool CanSyncCopies => !IsCustomPath && (IsPatchedState(State) || State == PatchState.ExternalPatch) && HasUnpatchedAdditionalCopy;
   public bool CanApply => State == PatchState.Unpatched && AvailableRules.Any(r => r.Compatible);
-  public bool CanRestore => (HasVaultBackup && (State == PatchState.Patched || State == PatchState.RecoveryNeeded)) ||
+  public bool CanRestore => (HasVaultBackup && (IsPatchedState(State) || State == PatchState.RecoveryNeeded)) ||
                             (State == PatchState.ExternalPatch && ExternalBackupState == PatchExternalBackupState.VerifiedOriginal);
   public bool CanDryRun => State == PatchState.Unpatched && AvailableRules.Any(r => r.Compatible);
   public bool CanInspect => State != PatchState.NotInstalled && !string.IsNullOrWhiteSpace(TargetPath);
@@ -415,6 +461,54 @@ namespace AGDNS {
 
   // Clean-room verified regional-restriction bypass rules.
   // Any unknown or modified binary without a verified anchor fails closed with NoVerifiedRuleForBuild.
+  // 1.2.5 R-P2 version policy (decision: explicit MaxVersion bounds, no open-ended null):
+  // every built-in rule declares MinVersion and a finite MaxVersion for its verified client line
+  // (Antigravity/IDE 2.xx -> 2.99.99, agy 1.xx -> 1.99.99). A newer major line fails closed as
+  // VersionMismatch until a rule revision is shipped; no silent unknown build admission is allowed.
+  // R-P3 unknown version (no source) is likewise refused with UnknownVersion instead of a SHA-mask guess.
+  static readonly ImmutableArray<PatchByteSiteVariant> RegionGateX64Variants = ImmutableArray.Create(
+   new PatchByteSiteVariant(
+    VariantId: "disp32-rcx",
+    PatternHex: "80 79 08 00 74 ?? 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 60 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 68",
+    PatchOffset: 0,
+    ExpectedOriginalHex: "80 79 08 00 74 ??",
+    ReplacementHex: "C6 41 08 01 90 90",
+    Architecture: "x64"
+   ),
+   new PatchByteSiteVariant(
+    VariantId: "disp32-rdx",
+    PatternHex: "80 7A 08 00 74 ?? 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 60 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 68",
+    PatchOffset: 0,
+    ExpectedOriginalHex: "80 7A 08 00 74 ??",
+    ReplacementHex: "C6 42 08 01 90 90",
+    Architecture: "x64"
+   ),
+   new PatchByteSiteVariant(
+    VariantId: "disp8-rax",
+    PatternHex: "80 78 08 00 74 ?? 48 8B ?? 24 ?? 48 89 ?? 60 48 8B ?? 24 ?? 48 89 ?? 68",
+    PatchOffset: 0,
+    ExpectedOriginalHex: "80 78 08 00 74 ??",
+    ReplacementHex: "C6 40 08 01 90 90",
+    Architecture: "x64"
+   ),
+   new PatchByteSiteVariant(
+    VariantId: "disp8-disp32-rax",
+    PatternHex: "80 78 08 00 74 ?? 48 8B ?? 24 ?? 48 89 ?? 60 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 68",
+    PatchOffset: 0,
+    ExpectedOriginalHex: "80 78 08 00 74 ??",
+    ReplacementHex: "C6 40 08 01 90 90",
+    Architecture: "x64"
+   ),
+   new PatchByteSiteVariant(
+    VariantId: "disp32-disp8-rax",
+    PatternHex: "80 78 08 00 74 ?? 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 60 48 8B ?? 24 ?? 48 89 ?? 68",
+    PatchOffset: 0,
+    ExpectedOriginalHex: "80 78 08 00 74 ??",
+    ReplacementHex: "C6 40 08 01 90 90",
+    Architecture: "x64"
+   )
+  );
+
   public static readonly PatchRuleCatalog BuiltIn = new PatchRuleCatalog(new[] {
    // AGDNS 1.2.4.1+: Antigravity 2.40+/2.41+ complete regional bypass rule.
    // Combines three verified x64 code sites (PersonalAuthValidator.Validate, checkFreeTierEligibility
@@ -424,11 +518,12 @@ namespace AGDNS {
    // server JSON ineligibleTiers / oneof ineligible payloads are ignored).
    new PatchRule(
     Id: "antigravity-ls-region-241-x64",
+    // MaxVersion pinned by R-P2 policy (2.xx line)
     TargetId: PatchTargetId.Antigravity,
     DisplayName: "2.40+ x64 · Полный обход региона (рекомендуется)",
     Description: "Полный локальный патч региональных ограничений Antigravity 2.40+ (x64): PersonalAuthValidator.Validate, checkFreeTierEligibility, unified sentinel choice и переименование protobuf/JSON-поля ineligible.",
     MinVersion: "2.40.0",
-    MaxVersion: null,
+    MaxVersion: "2.99.99",
     Kind: PatchKind.BinaryFixedLength,
     ByteSites: ImmutableArray.Create(
      new PatchByteSite(
@@ -439,48 +534,7 @@ namespace AGDNS {
       ReplacementHex: "C6 40 08 01 90 90",
       AllowMultiple: false,
       Architecture: "x64",
-      AlternativeSites: ImmutableArray.Create(
-       new PatchByteSiteVariant(
-        VariantId: "disp32-rcx",
-        PatternHex: "80 79 08 00 74 ?? 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 60 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 68",
-        PatchOffset: 0,
-        ExpectedOriginalHex: "80 79 08 00 74 ??",
-        ReplacementHex: "C6 41 08 01 90 90",
-        Architecture: "x64"
-       ),
-       new PatchByteSiteVariant(
-        VariantId: "disp32-rdx",
-        PatternHex: "80 7A 08 00 74 ?? 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 60 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 68",
-        PatchOffset: 0,
-        ExpectedOriginalHex: "80 7A 08 00 74 ??",
-        ReplacementHex: "C6 42 08 01 90 90",
-        Architecture: "x64"
-       ),
-       new PatchByteSiteVariant(
-        VariantId: "disp8-rax",
-        PatternHex: "80 78 08 00 74 ?? 48 8B ?? 24 ?? 48 89 ?? 60 48 8B ?? 24 ?? 48 89 ?? 68",
-        PatchOffset: 0,
-        ExpectedOriginalHex: "80 78 08 00 74 ??",
-        ReplacementHex: "C6 40 08 01 90 90",
-        Architecture: "x64"
-       ),
-       new PatchByteSiteVariant(
-        VariantId: "disp8-disp32-rax",
-        PatternHex: "80 78 08 00 74 ?? 48 8B ?? 24 ?? 48 89 ?? 60 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 68",
-        PatchOffset: 0,
-        ExpectedOriginalHex: "80 78 08 00 74 ??",
-        ReplacementHex: "C6 40 08 01 90 90",
-        Architecture: "x64"
-       ),
-       new PatchByteSiteVariant(
-        VariantId: "disp32-disp8-rax",
-        PatternHex: "80 78 08 00 74 ?? 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 60 48 8B ?? 24 ?? 48 89 ?? 68",
-        PatchOffset: 0,
-        ExpectedOriginalHex: "80 78 08 00 74 ??",
-        ReplacementHex: "C6 40 08 01 90 90",
-        Architecture: "x64"
-       )
-      )
+      AlternativeSites: RegionGateX64Variants
      ),
      new PatchByteSite(
       SiteId: "ls-freetier-gate-x64",
@@ -588,10 +642,10 @@ namespace AGDNS {
    new PatchRule(
     Id: "antigravity-ls-field-rename",
     TargetId: PatchTargetId.Antigravity,
-    DisplayName: "Универсальный · Переименование поля (запасной)",
+    DisplayName: "Запасной · Переименование поля",
     Description: "Устойчивый запасной патч без кодовых сигнатур (x64/arm64): переименование protobuf/JSON-поля ineligible во всех вхождениях. Автовыбор при изменении кодовых сигнатур в новых сборках.",
     MinVersion: "2.15.0",
-    MaxVersion: null,
+    MaxVersion: "2.99.99",
     Kind: PatchKind.BinaryFixedLength,
     ByteSites: ImmutableArray.Create(
      new PatchByteSite(
@@ -607,7 +661,7 @@ namespace AGDNS {
     TextReplacements: ImmutableArray<PatchTextReplacement>.Empty,
     RequiresVerifiedBuild: true,
     IsBuiltIn: true,
-    DisplayNameEn: "Universal · Eligibility field rename (fallback)",
+    DisplayNameEn: "Fallback · Field rename",
     DescriptionEn: "Code-independent resilient fallback (x64/arm64): renames the ineligible protobuf/JSON field at every occurrence. Auto-selected when code patterns change in newer builds.",
     IsFallback: true
    ),
@@ -619,7 +673,7 @@ namespace AGDNS {
     DisplayName: "2.40 legacy · Базовый обход (устаревшее)",
     Description: "Устаревшее односайтовое правило 1.2.4 (только Validate); сохранено для распознавания и обновления старых установок.",
     MinVersion: "2.40.0",
-    MaxVersion: null,
+    MaxVersion: "2.99.99",
     Kind: PatchKind.BinaryFixedLength,
     ByteSites: ImmutableArray.Create(
      new PatchByteSite(
@@ -630,48 +684,7 @@ namespace AGDNS {
       ReplacementHex: "C6 40 08 01 90 90",
       AllowMultiple: false,
       Architecture: "x64",
-      AlternativeSites: ImmutableArray.Create(
-       new PatchByteSiteVariant(
-        VariantId: "disp32-rcx",
-        PatternHex: "80 79 08 00 74 ?? 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 60 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 68",
-        PatchOffset: 0,
-        ExpectedOriginalHex: "80 79 08 00 74 ??",
-        ReplacementHex: "C6 41 08 01 90 90",
-        Architecture: "x64"
-       ),
-       new PatchByteSiteVariant(
-        VariantId: "disp32-rdx",
-        PatternHex: "80 7A 08 00 74 ?? 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 60 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 68",
-        PatchOffset: 0,
-        ExpectedOriginalHex: "80 7A 08 00 74 ??",
-        ReplacementHex: "C6 42 08 01 90 90",
-        Architecture: "x64"
-       ),
-       new PatchByteSiteVariant(
-        VariantId: "disp8-rax",
-        PatternHex: "80 78 08 00 74 ?? 48 8B ?? 24 ?? 48 89 ?? 60 48 8B ?? 24 ?? 48 89 ?? 68",
-        PatchOffset: 0,
-        ExpectedOriginalHex: "80 78 08 00 74 ??",
-        ReplacementHex: "C6 40 08 01 90 90",
-        Architecture: "x64"
-       ),
-       new PatchByteSiteVariant(
-        VariantId: "disp8-disp32-rax",
-        PatternHex: "80 78 08 00 74 ?? 48 8B ?? 24 ?? 48 89 ?? 60 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 68",
-        PatchOffset: 0,
-        ExpectedOriginalHex: "80 78 08 00 74 ??",
-        ReplacementHex: "C6 40 08 01 90 90",
-        Architecture: "x64"
-       ),
-       new PatchByteSiteVariant(
-        VariantId: "disp32-disp8-rax",
-        PatternHex: "80 78 08 00 74 ?? 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 60 48 8B ?? 24 ?? 48 89 ?? 68",
-        PatchOffset: 0,
-        ExpectedOriginalHex: "80 78 08 00 74 ??",
-        ReplacementHex: "C6 40 08 01 90 90",
-        Architecture: "x64"
-       )
-      )
+      AlternativeSites: RegionGateX64Variants
      )
     ),
     TextReplacements: ImmutableArray<PatchTextReplacement>.Empty,
@@ -687,7 +700,7 @@ namespace AGDNS {
     DisplayName: "JS · Обход региона (рекомендуется)",
     Description: "Обход регионального флага в main.js Antigravity IDE (для панели агента и входа также нужен патч CLI (agy)).",
     MinVersion: "2.5.5",
-    MaxVersion: null,
+    MaxVersion: "2.99.99",
     Kind: PatchKind.TextReplace,
     ByteSites: ImmutableArray<PatchByteSite>.Empty,
     TextReplacements: ImmutableArray.Create(
@@ -714,7 +727,7 @@ namespace AGDNS {
     DisplayName: "JS · Поле ineligibleTiers (запасной)",
     Description: "Устойчивый запасной патч для main.js Antigravity IDE: переименование свойства .ineligibleTiers, если основная сигнатура изменилась в новой версии.",
     MinVersion: "2.5.5",
-    MaxVersion: null,
+    MaxVersion: "2.99.99",
     Kind: PatchKind.TextReplace,
     ByteSites: ImmutableArray<PatchByteSite>.Empty,
     TextReplacements: ImmutableArray.Create(
@@ -746,7 +759,7 @@ namespace AGDNS {
     DisplayName: "1.5.30+ x64 · Полный обход региона (рекомендуется)",
     Description: "Полное снятие региональных ограничений CLI и hub-сервера Antigravity IDE в agy.exe 1.5.30+ (x64): все 5 кодовых участков (вкл. unified sentinel choice) и переименование protobuf/JSON-поля ineligible.",
     MinVersion: "1.5.30",
-    MaxVersion: null,
+    MaxVersion: "1.99.99",
     Kind: PatchKind.BinaryFixedLength,
     ByteSites: ImmutableArray.Create(
      new PatchByteSite(
@@ -772,6 +785,71 @@ namespace AGDNS {
         PatchOffset: 18,
         ExpectedOriginalHex: "80 7A 08 00",
         ReplacementHex: "48 85 D2 90",
+        Architecture: "x64"
+       ),
+       // Go x86-64 alignment padding (nop1..nop8) between jne rel32 and test rcx, rcx (observed nop4 in agy.exe 1.6.4).
+       new PatchByteSiteVariant(
+        VariantId: "rcx-nop1",
+        PatternHex: "48 85 C0 0F 85 ?? ?? ?? ?? 90 48 85 C9 0F 84 ?? ?? ?? ?? 80 79 08 00 0F 85 ?? ?? ?? ?? 48 8B ?? 24",
+        PatchOffset: 19,
+        ExpectedOriginalHex: "80 79 08 00",
+        ReplacementHex: "48 85 C9 90",
+        Architecture: "x64"
+       ),
+       new PatchByteSiteVariant(
+        VariantId: "rcx-nop2",
+        PatternHex: "48 85 C0 0F 85 ?? ?? ?? ?? 66 90 48 85 C9 0F 84 ?? ?? ?? ?? 80 79 08 00 0F 85 ?? ?? ?? ?? 48 8B ?? 24",
+        PatchOffset: 20,
+        ExpectedOriginalHex: "80 79 08 00",
+        ReplacementHex: "48 85 C9 90",
+        Architecture: "x64"
+       ),
+       new PatchByteSiteVariant(
+        VariantId: "rcx-nop3",
+        PatternHex: "48 85 C0 0F 85 ?? ?? ?? ?? 0F 1F 00 48 85 C9 0F 84 ?? ?? ?? ?? 80 79 08 00 0F 85 ?? ?? ?? ?? 48 8B ?? 24",
+        PatchOffset: 21,
+        ExpectedOriginalHex: "80 79 08 00",
+        ReplacementHex: "48 85 C9 90",
+        Architecture: "x64"
+       ),
+       new PatchByteSiteVariant(
+        VariantId: "rcx-nop4",
+        PatternHex: "48 85 C0 0F 85 ?? ?? ?? ?? 0F 1F 40 00 48 85 C9 0F 84 ?? ?? ?? ?? 80 79 08 00 0F 85 ?? ?? ?? ?? 48 8B ?? 24",
+        PatchOffset: 22,
+        ExpectedOriginalHex: "80 79 08 00",
+        ReplacementHex: "48 85 C9 90",
+        Architecture: "x64"
+       ),
+       new PatchByteSiteVariant(
+        VariantId: "rcx-nop5",
+        PatternHex: "48 85 C0 0F 85 ?? ?? ?? ?? 0F 1F 44 00 00 48 85 C9 0F 84 ?? ?? ?? ?? 80 79 08 00 0F 85 ?? ?? ?? ?? 48 8B ?? 24",
+        PatchOffset: 23,
+        ExpectedOriginalHex: "80 79 08 00",
+        ReplacementHex: "48 85 C9 90",
+        Architecture: "x64"
+       ),
+       new PatchByteSiteVariant(
+        VariantId: "rcx-nop6",
+        PatternHex: "48 85 C0 0F 85 ?? ?? ?? ?? 66 0F 1F 44 00 00 48 85 C9 0F 84 ?? ?? ?? ?? 80 79 08 00 0F 85 ?? ?? ?? ?? 48 8B ?? 24",
+        PatchOffset: 24,
+        ExpectedOriginalHex: "80 79 08 00",
+        ReplacementHex: "48 85 C9 90",
+        Architecture: "x64"
+       ),
+       new PatchByteSiteVariant(
+        VariantId: "rcx-nop7",
+        PatternHex: "48 85 C0 0F 85 ?? ?? ?? ?? 0F 1F 80 00 00 00 00 48 85 C9 0F 84 ?? ?? ?? ?? 80 79 08 00 0F 85 ?? ?? ?? ?? 48 8B ?? 24",
+        PatchOffset: 25,
+        ExpectedOriginalHex: "80 79 08 00",
+        ReplacementHex: "48 85 C9 90",
+        Architecture: "x64"
+       ),
+       new PatchByteSiteVariant(
+        VariantId: "rcx-nop8",
+        PatternHex: "48 85 C0 0F 85 ?? ?? ?? ?? 0F 1F 84 00 00 00 00 00 48 85 C9 0F 84 ?? ?? ?? ?? 80 79 08 00 0F 85 ?? ?? ?? ?? 48 8B ?? 24",
+        PatchOffset: 26,
+        ExpectedOriginalHex: "80 79 08 00",
+        ReplacementHex: "48 85 C9 90",
         Architecture: "x64"
        )
       )
@@ -811,48 +889,7 @@ namespace AGDNS {
       ReplacementHex: "C6 40 08 01 90 90",
       AllowMultiple: false,
       Architecture: "x64",
-      AlternativeSites: ImmutableArray.Create(
-       new PatchByteSiteVariant(
-        VariantId: "disp32-rcx",
-        PatternHex: "80 79 08 00 74 ?? 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 60 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 68",
-        PatchOffset: 0,
-        ExpectedOriginalHex: "80 79 08 00 74 ??",
-        ReplacementHex: "C6 41 08 01 90 90",
-        Architecture: "x64"
-       ),
-       new PatchByteSiteVariant(
-        VariantId: "disp32-rdx",
-        PatternHex: "80 7A 08 00 74 ?? 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 60 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 68",
-        PatchOffset: 0,
-        ExpectedOriginalHex: "80 7A 08 00 74 ??",
-        ReplacementHex: "C6 42 08 01 90 90",
-        Architecture: "x64"
-       ),
-       new PatchByteSiteVariant(
-        VariantId: "disp8-rax",
-        PatternHex: "80 78 08 00 74 ?? 48 8B ?? 24 ?? 48 89 ?? 60 48 8B ?? 24 ?? 48 89 ?? 68",
-        PatchOffset: 0,
-        ExpectedOriginalHex: "80 78 08 00 74 ??",
-        ReplacementHex: "C6 40 08 01 90 90",
-        Architecture: "x64"
-       ),
-       new PatchByteSiteVariant(
-        VariantId: "disp8-disp32-rax",
-        PatternHex: "80 78 08 00 74 ?? 48 8B ?? 24 ?? 48 89 ?? 60 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 68",
-        PatchOffset: 0,
-        ExpectedOriginalHex: "80 78 08 00 74 ??",
-        ReplacementHex: "C6 40 08 01 90 90",
-        Architecture: "x64"
-       ),
-       new PatchByteSiteVariant(
-        VariantId: "disp32-disp8-rax",
-        PatternHex: "80 78 08 00 74 ?? 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 60 48 8B ?? 24 ?? 48 89 ?? 68",
-        PatchOffset: 0,
-        ExpectedOriginalHex: "80 78 08 00 74 ??",
-        ReplacementHex: "C6 40 08 01 90 90",
-        Architecture: "x64"
-       )
-      )
+      AlternativeSites: RegionGateX64Variants
      ),
      new PatchByteSite(
       SiteId: "agy-check-free-tier-x64",
@@ -982,7 +1019,7 @@ namespace AGDNS {
     DisplayName: "x64 · Экран региона (agy)",
     Description: "Полное снятие региональных проверок CLI и hub-сервера Antigravity IDE в agy.exe (x64).",
     MinVersion: "1.0.0",
-    MaxVersion: null,
+    MaxVersion: "1.99.99",
     Kind: PatchKind.BinaryFixedLength,
     ByteSites: ImmutableArray.Create(
      new PatchByteSite(
@@ -1032,10 +1069,10 @@ namespace AGDNS {
    new PatchRule(
     Id: "agy-cli-field-rename",
     TargetId: PatchTargetId.CliAgy,
-    DisplayName: "Универсальный · Переименование поля (запасной)",
+    DisplayName: "Запасной · Переименование поля",
     Description: "Устойчивый запасной патч для agy.exe без кодовых сигнатур (x64/arm64): переименование protobuf/JSON-поля ineligible во всех вхождениях. Автовыбор при изменении кодовых сигнатур в новых сборках.",
     MinVersion: "1.0.0",
-    MaxVersion: null,
+    MaxVersion: "1.99.99",
     Kind: PatchKind.BinaryFixedLength,
     ByteSites: ImmutableArray.Create(
      new PatchByteSite(
@@ -1051,7 +1088,7 @@ namespace AGDNS {
     TextReplacements: ImmutableArray<PatchTextReplacement>.Empty,
     RequiresVerifiedBuild: true,
     IsBuiltIn: true,
-    DisplayNameEn: "Universal · Eligibility field rename (fallback)",
+    DisplayNameEn: "Fallback · Field rename",
     DescriptionEn: "Code-independent resilient fallback for agy.exe (x64/arm64): renames the ineligible protobuf/JSON field at every occurrence. Auto-selected when code patterns change in newer builds.",
     IsFallback: true
    ),
@@ -1062,7 +1099,7 @@ namespace AGDNS {
     DisplayName: "1.5.30 legacy · Кодовый обход (устаревшее)",
     Description: "Устаревшее четырёхсайтовое правило 1.2.4 для agy.exe (без sentinel и переименования поля); сохранено для распознавания и обновления старых установок.",
     MinVersion: "1.5.30",
-    MaxVersion: null,
+    MaxVersion: "1.99.99",
     Kind: PatchKind.BinaryFixedLength,
     ByteSites: ImmutableArray.Create(
      new PatchByteSite(
@@ -1127,48 +1164,7 @@ namespace AGDNS {
       ReplacementHex: "C6 40 08 01 90 90",
       AllowMultiple: false,
       Architecture: "x64",
-      AlternativeSites: ImmutableArray.Create(
-       new PatchByteSiteVariant(
-        VariantId: "disp32-rcx",
-        PatternHex: "80 79 08 00 74 ?? 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 60 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 68",
-        PatchOffset: 0,
-        ExpectedOriginalHex: "80 79 08 00 74 ??",
-        ReplacementHex: "C6 41 08 01 90 90",
-        Architecture: "x64"
-       ),
-       new PatchByteSiteVariant(
-        VariantId: "disp32-rdx",
-        PatternHex: "80 7A 08 00 74 ?? 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 60 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 68",
-        PatchOffset: 0,
-        ExpectedOriginalHex: "80 7A 08 00 74 ??",
-        ReplacementHex: "C6 42 08 01 90 90",
-        Architecture: "x64"
-       ),
-       new PatchByteSiteVariant(
-        VariantId: "disp8-rax",
-        PatternHex: "80 78 08 00 74 ?? 48 8B ?? 24 ?? 48 89 ?? 60 48 8B ?? 24 ?? 48 89 ?? 68",
-        PatchOffset: 0,
-        ExpectedOriginalHex: "80 78 08 00 74 ??",
-        ReplacementHex: "C6 40 08 01 90 90",
-        Architecture: "x64"
-       ),
-       new PatchByteSiteVariant(
-        VariantId: "disp8-disp32-rax",
-        PatternHex: "80 78 08 00 74 ?? 48 8B ?? 24 ?? 48 89 ?? 60 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 68",
-        PatchOffset: 0,
-        ExpectedOriginalHex: "80 78 08 00 74 ??",
-        ReplacementHex: "C6 40 08 01 90 90",
-        Architecture: "x64"
-       ),
-       new PatchByteSiteVariant(
-        VariantId: "disp32-disp8-rax",
-        PatternHex: "80 78 08 00 74 ?? 48 8B ?? 24 ?? ?? ?? ?? 48 89 ?? 60 48 8B ?? 24 ?? 48 89 ?? 68",
-        PatchOffset: 0,
-        ExpectedOriginalHex: "80 78 08 00 74 ??",
-        ReplacementHex: "C6 40 08 01 90 90",
-        Architecture: "x64"
-       )
-      )
+      AlternativeSites: RegionGateX64Variants
      ),
      new PatchByteSite(
       SiteId: "agy-check-free-tier-x64",
@@ -1286,12 +1282,17 @@ namespace AGDNS {
     error = "Missing DisplayName on rule " + rule.Id;
     return false;
    }
-   if (!string.IsNullOrWhiteSpace(rule.MinVersion) && !TryParseNormalizedVersion(rule.MinVersion, out _)) {
+   Version minVer = null, maxVer = null;
+   if (!string.IsNullOrWhiteSpace(rule.MinVersion) && !TryParseNormalizedVersion(rule.MinVersion, out minVer)) {
     error = "Invalid MinVersion on rule " + rule.Id;
     return false;
    }
-   if (!string.IsNullOrWhiteSpace(rule.MaxVersion) && !TryParseNormalizedVersion(rule.MaxVersion, out _)) {
+   if (!string.IsNullOrWhiteSpace(rule.MaxVersion) && !TryParseNormalizedVersion(rule.MaxVersion, out maxVer)) {
     error = "Invalid MaxVersion on rule " + rule.Id;
+    return false;
+   }
+   if (minVer != null && maxVer != null && minVer > maxVer) {
+    error = $"MinVersion ({rule.MinVersion}) exceeds MaxVersion ({rule.MaxVersion}) on rule {rule.Id}";
     return false;
    }
 

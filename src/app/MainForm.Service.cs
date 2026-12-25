@@ -60,66 +60,85 @@ namespace AGDNS {
     if(changed)Invalidate();
    }
    protected override void OnPaintBackground(PaintEventArgs e){
+    if(IsDisposed||ClientSize.Width<=0||ClientSize.Height<=0||e?.Graphics==null)return;
     var g=e.Graphics;
-    g.Clear(BackColor);
+    try{g.Clear(BackColor);}catch(Exception ex) when(ex is ExternalException||ex is ArgumentException){return;}
     float k=Theme.ScaleOf(this);
+    if(!float.IsFinite(k)||k<=0)return;
     if(heroRect.Width>=20&&heroRect.Height>=20){
      Color accent=accentA.Value;
      float rad=Theme.SurfaceRadius*k;
      var rf=new RectangleF(heroRect.X,heroRect.Y,heroRect.Width-1,heroRect.Height-1);
-     var saved=g.Save();
-     g.SmoothingMode=SmoothingMode.AntiAlias;
-     using(var cardPath=Theme.Round(rf,rad)){
-      Color topFill=tone==HeroTone.Idle?Theme.Mix(Theme.Card,Theme.Raised,.22f):Theme.Mix(Theme.Card,accent,tone==HeroTone.Verified?.10f:.075f);
-      Color botFill=Theme.Mix(Theme.Bg,Theme.Card,.68f);
-      Theme.FillGradientCard(g,cardPath,rf,topFill,botFill);
-      g.SetClip(cardPath,CombineMode.Intersect);
-      float breath=breathing?.5f+.5f*(float)Math.Sin(System.Diagnostics.Stopwatch.GetTimestamp()*Math.PI*2/System.Diagnostics.Stopwatch.Frequency/2.6):0.5f;
-      float auroraIntensity=tone==HeroTone.Idle?0.10f:tone==HeroTone.Verified?(0.18f+0.06f*breath):tone==HeroTone.Busy?(0.14f+0.06f*breath):0.14f;
-      Theme.DrawAuroraBackdrop(g,rf,accent,auroraIntensity,0.5f,0.05f);
-      // Subtle flowing aurora ribbon across the upper hero backdrop
-      float wy=rf.Y+rf.Height*.23f,amp=18f*k;
-      int waveAlpha=tone==HeroTone.Idle?20:tone==HeroTone.Verified?(int)(42+14*breath):34;
-      using(var w1=new GraphicsPath()){
-       w1.AddBezier(rf.X-12*k,wy+amp*.65f,rf.X+rf.Width*.28f,wy-amp*1.05f,rf.X+rf.Width*.68f,wy+amp*1.10f,rf.Right+12*k,wy-amp*.45f);
-       w1.AddLine(rf.Right+12*k,wy-amp*.45f,rf.Right+12*k,wy+amp*.6f);
-       w1.AddBezier(rf.Right+12*k,wy+amp*.6f,rf.X+rf.Width*.66f,wy+amp*1.85f,rf.X+rf.Width*.30f,wy-amp*.10f,rf.X-12*k,wy+amp*1.45f);
-       w1.CloseFigure();
-       using(var wb=new LinearGradientBrush(new RectangleF(rf.X,wy-amp*1.2f,rf.Width,amp*3.4f),Color.FromArgb(0,accent),Color.FromArgb(waveAlpha,accent),LinearGradientMode.Horizontal)){
-        var blend=new ColorBlend(4){
-         Colors=new[]{Color.FromArgb(0,accent),Color.FromArgb(waveAlpha,accent),Color.FromArgb((int)(waveAlpha*.75f),accent),Color.FromArgb(0,accent)},
-         Positions=new[]{0f,.32f,.68f,1f}
-        };
-        wb.InterpolationColors=blend;
-        g.FillPath(wb,w1);
+     if(rf.Width>=4&&rf.Height>=4){
+      GraphicsState saved=null;
+      try{
+       saved=g.Save();
+       g.SmoothingMode=SmoothingMode.AntiAlias;
+       using(var cardPath=Theme.Round(rf,rad)){
+        Color topFill=tone==HeroTone.Idle?Theme.Mix(Theme.Card,Theme.Raised,.22f):Theme.Mix(Theme.Card,accent,tone==HeroTone.Verified?.10f:.075f);
+        Color botFill=Theme.Mix(Theme.Bg,Theme.Card,.68f);
+        Theme.FillGradientCard(g,cardPath,rf,topFill,botFill);
+        g.SetClip(cardPath,CombineMode.Intersect);
+        float breath=breathing?.5f+.5f*(float)Math.Sin(System.Diagnostics.Stopwatch.GetTimestamp()*Math.PI*2/System.Diagnostics.Stopwatch.Frequency/2.6):0.5f;
+        float auroraIntensity=tone==HeroTone.Idle?0.10f:tone==HeroTone.Verified?(0.18f+0.06f*breath):tone==HeroTone.Busy?(0.14f+0.06f*breath):0.14f;
+        Theme.DrawAuroraBackdrop(g,rf,accent,auroraIntensity,0.5f,0.05f);
+        // Subtle flowing aurora ribbon across the upper hero backdrop
+        float wy=rf.Y+rf.Height*.23f,amp=18f*k;
+        int waveAlpha=tone==HeroTone.Idle?20:tone==HeroTone.Verified?(int)(42+14*breath):34;
+        var waveBounds=new RectangleF(rf.X,wy-amp*1.2f,rf.Width,amp*3.4f);
+        if(waveBounds.Width>1&&waveBounds.Height>1){
+         using(var w1=new GraphicsPath()){
+          w1.AddBezier(rf.X-12*k,wy+amp*.65f,rf.X+rf.Width*.28f,wy-amp*1.05f,rf.X+rf.Width*.68f,wy+amp*1.10f,rf.Right+12*k,wy-amp*.45f);
+          w1.AddLine(rf.Right+12*k,wy-amp*.45f,rf.Right+12*k,wy+amp*.6f);
+          w1.AddBezier(rf.Right+12*k,wy+amp*.6f,rf.X+rf.Width*.66f,wy+amp*1.85f,rf.X+rf.Width*.30f,wy-amp*.10f,rf.X-12*k,wy+amp*1.45f);
+          w1.CloseFigure();
+          using(var wb=new LinearGradientBrush(waveBounds,Color.FromArgb(0,accent),Color.FromArgb(waveAlpha,accent),LinearGradientMode.Horizontal)){
+           var blend=new ColorBlend(4){
+            Colors=new[]{Color.FromArgb(0,accent),Color.FromArgb(waveAlpha,accent),Color.FromArgb((int)(waveAlpha*.75f),accent),Color.FromArgb(0,accent)},
+            Positions=new[]{0f,.32f,.68f,1f}
+           };
+           wb.InterpolationColors=blend;
+           g.FillPath(wb,w1);
+          }
+         }
+        }
+        using(var w2=new GraphicsPath()){
+         w2.AddBezier(rf.X-10*k,wy+amp*.15f,rf.X+rf.Width*.34f,wy+amp*1.25f,rf.X+rf.Width*.72f,wy-amp*.85f,rf.Right+10*k,wy+amp*.35f);
+         using(var wp=new Pen(Color.FromArgb(tone==HeroTone.Idle?18:36,Theme.Mix(accent,Color.White,.25f)),1.1f*k))g.DrawPath(wp,w2);
+        }
+        if(tone==HeroTone.Verified){
+         using(var glowPen=new Pen(Color.FromArgb((int)(32+20*breath),Theme.Green),2.5f*k))g.DrawPath(glowPen,cardPath);
+        }
+        g.ResetClip();
+        Color borderCol=tone==HeroTone.Idle?Theme.Line:Theme.Mix(Theme.Line,accent,tone==HeroTone.Verified?.52f:.34f);
+        using(var pen=new Pen(borderCol,1f))g.DrawPath(pen,cardPath);
        }
+      }catch(Exception ex) when(ex is ExternalException||ex is ArgumentException){
+       // Transient GDI+ failure during RDP/Secure Desktop/resize transitions.
+      }finally{
+       if(saved!=null)try{g.Restore(saved);}catch{}
       }
-      using(var w2=new GraphicsPath()){
-       w2.AddBezier(rf.X-10*k,wy+amp*.15f,rf.X+rf.Width*.34f,wy+amp*1.25f,rf.X+rf.Width*.72f,wy-amp*.85f,rf.Right+10*k,wy+amp*.35f);
-       using(var wp=new Pen(Color.FromArgb(tone==HeroTone.Idle?18:36,Theme.Mix(accent,Color.White,.25f)),1.1f*k))g.DrawPath(wp,w2);
-      }
-      if(tone==HeroTone.Verified){
-       using(var glowPen=new Pen(Color.FromArgb((int)(32+20*breath),Theme.Green),2.5f*k))g.DrawPath(glowPen,cardPath);
-      }
-      g.ResetClip();
-      Color borderCol=tone==HeroTone.Idle?Theme.Line:Theme.Mix(Theme.Line,accent,tone==HeroTone.Verified?.52f:.34f);
-      using(var pen=new Pen(borderCol,1f))g.DrawPath(pen,cardPath);
      }
-     g.Restore(saved);
     }
     if(scopeCapRect.Width>40&&!string.IsNullOrEmpty(scopeCapText)){
-     var cf=Theme.CachedPaintFont(8f,k);
-     int tw=TextRenderer.MeasureText(g,scopeCapText,cf,Size.Empty,TextFormatFlags.NoPadding|TextFormatFlags.SingleLine).Width;
-     float cx=scopeCapRect.X+scopeCapRect.Width/2f,cy=scopeCapRect.Y+scopeCapRect.Height/2f,gap=10*k;
-     float leftEnd=cx-tw/2f-gap,rightStart=cx+tw/2f+gap;
-     if(leftEnd>scopeCapRect.X+8*k&&rightStart<scopeCapRect.Right-8*k){
-      var lr=new RectangleF(scopeCapRect.X,cy-1f,leftEnd-scopeCapRect.X,2f);
-      var rr=new RectangleF(rightStart,cy-1f,scopeCapRect.Right-rightStart,2f);
-      using(var lb=new LinearGradientBrush(lr,Color.FromArgb(0,Theme.Divider),Theme.Divider,LinearGradientMode.Horizontal))
-      using(var lp=new Pen(lb,1f))g.DrawLine(lp,lr.Left,cy,lr.Right,cy);
-      using(var rb=new LinearGradientBrush(rr,Theme.Divider,Color.FromArgb(0,Theme.Divider),LinearGradientMode.Horizontal))
-      using(var rp=new Pen(rb,1f))g.DrawLine(rp,rr.Left,cy,rr.Right,cy);
-     }
+     try{
+      var cf=Theme.CachedPaintFont(Theme.MetaPt,k);
+      int tw=TextRenderer.MeasureText(g,scopeCapText,cf,Size.Empty,TextFormatFlags.NoPadding|TextFormatFlags.SingleLine).Width;
+      float cx=scopeCapRect.X+scopeCapRect.Width/2f,cy=scopeCapRect.Y+scopeCapRect.Height/2f,gap=10*k;
+      float leftEnd=cx-tw/2f-gap,rightStart=cx+tw/2f+gap;
+      if(leftEnd>scopeCapRect.X+8*k&&rightStart<scopeCapRect.Right-8*k){
+       var lr=new RectangleF(scopeCapRect.X,cy-1f,leftEnd-scopeCapRect.X,2f);
+       var rr=new RectangleF(rightStart,cy-1f,scopeCapRect.Right-rightStart,2f);
+       if(lr.Width>1&&lr.Height>0){
+        using(var lb=new LinearGradientBrush(lr,Color.FromArgb(0,Theme.Divider),Theme.Divider,LinearGradientMode.Horizontal))
+        using(var lp=new Pen(lb,1f))g.DrawLine(lp,lr.Left,cy,lr.Right,cy);
+       }
+       if(rr.Width>1&&rr.Height>0){
+        using(var rb=new LinearGradientBrush(rr,Theme.Divider,Color.FromArgb(0,Theme.Divider),LinearGradientMode.Horizontal))
+        using(var rp=new Pen(rb,1f))g.DrawLine(rp,rr.Left,cy,rr.Right,cy);
+       }
+      }
+     }catch(Exception ex) when(ex is ExternalException||ex is ArgumentException){}
     }
    }
   }
@@ -130,9 +149,9 @@ namespace AGDNS {
    internal readonly Font[] Context;
    internal BridgeFonts(float scale){
     Scale=scale;
-    Title=Theme.PaintFont(13.5f,scale,true);CompactTitle=Theme.PaintFont(11.5f,scale,true);
-    Primary=Theme.PaintFont(10f,scale,true);Secondary=Theme.PaintFont(9.5f,scale,true);Offer=Theme.PaintFont(9.75f,scale,true);
-    Context=new[]{Theme.PaintFont(8.5f,scale),Theme.PaintFont(8f,scale)};
+    Title=Theme.PaintFont(13.5f,scale,true);CompactTitle=Theme.PaintFont(Theme.PageTitlePt,scale,true);
+    Primary=Theme.PaintFont(Theme.ActionPt,scale,true);Secondary=Theme.PaintFont(Theme.RowTitlePt,scale,true);Offer=Theme.PaintFont(9.75f,scale,true);
+    Context=new[]{Theme.PaintFont(Theme.SupportPt,scale),Theme.PaintFont(Theme.MetaPt,scale)};
    }
    public void Dispose(){
     Title.Dispose();CompactTitle.Dispose();Primary.Dispose();Secondary.Dispose();Offer.Dispose();
@@ -162,43 +181,48 @@ namespace AGDNS {
     SubVisible=subVis;SubY=subY;SubH=subH;MainY=mainY;HeroBottom=heroBottom;ScopeCapY=scopeCapY;ScopeY=scopeY;ProfileY=profileY;ProfileH=profileH;SecondY=secondY;
    }
   }
-  internal BridgeLayoutInfo ComputeBridgeLayout(){
+  internal BridgeLayoutInfo ComputeBridgeLayout()=>ComputeBridgeLayout(null);
+  internal BridgeLayoutInfo ComputeBridgeLayout(int? availWidthPx){
    bool hasSub=!string.IsNullOrWhiteSpace(subLabel.Text);
    const int minSubH=18;
    int subY=104,subH=minSubH;
    if(hasSub){
     float sc=Math.Max(1f,LayoutScale);
-    int maxW=subLabel.Width>0?subLabel.Width:(int)Math.Round((W-48)*sc);
+    int maxW=availWidthPx.HasValue?Math.Max(1,availWidthPx.Value-(int)Math.Round(48*sc)):(subLabel.Width>0?subLabel.Width:(int)Math.Round((W-48)*sc));
     int measuredPx=Math.Max(subLabel.Font.Height,subLabel.GetPreferredSize(new Size(Math.Max(1,maxW),0)).Height);
     subH=Math.Max(minSubH,Math.Min(110,(int)Math.Ceiling(measuredPx/sc)+2));
    }
-   int mainY=subY+subH+10;
-   int heroBottom=mainY+MainH+14;
-   bool compactSub=hasSub&&subH>26;
-   int heroToScope=compactSub?8:12;
-   int scopeToProfile=compactSub?8:12;
-   int scopeCapY=heroBottom+heroToScope,scopeY=scopeCapY+CapH+CapGap,profileY=scopeY+ScopeH+scopeToProfile;
    float scNow=Math.Max(1f,LayoutScale);
    int pageH=PageBottom+HeaderH;
    if(pages[TabBridge]!=null&&pages[TabBridge].ClientSize.Height>0){
     int actualH=(int)Math.Round(pages[TabBridge].ClientSize.Height/scNow);
     if(actualH>=240)pageH=actualH;
    }
-   int bottomMargin=10;
+   bool compactSub=hasSub&&subH>26;
+   bool tightHeight=pageH<460;
+   int mainY=subY+subH+(compactSub?6:10);
+   int heroBottom=mainY+MainH+(compactSub?10:14);
+   int heroToScope=compactSub?8:12;
+   int scopeToProfile=compactSub?8:12;
+   int scopeCapY=heroBottom+heroToScope,scopeY=scopeCapY+CapH+CapGap,profileY=scopeY+ScopeH+scopeToProfile;
+   // Clamp profileH monotonically on vertically capped monitors (e.g. 192 DPI on 1080p) so a 1-line
+   // state never demands more extent than a 2-line state (which caused 731<->752 AutoScroll oscillation).
+   int bottomMargin=(compactSub||tightHeight)?6:10;
    int availForCard=pageH-bottomMargin-profileY;
-   int profileH=Math.Max(136,Math.Min(178,availForCard));
+   int profileH=Math.Max((compactSub||tightHeight)?118:136,Math.Min(178,availForCard));
    int cardBottom=profileY+profileH;
    int secondY=cardBottom+6;
    return new BridgeLayoutInfo(hasSub,subY,subH,mainY,heroBottom,scopeCapY,scopeY,profileY,profileH,secondY);
   }
   internal int BridgeCardUnits=>ComputeBridgeLayout().ProfileH;
-  internal void LayoutMainActionButtons(){
+  internal void LayoutMainActionButtons()=>LayoutMainActionButtons(null,null);
+  void LayoutMainActionButtons(int? availWidthPx,int? mainYOverride){
    var page=pages[TabBridge];
    if(page==null||bridge==null)return;
    float scale=LayoutScale;int R(int value)=>(int)Math.Round(value*scale);
-   int available=page.ClientSize.Width>0?page.ClientSize.Width:R(W);
+   int available=availWidthPx??(page.ClientSize.Width>0?page.ClientSize.Width:R(W));
    int fullW=Math.Max(1,available-R(28)),leftX=R(14),btnH=R(MainH);
-   int mainTop=R(ComputeBridgeLayout().MainY)+page.AutoScrollPosition.Y;
+   int mainTop=R(mainYOverride??ComputeBridgeLayout(available).MainY)+page.AutoScrollPosition.Y;
    int minW=R(210),maxBtnW=Math.Max(minW,available-R(48));
    foreach(var action in new[]{bridge,fixBtn,altBtn}){
     if(action==null)continue;
@@ -211,32 +235,55 @@ namespace AGDNS {
    if(scopeSel==null||pages[TabBridge]==null)return;
    var page=pages[TabBridge];
    float scale=LayoutScale;int R(int value)=>(int)Math.Round(value*scale);
-   var lay=ComputeBridgeLayout();
-   int extent=lay.ProfileY+lay.ProfileH+10;
-   page.AutoScrollMinSize=new Size(0,R(extent));
-   int available=page.ClientSize.Width,scroll=page.AutoScrollPosition.Y;
-   int logoPx=R(LogoS);
-   bigLogo.SetBounds((available-logoPx)/2,R(LogoY)+scroll,logoPx,logoPx);
-   statusLabel.SetBounds(R(24),R(StatusY)+scroll,Math.Max(1,available-R(48)),R(26));
-   subLabel.Visible=lay.SubVisible;
-   subLabel.SetBounds(R(24),R(lay.SubY)+scroll,Math.Max(1,available-R(48)),R(lay.SubH));
-   LayoutMainActionButtons();
-   if(profileCaption!=null)profileCaption.Visible=false;
-   scopeCaption.SetBounds(R(14),R(lay.ScopeCapY)+scroll,Math.Max(1,available-R(28)),R(CapH));
-   if(page is BridgeHeroPage hp){
-    var heroRect=new Rectangle(R(14),R(HeroY)+scroll,Math.Max(1,available-R(28)),Math.Max(1,R(lay.HeroBottom-HeroY)));
-    hp.SetHero(heroRect,ResolveHeroTone(),scopeCaption.Bounds,scopeCaption.Text);
-   }
-   scopeSel.SetBounds(R(14),R(lay.ScopeY)+scroll,Math.Max(1,available-R(28)),R(ScopeH));
-   profileSelect.SetBounds(R(14),R(lay.ProfileY)+scroll,Math.Max(1,available-R(28)),R(lay.ProfileH));
-   profileTelemetry.SetBounds(R(14),R(CardHeaderH+8),Math.Max(1,profileSelect.Width-R(28)),Math.Max(1,profileSelect.Height-R(CardHeaderH+16)));
-   if(detailsLink!=null){
-    int linkH=R(SecondH);
-    int stripTop=profileSelect.Bottom;
-    int stripBottom=Math.Max(stripTop+linkH+R(8),page.ClientSize.Height+scroll);
-    int optical=Math.Max(1,(int)Math.Round(1f*scale));
-    int linkTop=Math.Min(stripBottom-linkH-R(2),stripTop+(stripBottom-stripTop-linkH)/2+optical);
-    detailsLink.SetBounds(R(14),linkTop,Math.Max(1,available-R(28)),linkH);
+   float scNow=Math.Max(1f,scale);
+   bool tightHeight=page.ClientSize.Height>0&&(int)Math.Round(page.ClientSize.Height/scNow) is >=240 and <460;
+   // Match TabInfo/TabPatch and force WinForms AutoScroll to settle synchronously before comparing width
+   // so toggling the vertical scrollbar never leaves controls laid out for the previous ClientSize.Width.
+   for(int pass=0;pass<3;pass++){
+    int measureW=page.ClientSize.Width>0?page.ClientSize.Width:R(W);
+    var lay=ComputeBridgeLayout(measureW);
+    int extentPx=R(lay.ProfileY+lay.ProfileH+((tightHeight||(lay.SubVisible&&lay.SubH>26))?6:10));
+    bool needScroll=extentPx>page.ClientSize.Height;
+    if(!needScroll){
+     if(page.AutoScrollMinSize!=Size.Empty)page.AutoScrollMinSize=Size.Empty;
+     if(page.AutoScrollPosition!=Point.Empty)page.AutoScrollPosition=Point.Empty;
+     if(page.AutoScroll)page.AutoScroll=false;
+    }else{
+     if(!page.AutoScroll)page.AutoScroll=true;
+     Size wantMin=new Size(0,extentPx);
+     if(page.AutoScrollMinSize!=wantMin)page.AutoScrollMinSize=wantMin;
+    }
+    page.PerformLayout();
+    int available=page.ClientSize.Width>0?page.ClientSize.Width:R(W);
+    if(available!=measureW&&pass<2)continue;
+    int scroll=needScroll?page.AutoScrollPosition.Y:0;
+    int logoPx=R(LogoS);
+    bigLogo.SetBounds((available-logoPx)/2,R(LogoY)+scroll,logoPx,logoPx);
+    statusLabel.SetBounds(R(24),R(StatusY)+scroll,Math.Max(1,available-R(48)),R(26));
+    subLabel.Visible=lay.SubVisible;
+    subLabel.SetBounds(R(24),R(lay.SubY)+scroll,Math.Max(1,available-R(48)),R(lay.SubH));
+    LayoutMainActionButtons(available,lay.MainY);
+    if(profileCaption!=null)profileCaption.Visible=false;
+    scopeCaption.SetBounds(R(14),R(lay.ScopeCapY)+scroll,Math.Max(1,available-R(28)),R(CapH));
+    if(page is BridgeHeroPage hp){
+     var heroRect=new Rectangle(R(14),R(HeroY)+scroll,Math.Max(1,available-R(28)),Math.Max(1,R(lay.HeroBottom-HeroY)));
+     hp.SetHero(heroRect,ResolveHeroTone(),scopeCaption.Bounds,scopeCaption.Text);
+    }
+    scopeSel.SetBounds(R(14),R(lay.ScopeY)+scroll,Math.Max(1,available-R(28)),R(ScopeH));
+    profileSelect.SetBounds(R(14),R(lay.ProfileY)+scroll,Math.Max(1,available-R(28)),R(lay.ProfileH));
+    int telTop=profileSelect.Height<R(132)?R(CardHeaderH+4):R(CardHeaderH+8);
+    int telPadB=profileSelect.Height<R(132)?R(4):R(8);
+    profileTelemetry.SetBounds(R(14),telTop,Math.Max(1,profileSelect.Width-R(28)),Math.Max(1,profileSelect.Height-telTop-telPadB));
+    if(detailsLink!=null){
+     int linkH=R(SecondH);
+     int stripTop=profileSelect.Bottom;
+     int stripBottom=Math.Max(stripTop+linkH+R(8),page.ClientSize.Height+scroll);
+     int optical=Math.Max(1,(int)Math.Round(1f*scale));
+     int linkTop=Math.Min(stripBottom-linkH-R(2),stripTop+(stripBottom-stripTop-linkH)/2+optical);
+     detailsLink.SetBounds(R(14),linkTop,Math.Max(1,available-R(28)),linkH);
+    }
+    page.PerformLayout();
+    if(page.ClientSize.Width==available||page.ClientSize.Width<=0)break;
    }
   }
   Panel overlayBackdrop;
@@ -265,7 +312,7 @@ namespace AGDNS {
    if(busy||Checking)return HeroTone.Busy;
    if(recoveryNeeded||RequiresRestoreAction||ServiceHasFailure||altHostsDrifted||(health?.Kind==HealthKind.Drift&&needsRestore)||(!isActive&&(!altHostsActive||health?.Kind==HealthKind.Drift||lastCode=="RECOVERY_REQUIRED"||lastCode=="HOSTS_CONFLICT"||lastCode=="ALT_HOSTS_MISMATCH")&&statusDetail!=null))return HeroTone.Error;
    if(BridgeVerified)return HeroTone.Verified;
-   if(partialBridge||ServiceHasWarnings||trustRevokedWhileActive||evidenceUncertain||altHostsActive||(needsRestore&&!isActive))return HeroTone.Warning;
+   if(BrowserUnconfirmed||partialBridge||ServiceHasWarnings||trustRevokedWhileActive||evidenceUncertain||altHostsActive||(needsRestore&&!isActive))return HeroTone.Warning;
    if(isActive)return HeroTone.Applied;
    return HeroTone.Idle;
   }
@@ -296,14 +343,15 @@ namespace AGDNS {
   bool ServiceHasWarnings=>CurrentServiceReport&&(serviceReport.HasWarnings||serviceReport.Readiness.State==ReadinessState.Partial||serviceReport.Readiness.State==ReadinessState.Degraded);
   bool ServiceHasFailure=>CurrentServiceReport&&serviceReport.Readiness.State==ReadinessState.Failed;
   bool HasFreshBridgeCheck=>checksPassed&&!evidenceUncertain&&networkEvidenceUtc!=default&&networkEvidenceUtc<=DateTime.UtcNow&&DateTime.UtcNow-networkEvidenceUtc<BridgeVerificationFreshness;
-  bool BridgeVerified=>isActive&&!busy&&!recoveryNeeded&&!partialBridge&&!trustRevokedWhileActive&&!evidenceUncertain&&health==null&&!ServiceHasWarnings&&!ServiceHasFailure&&(ServiceReady||HasFreshBridgeCheck);
-  bool AutoVerifyRunning=>isActive&&healthRunning&&!busy&&!recoveryNeeded&&!BridgeVerified;
+  bool BridgeVerified=>TransportConfirmed&&!BrowserUnconfirmed&&!HasLegacyGoogleUpgrade&&!HasLegacyCoreUpgrade;
+  bool TransportConfirmed=>isActive&&!busy&&!recoveryNeeded&&!partialBridge&&!trustRevokedWhileActive&&!evidenceUncertain&&health==null&&!ServiceHasWarnings&&!ServiceHasFailure&&(ServiceReady||HasFreshBridgeCheck);
+  bool AutoVerifyRunning=>isActive&&healthRunning&&!busy&&!recoveryNeeded&&!TransportConfirmed;
   void BuildServiceStatus(Panel page){
    var diagnostics=pages[TabBench];
    Btn(diagnostics,benchLogs,L.T("Логи"),new Rectangle(22+(W-36)/2,PageBottom-HeaderH-44,(W-36)/2,36),Theme.Raised,ShowLogs);
    benchLogs.Icon=IconKind.Terminal;benchLogs.Subtle=false;benchLogs.Font=benchRun.Font;
    BtnAsync(logsPanel,serviceDoctor,L.T("Диагностика"),new Rectangle(14,PageBottom-HeaderH-42,(W-36)/2,34),Theme.Soft,()=>DoctorAsync());
-   serviceDoctor.Icon=IconKind.Pulse;serviceDoctor.Font=Theme.F(8.5f,true);
+   serviceDoctor.Icon=IconKind.Pulse;serviceDoctor.Font=Theme.FontSupport(true);
    bridge.AccessibleName=L.T("Основная команда");scopeSel.AccessibleName=L.T("Сервисы");profileSelect.AccessibleName=L.T("Провайдер");
    bridge.AccessibleRole=AccessibleRole.PushButton;serviceDoctor.AccessibleRole=AccessibleRole.PushButton;benchLogs.AccessibleRole=AccessibleRole.PushButton;
    scopeSel.AccessibleRole=AccessibleRole.Grouping;profileSelect.AccessibleRole=AccessibleRole.ComboBox;
@@ -311,6 +359,56 @@ namespace AGDNS {
    LayoutBench();
    UpdateServiceStatus();
    FitServiceViewport();
+  }
+  // Point fonts use the desktop HDC when WinForms measures them. Keep the original
+  // design sizes and resolve them at the window DPI just like the owner-drawn rows.
+  readonly System.Collections.Generic.List<(Control control,float points,bool bold,bool mono)> pageFonts=new();
+  readonly System.Collections.Generic.HashSet<Control> capturedFontControls=new();
+  int pageFontDpi;
+  void CaptureControlFonts(Control root){
+   if(root==null)return;
+   void Capture(Control parent){
+    foreach(Control c in parent.Controls){
+     if(!capturedFontControls.Contains(c)&&c is (Label or PillButton or Segmented or PillSelect or ToggleRow or LinkRow or InfoLinkRow or ServicePicker or TextBox or RichTextBox or PathLabel or DarkCheckBox or DarkListBox or BrowserList or VerdictLine)){
+      var f=c.Font;
+      if(f!=null&&f.Unit==GraphicsUnit.Point){
+       bool isMono=string.Equals(f.FontFamily.Name,Theme.MonoFont,StringComparison.OrdinalIgnoreCase);
+       bool isEmbedded=f.FontFamily.Name.StartsWith("AGDNS Sans",StringComparison.Ordinal);
+       if(isEmbedded||isMono){
+        capturedFontControls.Add(c);
+        pageFonts.Add((c,f.SizeInPoints,Theme.IsBoldWeight(f),isMono));
+       }
+      }
+     }
+     if(c.HasChildren)Capture(c);
+    }
+   }
+   Capture(root);
+   pageFontDpi=0;
+  }
+  void CapturePageFonts(){
+   CaptureControlFonts(windowBar);
+   CaptureControlFonts(updateBanner);
+   CaptureControlFonts(updateToast);
+   foreach(var page in pages)CaptureControlFonts(page);
+   CaptureControlFonts(detailsPanel);
+   CaptureControlFonts(browserPanel);
+   CaptureControlFonts(logsPanel);
+   CaptureControlFonts(changelogPanel);
+   CaptureControlFonts(diagnosticPanel);
+   pageFontDpi=0;
+  }
+  void ScalePageFonts(){
+   if(pageFontDpi==DeviceDpi||pageFonts.Count==0)return;
+   pageFontDpi=DeviceDpi;
+   foreach(var (control,points,bold,mono) in pageFonts){
+    if(control.IsDisposed)continue;
+    control.Font=mono?Theme.CachedMonoFont(points,LayoutScale):Theme.CachedPaintFont(points,LayoutScale,bold);
+   }
+   if(changelogBox!=null&&!changelogBox.IsDisposed&&changelogBox.IsHandleCreated&&changelogPanel!=null&&changelogPanel.Visible){
+    PopulateChangelogBox();
+    LayoutChangelogInner();
+   }
   }
   internal static int FitWrappedLabelHeight(Label l,int width,int minH,float scale){
    int w=Math.Max(1,width);
@@ -321,7 +419,7 @@ namespace AGDNS {
     if(!l.AutoEllipsis&&scale>0&&scale<1.9f){
      float wu=w/scale;
      foreach(float dpi in new[]{96f,120f,144f,192f}){
-      using var f=Theme.CreatePixelFont(l.Font,l.Font.SizeInPoints*dpi/72f);
+      using var f=Theme.CreatePixelFont(l.Font,Theme.LogicalPoints(l.Font,scale)*dpi/72f);
       int mh=TextRenderer.MeasureText(text,f,new Size(Math.Max(1,(int)(wu*dpi/96f)),int.MaxValue/4),TextFormatFlags.WordBreak).Height;
       h=Math.Max(h,(int)Math.Ceiling(mh*96f/dpi*scale));
      }
@@ -334,8 +432,9 @@ namespace AGDNS {
   // requested DPI-scaled ClientSize. Use the actual client rectangle and keep
   // every page scrollable; the navigation bar always remains reachable.
   void FitServiceViewport(bool allTabs=true){
-   if(!IsHandleCreated||nav==null||!GetClientRect(Handle,out var rect))return;
+   if(WindowState==FormWindowState.Minimized||!IsHandleCreated||nav==null||!GetClientRect(Handle,out var rect)||rect.Right<=0||rect.Bottom<=0)return;
    float scale=LayoutScale;int R(int value)=>(int)Math.Round(value*scale);
+   ScalePageFonts();
    int contentWidth=R(W);int left=Math.Max(0,(rect.Right-contentWidth)/2);
    nav.SetBounds(0,nav.Top,rect.Right,R(NavH));
    int bottom=Math.Max(100,rect.Bottom-nav.Height);
@@ -361,7 +460,7 @@ namespace AGDNS {
    for(int i=0;i<pages.Length;i++){
     var page=pages[i];if(page==null)continue;
     if(!allTabs&&i!=selTab&&i!=TabBridge)continue;
-    page.AutoScroll=true;
+    if(i!=TabBridge)page.AutoScroll=true;
     int top=R(ChromeH+(i==TabBridge?0:HeaderH));
     int pageH=i==TabBridge?pageBottom-top:pageBottom-top-R(HeaderH);
     page.SetBounds(left,top,Math.Min(rect.Right,contentWidth),Math.Max(80,pageH));
@@ -425,8 +524,13 @@ namespace AGDNS {
    }
   }
   protected override void OnSizeChanged(EventArgs e){
-   base.OnSizeChanged(e);FitServiceViewport();
-   if(IsHandleCreated&&!IsDisposed)BeginInvoke(new Action(()=>{if(!IsDisposed)UpdateButtons();}));
+   base.OnSizeChanged(e);
+   if(WindowState==FormWindowState.Minimized||!IsHandleCreated||IsDisposed)return;
+   FitServiceViewport();
+   if(!exiting&&IsHandleCreated&&!IsDisposed){
+    try{BeginInvoke(new Action(()=>{if(!exiting&&!IsDisposed)UpdateButtons();}));}
+    catch(Exception ex)when(ex is InvalidOperationException||ex is ObjectDisposedException){}
+   }
   }
   protected override void OnShown(EventArgs e){
    PerfLog.Mark("form shown");
@@ -441,7 +545,10 @@ namespace AGDNS {
   }
   protected override void OnDpiChanged(DpiChangedEventArgs e){
    base.OnDpiChanged(e);
-   if(IsHandleCreated&&!IsDisposed)BeginInvoke(new Action(()=>{if(!IsDisposed){FixWindowSize();FitServiceViewport();UpdateButtons();}}));
+   if(!exiting&&IsHandleCreated&&!IsDisposed){
+    try{BeginInvoke(new Action(()=>{if(!exiting&&!IsDisposed)UpdateButtons();}));}
+    catch(Exception ex)when(ex is InvalidOperationException||ex is ObjectDisposedException){}
+   }
   }
   void UpdateServiceStatus(){
    string revision=CatalogEvidenceRevision();
@@ -501,11 +608,5 @@ namespace AGDNS {
    }catch(OperationCanceledException){if(windowSession.Interactive&&!IsDisposed&&diagnosticPanel.Visible)ShowDiagnostic(null,L.En?"Check cancelled":"Проверка отменена");}catch(Exception e){if(!IsDisposed){LogEvent(L.T("Самодиагностика не завершена"),"Doctor error: "+e.Message,"ERR");if(windowSession.Interactive&&diagnosticPanel.Visible)ShowDiagnostic(null,L.En?"Check failed · see Logs":"Проверка не завершена · см. Логи");}}
    finally{doctorCts=null;doctorRunning=false;if(!IsDisposed)UpdateButtons();}
   }
-  
-  
-  
-  
-  
-  
  }
 }

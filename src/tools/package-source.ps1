@@ -1,4 +1,4 @@
-﻿param([string]$OutputPath='')
+﻿param([string]$OutputPath='',[switch]$AllowOverwrite)
 $ErrorActionPreference='Stop'
 $src=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $repo=(Resolve-Path (Join-Path $src '..')).Path
@@ -8,6 +8,7 @@ $OutputPath=ConvertTo-TestStandPath ([IO.Path]::GetFullPath($OutputPath))
 if([IO.Path]::GetExtension($OutputPath) -ine '.zip'){throw 'SOURCE_PACKAGE_OUTPUT_MUST_BE_ZIP'}
 Assert-TestStandOutside $OutputPath (Read-TestStandRegistration)
 Assert-TestStandNoReparse $OutputPath
+if((-not $AllowOverwrite) -and (Test-Path -LiteralPath $OutputPath)){throw ('SOURCE_PACKAGE_OUTPUT_EXISTS '+$OutputPath)}
 
 $rootNames=@('README.md','README.en.md','CHANGELOG.md','LICENSE','NOTICE','SECURITY.md','CONTRIBUTING.md','global.json','.gitignore','.gitattributes','.editorconfig','NuGet.Config','nuget.config','Directory.Build.props','Directory.Build.targets','Directory.Packages.props')
 $files=@(Get-ChildItem -LiteralPath $repo -File -Force | Where-Object { $_.Name -in $rootNames })

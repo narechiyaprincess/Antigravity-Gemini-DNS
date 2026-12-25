@@ -31,7 +31,7 @@ namespace AGDNS {
    logsTitle=MakeLabel(L.T("Логи"),Theme.Text,Theme.FontPageTitle(),new Rectangle(14,8,180,26),ContentAlignment.MiddleLeft);
    logsTitle.UseMnemonic=false;logsPanel.Controls.Add(logsTitle);
    Btn(logsPanel,logsBackBtn,L.T("Назад"),new Rectangle(W-14-88,6,88,28),Theme.Raised,()=>{logsPanel.Visible=false;LeaveOverlayFocus();});
-   logsBackBtn.Icon=IconKind.Back;logsBackBtn.Font=Theme.F(8.5f,true);logsBackBtn.ForeColor=Theme.Text;
+   logsBackBtn.Icon=IconKind.Back;logsBackBtn.Font=Theme.FontSupport(true);logsBackBtn.ForeColor=Theme.Text;
 
    int pageH=PageBottom-HeaderH;int cw=W-28;
    var c=logCard=new RoundPanel{Bounds=new Rectangle(14,42,cw,pageH-68-86),Fill=Theme.Card,Border=Theme.Divider,Radius=Theme.RadiusCtrl};
@@ -39,7 +39,7 @@ namespace AGDNS {
    logBox.AccessibleName=L.T("Логи");logBox.Multiline=true;logBox.ReadOnly=true;logBox.WordWrap=true;logBox.BorderStyle=BorderStyle.None;logBox.BackColor=Theme.Card;logBox.ForeColor=Theme.LogText;logBox.Font=Theme.FontMono(8.5f);logBox.DetectUrls=false;logBox.Bounds=new Rectangle(14,14,cw-28,pageH-68-86-28);c.Controls.Add(logBox);
    logScroll=DarkVScrollBar.Attach(logBox);logScroll.VisibleChanged+=(_,__)=>LayoutLogInner();logBox.HandleCreated+=(_,__)=>{SendMessage(logBox.Handle,0x00D3,(IntPtr)3,(IntPtr)((6<<16)|6));Theme.StyleConsole(logBox);Theme.AttachDarkEditMenu(logBox,true);logScroll?.SyncFromTarget();};c.Controls.Add(logScroll);
    diagBtn.Icon=IconKind.Server;copyBtn.Icon=IconKind.Copy;
-   diagBtn.Font=copyBtn.Font=clearBtn.Font=reportBtn.Font=Theme.F(8.5f,true);
+   diagBtn.Font=copyBtn.Font=clearBtn.Font=reportBtn.Font=Theme.FontSupport(true);
    BtnAsync(logsPanel,diagBtn,L.T("Отчёт DNS"),new Rectangle(14,pageH-82,(cw-16)/3,32),Theme.Raised,async()=>{await Run("diagnose");});
    BtnAsync(logsPanel,reportBtn,L.T("Отчёт для поддержки"),new Rectangle(14+(cw+8)/2,pageH-42,(cw-8)/2,34),Theme.Raised,async()=>{await SupportReportAsync();});
    Btn(logsPanel,copyBtn,L.T("Копировать"),new Rectangle(14+(cw+8)/3,pageH-82,(cw-16)/3,32),Theme.Raised,()=>{string txt=rawLogBuffer.Length>0?rawLogBuffer.ToString():logBox.Text;if(txt.Length>0){if(TryCopyText(txt))Flash(copyBtn,L.T("Скопировано"));}else{Flash(copyBtn,L.T("Пусто"));}});

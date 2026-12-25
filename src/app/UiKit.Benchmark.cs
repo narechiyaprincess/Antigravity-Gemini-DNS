@@ -37,7 +37,7 @@ namespace AGDNS {
   int scrollPx;bool draggingThumb;int dragOffsetY;
   string ReserveToggleLabel(){int resCount=Rows.Count(r=>r.Reserve);return reserveExpanded?(L.T("Скрыть резервный пул")+" ("+resCount+")"):(L.T("Резервный пул")+" ("+resCount+")");}
   public BenchTable(){
-   Font=Theme.F(8.5f);AccessibleRole=AccessibleRole.Table;AccessibleName=L.T("Замер DNS");
+   Font=Theme.FontSupport();AccessibleRole=AccessibleRole.Table;AccessibleName=L.T("Замер DNS");
    progressA=new Anim(this,0f,160);rowHoverA=new Anim(this,0f,90);
   }
   BenchRow[] SortSubset(IEnumerable<BenchRow> subset){
@@ -107,6 +107,7 @@ namespace AGDNS {
   static readonly float[] ColXScroll={12,164,208,276};   // slightly shifted left when scrollbar reserves 12dp on the right
   float[] ActiveCols=>NeedsScroll?ColXScroll:ColX;
   float HeaderH=>26*K;
+  int ClipTop=>(int)Math.Ceiling(HeaderH);
   float ToggleRowH=>HasReserve?28*K:0f;
   float ProgressReserve=>Progress>=0?6*K:0f;
   float SectionHeaderH=>HasReserve&&reserveExpanded?22*K:0f;
@@ -145,9 +146,10 @@ namespace AGDNS {
    return new RectangleF(x,trackTop+(trackH-thumbH)*t,tw,thumbH);
   }
   int HitTestSlot(int y){
-   if(y<HeaderH)return -1;
+   int clipTop=ClipTop;
+   if(y<clipTop)return -1;
    if(HasReserve&&y>=ViewportBottom)return -3;
-   float cy=y-HeaderH+scrollPx;
+   float cy=y-clipTop+scrollPx;
    int primCount=Rows.Count(r=>!r.Reserve);
    float rh=RowH,primEnd=primCount*rh;
    if(cy<primEnd){int i=(int)(cy/rh);return i>=0&&i<primCount?i:-1;}
@@ -276,7 +278,7 @@ namespace AGDNS {
    var cols=showScroll?ColXScroll:ColX;
    float tableRight=(Width-scrollReserve)/k-8;   // the last column ends here (layout units)
    float ColEnd(int c)=>c<cols.Length-1?cols[c+1]:tableRight;
-   var hf=Theme.CachedPaintFont(8.25f,k,true);
+   var hf=Theme.CachedPaintFont(Theme.SecondaryPt,k,true);
    string[] heads={L.T("ПРОФИЛЬ"),"DoH",(L.En?"MEDIAN":"МЕДИАНА"),"TLS"};
    for(int c=0;c<heads.Length;c++){
     float x=cols[c]*k,w=(ColEnd(c)-cols[c])*k;
@@ -284,7 +286,7 @@ namespace AGDNS {
     Color ink=c==sortColumn?Theme.Text:Theme.TextSub;
     TextRenderer.DrawText(g,heads[c]+(c==sortColumn?(descending?" ↓":" ↑"):""),hf,cell,ink,flags|(c>=1?TextFormatFlags.Right:TextFormatFlags.Left));
    }
-   int clipTop=(int)Math.Ceiling(HeaderH);
+   int clipTop=ClipTop;
    int clipBot=(int)Math.Floor(ViewportBottom);
    using(var pen=new Pen(Theme.Divider,k))g.DrawLine(pen,12*k,clipTop-1,Width-12*k,clipTop-1);
    float rh=RowH;
@@ -292,7 +294,7 @@ namespace AGDNS {
    int primCount=Rows.Count(r=>!r.Reserve);
    var clipState=g.Save();
    g.SetClip(new Rectangle(1,clipTop,Math.Max(1,Width-2),Math.Max(1,clipBot-clipTop)));
-   var vf=Theme.CachedPaintFont(9.5f,k,true);var uf=Theme.CachedPaintFont(8.25f,k);
+   var vf=Theme.CachedPaintFont(Theme.RowTitlePt,k,true);var uf=Theme.CachedPaintFont(Theme.SecondaryPt,k);
    float shimmer=Motion.Enabled?.5f+.5f*(float)Math.Sin(System.Diagnostics.Stopwatch.GetTimestamp()*Math.PI*2/System.Diagnostics.Stopwatch.Frequency/1.1):0.5f;
    for(int i=0;i<displayed.Length;i++) {
     float rowTop=clipTop+RowTopInContent(i)-scrollPx;
@@ -346,6 +348,10 @@ namespace AGDNS {
     var tf=Theme.CachedPaintFont(6.75f,k,true);
     if(rowTag!=null)badgeW=TextRenderer.MeasureText(g,rowTag,tf,Size.Empty,TextFormatFlags.NoPadding|TextFormatFlags.SingleLine).Width+(int)(10*k);
     int statusRoom=Math.Max(1,nameW-off-(badgeW>0?badgeW+badgeGap:0));
+    // Keep a gap before DoH. Drop the redundant success count before clipping the verdict.
+    if(rowTag!=null&&showDot&&!domainsIncomplete&&!partialIncomplete&&domainPart.Length>0&&
+       TextRenderer.MeasureText(g,status,Theme.CachedPaintFont(7.25f,k),Size.Empty,TextFormatFlags.NoPadding|TextFormatFlags.SingleLine).Width>statusRoom)
+     status=VerdictText(v);
     using(var sf=Theme.Fit(g,status,8.25f,7.25f,statusRoom,scale:k)){
      if(showDot)using(var b=new SolidBrush(statusInk))g.FillEllipse(b,nameX,sy+(sh-dot)/2f,dot,dot);
      int sw=Math.Min(statusRoom,TextRenderer.MeasureText(g,status,sf,Size.Empty,TextFormatFlags.NoPadding|TextFormatFlags.SingleLine).Width);
@@ -393,7 +399,7 @@ namespace AGDNS {
     if(Focused&&ShowFocusCues&&focusedReserveToggle)using(var path=Theme.Round(tr,Theme.RadiusSm*k))using(var pen=new Pen(Theme.Focus,1.5f*k))g.DrawPath(pen,path);
     int resCount=Rows.Count(r=>r.Reserve);
     string label=(reserveExpanded?L.T("Скрыть резервный пул"):L.T("Резервный пул"))+" ("+resCount+")";
-    var tf=Theme.CachedPaintFont(8.25f,k,true);
+    var tf=Theme.CachedPaintFont(Theme.SecondaryPt,k,true);
     Color togInk=tipRow==-3?Theme.StatusInfo:Theme.Muted;
     int tw=TextRenderer.MeasureText(g,label,tf,Size.Empty,TextFormatFlags.SingleLine|TextFormatFlags.NoPadding).Width;
     float chevGap=6*k,chevR=3.5f*k,groupW=chevR*2+chevGap+tw;

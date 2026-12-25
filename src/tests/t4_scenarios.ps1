@@ -40,8 +40,8 @@ $actResult = Enable-State $true $false
 # Step 3: Verify state and rule invariants
 $s01State = Read-State
 $s01Step2 = ($s01State.Phase -eq 'Active' -and 
-             $s01State.Rules.Count -eq 2 -and 
-             $script:MockRules.Count -eq 2 -and 
+             $s01State.Rules.Count -eq $script:CoreHosts.Count -and
+             $script:MockRules.Count -eq $script:CoreHosts.Count -and
              $script:MockDoh.Count -eq 2 -and
              $actResult.State -eq 'DNS active')
 Assert-Condition ($s01Step1 -and $s01Step2) 'T4_S01' 'Scenario 1: Cold start activation transitions atomically to Active' 'P1+Lifecycle'
@@ -69,7 +69,7 @@ $p2Owner = $s02State.Owner
 $s02Clean = ($s02State.Phase -eq 'Active' -and 
              $p1Owner -ne $p2Owner -and 
              $s02State.Template -eq 'https://alt.example.test/dns-query' -and 
-             $script:MockRules.Count -eq 2 -and
+             $script:MockRules.Count -eq $script:CoreHosts.Count -and
              $script:MockDoh.Count -eq 2)
 Assert-Condition $s02Clean 'T4_S02' 'Scenario 2: Hot provider migration cleanly replaces rules and journal' 'P1+P2+Lifecycle'
 
@@ -91,7 +91,7 @@ $s03Preserved = $false
 try {
     Enable-State $true $false | Out-Null
     $s03State2 = Read-State
-    $s03Preserved = ($s03State2.Phase -eq 'Active' -and $s03State2.Servers.Count -eq 1 -and $script:MockRules.Count -eq 2)
+    $s03Preserved = ($s03State2.Phase -eq 'Active' -and $s03State2.Servers.Count -eq 1 -and $script:MockRules.Count -eq $script:CoreHosts.Count)
 } catch {}
 Assert-Condition $s03Preserved 'T4_S03' 'Scenario 3: Active bridge with 1 healthy server survives re-enable without teardown' 'F04+P1'
 
@@ -158,10 +158,9 @@ $crashState = [PSCustomObject]@{
     Protocol = 'DoH'
     Targets = $script:Targets
     Servers = $script:Servers
-    Rules = @(
-        [PSCustomObject]@{ Namespace = $script:Targets[0]; Name = $null; Fingerprint = $null },
-        [PSCustomObject]@{ Namespace = $script:Targets[1]; Name = $null; Fingerprint = $null }
-    )
+    Rules = @(foreach ($name in $script:Targets) {
+        [PSCustomObject]@{ Namespace = $name; Name = $null; Fingerprint = $null }
+    })
     Doh = @(
         [PSCustomObject]@{ Server = $script:Servers[0]; Template = $script:Template; Created = $true; Ownership = 'Planned' },
         [PSCustomObject]@{ Server = $script:Servers[1]; Template = $script:Template; Created = $true; Ownership = 'Planned' }
@@ -206,7 +205,7 @@ $script:MockRules.Add([PSCustomObject]@{
 $script:Servers = @('179.254.166.171', '164.5.224.81')
 $script:Template = 'https://dns.malw.link/dns-query'
 Enable-State $true $false | Out-Null
-$rulesDuringActive = $script:MockRules.Count # Should be 3 (1 foreign + 2 owned)
+$rulesDuringActive = $script:MockRules.Count # 1 foreign + one per Core target
 
 # 3. Perform Emergency Restore
 $restoreResult = Restore-State (Read-State)
@@ -215,7 +214,7 @@ $restoreResult = Restore-State (Read-State)
 $rulesAfterRestore = $script:MockRules.Count
 $foreignSurvives = ($rulesAfterRestore -eq 1 -and $script:MockRules[0].Name -eq $foreignRuleId)
 $journalRestored = ((Read-State).Phase -eq 'Restored')
-$s08Success = ($rulesDuringActive -eq 3 -and $foreignSurvives -and $journalRestored)
+$s08Success = ($rulesDuringActive -eq ($script:CoreHosts.Count + 1) -and $foreignSurvives -and $journalRestored)
 Assert-Condition $s08Success 'T4_S08' 'Scenario 8: Complete emergency teardown removes owned rules and preserves foreign rules' 'Lifecycle+Safety'
 
 # ==============================================================================

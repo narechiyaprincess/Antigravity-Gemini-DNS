@@ -42,7 +42,7 @@ Assert-Condition ($c01Rejected -and $c01Clean) 'T3_C01' 'Custom servers with fai
 # T3_C02: Custom Template (F02) + CLI Binding (F03)
 # ==============================================================================
 $progContent = Get-Content (Join-Path $sourceRoot 'Program.cs') -Raw
-$c02CliParsesBoth = ($progContent -match 'args\.Contains\("--servers"\)' -and $progContent -match 'args\.Contains\("--template"\)')
+$c02CliParsesBoth = (($progContent -match 'args\.Contains\("--servers"\)' -or $progContent -match 'FindCliFlagIndex\(args,\s*"--servers"\)') -and ($progContent -match 'args\.Contains\("--template"\)' -or $progContent -match 'FindCliFlagIndex\(args,\s*"--template"\)'))
 Assert-Condition $c02CliParsesBoth 'T3_C02' 'CLI parser binds both custom servers and custom template simultaneously' 'F02+F03' -DefectId 'F03' -FailureMessage 'Program.cs CLI ignores both --servers and --template'
 
 # (T3_C03..C04 SyntheticWire AAAA+CNAME order-independence covered natively by OfflineTests.WireBounds.cs in --self-test)

@@ -21,6 +21,16 @@ namespace AGDNS {
 
   static void RunDoctorTests() {
    var healthy=DoctorWith(i=>{});
+   Check(DoctorWith(i=>i.PlainDns=true).LayerSummary.Contains("L1(Plain DNS)")&&healthy.LayerSummary.Contains("L3(TLS):SKIP"),"plain transport and unmeasured TLS are labelled separately");
+   Check(LevelOf(DoctorWith(i=>{i.BrowserInjectNeedsAttention=true;i.BrowserInjectApplied=new[]{"edge"};}),Doctor.IdBrowser)==DoctorLevel.Warning,"unconfirmed browser backup cannot pass on applied id alone");
+   var unconfirmed=DoctorWith(i=>i.BrowserRouteUnknown=true).Layers.Single(l=>l.Id==Doctor.IdBrowser);
+   Check(unconfirmed.Level==DoctorLevel.Warning&&unconfirmed.Summary.Contains("Secure DNS"),"unknown resolver is distinguished from corrupt injection backup");
+   var ipv6Input=HealthyDoctorInput();
+   string[] sixHosts=Enumerable.Range(1,6).Select(n=>"host"+n).ToArray();
+   bool v6Complete=Sync(()=>LiveDoctorProbe.CheckSystemIpv6Async(ipv6Input,sixHosts,false,(host,aware,ct)=>System.Threading.Tasks.Task.FromResult(host=="host6"?new[]{"2001:4860:4860::8888"}:Array.Empty<string>()),default));
+   Check(!v6Complete&&ipv6Input.Ipv6LeakHosts.Single().StartsWith("host6"),"Doctor also catches AAAA mismatch on the sixth protected host");
+   Sync(()=>LiveDoctorProbe.CheckSystemIpv6Async(ipv6Input,sixHosts,true,(host,aware,ct)=>System.Threading.Tasks.Task.FromResult<string[]>(aware?null:Array.Empty<string>()),default));
+   Check(ipv6Input.SystemAnswersMatch==null,"hosts-aware AAAA timeout invalidates positive IPv4 proof");
    Check(healthy.Layers.Select(l=>l.Id).SequenceEqual(DoctorOrder),"doctor: eleven layers in the fixed order");
    Check(healthy.FirstFailedId==null&&healthy.Readiness.State==ReadinessState.LikelyReady&&healthy.Readiness.Completeness==EvidenceCompleteness.Complete&&healthy.Verdict==L.T("Сетевые проверки пройдены; работа приложения не проверена"),"doctor: complete network evidence is likely ready, with the application explicitly unverified");
    Check(LevelOf(DoctorWith(i=>i.SystemAnswersMatch=null),Doctor.IdAnswers)==DoctorLevel.Skipped&&
@@ -48,6 +58,43 @@ namespace AGDNS {
    Check(LevelOf(DoctorWith(i=>{}),"patcher")==DoctorLevel.Skipped,"O3-06 doctor: unmeasured patcher side is skipped, never a bridge failure");
    Check(LevelOf(DoctorWith(i=>{i.PatchInventory=new[]{new PatchInventoryEntry(PatchTargetId.CliAgy,@"C:\x\agy.exe","0123456789abcdef","discovery","1.5.25","AgyVersionJson",false,false)};i.PatchBackupInstallIds=new[]{"0123456789abcdef"};Doctor.Record(i,Doctor.IdPatcher,"fixture","shallow inventory","fixture",DateTime.UtcNow);}),"patcher")==DoctorLevel.Ok,"O3-06 doctor: found install with vault original is patcher-ok");
    Check(LevelOf(DoctorWith(i=>{i.PatchInventory=new[]{new PatchInventoryEntry(PatchTargetId.CliAgy,@"C:\x\agy.exe","0123456789abcdef","discovery","1.5.25","AgyVersionJson",false,false)};Doctor.Record(i,Doctor.IdPatcher,"fixture","shallow inventory","fixture",DateTime.UtcNow);}),"patcher")==DoctorLevel.Warning,"O3-06 doctor: found install without vault original is a patcher warning");
+   var unknownPatchStatus=new PatchTargetStatus(PatchTargetId.CliAgy,"CLI (agy)",PatchState.IncompatibleVersion,PatcherMessages.StateLabel(PatchState.IncompatibleVersion),@"C:\x\agy.exe",null,"none","AAAA",12345,true,false,false,null,PatcherCodes.UnknownVersion,"version missing",null,System.Collections.Immutable.ImmutableArray<PatchRuleSummary>.Empty);
+   var unknownPatchDoc=DoctorWith(i=>{i.PatchInventory=new PatchInventoryEntry[0];i.PatchStatuses=new[]{unknownPatchStatus};Doctor.Record(i,Doctor.IdPatcher,"fixture","deep diagnostics","fixture",DateTime.UtcNow);});
+   var unknownPatchLayer=unknownPatchDoc.Layers.Single(l=>l.Id==Doctor.IdPatcher);
+   Check(LevelOf(unknownPatchDoc,"patcher")==DoctorLevel.Warning&&unknownPatchLayer.Detail.Contains("type=PE")&&unknownPatchLayer.Detail.Contains("size=12345")&&unknownPatchLayer.Detail.Contains("source=none")&&unknownPatchLayer.Detail.Contains("why=UNKNOWN_VERSION"),
+    "1.2.5 T6: Doctor patcher diagnostics report file type, size, version source and why no rule was selected");
+   var partialPatchStatus=new PatchTargetStatus(PatchTargetId.CliAgy,"CLI (agy)",PatchState.RecoveryNeeded,PatcherMessages.StateLabel(PatchState.RecoveryNeeded),@"C:\x\agy.exe","1.5.30","AgyVersionJson","BBBB",12345,true,false,true,null,PatcherCodes.PartialPatchDetected,"partial after crash",null,System.Collections.Immutable.ImmutableArray<PatchRuleSummary>.Empty);
+   var partialPatchDoc=DoctorWith(i=>{i.PatchInventory=new PatchInventoryEntry[0];i.PatchStatuses=new[]{partialPatchStatus};Doctor.Record(i,Doctor.IdPatcher,"fixture","deep diagnostics","fixture",DateTime.UtcNow);});
+   Check(LevelOf(partialPatchDoc,"patcher")==DoctorLevel.Warning&&partialPatchDoc.Layers.Single(l=>l.Id==Doctor.IdPatcher).Summary.Contains(L.T("Восстановить частичный патч")),
+    "1.2.5 T5: Doctor exposes the explicit «Восстановить частичный патч» action for partial patch state");
+   // A1: Doctor must reflect the worst status across PatchStatuses (incl. AdditionalCopies) even when a vault backup exists.
+   var invBacked=new[]{new PatchInventoryEntry(PatchTargetId.CliAgy,@"C:\x\agy.exe","0123456789abcdef","discovery","1.5.30","AgyVersionJson",false,false)};
+   var invBackedId=new[]{invBacked[0].InstallId};
+   var stalePatchStatus=new PatchTargetStatus(PatchTargetId.CliAgy,"CLI (agy)",PatchState.StaleAfterUpdate,PatcherMessages.StateLabel(PatchState.StaleAfterUpdate),@"C:\x\agy.exe","1.5.31","AgyVersionJson","CCCC",12345,true,false,true,null,PatcherCodes.StaleAfterUpdate,"updated after patch",null,System.Collections.Immutable.ImmutableArray<PatchRuleSummary>.Empty);
+   var stalePatchDoc=DoctorWith(i=>{i.PatchInventory=invBacked;i.PatchBackupInstallIds=invBackedId;i.PatchStatuses=new[]{stalePatchStatus};Doctor.Record(i,Doctor.IdPatcher,"fixture","deep diagnostics","fixture",DateTime.UtcNow);});
+   Check(LevelOf(stalePatchDoc,Doctor.IdPatcher)!=DoctorLevel.Ok&&stalePatchDoc.Layers.Single(l=>l.Id==Doctor.IdPatcher).Summary.Contains(L.En?"Rescan":"Пересканировать"),
+    "A1 doctor: StaleAfterUpdate with valid vault backup is Warning/Fail (never Ok) with rescan action (got: "+stalePatchDoc.Layers.Single(l=>l.Id==Doctor.IdPatcher).Summary+")");
+   var recUnresolvedStatus=new PatchTargetStatus(PatchTargetId.CliAgy,"CLI (agy)",PatchState.RecoveryNeeded,PatcherMessages.StateLabel(PatchState.RecoveryNeeded),@"C:\x\agy.exe","1.5.30","AgyVersionJson","DDDD",12345,true,false,true,null,PatcherCodes.PendingOperationUnresolved,"unresolved pending op",null,System.Collections.Immutable.ImmutableArray<PatchRuleSummary>.Empty);
+   var recUnresolvedDoc=DoctorWith(i=>{i.PatchInventory=invBacked;i.PatchBackupInstallIds=invBackedId;i.PatchStatuses=new[]{recUnresolvedStatus};Doctor.Record(i,Doctor.IdPatcher,"fixture","deep diagnostics","fixture",DateTime.UtcNow);});
+   Check(LevelOf(recUnresolvedDoc,Doctor.IdPatcher)!=DoctorLevel.Ok&&recUnresolvedDoc.Layers.Single(l=>l.Id==Doctor.IdPatcher).Summary.Contains(L.En?"recovery":"восстановлен"),
+    "A1 doctor: RecoveryNeeded (PENDING_OPERATION_UNRESOLVED) with valid vault backup is Warning/Fail (never Ok) with recovery action (got: "+recUnresolvedDoc.Layers.Single(l=>l.Id==Doctor.IdPatcher).Summary+")");
+   var extPatchStatus=new PatchTargetStatus(PatchTargetId.CliAgy,"CLI (agy)",PatchState.ExternalPatch,PatcherMessages.StateLabel(PatchState.ExternalPatch),@"C:\x\agy.exe","1.5.30","AgyVersionJson","EEEE",12345,true,false,true,null,PatcherCodes.ExternalPatchDetected,"external patch",null,System.Collections.Immutable.ImmutableArray<PatchRuleSummary>.Empty);
+   var extPatchDoc=DoctorWith(i=>{i.PatchInventory=invBacked;i.PatchBackupInstallIds=invBackedId;i.PatchStatuses=new[]{extPatchStatus};Doctor.Record(i,Doctor.IdPatcher,"fixture","deep diagnostics","fixture",DateTime.UtcNow);});
+   Check(LevelOf(extPatchDoc,Doctor.IdPatcher)!=DoctorLevel.Ok,
+    "A1 doctor: ExternalPatch with valid vault backup is Warning/Fail (never Ok)");
+   var siblingBadStatus=new PatchTargetStatus(PatchTargetId.CliAgy,"CLI (agy)",PatchState.Patched,PatcherMessages.StateLabel(PatchState.Patched),@"C:\x\agy.exe","1.5.30","AgyVersionJson","FFFF",12345,true,false,true,"agy-cli-eligibility-1530-x64",PatcherCodes.AlreadyPatched,"ok",null,System.Collections.Immutable.ImmutableArray<PatchRuleSummary>.Empty,
+    AdditionalCopies:System.Collections.Immutable.ImmutableArray.Create(new PatchCopyStatus(@"C:\y\agy.exe",PatchState.RecoveryNeeded,"1.5.30",false,true,false)));
+   var siblingBadDoc=DoctorWith(i=>{i.PatchInventory=invBacked;i.PatchBackupInstallIds=invBackedId;i.PatchStatuses=new[]{siblingBadStatus};Doctor.Record(i,Doctor.IdPatcher,"fixture","deep diagnostics","fixture",DateTime.UtcNow);});
+   Check(LevelOf(siblingBadDoc,Doctor.IdPatcher)!=DoctorLevel.Ok,
+    "A1 doctor: Patched primary with RecoveryNeeded sibling copy is Warning/Fail (never Ok)");
+   Check(PatcherMessages.StatusSeverity(stalePatchStatus)==PatchSeverity.Warning&&
+         PatcherMessages.StatusSeverity(recUnresolvedStatus)==PatchSeverity.Fail&&
+         PatcherMessages.StatusSeverity(extPatchStatus)==PatchSeverity.Warning&&
+         PatcherMessages.StatusSeverity(siblingBadStatus)==PatchSeverity.Fail,
+    "B3: shared StatusSeverity classifies Stale/External as Warning and Recovery/sibling Recovery as Fail");
+   var patcherReport=SupportReport.Build(new ReportInput{GeneratedUtc=DateTime.UtcNow,ExeVersion="1.2.5",CatalogVersion=ProfileCatalog.BuiltIn.Version,Os="fixture",PatchStatuses=new[]{unknownPatchStatus}});
+   Check(patcherReport.Contains("type=PE")&&patcherReport.Contains("size=12345")&&patcherReport.Contains("verSource=none")&&patcherReport.Contains("why="),
+    "1.2.5 T6: SupportReport patcher section includes file type, size, version source and rule-decision reason");
    Check(Doctor.LayerForCode("VAULT_CAS_MISMATCH")==Doctor.IdPatcher&&Doctor.LayerForCode("TARGET_IN_USE")==Doctor.IdPatcher&&Doctor.LayerForCode("PATCH_APPLIED")==Doctor.IdPatcher,"O3-06 doctor: patcher failure codes route to the patcher layer");
    Check(Doctor.RetryAfterSeconds("TLS_OK_HTTP_429_RATELIMIT;RETRY_AFTER_600")==600&&Doctor.RetryAfterSeconds("TLS_OK_HTTP_429_RATELIMIT;RETRY_AFTER_99999")==3600&&Doctor.RetryAfterSeconds("TLS_OK_HTTP_429")==0,"O2-04 doctor: Retry-After is parsed and capped at 3600 seconds");
    Check(DoctorWith(i=>i.Provider.TransportDetails["protected.example.test"]="TLS_OK_HTTP_429_RATELIMIT;RETRY_AFTER_600").Verdict.Contains("429")&&DoctorWith(i=>i.Provider.TransportDetails["protected.example.test"]="TLS_OK_HTTP_429_RATELIMIT;RETRY_AFTER_600").Verdict.Contains("10"),"O2-04 doctor: 429 verdict carries capped Retry-After guidance");
@@ -293,6 +340,15 @@ namespace AGDNS {
     bool primAdmissionNull=LiveDoctorProbe.IsPrimaryAnswerConsistentWithPoolAsync(h1,new[]{"193.233.112.99"},unionPool[h1],(_,__,___)=>System.Threading.Tasks.Task.FromResult<bool?>(null),default).GetAwaiter().GetResult();
     Check(matchAdmissionNull==null&&matchFreshIncomplete==null&&primAdmissionNull,
      "1.2.4.2 T-W5 Doctor: NETWORK_ADMISSION_TIMEOUT / Incomplete refresh returns Skipped (null) instead of false Fail or cache warning");
+    int ipv6TlsCalls=0;
+    var ipv6InARes=LiveDoctorProbe.VerifySystemAnswersWithPoolAsync(
+     new[]{h1},initAns,
+     (_,__)=>System.Threading.Tasks.Task.FromResult(new[]{"2a12:bec4:1bb0:2a30::20"}),
+     null,
+     (_,__,___)=>{ipv6TlsCalls++;return System.Threading.Tasks.Task.FromResult<bool?>(true);},
+     null,default).GetAwaiter().GetResult();
+    Check(ipv6InARes==false&&ipv6TlsCalls==0,
+     "polish125: VerifySystemAnswersWithPoolAsync rejects non-IPv4 address in A-answer slot without TLS probe");
     Check(MainForm.DetectPreConnectAutoHealReason("{\"Phase\":\"Active\",\"WriterVersion\":\"1.2.4.3-beta.1\",\"Targets\":[\"daily-cloudcode-pa.googleapis.com\",\"generativelanguage.googleapis.com\"]}","1.2.4.2")=="JOURNAL_FROM_NEWER_VERSION"&&
           MainForm.DetectPreConnectAutoHealReason("{\"Phase\":\"Active\",\"WriterVersion\":\"1.2.4.2-beta.1\",\"Targets\":[\"daily-cloudcode-pa.googleapis.com\",\"generativelanguage.googleapis.com\"]}","1.2.4.2")==null,
      "1.2.4.2 pre-connect: DetectPreConnectAutoHealReason compares prerelease beta WriterVersion using SemVer");
@@ -306,6 +362,374 @@ namespace AGDNS {
    Check(non443Layer.Level==DoctorLevel.Warning&&non443Layer.Detail.Contains(":8443")&&non443Layer.Detail.Contains("Windows 11")
     &&LevelOf(DoctorWith(i=>i.Template="https://dns.example.test/dns-query"),Doctor.IdProvider)==DoctorLevel.Ok,
     "1.2.4.2 T-W6 Doctor: non-443 DoH port triggers Windows 11 auto-upgrade warning on provider layer while 443 stays Ok");
+   // G06: if A passed TLS and B failed TLS, SelectVerifiedAnswers returns only [A] so Windows returning [B] is never Healthy.
+   {
+    string g6Host="daily-cloudcode-pa.googleapis.com";
+    var g6Cand=new Candidate{
+     Server="193.233.112.1",DohValidated=true,
+     TargetAnswers=new Dictionary<string,string[]>{{g6Host,new[]{"193.233.112.10","193.233.112.11"}}},
+     TargetValidatedAddresses=new Dictionary<string,string[]>{{g6Host,new[]{"193.233.112.10"}}}
+    };
+    var g6Selected=HealthMonitor.SelectVerifiedAnswers(g6Cand,g6Host);
+    Check(g6Selected.Length==1&&g6Selected[0]=="193.233.112.10",
+     "G06: SelectVerifiedAnswers excludes sibling IP that failed TLS");
+    var g6Probe=new G6OnlyBProbe(g6Host,g6Selected);
+    var g6Mon=new HealthMonitor(g6Probe,new HealthOptions{Targets=new[]{g6Host}},()=>new DateTime(2026,12,21,12,0,0,DateTimeKind.Utc));
+    var g6Rep1=g6Mon.CheckAsync(HealthTrigger.Periodic,default).GetAwaiter().GetResult();
+    var g6Rep2=g6Mon.CheckAsync(HealthTrigger.Periodic,default).GetAwaiter().GetResult();
+    Check(g6Rep1.Kind!=HealthKind.Healthy&&g6Rep2.Kind==HealthKind.Drift&&g6Rep2.Code==HealthMonitor.ResolverMismatch,
+     "G06: Windows returning unverified sibling IP B never reports Healthy");
+   }
+   RunF12UnifiedAddressTests();
+  }
+  static void RunF12UnifiedAddressTests() {
+   var f12Fails=new List<string>();
+   void F12Check(bool ok,string label,string detail=""){
+    if(ok){Check(true,"F12: "+label);}
+    else{string msg="F12_FAIL: "+label+(string.IsNullOrEmpty(detail)?"":" :: "+detail);f12Fails.Add(msg);Console.WriteLine(msg);}
+   }
+   const string ipA="193.233.112.10",ipB="193.233.112.11",ipC="193.233.112.12",ipDirectGoogle="142.250.74.78",v6A="2a12:bec4:1bb0:2a30::20",v6B="2a12:bec4:1bb0:2a30::21";
+   string h=Program.Target;
+   string[] coreHosts=ProfileCatalog.BuiltIn.Targets;
+
+   // F12-CS-1: HealthMonitor.SelectVerifiedAnswers MUST fail closed when TargetValidatedAddresses/TargetValidatedA are absent (never fall back to raw TargetAnswers).
+   {
+    var rawOnly=new Candidate{
+     Server="153.80.200.170",DohValidated=true,
+     TargetAnswers=new Dictionary<string,string[]>{{h,new[]{ipA,ipB}}}
+    };
+    var sel=HealthMonitor.SelectVerifiedAnswers(rawOnly,h);
+    F12Check(sel.Length==0,"SelectVerifiedAnswers refuses raw TargetAnswers without validated proof","got=["+string.Join(",",sel)+"]");
+   }
+
+   // F12-CS-2: HealthMonitor.CheckAsync rejects B-only, A+B mixed, unvalidated AAAA, fake/direct-Google answer, unprobed rotated IP, timeout, cancel, and mid-check profile switch (P9->P25, P11->P27->P29).
+   {
+    var t0=new DateTime(2026,12,22,12,0,0,DateTimeKind.Utc);
+    HealthMonitor MakeMon(F12HealthProbe p)=>new HealthMonitor(p,new HealthOptions{Targets=new[]{h}},()=>t0);
+
+    // B-only when only A validated
+    var pB=new F12HealthProbe(h,new[]{ipA},Array.Empty<string>(),new[]{ipB},Array.Empty<string>(),(_,__,___)=>System.Threading.Tasks.Task.FromResult<bool?>(false));
+    var monB=MakeMon(pB);var mb1=Sync(()=>monB.CheckAsync(HealthTrigger.Periodic,default));var mb2=Sync(()=>monB.CheckAsync(HealthTrigger.Periodic,default));
+    F12Check(mb1.Kind!=HealthKind.Healthy&&mb2.Kind==HealthKind.Drift&&mb2.Code==HealthMonitor.ResolverMismatch,"HealthMonitor rejects B-only when only A is validated");
+
+    // A+B mixed when only A validated
+    var monAB=MakeMon(new F12HealthProbe(h,new[]{ipA},Array.Empty<string>(),new[]{ipA,ipB},Array.Empty<string>(),(_,__,___)=>System.Threading.Tasks.Task.FromResult<bool?>(false)));
+    var mab1=Sync(()=>monAB.CheckAsync(HealthTrigger.Periodic,default));var mab2=Sync(()=>monAB.CheckAsync(HealthTrigger.Periodic,default));
+    F12Check(mab1.Kind!=HealthKind.Healthy&&mab2.Kind==HealthKind.Drift&&mab2.Code==HealthMonitor.ResolverMismatch,"HealthMonitor rejects A+B mixed when only A is validated");
+
+    // AAAA unvalidated when only A validated
+    var monV6=MakeMon(new F12HealthProbe(h,new[]{ipA},Array.Empty<string>(),new[]{ipA},new[]{v6A},(_,__,___)=>System.Threading.Tasks.Task.FromResult<bool?>(false)));
+    var mv1=Sync(()=>monV6.CheckAsync(HealthTrigger.Periodic,default));var mv2=Sync(()=>monV6.CheckAsync(HealthTrigger.Periodic,default));
+    F12Check(mv1.Kind!=HealthKind.Healthy&&mv2.Kind==HealthKind.Drift&&mv2.Code==HealthMonitor.ResolverMismatch,"HealthMonitor rejects unvalidated AAAA when only A is validated");
+
+    // Rotated C requires its own TLS probe; fake loopback/direct Google rejected without TLS probe
+    int fakeTlsCalls=0;
+    var monRotFail=MakeMon(new F12HealthProbe(h,new[]{ipA},Array.Empty<string>(),new[]{ipC},Array.Empty<string>(),(ip,__,___)=>{fakeTlsCalls++;return System.Threading.Tasks.Task.FromResult<bool?>(false);}));
+    var mr1=Sync(()=>monRotFail.CheckAsync(HealthTrigger.Periodic,default));var mr2=Sync(()=>monRotFail.CheckAsync(HealthTrigger.Periodic,default));
+    F12Check(mr1.Kind!=HealthKind.Healthy&&mr2.Kind==HealthKind.Drift&&fakeTlsCalls>=1,"HealthMonitor probes rotated IP C and rejects on TLS failure");
+
+    int okRotCalls=0;
+    var monRotOk=MakeMon(new F12HealthProbe(h,new[]{ipA},Array.Empty<string>(),new[]{ipC},Array.Empty<string>(),(ip,__,___)=>{if(ip==ipC)okRotCalls++;return System.Threading.Tasks.Task.FromResult<bool?>(ip==ipC);}));
+    F12Check(Sync(()=>monRotOk.CheckAsync(HealthTrigger.Periodic,default)).Kind==HealthKind.Healthy&&okRotCalls==1,"HealthMonitor accepts rotated non-Google IP C after its own TLS proof");
+
+    int directCalls=0;
+    var monDirect=MakeMon(new F12HealthProbe(h,new[]{ipA},Array.Empty<string>(),new[]{ipDirectGoogle},Array.Empty<string>(),(_,__,___)=>{directCalls++;return System.Threading.Tasks.Task.FromResult<bool?>(true);}));
+    F12Check(Sync(()=>monDirect.CheckAsync(HealthTrigger.Periodic,default)).Kind!=HealthKind.Healthy&&directCalls==0,"HealthMonitor rejects direct Google answer without probing TLS");
+
+    int loopCalls=0;
+    var monLoop=MakeMon(new F12HealthProbe(h,new[]{ipA},Array.Empty<string>(),new[]{"127.0.0.53"},Array.Empty<string>(),(_,__,___)=>{loopCalls++;return System.Threading.Tasks.Task.FromResult<bool?>(true);}));
+    F12Check(Sync(()=>monLoop.CheckAsync(HealthTrigger.Periodic,default)).Kind!=HealthKind.Healthy&&loopCalls==0,"HealthMonitor rejects fake loopback 127.0.0.53 without probing TLS");
+
+    // Timeout (non-user cancel) -> Unknown, NOT Healthy; User cancellation -> OperationCanceledException
+    var monTimeout=MakeMon(new F12HealthProbe(h,new[]{ipA},Array.Empty<string>(),new[]{ipA},Array.Empty<string>(),null){ThrowSysTimeout=true});
+    var mt=Sync(()=>monTimeout.CheckAsync(HealthTrigger.Periodic,default));
+    F12Check(mt.Kind==HealthKind.Unknown&&mt.Code==HealthMonitor.Unknown,"HealthMonitor maps system DNS timeout to Unknown");
+
+    bool userCanceled=false;
+    using(var cts=new System.Threading.CancellationTokenSource()){
+     cts.Cancel();
+     try{Sync(()=>MakeMon(new F12HealthProbe(h,new[]{ipA},Array.Empty<string>(),new[]{ipA},Array.Empty<string>(),null)).CheckAsync(HealthTrigger.Periodic,cts.Token));}
+     catch(OperationCanceledException){userCanceled=true;}
+    }
+    F12Check(userCanceled,"HealthMonitor propagates user cancellation");
+
+    // Mid-check profile switch on shared IPs: P9 -> P25 (same IP 153.80.200.170), P11 -> P27 / P29 (shared IPs)
+    foreach(var (fromTpl,toTpl,srv,label) in new[]{
+     ("https://free.pereval.top/dns-query","https://pereval.portbuddy.tech/dns-query","153.80.200.170","P9->P25"),
+     ("https://dns.magicdns.ru/dns-query","https://dns.magicdns.ru:8443/dns-query","109.120.187.249","P11->P27"),
+     ("https://dns.magicdns.ru/dns-query","https://api.magicinfo.art/rpc","109.120.187.249","P11->P29")
+    }){
+     var pSwitch=new F12HealthProbe(h,new[]{ipA},Array.Empty<string>(),new[]{ipA},Array.Empty<string>(),null){JournalTemplate=fromTpl,SwitchJournalTemplateAfterProvider=toTpl,ServerIp=srv};
+     var rs=Sync(()=>MakeMon(pSwitch).CheckAsync(HealthTrigger.Periodic,default));
+     F12Check(rs.Kind==HealthKind.Unknown&&rs.Detail=="ACTIVE_CONFIGURATION_CHANGED","HealthMonitor rejects stale proof across "+label+" switch");
+    }
+   }
+
+   // F12-CS-3: Program.CheckCandidate clears validated sets on failure & never claims unvalidated AAAA/A passed.
+   {
+    var fakeTx=new F12CandidateTransport(coreHosts,h,new[]{ipA,ipB},new[]{v6A,v6B});
+    // Case A: host1 passes TLS, host2 fails TLS -> dValid=false, TargetValidatedA/TargetValidatedAddresses/TargetAnswersV6 MUST NOT advertise unvalidated entries.
+    var candPartialFail=Sync(()=>Program.InScopeAsync(true,false,false,()=>Program.CheckCandidate(
+     "153.80.200.170","https://free.pereval.top/dns-query",false,default,fakeTx,
+     (addrs,host,ct)=>System.Threading.Tasks.Task.FromResult(host==h?"TLS_OK_HTTP_200":"HTTPS_TCP_FAILURE"),
+     ()=>false)));
+    F12Check(!candPartialFail.DohValidated&&
+     (candPartialFail.TargetValidatedA==null||candPartialFail.TargetValidatedA.Count==0)&&
+     (candPartialFail.TargetValidatedAddresses==null||candPartialFail.TargetValidatedAddresses.Count==0),
+     "CheckCandidate clears TargetValidatedA and TargetValidatedAddresses when candidate fails overall validation",
+     "dohValid="+candPartialFail.DohValidated+" valA="+(candPartialFail.TargetValidatedA?.Count??0)+" valSet="+(candPartialFail.TargetValidatedAddresses?.Count??0));
+
+    // Case B: A passes TLS, AAAA fails TLS while IPv6 is active -> dValid=false and validated A cleared.
+    var candV6Fail=Sync(()=>Program.InScopeAsync(true,false,false,()=>Program.CheckCandidate(
+     "153.80.200.170","https://free.pereval.top/dns-query",false,default,fakeTx,
+     (addrs,host,ct)=>System.Threading.Tasks.Task.FromResult(addrs.Any(a=>a.Contains(':'))?"HTTPS_TCP_FAILURE":"TLS_OK_HTTP_200"),
+     ()=>true)));
+    F12Check(!candV6Fail.DohValidated&&
+     (candV6Fail.TargetValidatedA==null||candV6Fail.TargetValidatedA.Count==0)&&
+     (candV6Fail.TargetValidatedAddresses==null||candV6Fail.TargetValidatedAddresses.Count==0),
+     "CheckCandidate clears validated A when active-IPv6 AAAA TLS fails",
+     "dohValid="+candV6Fail.DohValidated+" valA="+(candV6Fail.TargetValidatedA?.Count??0)+" valSet="+(candV6Fail.TargetValidatedAddresses?.Count??0));
+
+    // Case C: A passes TLS, custom tlsProbe does NOT populate validatedIpsScope -> MUST NOT fabricate hd.Addresses[0] as validated!
+    var candNoProof=Sync(()=>Program.InScopeAsync(true,false,false,()=>Program.CheckCandidate(
+     "153.80.200.170","https://free.pereval.top/dns-query",false,default,fakeTx,
+     (addrs,host,ct)=>System.Threading.Tasks.Task.FromResult("TLS_OK_HTTP_200"),
+     ()=>false)));
+    F12Check(candNoProof.TargetValidatedAddresses!=null&&candNoProof.TargetValidatedAddresses.Count==0&&
+     (candNoProof.TargetValidatedA==null||candNoProof.TargetValidatedA.Count==0),
+     "CheckCandidate does not fabricate TargetValidatedA[0] when tlsProbe supplies no per-IP proof",
+     "valA="+(candNoProof.TargetValidatedA?.Count??0)+" valSet="+(candNoProof.TargetValidatedAddresses?.Count??0));
+
+    // Case D: A fails TLS, AAAA passes TLS (v6Live=true) -> dValid=false, A empty.
+    var candOnlyV6Ok=Sync(()=>Program.InScopeAsync(true,false,false,()=>Program.CheckCandidate(
+     "153.80.200.170","https://free.pereval.top/dns-query",false,default,fakeTx,
+     (addrs,host,ct)=>System.Threading.Tasks.Task.FromResult(addrs.Any(a=>a.Contains(':'))?"TLS_OK_HTTP_200":"HTTPS_TCP_FAILURE"),
+     ()=>true)));
+    F12Check(!candOnlyV6Ok.DohValidated&&(candOnlyV6Ok.TargetA==null||candOnlyV6Ok.TargetA.Length==0)&&
+     (candOnlyV6Ok.TargetValidatedAddresses==null||candOnlyV6Ok.TargetValidatedAddresses.Count==0),
+     "CheckCandidate rejects A when only AAAA passed TLS");
+
+    // Case E: Timeout and pre-canceled token on CheckCandidate
+    var timeoutTx=new F12CandidateTransport(coreHosts,h,new[]{ipA},Array.Empty<string>()){ForceCode="HTTPS_TIMEOUT"};
+    var candTimeout=Sync(()=>Program.InScopeAsync(true,false,false,()=>Program.CheckCandidate(
+     "153.80.200.170","https://free.pereval.top/dns-query",false,default,timeoutTx,
+     (addrs,host,ct)=>System.Threading.Tasks.Task.FromResult("TLS_OK_HTTP_200"),
+     ()=>false)));
+    F12Check(!candTimeout.DohValidated&&(candTimeout.TargetA==null||candTimeout.TargetA.Length==0)&&
+     (candTimeout.TargetValidatedAddresses==null||candTimeout.TargetValidatedAddresses.Count==0),
+     "CheckCandidate fails closed on HTTPS_TIMEOUT");
+
+    bool candCanceled=false;
+    using(var cts=new System.Threading.CancellationTokenSource()){
+     cts.Cancel();
+     try{
+      Sync(()=>Program.InScopeAsync(true,false,false,()=>Program.CheckCandidate(
+       "153.80.200.170","https://free.pereval.top/dns-query",false,cts.Token,fakeTx,
+       (addrs,host,ct)=>System.Threading.Tasks.Task.FromResult("TLS_OK_HTTP_200"),
+       ()=>false)));
+     }catch(OperationCanceledException){candCanceled=true;}
+    }
+    F12Check(candCanceled,"CheckCandidate propagates cancellation");
+   }
+
+   // F12-CS-4: Doctor VerifySystemAnswersWithPoolAsync & CheckSystemIpv6Async negative checks
+   {
+    var initPool=new Dictionary<string,string[]>{{h,new[]{ipA}}};
+    bool? docB=Sync(()=>LiveDoctorProbe.VerifySystemAnswersWithPoolAsync(new[]{h},initPool,
+     (_,_)=>System.Threading.Tasks.Task.FromResult(new[]{ipB}),
+     _=>System.Threading.Tasks.Task.FromResult(new ProviderProbe{Validated=new[]{"153.80.200.170"},Answers=new Dictionary<string,string[]>{{h,new[]{ipA}}}}),
+     (_,__,___)=>System.Threading.Tasks.Task.FromResult<bool?>(false),null,default));
+    F12Check(docB==false,"Doctor VerifySystemAnswersWithPoolAsync rejects B-only when only A validated");
+
+    bool? docAB=Sync(()=>LiveDoctorProbe.VerifySystemAnswersWithPoolAsync(new[]{h},initPool,
+     (_,_)=>System.Threading.Tasks.Task.FromResult(new[]{ipA,ipB}),
+     _=>System.Threading.Tasks.Task.FromResult(new ProviderProbe{Validated=new[]{"153.80.200.170"},Answers=new Dictionary<string,string[]>{{h,new[]{ipA}}}}),
+     (_,__,___)=>System.Threading.Tasks.Task.FromResult<bool?>(false),null,default));
+    F12Check(docAB==false,"Doctor VerifySystemAnswersWithPoolAsync rejects A+B mixed when only A validated");
+
+    int docLoopCalls=0;
+    bool? docLoop=Sync(()=>LiveDoctorProbe.VerifySystemAnswersWithPoolAsync(new[]{h},initPool,
+     (_,_)=>System.Threading.Tasks.Task.FromResult(new[]{"127.0.0.53"}),
+     _=>System.Threading.Tasks.Task.FromResult(new ProviderProbe{Validated=new[]{"153.80.200.170"},Answers=new Dictionary<string,string[]>{{h,new[]{ipA}}}}),
+     (_,__,___)=>{docLoopCalls++;return System.Threading.Tasks.Task.FromResult<bool?>(true);},null,default));
+    F12Check(docLoop==false&&docLoopCalls==0,"Doctor rejects fake 127.0.0.53 without probing TLS");
+
+    var docV6In=HealthyDoctorInput();docV6In.Provider.AnswersV6=new Dictionary<string,string[]>();
+    bool v6Unval=Sync(()=>LiveDoctorProbe.CheckSystemIpv6Async(docV6In,new[]{h},false,(_,__,___)=>System.Threading.Tasks.Task.FromResult(new[]{v6A}),default));
+    F12Check(!v6Unval&&docV6In.Ipv6LeakHosts.Length==1,"Doctor CheckSystemIpv6Async flags unvalidated AAAA as leak");
+
+    var docV6Mix=HealthyDoctorInput();docV6Mix.Provider.AnswersV6=new Dictionary<string,string[]>{{h,new[]{v6A}}};
+    bool v6MixOk=Sync(()=>LiveDoctorProbe.CheckSystemIpv6Async(docV6Mix,new[]{h},false,(_,__,___)=>System.Threading.Tasks.Task.FromResult(new[]{v6A,v6B}),default));
+    F12Check(!v6MixOk&&docV6Mix.Ipv6LeakHosts.Length==1,"Doctor CheckSystemIpv6Async flags mixed AAAA with unvalidated v6B as leak");
+
+    // F12 new contract fields: ContextStale, Template mismatch, SelectVerifiedAnswersV6, ExpectedIpv6For
+    var staleDocIn=HealthyDoctorInput();
+    staleDocIn.Provider.Template="https://free.pereval.top/dns-query";
+    staleDocIn.Provider.AnswersV6=new Dictionary<string,string[]>{{h,new[]{v6A}}};
+    staleDocIn.Provider.ValidatedAnswersV6=new Dictionary<string,string[]>();
+    bool v6RawRejected=Sync(()=>LiveDoctorProbe.CheckSystemIpv6Async(staleDocIn,new[]{h},false,(_,__,___)=>System.Threading.Tasks.Task.FromResult(new[]{v6A}),default));
+    F12Check(!v6RawRejected&&staleDocIn.Ipv6LeakHosts.Length==1,"Doctor CheckSystemIpv6Async ignores raw AnswersV6 when ValidatedAnswersV6 is empty");
+
+    var staleProvIn=HealthyDoctorInput();staleProvIn.Provider.ContextStale=true;
+    bool staleV6Incomplete=Sync(()=>LiveDoctorProbe.CheckSystemIpv6Async(staleProvIn,new[]{h},false,(_,__,___)=>System.Threading.Tasks.Task.FromResult(new[]{v6A}),default));
+    F12Check(!staleV6Incomplete&&staleProvIn.SystemAnswersMatch==null,"Doctor CheckSystemIpv6Async treats ContextStale provider as incomplete");
+
+    var staleEval=DoctorWith(i=>{i.Provider.ContextStale=true;});
+    F12Check(LevelOf(staleEval,Doctor.IdProvider)!=DoctorLevel.Ok,"Doctor Evaluate refuses Ok on ContextStale provider");
+
+    var tplMismatchEval=DoctorWith(i=>{i.Template="https://pereval.portbuddy.tech/dns-query";i.Provider.Template="https://free.pereval.top/dns-query";});
+    F12Check(LevelOf(tplMismatchEval,Doctor.IdProvider)!=DoctorLevel.Ok,"Doctor Evaluate refuses Ok on P9->P25 template mismatch");
+
+    var v6Cand=new Candidate{Server="153.80.200.170",DohValidated=true,TargetAnswersV6=new Dictionary<string,string[]>{{h,new[]{v6A,v6B}}},TargetValidatedAddressesV6=new Dictionary<string,string[]>{{h,new[]{v6A}}}};
+    var selV6=HealthMonitor.SelectVerifiedAnswersV6(v6Cand,h);
+    F12Check(selV6.Length==1&&selV6[0]==v6A,"SelectVerifiedAnswersV6 returns only validated IPv6 A");
+
+    var ppNoValV6=new ProviderProbe{Template="https://free.pereval.top/dns-query",AnswersV6=new Dictionary<string,string[]>{{h,new[]{v6A}}},ValidatedAnswersV6=null};
+    F12Check(HealthMonitor.ExpectedIpv6For(ppNoValV6,h)==null,"ExpectedIpv6For fails closed when Template is set and ValidatedAnswersV6 is null");
+
+    var monStale=new HealthMonitor(new F12HealthProbe(h,new[]{ipA},Array.Empty<string>(),new[]{ipA},Array.Empty<string>(),null){ProviderContextStale=true},new HealthOptions{Targets=new[]{h}},()=>new DateTime(2026,12,22,12,0,0,DateTimeKind.Utc));
+    var msRes=Sync(()=>monStale.CheckAsync(HealthTrigger.Periodic,default));
+    F12Check(msRes.Kind==HealthKind.Unknown,"HealthMonitor refuses Healthy on ContextStale ProviderProbe");
+
+    var monTplBad=new HealthMonitor(new F12HealthProbe(h,new[]{ipA},Array.Empty<string>(),new[]{ipA},Array.Empty<string>(),null){JournalTemplate="https://pereval.portbuddy.tech/dns-query",ProviderTemplate="https://free.pereval.top/dns-query"},new HealthOptions{Targets=new[]{h}},()=>new DateTime(2026,12,22,12,0,0,DateTimeKind.Utc));
+    var mtpRes=Sync(()=>monTplBad.CheckAsync(HealthTrigger.Periodic,default));
+    F12Check(mtpRes.Kind==HealthKind.Unknown,"HealthMonitor refuses Healthy on P9->P25 ProviderProbe template mismatch");
+
+    F12Check(!HealthMonitor.MatchesIpv6(new[]{"::1"},new[]{"::1"})&&!HealthMonitor.MatchesIpv6(new[]{"fc00::1"},new[]{"fc00::1"})&&!HealthMonitor.MatchesIpv6(new[]{ipA},new[]{ipA}),"MatchesIpv6 rejects non-public IPv6 and IPv4 even if present in expected");
+   }
+
+   // F12-CS-5: All 11 active DNS-*-MOCK slots on synthetic Benchmark transport (zero network).
+   {
+    string[] expectedSlots={"P9","P6","P16","P11","P13","P7","P1","P25","P10","P29","P27"};
+    var cat=ProfileCatalog.BuiltIn;
+    var observedTemplates=new System.Collections.Concurrent.ConcurrentDictionary<string,System.Collections.Concurrent.ConcurrentBag<string>>(StringComparer.OrdinalIgnoreCase);
+    var benchTx=new F12SlotBenchTransport(observedTemplates,ipA,ipB);
+    var opts=new BenchOptions{Attempts=2,RequestTimeoutMs=1000,RetryTimeoutMs=500,TotalBudgetMs=5000,MaxParallel=4,AttemptGapMs=0};
+    var run=Sync(()=>Program.InScopeAsync(true,false,false,()=>Benchmark.RunAsync(cat.Profiles,opts,benchTx,null,default,synthetic:true)));
+    F12Check(run.Results.Length==11&&expectedSlots.All(sl=>cat.Profiles.Any(p=>p.Slot==sl)),"all 11 DNS-*-MOCK slots present in catalog and benchmark run");
+    foreach(string slot in expectedSlots){
+     var spec=cat.Profiles.Single(p=>p.Slot==slot);
+     var res=run.Results.Single(r=>r.Slot==slot);
+     observedTemplates.TryGetValue(spec.Id,out var seen);
+     var expectedUri=new Uri(spec.Template);
+     bool exactEndpoint=seen!=null&&seen.Count>0&&seen.All(t=>{
+      if(!Uri.TryCreate(t,UriKind.Absolute,out var u))return false;
+      return string.Equals(u.Scheme,"https",StringComparison.Ordinal)&&
+             string.Equals(u.IdnHost,expectedUri.IdnHost,StringComparison.OrdinalIgnoreCase)&&
+             u.Port==expectedUri.Port&&
+             string.Equals(u.AbsolutePath,expectedUri.AbsolutePath,StringComparison.Ordinal);
+     });
+     bool slotOk=exactEndpoint&&res.Servers.SequenceEqual(spec.Servers,StringComparer.Ordinal)&&res.DomainsOk;
+     if(slot=="P9")slotOk=slotOk&&res.AntiBotDetected&&!res.Recommendable&&!res.Best;
+     else if(slot=="P1")slotOk=slotOk&&res.Pins.Length==2&&res.Servers[0]=="179.254.166.171";
+     else if(slot=="P6")slotOk=slotOk&&res.Servers.SequenceEqual(new[]{"143.20.64.55","31.58.216.201"});
+     else if(slot=="P16")slotOk=slotOk&&res.Servers.SequenceEqual(new[]{"185.236.10.189","178.18.158.197"})&&!res.Servers.Intersect(cat.Find("P6").Servers).Any();
+     else if(slot=="P10")slotOk=slotOk&&res.Servers.SequenceEqual(new[]{"91.218.247.249"});
+     else if(slot=="P27")slotOk=slotOk&&spec.Port==8443&&res.Template.Contains(":8443/");
+     else if(slot=="P29")slotOk=slotOk&&expectedUri.AbsolutePath=="/rpc"&&res.Template.EndsWith("/rpc",StringComparison.Ordinal);
+     else if(slot=="P25")slotOk=slotOk&&spec.Servers.SequenceEqual(cat.Find("P9").Servers)&&!string.Equals(spec.Template,cat.Find("P9").Template,StringComparison.OrdinalIgnoreCase);
+     Console.WriteLine("DNS-"+slot+"-MOCK-CS "+(slotOk?"PASS":"FAIL")+" id="+spec.Id+" template="+spec.Template+" port="+spec.Port+" path="+expectedUri.AbsolutePath+" servers="+string.Join(",",res.Servers)+" verdict="+res.Verdict+" antibot="+res.AntiBotDetected);
+     F12Check(slotOk,"DNS-"+slot+"-MOCK-CS ("+spec.Id+")");
+    }
+    F12Check(cat.Find("P11").Servers.SequenceEqual(cat.Find("P27").Servers)&&cat.Find("P11").Servers.SequenceEqual(cat.Find("P29").Servers)&&
+     cat.Find("P11").Template!=cat.Find("P27").Template&&cat.Find("P11").Template!=cat.Find("P29").Template&&cat.Find("P27").Template!=cat.Find("P29").Template,
+     "P11/P27/P29 share exact IPs with distinct port/path templates");
+   }
+
+   Check(f12Fails.Count==0,"F12 unified validated address suite ("+f12Fails.Count+" failures"+(f12Fails.Count>0?": "+f12Fails[0]:"")+")");
+  }
+  sealed class F12HealthProbe:IHealthProbe {
+   readonly string host;readonly string[] ans,ansV6,sys,sys6;
+   readonly Func<string,string,System.Threading.CancellationToken,System.Threading.Tasks.Task<bool?>> tls;
+   public string JournalTemplate="https://free.pereval.top/dns-query";
+   public string SwitchJournalTemplateAfterProvider;
+   public string ServerIp="153.80.200.170";
+   public bool ThrowSysTimeout;
+   public bool ProviderContextStale;
+   public string ProviderTemplate;
+   bool switched;
+   public F12HealthProbe(string h,string[] a,string[] a6,string[] s,string[] s6,Func<string,string,System.Threading.CancellationToken,System.Threading.Tasks.Task<bool?>> t){
+    host=h;ans=a;ansV6=a6;sys=s;sys6=s6;tls=t;
+   }
+   string ActiveTemplate=>switched&&SwitchJournalTemplateAfterProvider!=null?SwitchJournalTemplateAfterProvider:JournalTemplate;
+   public string Journal()=>"{\"Phase\":\"Active\",\"Servers\":[\""+ServerIp+"\"],\"Template\":\""+ActiveTemplate+"\",\"Targets\":[\""+host+"\"]}";
+   public System.Threading.Tasks.Task<(int Code,string Output)> Status(TimeSpan d,System.Threading.CancellationToken ct)=>
+    System.Threading.Tasks.Task.FromResult((0,"{\"Active\":true,\"State\":\"DNS active\",\"Servers\":[\""+ServerIp+"\"],\"Template\":\""+JournalTemplate+"\",\"Targets\":[\""+host+"\"]}"));
+   public System.Threading.Tasks.Task<ProviderProbe> Provider(string[] s,string t,System.Threading.CancellationToken ct){
+    if(SwitchJournalTemplateAfterProvider!=null)switched=true;
+    var v6Dict=ansV6.Length>0?new Dictionary<string,string[]>{{host,ansV6}}:new Dictionary<string,string[]>();
+    return System.Threading.Tasks.Task.FromResult(new ProviderProbe{
+     Validated=new[]{ServerIp},
+     Template=ProviderTemplate??JournalTemplate,
+     ContextStale=ProviderContextStale,
+     Answers=new Dictionary<string,string[]>{{host,ans}},
+     AnswersV6=v6Dict,
+     ValidatedAnswersV6=new Dictionary<string,string[]>(v6Dict)
+    });
+   }
+   public System.Threading.Tasks.Task<string[]> SystemAnswers(string h,System.Threading.CancellationToken ct){
+    if(ThrowSysTimeout)throw new OperationCanceledException("simulated DNS timeout");
+    return System.Threading.Tasks.Task.FromResult(sys);
+   }
+   public System.Threading.Tasks.Task<string[]> SystemIpv6(string h,bool hostsAware,System.Threading.CancellationToken ct)=>
+    System.Threading.Tasks.Task.FromResult(sys6);
+   public System.Threading.Tasks.Task<bool?> VerifyAltHostTlsAsync(string ip,string h,System.Threading.CancellationToken ct)=>
+    tls!=null?tls(ip,h,ct):System.Threading.Tasks.Task.FromResult<bool?>(false);
+  }
+  sealed class F12CandidateTransport:IBenchTransport {
+   readonly string[] hosts;readonly string primary;readonly string[] aAddrs,aaaaAddrs;
+   public string ForceCode;
+   public F12CandidateTransport(string[] hs,string p,string[] a,string[] a6){hosts=hs;primary=p;aAddrs=a;aaaaAddrs=a6;}
+   public System.Threading.Tasks.Task<TlsInfo> HandshakeAsync(ProfileSpec p,string server,int timeoutMs,System.Threading.CancellationToken ct)=>
+    System.Threading.Tasks.Task.FromResult(new TlsInfo{Ok=true,ConnectMs=5,HandshakeMs=10});
+   public System.Threading.Tasks.Task<Reply> QueryAsync(ProfileSpec p,string server,string host,int type,int timeoutMs,System.Threading.CancellationToken ct){
+    ct.ThrowIfCancellationRequested();
+    if(ForceCode!=null)return System.Threading.Tasks.Task.FromResult(new Reply{Code=ForceCode,Host=host,Type=type,Server=server,Transport="DoH",Addresses=Array.Empty<string>(),Milliseconds=5});
+    string[] addrs=type==28?aaaaAddrs:(host=="www.microsoft.com"?new[]{"193.233.112.99"}:aAddrs);
+    return System.Threading.Tasks.Task.FromResult(new Reply{Code=addrs.Length>0?"DNS_OK":"DNS_NODATA",Host=host,Type=type,Server=server,Transport="DoH",Addresses=addrs,Milliseconds=10});
+   }
+   public System.Threading.Tasks.Task<TlsInfo> AnswerTlsAsync(ProfileSpec p,string ip,string host,int timeoutMs,System.Threading.CancellationToken ct)=>
+    System.Threading.Tasks.Task.FromResult(new TlsInfo{Ok=true,ConnectMs=5,HandshakeMs=10,HttpCode=200,HttpStatus="TLS_OK_HTTP_200"});
+  }
+  sealed class F12SlotBenchTransport:IBenchTransport {
+   readonly System.Collections.Concurrent.ConcurrentDictionary<string,System.Collections.Concurrent.ConcurrentBag<string>> seen;
+   readonly string ipA,ipB;
+   public F12SlotBenchTransport(System.Collections.Concurrent.ConcurrentDictionary<string,System.Collections.Concurrent.ConcurrentBag<string>> s,string a,string b){seen=s;ipA=a;ipB=b;}
+   void Record(ProfileSpec p)=>seen.GetOrAdd(p.Id,_=>new System.Collections.Concurrent.ConcurrentBag<string>()).Add(p.Template);
+   public System.Threading.Tasks.Task<TlsInfo> HandshakeAsync(ProfileSpec p,string server,int timeoutMs,System.Threading.CancellationToken ct){
+    Record(p);return System.Threading.Tasks.Task.FromResult(new TlsInfo{Ok=true,ConnectMs=5,HandshakeMs=10});
+   }
+   public System.Threading.Tasks.Task<Reply> QueryAsync(ProfileSpec p,string server,string host,int type,int timeoutMs,System.Threading.CancellationToken ct){
+    Record(p);
+    // P1: simulate one server timeout to verify dual-pin resilience.
+    if(p.Slot=="P1"&&server=="164.5.224.81")
+     return System.Threading.Tasks.Task.FromResult(new Reply{Code="HTTPS_TIMEOUT",Host=host,Type=type,Server=server,Transport="DoH",Addresses=Array.Empty<string>(),Milliseconds=100});
+    return System.Threading.Tasks.Task.FromResult(new Reply{Code="DNS_OK",Host=host,Type=type,Server=server,Transport="DoH",Addresses=new[]{p.Slot=="P6"&&server=="31.58.216.201"?ipB:ipA},Milliseconds=15});
+   }
+   public System.Threading.Tasks.Task<TlsInfo> AnswerTlsAsync(ProfileSpec p,string ip,string host,int timeoutMs,System.Threading.CancellationToken ct){
+    Record(p);
+    if(p.Slot=="P9"){
+     var ti=new TlsInfo{Ok=true,ConnectMs=5,HandshakeMs=10};ti.ApplyHttpProbe("TLS_OK_HTTP_302_ANTIBOT");
+     return System.Threading.Tasks.Task.FromResult(ti);
+    }
+    var ok=new TlsInfo{Ok=true,ConnectMs=5,HandshakeMs=10};ok.ApplyHttpProbe("TLS_OK_HTTP_200");
+    return System.Threading.Tasks.Task.FromResult(ok);
+   }
+  }
+  sealed class G6OnlyBProbe:IHealthProbe {
+   readonly string host;readonly string[] verified;
+   public G6OnlyBProbe(string h,string[] v){host=h;verified=v;}
+   public string Journal()=>"{\"Phase\":\"Active\",\"Servers\":[\"193.233.112.1\"],\"Template\":\"https://dns.example.test/dns-query\",\"Targets\":[\""+host+"\"]}";
+   public System.Threading.Tasks.Task<(int Code,string Output)> Status(TimeSpan d,System.Threading.CancellationToken ct)=>
+    System.Threading.Tasks.Task.FromResult((0,"{\"Active\":true,\"State\":\"DNS active\",\"Servers\":[\"193.233.112.1\"],\"Template\":\"https://dns.example.test/dns-query\",\"Targets\":[\""+host+"\"]}"));
+   public System.Threading.Tasks.Task<ProviderProbe> Provider(string[] s,string t,System.Threading.CancellationToken ct)=>
+    System.Threading.Tasks.Task.FromResult(new ProviderProbe{Validated=new[]{"193.233.112.1"},Answers=new Dictionary<string,string[]>{{host,verified}}});
+   public System.Threading.Tasks.Task<string[]> SystemAnswers(string h,System.Threading.CancellationToken ct)=>
+    System.Threading.Tasks.Task.FromResult(new[]{"193.233.112.11"});
+   public System.Threading.Tasks.Task<string[]> SystemIpv6(string h,bool hostsAware,System.Threading.CancellationToken ct)=>
+    System.Threading.Tasks.Task.FromResult(Array.Empty<string>());
+   public System.Threading.Tasks.Task<bool?> VerifyAltHostTlsAsync(string ip,string h,System.Threading.CancellationToken ct)=>
+    System.Threading.Tasks.Task.FromResult<bool?>(ip=="193.233.112.10");
   }
  }
 }

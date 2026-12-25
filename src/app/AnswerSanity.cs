@@ -66,4 +66,26 @@ namespace AGDNS {
   public static bool IsBogus(IPAddress ip)=>AddressPolicy.BogusProtectedAnswer(ip);
   public static bool IsBogus(string text)=>IPAddress.TryParse(text??"",out var ip)&&IsBogus(ip);
  }
+ // Shared DoH template identity contract (mirrors Engine.ps1 Normalize-DohTemplate / Same-DohTemplate, G05):
+ // normalize scheme and host to lowercase, omit default :443, preserve non-default port, path case, and query case.
+ public static class DohTemplatePolicy {
+  public static string Normalize(string raw) {
+   if(string.IsNullOrWhiteSpace(raw))return "";
+   string trimmed=raw.Trim();
+   if(!Uri.TryCreate(trimmed,UriKind.Absolute,out var u))return trimmed;
+   if(!string.Equals(u.Scheme,"https",StringComparison.OrdinalIgnoreCase))return trimmed;
+   if(!string.IsNullOrEmpty(u.UserInfo)||!string.IsNullOrEmpty(u.Fragment))return trimmed;
+   string port=u.IsDefaultPort?"":(":"+u.Port.ToString(System.Globalization.CultureInfo.InvariantCulture));
+   return "https://"+u.IdnHost.ToLowerInvariant()+port+u.AbsolutePath+u.Query;
+  }
+  public static bool AreEqual(string left,string right) {
+   if(string.IsNullOrWhiteSpace(left)||string.IsNullOrWhiteSpace(right))return false;
+   return string.Equals(Normalize(left),Normalize(right),StringComparison.Ordinal);
+  }
+  public static readonly System.Collections.Generic.IEqualityComparer<string> Comparer=new TemplateComparer();
+  sealed class TemplateComparer:System.Collections.Generic.IEqualityComparer<string> {
+   public bool Equals(string x,string y)=>AreEqual(x,y);
+   public int GetHashCode(string obj)=>StringComparer.Ordinal.GetHashCode(Normalize(obj));
+  }
+ }
 }

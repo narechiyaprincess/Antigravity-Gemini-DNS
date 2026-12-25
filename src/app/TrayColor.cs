@@ -35,7 +35,7 @@ namespace AGDNS {
      g.FillRectangle(ink,66,110,86,13);
     }
     g.Restore(mark);
-    float d=size*0.42f,x=size-d-0.5f,y=size-d-0.5f,cx=x+d/2f,cy=y+d/2f;
+    float d=size*0.42f,x=size-d-1.2f,y=size-d-1.2f,cx=x+d/2f,cy=y+d/2f;
     Color col=DotOf(state);
     using(var rim=new SolidBrush(Color.FromArgb(230,16,17,20)))
     using(var dot=new SolidBrush(col)){

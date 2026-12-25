@@ -61,7 +61,7 @@ function Invoke-Ps([string]$Command, [int]$TimeoutSec = 60, [string]$FileArgs = 
 # ==============================================================================
 $catalogFile = Join-Path $sourceRoot 'profiles.json'
 $cat = Get-Content -LiteralPath $catalogFile -Raw -Encoding UTF8 | ConvertFrom-Json
-Assert-Condition (@($cat.targets).Count -eq 2 -and $cat.default -and (@($cat.profiles | Where-Object { $_.id -eq $cat.default }).Count -eq 1)) 'T6_D01' 'profiles.json defines the protected domains and the default profile' 'R14-6'
+Assert-Condition (@($cat.targets).Count -eq 4 -and $cat.default -and (@($cat.profiles | Where-Object { $_.id -eq $cat.default }).Count -eq 1)) 'T6_D01' 'profiles.json defines the protected domains and the default profile' 'R14-6'
 
 $exempt = @('OfflineTests.cs', 'Engine.Tests.ps1')
 $dupes = @()
@@ -69,9 +69,20 @@ $defaultProfile = $cat.profiles | Where-Object { $_.id -eq $cat.default }
 $needles = @($cat.targets) + @($defaultProfile.servers) + @($defaultProfile.template, $defaultProfile.id)
 foreach ($f in Get-ChildItem -LiteralPath $sourceRoot -File | Where-Object { $_.Extension -in '.cs', '.ps1', '.csproj' -and $_.Name -notin $exempt -and $_.Name -notlike 'OfflineTests*.cs' }) {
     $text = Get-Content -LiteralPath $f.FullName -Raw -Encoding UTF8
-    foreach ($n in $needles) { if ($text.Contains([string]$n)) { $dupes += "$($f.Name): $n" } }
+    foreach ($n in $needles) {
+        # The former supplementary endpoints also appear in diagnostic text, fallback
+        # and conflict handling for legacy journals. Keep checking all routing defaults.
+        if ($n -in @('cloudcode-pa.googleapis.com','aicode.googleapis.com')) {
+            if ($f.Name -in @('Lang.cs','ReleaseNotesFormatter.cs')) { continue }
+            $lines = @($text -split "\r?\n" | Where-Object { $_ -match ('(?<![a-z0-9.-])' + [regex]::Escape($n)) })
+            if ($f.Name -eq 'Doctor.cs') { $lines = @($lines | Where-Object { $_ -notmatch '^\s*//|ccAddrs|ccTls|endpointIssues|L\.[FT]\(' }) }
+            if ($f.Name -eq 'ConflictResolver.cs') { $lines = @($lines | Where-Object { $_ -notmatch 'probeHost in |antigravity-pa\.googleapis\.com' }) }
+            if ($f.Name -eq 'Engine.ps1') { $lines = @($lines | Where-Object { $_ -notmatch '\$extraCandHosts=' }) }
+            if ($lines.Count -gt 0) { $dupes += "$($f.Name): $n" }
+        } elseif ($text.Contains([string]$n)) { $dupes += "$($f.Name): $n" }
+    }
 }
-Assert-Condition ($dupes.Count -eq 0) 'T6_D02' 'No source file outside profiles.json and the self-tests repeats the default domains, IPs, template or profile id' 'R14-6' -FailureMessage ($dupes -join '; ')
+Assert-Condition ($dupes.Count -eq 0) 'T6_D02' 'Default domains, IPs, template and profile ID come from profiles.json only, apart from legacy diagnostics and self-tests' 'R14-6' -FailureMessage ($dupes -join '; ')
 
 $libArgs = ". '$sourceRoot\Engine.ps1' -LibraryOnly -Targets 'a.example.test,b.example.test' -Servers '1.2.3.4' -Template 'https://x.example.test/dns-query'; (@(`$script:Targets) -join '|') + ' ' + (@(`$script:Servers) -join '|') + ' ' + `$script:Template"
 $libRun = Invoke-Ps $libArgs
@@ -112,7 +123,7 @@ $D1 = 'daily-cloudcode-pa.googleapis.com'; $D2 = 'generativelanguage.googleapis.
 function New-A([string]$name, [string[]]$ips) { [Convert]::ToBase64String((New-SyntheticDnsResponse -QuestionDomain $name -QuestionType 1 -Id 1234 -AnswerRecords @($ips | ForEach-Object { New-ARecord $name $_ }))) }
 function New-SynProfile([string]$id, $q1, $q2, $answerTls = @{}, [bool]$experimental = $false) {
     @{ id = $id; template = "https://$id.test/dns-query"; servers = @('193.233.112.67', '193.233.112.68'); experimental = $experimental
-       tls = @(@{ ok = $true; ms = 40 }); queries = @{ $D1 = @($q1); $D2 = @($q2) }; answerTls = $answerTls }
+       tls = @(@{ ok = $true; ms = 40 }); queries = (New-CoreQueryFixture $q1 $q2); answerTls = $answerTls }
 }
 $pool = @('193.233.112.71', '193.233.112.72', '193.233.112.73', '193.233.112.74')
 $one = { param($host_, $ms, $ip) @(@{ ms = $ms; packet = (New-A $host_ @($ip)) }) }
@@ -140,7 +151,7 @@ if ($haveExe) {
     Assert-Condition ($runC -and $runC.Winner -eq 'healthy' -and @($runC.Results | Where-Object { $_.Id -eq 'expgood' -and $_.Recommendable }).Count -eq 1) 'T6_B06' 'An experimental profile that earns the Good verdict is recommendable but does not displace a Good confirmed one' 'R14-4'
     $pl = Invoke-Exe @('--profiles-list'); $plj = $null; try { $plj = $pl.Out | ConvertFrom-Json } catch {}
     $expSlots = @($plj.Profiles | Where-Object { $_.Experimental } | ForEach-Object { $_.Slot } | Sort-Object)
-    Assert-Condition (($expSlots -join ',') -eq 'P10,P11,P13,P15,P18,P20,P26,P27,P28,P29,P30,P7') 'T6_B07' 'The catalog flags Tier B limited-reserve Smart DNS endpoints as experimental, leaving the 5 Tier A endpoints confirmed' 'R14-4'
+    Assert-Condition (($expSlots -join ',') -eq 'P10,P11,P13,P27,P29,P7') 'T6_B07' 'The catalog flags Tier B limited-reserve Smart DNS endpoints as experimental, leaving the 5 Tier A endpoints confirmed' 'R14-4'
 }
 
 # ==============================================================================
@@ -159,8 +170,9 @@ function Switch-ToP2 {
 }
 function Test-P1Intact {
     $st = Read-State
-    return ($st.Phase -eq 'Active' -and $st.ProfileName -eq 'dns.malw.link' -and (Same-Set $st.Servers $P1s) -and $script:MockRules.Count -eq 2 -and
-        @($script:MockRules | Where-Object { Same-Set (Split-Servers $_.NameServers) $P1s }).Count -eq 2 -and
+    return ($st.Phase -eq 'Active' -and $st.ProfileName -eq 'dns.malw.link' -and (Same-Set $st.Servers $P1s) -and $script:MockRules.Count -eq $script:CoreHosts.Count -and
+        @($script:MockRules | Where-Object { Same-Set (Split-Servers $_.NameServers) $P1s }).Count -eq $script:CoreHosts.Count -and
+        (Same-Set @($script:MockRules | ForEach-Object {$_.Namespace}) $script:CoreHosts) -and
         $script:MockDoh.Count -eq 2 -and @($script:MockDoh | Where-Object { $_.ServerAddress -in $P1s -and $_.DohTemplate -eq $P1t }).Count -eq 2 -and
         (Get-Status).State -eq 'DNS active')
 }
@@ -169,16 +181,19 @@ function Test-P1Intact {
 New-ActiveBridge 't6_sw_a' | Out-Null
 $script:MockRules.Add([pscustomobject]@{ Name = '{00000000-0000-0000-0000-0000000000f1}'; Namespace = @('daily-cloudcode-pa.googleapis.com'); NameServers = '9.9.9.9'; DisplayName = 'Foreign'; Comment = 'Foreign' })
 $script:MockRules.Add([pscustomobject]@{ Name = '{00000000-0000-0000-0000-0000000000f2}'; Namespace = @('generativelanguage.googleapis.com'); NameServers = '9.9.9.9'; DisplayName = 'Foreign2'; Comment = 'Foreign2' })
+foreach ($name in $script:CoreHosts | Select-Object -Skip 2) {
+    $script:MockRules.Add([pscustomobject]@{ Name = [guid]::NewGuid().ToString('B'); Namespace = @($name); NameServers = '9.9.9.9'; DisplayName = 'Foreign'; Comment = 'Foreign' })
+}
 $writesBefore = $script:MockWriteCount
 $msgA = Switch-ToP2
 $st = Read-State
-Assert-Condition ($msgA -like '*NRPT_CONFLICT*' -and $script:MockWriteCount -eq $writesBefore -and $st.Phase -eq 'Active' -and $st.ProfileName -eq 'dns.malw.link' -and $script:MockRules.Count -eq 4 -and $script:MockDoh.Count -eq 2 -and (Same-Set $script:MockDoh.ServerAddress $P1s)) 'T6_S01' 'Switch: a foreign NRPT conflict is detected before anything is removed (no writes, journal still Active on the old profile)' 'R14-3' -FailureMessage $msgA
+Assert-Condition ($msgA -like '*NRPT_CONFLICT*' -and $script:MockWriteCount -eq $writesBefore -and $st.Phase -eq 'Active' -and $st.ProfileName -eq 'dns.malw.link' -and $script:MockRules.Count -eq (2 * $script:CoreHosts.Count) -and $script:MockDoh.Count -eq 2 -and (Same-Set $script:MockDoh.ServerAddress $P1s)) 'T6_S01' 'Switch: a foreign NRPT conflict is detected before anything is removed (no writes, journal still Active on the old profile)' 'R14-3' -FailureMessage $msgA
 
 New-ActiveBridge 't6_sw_a2' | Out-Null
 $script:MockDoh.Add([pscustomobject]@{ ServerAddress = $P2s[0]; DohTemplate = 'https://someone-else.example/dns-query'; AutoUpgrade = $true; AllowFallbackToUdp = $false })
 $writesBefore = $script:MockWriteCount
 $msgA2 = Switch-ToP2
-Assert-Condition ($msgA2 -like '*DOH_REGISTRATION_CONFLICT*' -and $script:MockWriteCount -eq $writesBefore -and $script:MockRules.Count -eq 2 -and (Read-State).Phase -eq 'Active' -and @($script:MockDoh | Where-Object { $_.ServerAddress -in $P1s }).Count -eq 2) 'T6_S02' 'Switch: a clashing DoH registration for the new IP is detected before anything is removed' 'R14-3' -FailureMessage $msgA2
+Assert-Condition ($msgA2 -like '*DOH_REGISTRATION_CONFLICT*' -and $script:MockWriteCount -eq $writesBefore -and $script:MockRules.Count -eq $script:CoreHosts.Count -and (Read-State).Phase -eq 'Active' -and @($script:MockDoh | Where-Object { $_.ServerAddress -in $P1s }).Count -eq 2) 'T6_S02' 'Switch: a clashing DoH registration for the new IP is detected before anything is removed' 'R14-3' -FailureMessage $msgA2
 
 New-ActiveBridge 't6_sw_a3' | Out-Null
 $script:MockNetworkFailure = $true
@@ -199,14 +214,14 @@ New-ActiveBridge 't6_sw_c' | Out-Null
 $script:MockFailDohFrom = $script:MockDohAddCount + 1
 $msgC = Switch-ToP2
 $stC = Read-State
-Assert-Condition ($msgC -like 'RECOVERY_REQUIRED*' -and $msgC -match 'dns\.malw\.link' -and $msgC -match 'could not be restored' -and $stC.Phase -ne 'Active' -and $script:MockRules.Count -eq 0 -and $script:MockDoh.Count -eq 0) 'T6_S06' 'Switch: new and previous profile both fail -> RECOVERY_REQUIRED naming both failures, the journal is not Active, no leftovers' 'R14-3' -FailureMessage $msgC
+Assert-Condition ($msgC -like 'RECOVERY_REQUIRED*' -and $msgC -match 'dns\.malw\.link' -and $msgC -match 'could not be confirmed' -and ([regex]::Matches($msgC, 'SIMULATED_DOH_FAILURE_FROM_INJECTION')).Count -eq 2 -and $stC.Phase -ne 'Active' -and $script:MockRules.Count -eq 0 -and $script:MockDoh.Count -eq 0) 'T6_S06' 'Switch: new and previous profile both fail -> RECOVERY_REQUIRED naming both failures, the journal is not Active, no leftovers' 'R14-3' -FailureMessage $msgC
 $script:MockFailDohFrom = 0
 
 # a successful switch still works and leaves the new profile active
 New-ActiveBridge 't6_sw_ok' | Out-Null
 $msgOk = Switch-ToP2
 $stOk = Read-State
-Assert-Condition ($msgOk -eq 'NO_ERROR' -and $stOk.Phase -eq 'Active' -and $stOk.ProfileName -eq 'alt.example.test' -and (Same-Set $stOk.Servers $P2s) -and $script:MockRules.Count -eq 2 -and $script:MockDoh.Count -eq 2) 'T6_S07' 'Switch: a healthy switch replaces the profile and the journal names the new one' 'R14-3' -FailureMessage $msgOk
+Assert-Condition ($msgOk -eq 'NO_ERROR' -and $stOk.Phase -eq 'Active' -and $stOk.ProfileName -eq 'alt.example.test' -and (Same-Set $stOk.Servers $P2s) -and $script:MockRules.Count -eq $script:CoreHosts.Count -and $script:MockDoh.Count -eq 2) 'T6_S07' 'Switch: a healthy switch replaces the profile and the journal names the new one' 'R14-3' -FailureMessage $msgOk
 
 $engineText = Get-Content -LiteralPath (Join-Path $sourceRoot 'Engine.ps1') -Raw
 $ei = $engineText.IndexOf('function Enable-State'); $enableBody = $engineText.Substring($ei, $engineText.IndexOf('function Get-ActiveProfileName') - $ei)
@@ -218,10 +233,10 @@ Assert-Condition ($posNet -gt 0 -and $posNet -lt $posConf -and $posConf -lt $pos
 # ==============================================================================
 $byIdCat = @{}; foreach ($p in $cat.profiles) { $byIdCat[$p.id] = $p }
 $p6 = $byIdCat['dns.bezmezhau.com']
-Assert-Condition ((@($p6.servers) -join ',') -eq '143.20.64.55,31.58.216.201' -and $p6.bootstrap.date -eq '2026-12-08' -and (@($p6.servers | Where-Object { $_ -notin @($p6.bootstrap.pinned) }).Count -eq 0) -and $p6.bootstrap.tls) 'T6_A01' 'P6 pins are the two addresses re-validated on 2026-12-08, with provenance recorded' 'R14-2'
-Assert-Condition ($byIdCat.ContainsKey('api.magicinfo.art') -and $byIdCat['api.magicinfo.art'].reserve -eq $true -and $byIdCat['api.magicinfo.art'].experimental -eq $true -and ($cat.pending | Where-Object { $_.id -eq 'dns.webshiftvpn.ru' })) 'T6_A02' 'Tier B mirrors are in experimental reserve pool while non-DoH candidates stay pending' 'R14-2'
+Assert-Condition ((@($p6.servers) -join ',') -eq '143.20.64.55,31.58.216.201' -and $p6.bootstrap.date -eq '2026-12-24' -and (@($p6.servers | Where-Object { $_ -notin @($p6.bootstrap.pinned) }).Count -eq 0) -and $p6.bootstrap.tls) 'T6_A01' 'P6 pins are the two addresses re-validated on 2026-12-24, with provenance recorded' 'R14-2'
+Assert-Condition ($byIdCat.ContainsKey('api.magicinfo.art-rpc') -and $byIdCat['api.magicinfo.art-rpc'].reserve -eq $true -and $byIdCat['api.magicinfo.art-rpc'].experimental -eq $true -and -not $byIdCat.ContainsKey('5u35p8m9i7.cloudflare-gateway.com') -and ($cat.pending | Where-Object { $_.id -eq 'dns.webshiftvpn.ru' })) 'T6_A02' 'Distinct Tier B fallbacks are in experimental reserve pool while CF Gateway is retired and non-DoH candidates stay pending' 'R14-2'
 $expIds = @($cat.profiles | Where-Object { $_.PSObject.Properties['experimental'] -and $_.experimental } | ForEach-Object { $_.id } | Sort-Object)
-Assert-Condition (($expIds -join ',') -eq '5u35p8m9i7.cloudflare-gateway.com,ad.dagami.ru,api.magicinfo.art,api.magicinfo.art-8443,api.magicinfo.art-rpc,dns.dagami.ru,dns.magicdns.ru,dns.magicdns.ru-8443,dns.zapret.moe,doh.dagami.ru,doh.dagami.ru-2053,luma.dagami.ru') 'T6_A03' 'Tier B limited-reserve profiles stay experimental while Tier A Smart DNS endpoints are non-experimental' 'R14-2'
+Assert-Condition (($expIds -join ',') -eq 'api.magicinfo.art-rpc,dns.dagami.ru,dns.magicdns.ru,dns.magicdns.ru-8443,dns.zapret.moe,luma.dagami.ru') 'T6_A03' 'Tier B limited-reserve profiles stay experimental while Tier A Smart DNS endpoints are non-experimental' 'R14-2'
 
 $nameOnly = Invoke-Ps ". '$sourceRoot\Engine.ps1' -LibraryOnly -Template 'https://custom.example.test/dns-query'; 'servers=' + @(`$script:Servers).Count; try { Get-Network } catch { `$_.Exception.Message }"
 Assert-Condition ($nameOnly.Out -match 'servers=0' -and $nameOnly.Out -match 'NO_ADDRESSES_FOR_PROFILE') 'T6_A04' 'A name-only profile does not borrow the default profile''s IPs; the engine refuses to probe without addresses' 'R14-2' -FailureMessage ($nameOnly.Out + $nameOnly.Err)
@@ -359,6 +374,8 @@ $codeRx = "'([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)(?=[:' ])"
 $found = @{}
 foreach ($f in 'Engine.ps1', 'EmergencyRestore.ps1') {
     $text = Get-Content -LiteralPath (Join-Path $sourceRoot $f) -Raw -Encoding UTF8
+    # Exclude only the input expressions. An emitted error with the same spelling must still be checked.
+    $text = $text.Replace('$lines -match ''AGDNS_ALT_HOSTS_BEGIN''', '$lines').Replace('$Reply.Code -in @(''DNS_OK'',''WINDOWS_DNS_STATUS_9501'')', '$Reply.Code')
     foreach ($m in [regex]::Matches($text, $codeRx)) { $found[$m.Groups[1].Value] = $f }
 }
 $integration = Get-Content -LiteralPath (Join-Path $sourceRoot 'Integration.ps1') -Raw -Encoding UTF8

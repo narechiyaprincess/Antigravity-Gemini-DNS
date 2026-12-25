@@ -13,6 +13,8 @@ namespace AGDNS {
     diagnosticView.CloseRequested+=()=>CloseDiagnosticPanel(restoreTab:true);
     diagnosticView.RecheckRequested+=async()=>await DoctorAsync();
     diagnosticPanel.Controls.Add(diagnosticView);Controls.Add(diagnosticPanel);
+    CaptureControlFonts(diagnosticPanel);
+    ScalePageFonts();
    }
    diagnosticView.ShowReport(report,message,busy||doctorRunning||reportRunning,focusLayerId);
    diagnosticPanel.Visible=true;FitDiagnostic();diagnosticPanel.BringToFront();EnterOverlayFocus(diagnosticView.CloseButton);
@@ -37,13 +39,23 @@ namespace AGDNS {
   readonly RoundPanel rowsCard=new RoundPanel{Fill=Theme.Card,Border=Theme.Divider,Radius=Theme.RadiusCtrl};
   readonly Panel rows=new Panel();
   readonly PillButton close=new PillButton(),copy=new PillButton(),recheck=new PillButton();
-  readonly Font layerNameFont=Theme.F(8.5f,true),layerMetaFont=Theme.F(8);
+  Font layerNameFont=Theme.CachedPaintFont(8.5f,1f,true),layerMetaFont=Theme.CachedPaintFont(8f,1f,false);
+  int layerFontDpi=96;
+  void EnsureLayerFonts(){
+   int dpi=FindForm()?.DeviceDpi??DeviceDpi;
+   if(dpi<=0)dpi=96;
+   if(dpi==layerFontDpi)return;
+   layerFontDpi=dpi;
+   float scale=dpi/96f;
+   layerNameFont=Theme.CachedPaintFont(8.5f,scale,true);
+   layerMetaFont=Theme.CachedPaintFont(8f,scale,false);
+  }
   internal Control CloseButton=>close;
   DoctorReport report;
   public event Action CloseRequested,RecheckRequested;
   public DoctorView(){
    AutoScaleMode=AutoScaleMode.Dpi;AutoScaleDimensions=new SizeF(96,96);
-   BackColor=Theme.Bg;ForeColor=Theme.Text;Font=Theme.F(9);
+   BackColor=Theme.Bg;ForeColor=Theme.Text;Font=Theme.FontBody();
    title.Text=L.T("Диагностика");title.Font=Theme.FontPageTitle();
    verdict.Font=Theme.FontBody(true);verdict.AutoEllipsis=true;verdict.BackColor=Color.Transparent;verdict.UseMnemonic=false;
    stamp.Font=Theme.FontMeta();stamp.ForeColor=Theme.Muted;stamp.AutoEllipsis=true;stamp.BackColor=Color.Transparent;stamp.UseMnemonic=false;
@@ -51,18 +63,19 @@ namespace AGDNS {
    rows.AutoScroll=true;rows.BackColor=Theme.Card;
    rows.HandleCreated+=(_,__)=>{try{SetWindowTheme(rows.Handle,"DarkMode_Explorer",null);}catch{}};
    rowsCard.Controls.Add(rows);
-   close.Text=L.T("Назад");close.Icon=IconKind.Back;close.Font=Theme.F(8.5f,true);close.SetFill(Theme.Raised);close.ForeColor=Theme.Text;close.Click+=(_,__)=>CloseRequested?.Invoke();
-   copy.Text=L.T("Копировать");copy.Icon=IconKind.Copy;copy.Font=Theme.F(9f,true);copy.SetFill(Theme.Raised);copy.ForeColor=Theme.Text;copy.Click+=(_,__)=>{if(report!=null&&MainForm.TryCopyText(report.ToText()))MainForm.Flash(copy,L.T("Скопировано"));};
-   recheck.Text=L.T("Повторить");recheck.Icon=IconKind.Refresh;recheck.Font=Theme.F(9f,true);recheck.SetFill(Theme.Accent);recheck.ForeColor=Theme.ActionOn;recheck.Click+=(_,__)=>RecheckRequested?.Invoke();
+   close.Text=L.T("Назад");close.Icon=IconKind.Back;close.Font=Theme.FontSupport(true);close.SetFill(Theme.Raised);close.ForeColor=Theme.Text;close.Click+=(_,__)=>CloseRequested?.Invoke();
+   copy.Text=L.T("Копировать");copy.Icon=IconKind.Copy;copy.Font=Theme.FontBody(true);copy.SetFill(Theme.Raised);copy.ForeColor=Theme.Text;copy.Click+=(_,__)=>{if(report!=null&&MainForm.TryCopyText(report.ToText()))MainForm.Flash(copy,L.T("Скопировано"));};
+   recheck.Text=L.T("Повторить");recheck.Icon=IconKind.Refresh;recheck.Font=Theme.FontBody(true);recheck.SetFill(Theme.Accent);recheck.ForeColor=Theme.ActionOn;recheck.Click+=(_,__)=>RecheckRequested?.Invoke();
    foreach(var button in new[]{close,copy,recheck}){button.AccessibleRole=AccessibleRole.PushButton;button.AccessibleName=button.Text;}
    close.TabIndex=0;rowsCard.TabIndex=1;copy.TabIndex=2;recheck.TabIndex=3;
    Controls.AddRange(new Control[]{title,summaryCard,rowsCard,close,copy,recheck});
    Resize+=(_,__)=>Arrange();
   }
   int R(int v)=>(int)Math.Round(v*(FindForm()?.DeviceDpi??DeviceDpi)/96f);
-  protected override void OnDpiChangedAfterParent(EventArgs e){base.OnDpiChangedAfterParent(e);Arrange();}
+  protected override void OnDpiChangedAfterParent(EventArgs e){base.OnDpiChangedAfterParent(e);EnsureLayerFonts();Arrange();}
   void Arrange(){
    if(rows==null||rowsCard==null)return;
+   EnsureLayerFonts();
    int pad=R(Theme.ContentInset),width=Math.Max(1,ClientSize.Width-2*pad),btnH=R(32),footer=Math.Max(R(100),ClientSize.Height-btnH-R(12));
    int backW=Math.Min(width,Math.Max(R(96),close.CompactWidth()));
    title.SetBounds(pad,R(8),Math.Max(1,width-backW-R(8)),R(26));close.SetBounds(ClientSize.Width-pad-backW,R(6),backW,R(28));
@@ -197,15 +210,11 @@ namespace AGDNS {
      try{rows.VerticalScroll.Value=Math.Min(Math.Max(0,targetRow.Top),maxScroll);}catch{}
     }
   }
-  protected override void Dispose(bool disposing){
-   base.Dispose(disposing);
-   if(disposing){layerNameFont.Dispose();layerMetaFont.Dispose();}
-  }
   [System.Runtime.InteropServices.DllImport("uxtheme.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode)]static extern int SetWindowTheme(IntPtr hwnd,string app,string ids);
  }
 
  internal static class DoctorPresentation {
   internal static Color LevelInk(DoctorLevel l)=>l==DoctorLevel.Ok?Theme.Green:l==DoctorLevel.Warning?Theme.Amber:l==DoctorLevel.Fail?Theme.Red:Theme.Muted;
-  internal static string NameOf(string id)=>id==Doctor.IdNetwork?L.T("Сеть"):id==Doctor.IdJournal?L.T("Журнал и прерванные изменения"):id==Doctor.IdRules?L.T("Свои правила NRPT"):id==Doctor.IdConflicts?L.T("Чужие правила NRPT"):id==Doctor.IdPort53?L.T("Порт 53"):id==Doctor.IdProvider?L.T("Провайдер (DoH)"):id==Doctor.IdAnswers?L.T("Ответы для защищённых доменов"):id==Doctor.IdTls?L.T("TLS"):id==Doctor.IdVpn?L.T("VPN и TUN-адаптеры"):id==Doctor.IdBrowser?L.T("Secure DNS браузера"):id;
+  internal static string NameOf(string id)=>id==Doctor.IdNetwork?L.T("Сеть"):id==Doctor.IdJournal?L.T("Журнал и прерванные изменения"):id==Doctor.IdRules?L.T("Свои правила NRPT"):id==Doctor.IdConflicts?L.T("Чужие правила NRPT"):id==Doctor.IdPort53?L.T("Порт 53"):id==Doctor.IdProvider?L.T("Провайдер (DoH)"):id==Doctor.IdAnswers?L.T("Ответы для защищённых доменов"):id==Doctor.IdTls?L.T("TLS"):id==Doctor.IdVpn?L.T("VPN и TUN-адаптеры"):id==Doctor.IdBrowser?L.T("Secure DNS браузера"):id==Doctor.IdPatcher?L.T("Патчер"):id;
  }
 }

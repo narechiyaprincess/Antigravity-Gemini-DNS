@@ -55,7 +55,9 @@ namespace AGDNS {
       form.ApplyHealth(new HealthReport{Kind=HealthKind.Healthy,Code=HealthMonitor.Ok,Utc=DateTime.UtcNow});
       Check(form.Stage01ProviderStatusForTest.text==(en?"Active":"Активен")&&form.Stage01ProviderStatusForTest.dot==Theme.Green,"after a real healthy check the card says «Активен» "+en);
 
-      // the dot before the profile line: green when connected and checked, muted otherwise, none under a failure text
+      // Isolate transport status from the browser warning when a previous run selected all services.
+      var scopeBefore=MainForm.ScopeNow;
+      form.SetScopeForTest(MainForm.BridgeScope.Core);
       form.SmokeState("active");Application.DoEvents();
       Check(form.ProfileLineDotForTest==Theme.Green,"connected and checked → a green dot before the profile line "+en);
       form.SmokeState("active-unchecked");Application.DoEvents();
@@ -64,6 +66,7 @@ namespace AGDNS {
       Check(form.ProfileLineDotForTest==Theme.Muted,"disconnected → a muted dot "+en);
       form.SmokeState("recovery");Application.DoEvents();
       Check(form.ProfileLineDotForTest==Color.Empty,"a failure text under the title has no dot "+en);
+      form.SetScopeForTest(scopeBefore);
 
       // card height holds the three-band telemetry board (including spread ruler)
       Check(ProfileTelemetry.MinBoardUnits<=130-36-16,"the three bands fit the card at its compact height "+en+" ("+ProfileTelemetry.MinBoardUnits+" of "+(130-36-16)+")");

@@ -33,7 +33,7 @@ namespace AGDNS {
    var e=new MemoryBrowserEnv().SetText(ChromeState(new MemoryBrowserEnv()),"{\"dns_over_https\":{\"mode\":\"secure\",\"templates\":\"https://dns.example/dns-query\"}}");
    Verdict("Chrome, own secure DNS with a server (Local State)",chrome,e,BypassStatus.Bypasses,"USER_ON",false);
    e=new MemoryBrowserEnv().SetText(ChromeState(new MemoryBrowserEnv()),"{\"dns_over_https\":{\"mode\":\"automatic\",\"templates\":\"\"}}");
-   Verdict("Chrome, automatic mode without servers (it only upgrades the system resolver, which NRPT blocks)",chrome,e,BypassStatus.Follows,"USER_AUTOMATIC");
+   Verdict("Chrome, automatic mode without servers is inconclusive",chrome,e,BypassStatus.Unknown,"USER_AUTOMATIC");
    e=new MemoryBrowserEnv().SetText(ChromeState(new MemoryBrowserEnv()),"{\"dns_over_https\":{\"mode\":\"automatic\",\"templates\":\"https://dns.example/dns-query\"}}");
    Verdict("Chrome, automatic mode with explicit servers",chrome,e,BypassStatus.Bypasses,"USER_ON");
    e=new MemoryBrowserEnv().SetText(ChromeState(new MemoryBrowserEnv()),"{\"dns_over_https\":{\"mode\":\"off\",\"templates\":\"https://dns.example/dns-query\"}}");
@@ -41,7 +41,7 @@ namespace AGDNS {
    e=new MemoryBrowserEnv().SetText(ChromeState(new MemoryBrowserEnv()),"{\"dns_over_https\":{\"mode\":\"secure\",\"templates\":\"\"}}");
    Verdict("Chrome, secure mode with no server is unclear",chrome,e,BypassStatus.Unknown,"SECURE_NO_TEMPLATES");
    e=new MemoryBrowserEnv().SetText(ChromeState(new MemoryBrowserEnv()),"{\"browser\":{}}");
-   Verdict("Chrome, no DNS setting at all",chrome,e,BypassStatus.Follows,"NO_CUSTOM_DNS");
+   Verdict("Chrome, missing setting does not prove OS resolver",chrome,e,BypassStatus.Unknown,"NO_CUSTOM_DNS");
    Verdict("Chrome, no Local State file",chrome,new MemoryBrowserEnv(),BypassStatus.Unknown,"NO_PROFILE");
    e=new MemoryBrowserEnv().SetText(ChromeState(new MemoryBrowserEnv()),"{ broken");
    Verdict("Chrome, unreadable Local State",chrome,e,BypassStatus.Unknown,"NO_PROFILE");
@@ -58,7 +58,7 @@ namespace AGDNS {
    e=new MemoryBrowserEnv().SetReg(true,EdgePolicyKey,"DnsOverHttpsMode","secure").SetReg(true,EdgePolicyKey,"DnsOverHttpsTemplates","https://dns.example/dns-query");
    Verdict("Edge reads its own policy key",edge,e,BypassStatus.Bypasses,"POLICY_ON",true);
    e=new MemoryBrowserEnv().SetReg(true,ChromePolicyKey,"DnsOverHttpsMode","secure").SetReg(true,ChromePolicyKey,"DnsOverHttpsTemplates","https://dns.example/dns-query").SetText(new MemoryBrowserEnv().LocalAppData+@"\Microsoft\Edge\User Data\Local State","{}");
-   Verdict("Edge ignores the Chrome policy key and reads its own Local State",edge,e,BypassStatus.Follows,"NO_CUSTOM_DNS");
+   Verdict("Edge ignores the Chrome policy key and reads its own Local State",edge,e,BypassStatus.Unknown,"NO_CUSTOM_DNS");
    // Opera (Full=true in 1.2.4) vs Vivaldi (Full=false: a found server is trusted, "nothing found" stays NOT_VERIFIED)
    var opera=Browser("opera");
    e=new MemoryBrowserEnv().SetText(new MemoryBrowserEnv().AppData+@"\Opera Software\Opera Stable\Local State","{\"dns_over_https\":{\"mode\":\"off\"}}");
@@ -70,6 +70,7 @@ namespace AGDNS {
    Verdict("Vivaldi: no DNS setting at all stays unknown (Full=false)",vivaldi,e,BypassStatus.Unknown,"NOT_VERIFIED");
    Verdict("a browser that is not on the list is unknown",Browser("other"),new MemoryBrowserEnv(),BypassStatus.Unknown,"OTHER");
 
+   Verdict("Chrome, unrecognised resolver mode is not proof of OS DNS",chrome,new MemoryBrowserEnv().SetText(ChromeState(new MemoryBrowserEnv()),"{\"dns_over_https\":{\"mode\":\"mystery\"}}"),BypassStatus.Unknown,"DEFAULT_UNKNOWN");
    // Firefox
    var ff=Browser("firefox");string root=new MemoryBrowserEnv().AppData+@"\Mozilla\Firefox";
    MemoryBrowserEnv Ff(string prefs,string ini="[Profile0]\nName=default\nIsRelative=1\nPath=Profiles/abc.default\nDefault=1\n"){
@@ -78,6 +79,8 @@ namespace AGDNS {
    Verdict("Firefox, network.trr.mode 3 (secure DNS only)",ff,Ff("user_pref(\"network.trr.mode\", 3);\n"),BypassStatus.Bypasses,"USER_ON",false);
    Verdict("Firefox, network.trr.mode 2 (secure DNS first)",ff,Ff("user_pref(\"a\", 1);\nuser_pref(\"network.trr.mode\",2);\n"),BypassStatus.Bypasses,"USER_ON");
    Verdict("Firefox, network.trr.mode 5 (off by choice)",ff,Ff("user_pref(\"network.trr.mode\", 5);\n"),BypassStatus.Follows,"USER_OFF");
+   Verdict("Firefox mode zero defers to active rollout",ff,Ff("user_pref(\"network.trr.mode\", 0);\nuser_pref(\"doh-rollout.mode\", 3);\n"),BypassStatus.Bypasses,"USER_ROLLOUT_ON");
+   Verdict("Firefox explicit opt-out overrides rollout",ff,Ff("user_pref(\"network.trr.mode\", 5);\nuser_pref(\"doh-rollout.mode\", 2);\n"),BypassStatus.Follows,"USER_OFF");
    Verdict("Firefox, network.trr.mode 0",ff,Ff("user_pref(\"network.trr.mode\", 0);\n"),BypassStatus.Follows,"USER_OFF");
    Verdict("Firefox, the last of two entries counts",ff,Ff("user_pref(\"network.trr.mode\", 3);\nuser_pref(\"network.trr.mode\", 5);\n"),BypassStatus.Follows,"USER_OFF");
    Verdict("Firefox, no setting: it may turn the secure DNS on by itself (unknown)",ff,Ff("user_pref(\"x\", 1);\n"),BypassStatus.Unknown,"DEFAULT_UNKNOWN");
@@ -286,7 +289,7 @@ namespace AGDNS {
       Check(hits.Count==0,"ui v3: no «Unlocker» and no «прокси / proxy» in any text of the window ("+(en?"English":"Russian")+")"+(hits.Count==0?"":" — "+string.Join("; ",hits.Distinct().Take(8))));
       form.SelectTab(4);Application.DoEvents();
       var info=form.LabelsOf(4).Select(l=>l.Text).ToList();
-      Check(info.Contains("AGDNS")&&info.Contains("AGDNS")&&info.Any(t=>t.StartsWith(L.T("Версия")+" "+AppInfo.Version+"  ·  Windows "))&&info.Contains(L.T("Разработано ")+"@narechiyaprincess"),"ui v3: the info page shows AGDNS, AGDNS, version + platform, and authorship ("+(en?"English":"Russian")+")");
+      Check(info.Contains("AGDNS")&&info.Any(t=>t.StartsWith(L.T("Версия")+" "+AppInfo.Version+"  ·  Windows "))&&info.Contains(L.T("Разработано ")+"@narechiyaprincess"),"ui v3: the info page shows AGDNS, version + platform, and authorship ("+(en?"English":"Russian")+")");
       Check(form.InfoRows.Length==2&&form.InfoRows[0].Text=="GitHub"&&form.InfoRows[1].Text==L.T("Новости и проекты"),"ui v3: the info page has strictly two external links (GitHub and News & projects) ("+(en?"English":"Russian")+")");
       // the description: concise technical scope (selective DNS rules, DoH, built-in patcher, no VPN tunnel)
       string d=form.InfoText;
@@ -323,7 +326,7 @@ namespace AGDNS {
       // user clicks: each toggles only its own service, the last one cannot be switched off
       form.SmokeState("idle");form.SetScopeForTest(MainForm.BridgeScope.Core);
       form.ClickScopeForTest(MainForm.BridgeScope.CoreGemini);
-      Check(Program.Core&&Program.Gemini&&!Program.Cli&&!Program.Ide&&!Program.Google&&Program.Targets.Length==4,"services: Antigravity and Gemini Desktop together are four hosts");
+      Check(Program.Core&&Program.Gemini&&!Program.Cli&&!Program.Ide&&!Program.Google&&Program.Targets.Length==6,"services: Antigravity and Gemini Desktop together are six hosts");
       form.SetScopeForTest(MainForm.BridgeScope.Cli);
       Check(!Program.Core&&Program.Cli&&!Program.Ide&&Program.EffectiveCore&&Program.Targets.SequenceEqual(ProfileCatalog.BuiltIn.Targets),"services: CLI alone uses effective Core hosts");
       form.SetScopeForTest(MainForm.BridgeScope.Ide);

@@ -4,6 +4,8 @@
 
 ---
 
+> Для кандидата 1.2.5 действуют [правила раздела 7](#7-условия-выпуска-125) и [BUILD.md](BUILD.md). Примеры, версии, состав и статусы подписей из 1.2.2–1.2.4.2 ниже исторические. Не выполняйте команды Git и публикации в рамках аудита или реализации.
+
 ## 1. Уровни доверия (что именно доказывает каждый механизм)
 
 Разные механизмы решают разные задачи — ни один из них не подменяет остальные:
@@ -179,28 +181,14 @@ Get-AuthenticodeSignature .\AGDNS.exe | Select-Object Status, StatusMessage
 
 ## 6. Правила защиты секретов
 
-- В репозитории и в `AGDNS-1.2.2-src.zip` запрещено хранить `.pfx`, `.p12`, `.key`, `.pem`, `.env*`, токены GitHub, локальные пути пользователей и приватные конфиги.
+- В репозитории и в архиве исходников запрещено хранить `.pfx`, `.p12`, `.key`, `.pem`, `.env*`, токены GitHub, локальные пути пользователей и приватные конфиги.
 - Скрипт `src/tools/package-source.ps1` автоматически блокирует упаковку при обнаружении секретосодержащих расширений или бинарных файлов.
-- Автоматическое обновление (`UpdateChecker.cs`) сохраняет строгий fail-closed контур: HTTPS allowlist (`api.github.com`, `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`, `github-releases.githubusercontent.com`), резервный `github.com` web fallback при `403`/`429`/`5xx`, проверку отзыва TLS-сертификатов (`CertRevocation.Callback`), SHA-256 (`SHA256SUMS.txt` + API `digest`), PE32+ x64, `--version`, защиту от reparse points и защиту от downgrade (кроме явного возврата Бета → Релиз).
+- Автоматическое обновление (`UpdateChecker.cs`) сохраняет строгий fail-closed контур: HTTPS allowlist (`api.github.com`, `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`, `github-releases.githubusercontent.com`), резервный `github.com` web fallback при `403`/`429`/`5xx`, проверку отзыва TLS-сертификатов (`CertRevocation.Callback`), SHA-256 (`SHA256SUMS.txt` + API `digest`), PE32+ x64, `--version`, защиту от reparse points и защиту от downgrade.
 
 ---
 
-## 7. Zero-commit публикация обновлений (`stable` и `beta`)
+## 7. Условия выпуска 1.2.5
 
-Для локальной публикации сборок без ручной загрузки архивов в браузере и без коммитов сырого кода в основную ветку используется `src/tools/publish-update.ps1`:
+Пользовательские [бета-функции](BETA_AND_UPDATES_GUIDE.md) работают в стабильной версии. Вспомогательные команды для prerelease не относятся к этому выпуску. Отдельное разрешение владельца требуется для Git и публикации. До него допускаются локальные проверки без изменения ярлыка и установленной копии.
 
-- **Бета-канал (по умолчанию — `MainRepoPrerelease`, GitHub Pre-Release в `narechiyaprincess/Antigravity-Gemini-DNS`, без создания нового репозитория):**
-  1. Соберите, проверьте и посмотрите план в безопасном офлайн-режиме (`-DryRun`, без сетевых запросов и без правки `AGDNS.csproj`):
-     ```powershell
-     powershell -NoProfile -ExecutionPolicy Bypass -File .\src\tools\publish-update.ps1 -Channel beta -Build -Version 1.2.4.3-beta.1 -Notes "Срочный фикс" -DryRun
-     ```
-  2. Для фактической публикации (через `gh auth login` или переменную окружения `GITHUB_TOKEN`, без локальных `git commit` / `git push`):
-     ```powershell
-     powershell -NoProfile -ExecutionPolicy Bypass -File .\src\tools\publish-update.ps1 -Channel beta -Build -Version 1.2.4.3-beta.1 -Notes "Срочный фикс"
-     ```
-- **Альтернативные бэкенды (`-BetaBackend`):**
-  - `MainRepoPrerelease` *(по умолчанию)* — GitHub Pre-Release в основном репозитории `narechiyaprincess/Antigravity-Gemini-DNS` (`UpdateChannelFeed.CreateMainRepoPrereleaseFeed`).
-  - `GitHubBetaRepo` — отдельный binary-only репозиторий `narechiyaprincess/AGDNS-beta` (проверяется параллельно; `404` игнорируется и кэшируется на 1 час в памяти).
-  - `CustomManifest` — генерация `beta-manifest.json` + ZIP + `SHA256SUMS.txt` для собственного HTTPS-хостинга / Cloudflare R2 / S3 (`UpdateChannelFeed.CreateStaticManifestFeed`).
-- Подробное руководство по автообновлениям, нумерации SemVer, возврату на стабильную и выпуску бета-хотфиксов см. в [`docs/BETA_AND_UPDATES_GUIDE.md`](BETA_AND_UPDATES_GUIDE.md).
-- **Стабильный канал (`-Channel stable`):** по умолчанию создаёт Draft-релиз с `AGDNS-<ver>-win-x64.zip`, `AGDNS-<ver>-src.zip` и 2-строчным `SHA256SUMS.txt` (опционально можно передать `-SigningKeyPath` на внешний ECDSA P-256 ключ вне репозитория для генерации подписанного `update-descriptor.json`).
+Для portable и source ZIP сверьте обе строки `SHA256SUMS.txt`, а также размер и SHA-256 вложенного EXE. Если владелец добавляет отдельный EXE, нужно побайтовое совпадение с файлом из portable ZIP. Указанные две строки не содержат контрольную сумму отдельного EXE. Текущий workflow готовит три вложения, включая файл сумм. Подробности в [BUILD.md](BUILD.md).

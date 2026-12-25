@@ -102,7 +102,9 @@ namespace AGDNS {
     if(!File.Exists(PendingPath))return true;
     var request=LoadPending();if(!TryTerminal(request,out int code))return false;
     if(code==ElevatedStartup.Ok&&!Settle(request))return false;
-    Remove(PendingPath);return true;
+    Remove(PendingPath);
+    try{string cancel=CancelPath(request);if(File.Exists(cancel))Remove(cancel);}catch{}
+    return true;
    }
    internal bool Reconcile(){try{using var gate=UserGate();return ReconcileHeld();}catch{return false;}}
    internal bool HasUnresolvedPending(){
@@ -128,7 +130,7 @@ namespace AGDNS {
     try{if(!File.Exists(CancelPath(request)))WriteNew(CancelPath(request),new{request.Id,Cancelled=true});}catch{}
    }
    internal void NoLaunch(Request request) {
-    using var gate=UserGate();if(LoadPending()==request)Remove(PendingPath);
+    using var gate=UserGate();if(LoadPending()==request){Remove(PendingPath);try{string cancel=CancelPath(request);if(File.Exists(cancel))Remove(cancel);}catch{}}
    }
    internal bool Complete(Request request,int childExit) {
     try{using var gate=UserGate();if(LoadPending()!=request||!TryTerminal(request,out int code)||code!=childExit)return false;return ReconcileHeld();}catch{return false;}
@@ -201,13 +203,18 @@ namespace AGDNS {
      if(process==null){store.NoLaunch(request);return new LaunchResult(ElevatedStartup.Failed,true);}
      PerfLog.ChildStarted(process);return new LaunchResult(await WaitForTerminal(process).ConfigureAwait(false),false);
     }catch(Win32Exception ex)when(ex.NativeErrorCode==1223){store.NoLaunch(request);return new LaunchResult(ElevatedStartup.Cancelled,true);}
+    catch(Win32Exception){store.NoLaunch(request);return new LaunchResult(ElevatedStartup.Failed,true);}
     catch(Refused ex)when(!attempted){store.NoLaunch(request);return new LaunchResult(ex.Code,true);}
     catch{return new LaunchResult(Unconfirmed,false);}
    });
   }
   internal static async Task<int> WaitForTerminal(Process process) {
+   int consecutiveErrors=0;
    while(true) {
-    try{BeforeExitWaitForTests(process);await process.WaitForExitAsync().ConfigureAwait(false);if(process.HasExited)return process.ExitCode;}catch{}
+    try{BeforeExitWaitForTests(process);await process.WaitForExitAsync().ConfigureAwait(false);if(process.HasExited)return process.ExitCode;consecutiveErrors=0;}
+    catch(ObjectDisposedException){return Unconfirmed;}
+    catch(InvalidOperationException){return Unconfirmed;}
+    catch{if(++consecutiveErrors>=30)return Unconfirmed;}
     // Observation failure is uncertainty, not exit. Keep this exact handle; the parent cannot kill a runas writer.
     await Task.Delay(100).ConfigureAwait(false);
    }

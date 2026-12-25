@@ -55,7 +55,8 @@ if(-not $NoBuild){
 # Lease the private fresh release immediately, before the potentially long test build.
 $relLease=Open-GateArtifactLease -Path $exeP
 $leases.Add($relLease)
-if($relLease.Bytes -gt 21000000){throw ('RELEASE_SIZE_EXCEEDED: '+$relLease.Bytes+' > 21000000')}
+# Release budget aligned with A5/B5 decision in docs/v1.2.5/DECISIONS.md.
+if($relLease.Bytes -gt 21500000){throw ('RELEASE_SIZE_EXCEEDED: '+$relLease.Bytes+' > 21500000')}
 # S5: the test stand lives in the test build. The shipped exe is proven to be free of it below (type scan + named refusal).
 $tb=RunP 'powershell.exe' "-NoProfile -File `"$root\tests\Build-Tests.ps1`" -Dotnet `"$dn`" -OutputDirectory `"$log\tests`"" (Join-Path $log 'build_tests.txt') 900
 "BUILD_TESTS exit=$tb"

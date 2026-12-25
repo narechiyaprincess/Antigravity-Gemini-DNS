@@ -27,10 +27,10 @@ $script:LeaseId=$firstId;$script:Action='lease-release'
 Reject {Invoke-Engine} 'LEASE_OWNER_MISMATCH' 'release validates exact requester identity'
 $script:LeaseOwner=$firstOwner
 Invoke-Engine | Out-Null
-Check (@((Read-State).Leases).Count -eq 1 -and $script:FakeRules.Count -eq 2) 'release retains resources while another owner references them'
+Check (@((Read-State).Leases).Count -eq 1 -and $script:FakeRules.Count -eq $script:CoreHosts.Count) 'release retains resources while another owner references them'
 $releaseBytes=[IO.File]::ReadAllText($script:StatePath)
 Invoke-Engine | Out-Null
-Check ([IO.File]::ReadAllText($script:StatePath) -ceq $releaseBytes -and @((Read-State).Leases).Count -eq 1 -and $script:FakeRules.Count -eq 2) 'duplicate release never consumes another reference'
+Check ([IO.File]::ReadAllText($script:StatePath) -ceq $releaseBytes -and @((Read-State).Leases).Count -eq 1 -and $script:FakeRules.Count -eq $script:CoreHosts.Count) 'duplicate release never consumes another reference'
 $s=Read-State;$s.Leases[0].ExpiresUtcMs=[long]1;Save-State $s;$script:Action='lease-recover'
 Invoke-Engine | Out-Null
 Check ((Read-State).Phase -eq 'Restored' -and $script:FakeRules.Count -eq 0 -and $script:FakeDoh.Count -eq 0) 'last expired lease restores exact owned bundle without GUI'
@@ -97,7 +97,7 @@ Check ((Read-State).Phase -eq 'Restored' -and $script:FakeRules.Count -eq 0 -and
 Reset-Mocks;Start-Lease | Out-Null
 $script:FakeRules[0].NameServers='8.8.8.8';$s=Read-State;$s.Leases[0].ExpiresUtcMs=[long]1;Save-State $s;$script:Action='lease-recover'
 Reject {Invoke-Engine} 'OWNED_RULE_CHANGED' 'expired lease cannot delete externally edited policy'
-Check ($script:FakeRules.Count -eq 2 -and (Read-State).Phase -eq 'Restoring') 'external policy edit retains resource and recovery journal'
+Check ($script:FakeRules.Count -eq $script:CoreHosts.Count -and (Read-State).Phase -eq 'Restoring') 'external policy edit retains resource and recovery journal'
 Reject {Invoke-Engine} 'OWNED_RULE_CHANGED' 'repeated edited-policy recovery refuses consistently'
 Reset-Mocks;$held=Open-OperationLock
 try{$script:Action='lease-recover';Reject {Invoke-Engine} 'OPERATION_IN_PROGRESS' 'broker recovery shares exact native Assisted mutation lock'}finally{$held.Dispose()}

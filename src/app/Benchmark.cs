@@ -200,9 +200,9 @@ namespace AGDNS {
    r.RateLimited=r.Domains.Any(d=>d.RateLimited);
    r.HttpWarning=r.Domains.Any(d=>d.HttpRefusal||d.AntiBot||d.RateLimited);
    string l1=a.AnyQuery?"OK":"FAIL";
-   string l2=r.BogusAnswer?"BOGUS":(r.Domains.Length>0&&r.Domains.All(d=>d.Resolved)?"OK":r.Domains.Any(d=>d.Resolved)?"PARTIAL":"FAIL");
-   string l3=!a.DomainsChecked?"SKIP":(r.Domains.Length>0&&r.Domains.All(d=>d.TlsOk)?"OK":r.Domains.Any(d=>d.TlsOk)?"PARTIAL":"FAIL");
-   string l4=!a.DomainsChecked||!r.Domains.Any(d=>d.TlsOk)?"SKIP":(r.AntiBotDetected?"ANTIBOT":r.RateLimited?"RATELIMIT":r.HttpWarning?"REFUSED":r.Domains.Any(d=>!string.IsNullOrEmpty(d.HttpStatus)&&d.HttpStatus.StartsWith("TLS_OK_HTTP_",StringComparison.Ordinal))?"OK":"UNCHECKED");
+   string l2=r.BogusAnswer?"BOGUS":(r.Domains.Length>0&&r.Domains.All(d=>d.Resolved&&d.Ok==d.Total)?"OK":r.Domains.Any(d=>d.Resolved)?"PARTIAL":"FAIL");
+   string l3=!a.DomainsChecked?"SKIP":(r.Domains.Length>0&&r.Domains.All(d=>d.TlsOk&&d.Reachable==d.Answers)?"OK":r.Domains.Any(d=>d.TlsOk)?"PARTIAL":"FAIL");
+   string l4=!a.DomainsChecked||!r.Domains.Any(d=>d.TlsOk)?"SKIP":(r.AntiBotDetected?"ANTIBOT":r.RateLimited?"RATELIMIT":r.HttpWarning?"REFUSED":r.Domains.All(d=>d.Reachable==d.Answers&&Doctor.HttpStatusCodes(d.HttpStatus).Length>0)?"OK":"UNCHECKED");
    r.LayerHealth="L1:"+l1+" L2:"+l2+" L3:"+l3+" L4:"+l4+" L5:UNVERIFIED";
    if(!final){r.Verdict="Pending";return r;}
    if(a.Attempts==0){r.Verdict="NotMeasured";r.Detail=a.Cancelled?"cancelled":!string.IsNullOrEmpty(a.LastError)?a.LastError:"time budget exhausted";return r;}
@@ -231,7 +231,7 @@ namespace AGDNS {
    // a pool with dead answer addresses is not fit for use. The reach threshold is the one behind the "Flaky" verdict (75 %).
    r.Selectable=!a.Truncated&&CompleteCoverage(r)&&r.Alive&&r.DomainsOk&&r.Availability>=0.6&&r.Stability>=0.6&&r.Reach>=ReachThreshold;
    // L4 anti-bot / HTTP refusals are never auto-recommended as Best; custom stays manual-only.
-   r.Recommendable=r.Selectable&&!r.Custom&&!r.AntiBotDetected&&!r.RateLimited&&!r.HttpWarning&&(!r.Experimental||r.Verdict=="Good");
+   r.Recommendable=r.Selectable&&!r.Custom&&r.Verdict!="Flaky"&&!r.AntiBotDetected&&!r.RateLimited&&!r.HttpWarning&&(!r.Experimental||r.Verdict=="Good");
    var notes=new List<string>();
    if(!CompleteCoverage(r))notes.Add("pin coverage "+r.Pins.Count(p=>p.CompletedRounds>0&&!p.Incomplete)+"/"+r.Pins.Length);
    foreach(var d in r.Domains){
@@ -420,24 +420,16 @@ namespace AGDNS {
       dr.Reachable=checks.Count(c=>c.Ok);dr.TlsOk=dr.Reachable>0;
       var okChecks=checks.Where(c=>c.Ok).ToArray();
       if(okChecks.Length>0){
-       var cleanHttpCheck=okChecks.FirstOrDefault(c=>!c.AntiBot&&!c.RateLimited&&!c.HttpRefusal&&!string.IsNullOrEmpty(c.HttpStatus)&&c.HttpStatus.StartsWith("TLS_OK_HTTP_",StringComparison.Ordinal));
-       bool anyRefusal=okChecks.Any(c=>c.AntiBot||c.RateLimited||c.HttpRefusal);
-       if(cleanHttpCheck!=null){
-        dr.HttpCode=cleanHttpCheck.HttpCode;
-        dr.HttpStatus=cleanHttpCheck.HttpStatus;
-       }else if(anyRefusal){
-        var firstBad=okChecks.First(c=>c.AntiBot||c.RateLimited||c.HttpRefusal);
-        dr.AntiBot=okChecks.Any(c=>c.AntiBot);
-        dr.RateLimited=!dr.AntiBot&&okChecks.Any(c=>c.RateLimited);
-        dr.HttpRefusal=true;
-        dr.HttpCode=firstBad.HttpCode;
-        dr.HttpStatus=firstBad.HttpStatus;
-        dr.Error=dr.AntiBot?"HTTP_ANTIBOT_SORRY":dr.RateLimited?"HTTP_429_RATELIMIT":(firstBad.HttpStatus??"HTTP_REFUSAL");
-       }else{
-        var firstOk=okChecks[0];
-        dr.HttpCode=firstOk.HttpCode;
-        dr.HttpStatus=firstOk.HttpStatus;
-       }
+       // Any IP in a rotating answer set can be chosen by the client. Surface refusals
+       // before missing HTTP evidence, and missing evidence before a clean sibling.
+       dr.AntiBot=okChecks.Any(c=>c.AntiBot);
+       dr.RateLimited=okChecks.Any(c=>c.RateLimited);
+       dr.HttpRefusal=dr.AntiBot||dr.RateLimited||okChecks.Any(c=>c.HttpRefusal);
+       var observed=okChecks.FirstOrDefault(c=>c.AntiBot)??okChecks.FirstOrDefault(c=>c.RateLimited)
+        ??okChecks.FirstOrDefault(c=>c.HttpRefusal)??okChecks.FirstOrDefault(c=>Doctor.HttpStatusCodes(c.HttpStatus).Length==0)??okChecks[0];
+       dr.HttpCode=observed.HttpCode;
+       dr.HttpStatus=observed.HttpStatus;
+       if(dr.HttpRefusal)dr.Error=dr.AntiBot?"HTTP_ANTIBOT_SORRY":dr.RateLimited?"HTTP_429_RATELIMIT":(observed.HttpStatus??"HTTP_REFUSAL");
       }
       if(!dr.TlsOk)dr.Error=incompleteTls?"NETWORK_ADMISSION_TIMEOUT":checks.Select(c=>c.Error).FirstOrDefault(e=>!string.IsNullOrEmpty(e))??"TLS";
      }catch(OperationCanceledException){dr.Error="NOT_CHECKED";Interlocked.Exchange(ref anyDomainTruncated,1);}
@@ -550,7 +542,7 @@ namespace AGDNS {
    _=task.ContinueWith(t=>{var _=t.Exception;},TaskContinuationOptions.OnlyOnFaulted);
    try{
     var result=await task.WaitAsync(ct).ConfigureAwait(false);
-    if(!result.Ok)Forget();
+    if(!result.Ok||result.RateLimited||result.HttpRefusal)Forget();
     return result;
    }catch(OperationCanceledException) when(ct.IsCancellationRequested&&!transportCts.IsCancellationRequested){
     // Only this caller cancelled; keep the shared probe alive for sibling callers.

@@ -5,6 +5,17 @@
 # Accepted restore outcomes for 1.1.0: RESTORED (no owned rule left, Phase Restored) or RETAINED_PENDING (DOH_OWNERSHIP_UNCERTAIN:
 # a DoH registration in Pending stays by design). STATE_INVALID, OWNED_RULE_CHANGED or any other error is a JC-1 failure.
 $ErrorActionPreference='Stop'
+# Direct-entrypoint F01 isolation guard (no-op re-init when already wrapped by run_engine_ps_tests.ps1).
+$script:JcGuard=@'
+if(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'ISOLATION_FAIL: Journal.Compat.Tests.ps1 must not run elevated (Administrator)'}
+if($PSVersionTable.PSEdition -ne 'Core'){$env:PSModulePath=[IO.Path]::Combine([Environment]::SystemDirectory,'WindowsPowerShell\v1.0\Modules')}
+Microsoft.PowerShell.Core\Import-Module -Name @('Microsoft.PowerShell.Management','Microsoft.PowerShell.Utility','Microsoft.PowerShell.Security') -ErrorAction Stop
+$global:PSModuleAutoLoadingPreference='None';$PSModuleAutoLoadingPreference='None'
+if(@(Microsoft.PowerShell.Core\Get-Module -ErrorAction SilentlyContinue | Where-Object {$_.Name -in @('NetSecurity','DnsClient','ScheduledTasks','NetAdapter','NetTCPIP','NetConnection','DnsServer') -or $_.Path -match '(?i)\\(?:NetSecurity|DnsClient|ScheduledTasks|NetAdapter|NetTCPIP|NetConnection|DnsServer)\\'}).Count -gt 0){throw 'ISOLATION_FAIL: forbidden network/task module already loaded'}
+if($null -eq (Microsoft.PowerShell.Core\Get-Command -Name 'Get-NetAdapter' -ErrorAction SilentlyContinue)){Set-Item -Path 'function:global:Get-NetAdapter' -Value ([scriptblock]::Create('[CmdletBinding()] param(); return @()'))}
+foreach($twName in 'Add-DnsClientNrptRule','Remove-DnsClientNrptRule','Set-DnsClientNrptRule','Get-DnsClientNrptRule','Get-DnsClientNrptPolicy','Add-DnsClientDohServerAddress','Remove-DnsClientDohServerAddress','Set-DnsClientDohServerAddress','Get-DnsClientDohServerAddress','Get-DnsClientServerAddress','Set-DnsClientServerAddress','Reset-DnsClientServerAddress','Clear-DnsClientCache','Set-DnsClientGlobalSetting','Set-NetIPInterface','Get-NetFirewallProfile','Get-NetFirewallRule','Get-NetFirewallApplicationFilter','Get-NetFirewallPortFilter','Get-NetFirewallSecurityFilter','Get-NetFirewallServiceFilter','Get-NetFirewallAddressFilter','New-NetFirewallRule','Remove-NetFirewallRule','Set-NetFirewallRule','Disable-NetFirewallRule','Enable-NetFirewallRule','Get-ScheduledTask','New-ScheduledTaskAction','New-ScheduledTaskTrigger','New-ScheduledTaskPrincipal','New-ScheduledTaskSettingsSet','Register-ScheduledTask','Unregister-ScheduledTask'){if($null -eq (Microsoft.PowerShell.Core\Get-Command -Name $twName -ErrorAction SilentlyContinue)){Set-Item -Path ('function:global:'+$twName) -Value ([scriptblock]::Create("[Console]::Error.WriteLine('TRIPWIRE $twName reached the host'); throw 'TRIPWIRE $twName reached the host'"))}}
+'@
+. ([scriptblock]::Create($script:JcGuard))
 $here=$PSScriptRoot
 if(!$AppPath){$AppPath=Join-Path $here '..\app'};$AppPath=(Resolve-Path $AppPath).Path
 if(!$LegacyPath){$LegacyPath=Join-Path $here 'fixtures\release-1.1.0'};$LegacyPath=(Resolve-Path $LegacyPath).Path
@@ -112,9 +123,19 @@ function Step([string]$mode,[string]$sub){
  $r=Invoke-BoundedProcess -FilePath (Get-WindowsPowerShellPath) -Arguments $argl -WorkingDirectory $scratchFull -TimeoutMilliseconds 240000 -WindowsPowerShell
  return [pscustomobject]@{Exit=$r.ExitCode;Text=([string]$r.Stdout+[string]$r.Stderr+[string]$r.Error)}
 }
-$p=Step 'Produce' 'produce';$p.Text
-if($p.Exit -ne 0 -or $p.Text -notmatch 'PRODUCED (\d+)'){'FAIL producer did not finish';exit 1}
-$c=Step 'Consume' 'consume';$c.Text
+$savedJcTripwire=[Environment]::GetEnvironmentVariable('AGDNS_ENGINE_TRIPWIRE','Process')
+if(!$savedJcTripwire){
+ $jcTwFile=Join-Path $scratchFull 'tripwire.ps1'
+ [IO.File]::WriteAllText($jcTwFile,$script:JcGuard,[Text.UTF8Encoding]::new($true))
+ $env:AGDNS_ENGINE_TRIPWIRE=$jcTwFile
+}
+try{
+ $p=Step 'Produce' 'produce';$p.Text
+ if($p.Exit -ne 0 -or $p.Text -notmatch 'PRODUCED (\d+)'){'FAIL producer did not finish';exit 1}
+ $c=Step 'Consume' 'consume';$c.Text
+}finally{
+ [Environment]::SetEnvironmentVariable('AGDNS_ENGINE_TRIPWIRE',$savedJcTripwire,'Process')
+}
 $m=[regex]::Match($c.Text,'CONSUMED (\d+) FAILS (\d+)')
 $passed=@([regex]::Matches($c.Text,'(?m)^PASS ')).Count
 if($c.Exit -ne 0 -or !$m.Success -or [int]$m.Groups[2].Value -ne 0 -or [int]$m.Groups[1].Value -lt 1){'FAIL JC-1';exit 1}

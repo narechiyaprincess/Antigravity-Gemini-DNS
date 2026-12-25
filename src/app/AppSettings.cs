@@ -36,7 +36,25 @@ namespace AGDNS {
   public bool AutoFailover;   // off by default: a confirmed provider failure is offered, never switched by itself
   public bool AnimationsEnabled=true;
   public bool AutoCheckUpdates=true;
-  public string Channel=UpdateChecker.ChannelStable;   // local machine channel identity ("stable" or "beta"; never exported via ConfigFile)
+  public bool BetaFeaturesEnabled=false;   // local only: experimental features are off unless explicitly enabled on this computer
+  public bool BetaAutoReserve=false;       // effective only with BetaFeaturesEnabled; off by default
+  public bool BetaHideExperimentalProfiles=false;   // effective only with BetaFeaturesEnabled; off by default
+  public bool BetaClientLogDiagnostics=false;       // read-only Desktop/IDE/CLI/extension glog analyzer & status ladder
+  public bool BetaLocalProxy=false;                 // local non-MITM loopback HTTP CONNECT proxy with adaptive route table
+  public bool BetaLocalDnsRelay=false;              // opt-in loopback UDP DNS relay (DoH/DoT/custom pool, no automatic NRPT edits)
+  public bool BetaLoopbackDoor=false;               // opt-in per-host loopback :443 forwarder into BetaLocalProxy (no TLS termination)
+  public bool BetaDnsRotation=true;                 // race enabled custom DNS pool resolvers when BetaLocalDnsRelay is active
+  public bool BetaStrictSystemRouting=false;        // skip ISP IP_UNICAST_IF pinning (cooperate with VPN split-tunnel/kill-switch)
+  public bool BetaBuildWatcher=false;               // read-only client build-change & updater-busy watcher (never auto-patches)
+  public bool BetaBrowserExtension=false;           // clean-room AGDNS MV3 browser extension companion state
+  public bool BetaKeepLogsCompact=true;             // 64 KiB rolling beta diagnostic log with duplicate collapse & scrubbing
+  public string BetaUpstreamProxyProtected="";      // DPAPI-protected BYO HTTP CONNECT upstream proxy URI (never exported)
+  public string BetaDirectBypassRules="";           // user-defined direct-bypass IP/CIDR/domain[:port] rules for local proxy
+  public string BetaCustomDnsPool="";               // custom DNS pool (IPv4 / https:// DoH / tls:// DoT)
+  public string BetaDisabledDnsProviders="";        // comma-separated deny-list for built-in beta pool providers
+  public string BetaDnsProviderOrder="";            // comma-separated priority order for beta pool providers
+  public List<string> BetaManualInstalls=new List<string>(); // user-added install root paths (canonicalized)
+  public string Channel=UpdateChecker.ChannelStable;   // legacy local field, normalized on load
   [System.Text.Json.Serialization.JsonIgnore]public string UpdateChannel{get=>UpdateChecker.NormalizeChannel(Channel);set=>Channel=UpdateChecker.NormalizeChannel(value);}
   public int UpdateCheckIntervalHours=0;
   public string LastUpdateCheckUtc="",LastUpdateLatestVersion="",LastUpdateReleaseUrl="";
@@ -75,12 +93,14 @@ namespace AGDNS {
   internal static AppSettings TryReadWithoutSideEffects(string path)=>LoadFrom(path,updateLoadNote:false);
   internal static AppSettings LoadFrom(string path,bool updateLoadNote) {
    try{
+    PatcherNativeIo.VerifyNoReparseInPath(path,allowMissingTail:true);
     if(!File.Exists(path))return updateLoadNote?CreateFirstLaunchDefaults():new AppSettings();
     using var mutex=OpenSettingsMutex(path);
     bool held=false;
     try{
      try{held=mutex.WaitOne(2000);}catch(System.Threading.AbandonedMutexException){held=true;}
      if(!held){if(updateLoadNote)LoadNote="READ_FAILED";return updateLoadNote?CreateFirstLaunchDefaults():new AppSettings();}
+     PatcherNativeIo.VerifyNoReparseInPath(path,allowMissingTail:true);
      if(!File.Exists(path))return updateLoadNote?CreateFirstLaunchDefaults():new AppSettings();
      var parsed=SettingsRecovery.Parse(ReadTextSharedWithRetry(path));
      if(parsed.Settings!=null)return parsed.Settings;
@@ -102,10 +122,15 @@ namespace AGDNS {
    ide??=Core;cli??=Core;
    if(!EffectiveCore&&!Gemini&&!Google)Core=true;
    if(Language!="ru"&&Language!="en")Language="ru";
-   if(string.IsNullOrWhiteSpace(Channel))Channel=UpdateChecker.ChannelStable;
-   else if(string.Equals(Channel.Trim(),UpdateChecker.ChannelStable,StringComparison.OrdinalIgnoreCase))Channel=UpdateChecker.ChannelStable;
-   else if(string.Equals(Channel.Trim(),UpdateChecker.ChannelBeta,StringComparison.OrdinalIgnoreCase))Channel=UpdateChecker.ChannelBeta;
+   // Retire old subscriptions and their validators without changing local feature choices.
+   if(UpdateChecker.NormalizeChannel(Channel)==UpdateChecker.ChannelBeta||
+      UpdateChecker.NormalizeChannel(LastUpdateChannel)==UpdateChecker.ChannelBeta||
+      LastUpdateIsPrerelease||UpdateChecker.IsPrereleaseVersion(LastUpdateLatestVersion))ClearUpdateCache();
+   Channel=UpdateChecker.ChannelStable;
    if(ProfileIdentityVersion<1){if(!string.IsNullOrWhiteSpace(CustomTemplate)&&string.Equals((Profile??"").Trim(),(CustomName??"").Trim(),StringComparison.OrdinalIgnoreCase))Profile=CustomProfileId;ProfileIdentityVersion=1;}
+   BetaManualInstalls??=new List<string>();
+   BetaUpstreamProxyProtected??="";BetaDirectBypassRules??="";BetaCustomDnsPool??="";
+   BetaDisabledDnsProviders??="";BetaDnsProviderOrder??="";
    if(Profile==CustomProfileId&&!MainForm.TryParseCustom(CustomName,CustomServers,CustomTemplate,out _,out _,out _,out _))Profile=ProfileCatalog.BuiltIn.Default;
    if(Profile!=CustomProfileId&&ProfileCatalog.BuiltIn.Find(Profile??"")==null&&!(CustomProfileStore.IsCustomId(Profile)&&CustomProfileStore.Find(Profile)!=null))Profile=ProfileCatalog.BuiltIn.Default;
   }
@@ -118,6 +143,11 @@ namespace AGDNS {
    SavedAddrs=new List<SavedAddr>();Pool=new List<PoolEntry>();
    SettingsVersion=SettingsRecovery.CurrentVersion;ProfileIdentityVersion=1;
    AutoFailover=false;AnimationsEnabled=true;AutoCheckUpdates=true;Channel=UpdateChecker.ChannelStable;UpdateCheckIntervalHours=0;
+   BetaFeaturesEnabled=false;BetaAutoReserve=false;BetaHideExperimentalProfiles=false;
+   BetaClientLogDiagnostics=false;BetaLocalProxy=false;BetaLocalDnsRelay=false;BetaLoopbackDoor=false;
+   BetaDnsRotation=true;BetaStrictSystemRouting=false;BetaBuildWatcher=false;BetaBrowserExtension=false;
+   BetaKeepLogsCompact=true;BetaUpstreamProxyProtected="";BetaDirectBypassRules="";BetaCustomDnsPool="";
+   BetaDisabledDnsProviders="";BetaDnsProviderOrder="";BetaManualInstalls=new List<string>();
    ClearUpdateCache();
    PatchAntigravityPath="";PatchIdePath="";PatchCliPath="";
    StaleElevatedNotifiedVersion="";

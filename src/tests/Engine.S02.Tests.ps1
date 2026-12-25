@@ -2,6 +2,14 @@
 # S02 (v1.2.0): restore continues over owned rules and keeps DoH untouched until none is left; an elevation approved too late changes
 # nothing; the apply receipt carries the engine's own context revision (P2-B fast path). Mock boundary of Engine.Tests.ps1, real journal IO.
 $ErrorActionPreference='Stop'
+# Direct-entrypoint F01 isolation guard (no-op re-init when already wrapped by run_engine_ps_tests.ps1).
+if(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'ISOLATION_FAIL: Engine.S02.Tests.ps1 must not run elevated (Administrator)'}
+if($PSVersionTable.PSEdition -ne 'Core'){$env:PSModulePath=[IO.Path]::Combine([Environment]::SystemDirectory,'WindowsPowerShell\v1.0\Modules')}
+Microsoft.PowerShell.Core\Import-Module -Name @('Microsoft.PowerShell.Management','Microsoft.PowerShell.Utility','Microsoft.PowerShell.Security') -ErrorAction Stop
+$global:PSModuleAutoLoadingPreference='None';$PSModuleAutoLoadingPreference='None'
+if(@(Microsoft.PowerShell.Core\Get-Module -ErrorAction SilentlyContinue | Where-Object {$_.Name -in @('NetSecurity','DnsClient','ScheduledTasks','NetAdapter','NetTCPIP','NetConnection','DnsServer') -or $_.Path -match '(?i)\\(?:NetSecurity|DnsClient|ScheduledTasks|NetAdapter|NetTCPIP|NetConnection|DnsServer)\\'}).Count -gt 0){throw 'ISOLATION_FAIL: forbidden network/task module already loaded'}
+if($null -eq (Microsoft.PowerShell.Core\Get-Command -Name 'Get-NetAdapter' -ErrorAction SilentlyContinue)){Set-Item -Path 'function:global:Get-NetAdapter' -Value ([scriptblock]::Create('[CmdletBinding()] param(); return @()'))}
+foreach($twName in 'Add-DnsClientNrptRule','Remove-DnsClientNrptRule','Set-DnsClientNrptRule','Get-DnsClientNrptRule','Get-DnsClientNrptPolicy','Add-DnsClientDohServerAddress','Remove-DnsClientDohServerAddress','Set-DnsClientDohServerAddress','Get-DnsClientDohServerAddress','Get-DnsClientServerAddress','Set-DnsClientServerAddress','Reset-DnsClientServerAddress','Clear-DnsClientCache','Set-DnsClientGlobalSetting','Set-NetIPInterface','Get-NetFirewallProfile','Get-NetFirewallRule','Get-NetFirewallApplicationFilter','Get-NetFirewallPortFilter','Get-NetFirewallSecurityFilter','Get-NetFirewallServiceFilter','Get-NetFirewallAddressFilter','New-NetFirewallRule','Remove-NetFirewallRule','Set-NetFirewallRule','Disable-NetFirewallRule','Enable-NetFirewallRule','Get-ScheduledTask','New-ScheduledTaskAction','New-ScheduledTaskTrigger','New-ScheduledTaskPrincipal','New-ScheduledTaskSettingsSet','Register-ScheduledTask','Unregister-ScheduledTask'){if($null -eq (Microsoft.PowerShell.Core\Get-Command -Name $twName -ErrorAction SilentlyContinue)){Set-Item -Path ('function:global:'+$twName) -Value ([scriptblock]::Create("[Console]::Error.WriteLine('TRIPWIRE $twName reached the host'); throw 'TRIPWIRE $twName reached the host'"))}}
 if(!$AppPath){$AppPath=Join-Path $PSScriptRoot '..\app'};$AppPath=(Resolve-Path $AppPath).Path
 $harness=Get-Content -LiteralPath (Join-Path $AppPath 'Engine.Tests.ps1') -Raw -Encoding UTF8
 $first=[regex]::Match($harness,'(?m)^Reset-Mocks\r?$');if(!$first.Success){throw 'Engine.Tests.ps1 mock boundary missing'}
@@ -138,7 +146,8 @@ $script:S02SelectorServers=@($script:Servers)
 try {
  $script:Servers=@('8.8.8.8','1.1.1.1')
  function New-S02RouteCandidate($server,$first,$second) {
-  return [pscustomobject]@{Server=$server;DohValidated=$true;TargetAnswers=[pscustomobject]@{'first.example'=@($first);'second.example'=@($second)};DohTlsV6='HTTPS_CONNECTIVITY_FAILURE';TargetAAAA=@('2001:4860:4860::8888','2606:4700:4700::1111')}
+  $ans=[pscustomobject]@{'first.example'=@($first);'second.example'=@($second)}
+  return [pscustomobject]@{Server=$server;Template=[string]$script:Template;DohValidated=$true;TargetAnswers=$ans;TargetValidatedAddresses=$ans;DohTlsV6='HTTPS_CONNECTIVITY_FAILURE';TargetAAAA=@('2001:4860:4860::8888','2606:4700:4700::1111');TargetValidatedAddressesV6=[pscustomobject]@{'first.example'=@('2001:4860:4860::8888','2606:4700:4700::1111')}}
  }
  $first=New-S02RouteCandidate '8.8.8.8' '9.9.9.9' '149.112.112.112'
  $second=New-S02RouteCandidate '1.1.1.1' '9.9.9.9' '208.67.222.222'
@@ -149,13 +158,14 @@ try {
  Check (Same-Set $selected @('8.8.8.8','1.1.1.1','9.9.9.9','149.112.112.112','208.67.222.222')) 'route destination selector unions every selected validated pin target and excludes unrelated or rejected candidates'
  Check (@($selected | Where-Object {$_ -like '*:*'}).Count -eq 0) 'route destination selector excludes unvalidated optional IPv6 answers'
  $first.DohTlsV6='TLS_OK_HTTP_200';$selectedV6=@(Get-PreparedRouteAddresses $network)
- Check ('2001:4860:4860::8888' -in $selectedV6 -and '2606:4700:4700::1111' -notin $selectedV6 -and $selectedV6.Count -eq ($selected.Count+1)) 'route destination selector includes only the actually validated first IPv6 target'
- $second.TargetAnswers.'second.example'=@('208.67.220.220');$changed=@(Get-PreparedRouteAddresses $network)
+ Check ('2001:4860:4860::8888' -in $selectedV6 -and '2606:4700:4700::1111' -in $selectedV6 -and $selectedV6.Count -eq ($selected.Count+2)) 'route destination selector binds every possible IPv6 destination of a validated pool'
+ $second.TargetAnswers.'second.example'=@('208.67.220.220');$second.TargetValidatedAddresses.'second.example'=@('208.67.220.220');$changed=@(Get-PreparedRouteAddresses $network)
  Check ('208.67.220.220' -in $changed -and '208.67.222.222' -notin $changed -and !(Same-Set $selectedV6 $changed)) 'route destination selector changes the exact guarded set when fresh selected target answers change'
- $first.TargetAAAA=@();Check ($null -eq (Get-PreparedRouteAddresses $network)) 'route destination selector refuses claimed IPv6 proof without its target metadata'
- $first.DohTlsV6='HTTPS_CONNECTIVITY_FAILURE';$second.PSObject.Properties.Remove('TargetAnswers')
+ $first.TargetAAAA=@();$first.TargetValidatedAddressesV6=[pscustomobject]@{};Check ($null -eq (Get-PreparedRouteAddresses $network)) 'route destination selector refuses claimed IPv6 proof without its target metadata'
+ $first.DohTlsV6='HTTPS_CONNECTIVITY_FAILURE';$second.PSObject.Properties.Remove('TargetAnswers');$second.PSObject.Properties.Remove('TargetValidatedAddresses')
  Check ($null -eq (Get-PreparedRouteAddresses $network)) 'route destination selector refuses a selected pin with missing target metadata'
  $second | Add-Member NoteProperty TargetAnswers ([pscustomobject]@{'first.example'=@()})
+ $second | Add-Member NoteProperty TargetValidatedAddresses ([pscustomobject]@{'first.example'=@()})
  Check ($null -eq (Get-PreparedRouteAddresses $network)) 'route destination selector refuses an empty required target answer set'
  $network.Candidates=@($first,$rejected)
  Check ($null -eq (Get-PreparedRouteAddresses $network)) 'route destination selector refuses when any selected pin lacks a validated candidate'
@@ -229,4 +239,206 @@ try {
  Set-Item Function:Get-Effective -Value $script:B4ReadEffective;Set-Item Function:Get-Doh -Value $script:B4ReadDoh
 }
 
+# 1.2.5: the engine must not green-light unvalidated refresh, stray AAAA or an ambiguous restore.
+Reset-Mocks
+$script:ExpectedRevision='';$script:ExpectedRouteContext=''
+$legacy=@('daily-cloudcode-pa.googleapis.com','generativelanguage.googleapis.com')
+Check ((Test-KnownScope $legacy) -and (Test-KnownScope ($legacy+$script:GoogleNamespaces)) -and !(Test-KnownScope ($legacy+@('aicode.googleapis.com'))) -and (Test-KnownScope $script:CoreHosts)) 'exact legacy Core accepts upgrade but a truncated new Core is not a known journal'
+$h=$legacy[0];$ip=$script:Servers[0]
+$probe=[pscustomobject]@{Server=$ip;Template=[string]$script:Template;DohValidated=$false;PlainValidated=$true;TargetAnswers=[pscustomobject]@{$h=@('179.254.166.174')};TargetValidatedAddresses=[pscustomobject]@{$h=@('179.254.166.174')};TargetAnswersV6=[pscustomobject]@{$h=@('2606:4700:4700::1111')};TargetValidatedAddressesV6=[pscustomobject]@{$h=@('2606:4700:4700::1111')};DohTlsV6='TLS_OK_HTTP_200'}
+$netFixture=[pscustomobject]@{Candidates=@($probe)}
+$row=[pscustomobject]@{Host=$h;A=@('179.254.166.174');AAAA=@()}
+Check (@(Get-FailedSystemHosts @($row) $netFixture @($ip) $false $true).Count -eq 1) 'DoH proof rejects answers from a failed DoH candidate even with matching IPv4'
+Check (@(Get-FailedSystemHosts @($row) $netFixture @($ip) $true $true).Count -eq 0) 'plain proof uses PlainValidated independently'
+$probe.DohValidated=$true
+$row.AAAA=@('2606:4700:4700::1111','2001:4860:4860::8888')
+Check (@(Get-FailedSystemHosts @($row) $netFixture @($ip) $false $true).Count -eq 1) 'one out-of-pool Windows AAAA blocks matching IPv4'
+$row.AAAA=@('2606:4700:4700::1111')
+Check (@(Get-FailedSystemHosts @($row) $netFixture @($ip) $false $true).Count -eq 0) 'in-pool AAAA coexists with matching IPv4'
+Set-SystemIpv6Result $h ([pscustomobject]@{Code='WINDOWS_DNS_STATUS_1460'})
+$row.AAAA=@()
+Check (@(Get-FailedSystemHosts @($row) $netFixture @($ip) $false $true).Count -eq 1) 'timeout is not proof of absent AAAA'
+Set-SystemIpv6Result $h ([pscustomobject]@{Code='WINDOWS_DNS_STATUS_9501'})
+Check (@(Get-FailedSystemHosts @($row) $netFixture @($ip) $false $true).Count -eq 0) 'NO_RECORDS is valid for an IPv4-only route'
+$row.AAAA=@('fd00::7')
+Check (Test-VpnDnsInterception @($row) @('Wintun')) 'a ULA answer on an active tunnel is a VPN diagnostic signal'
+Reset-Mocks
+$null=Enable-State $true $false
+$prior=[IO.File]::ReadAllBytes($script:StatePath)
+$null=Restore-State (Read-State)
+[IO.File]::WriteAllBytes($script:StatePath,$prior)
+$beforeWrites=$script:Writes
+Reject {Apply-State $script:Servers (Get-Network) $false} 'STATE_CHANGED_CONCURRENTLY' 'a replacement active journal cannot be adopted between selection and apply'
+Check ($script:Writes -eq $beforeWrites -and (Get-BytesHash $prior) -eq (Get-BytesHash ([IO.File]::ReadAllBytes($script:StatePath)))) 'stale apply leaves the concurrent owner intact'
+Reset-Mocks
+$script:S02ProbeReader=${function:Get-Network}
+$script:ExpectedRevision=(Get-AssistedContext).Revision
+$script:ExpectedUntilMs=[DateTimeOffset]::UtcNow.AddMinutes(2).ToUnixTimeMilliseconds()
+function Get-Network {
+ $f=& $script:S02ProbeReader
+ $f.Candidates[$script:NetworkCalls % 2].DohValidated=$false
+ return $f
+}
+try{
+ Reject {Enable-State $true $false} 'ASSISTED_PROVIDER_CHANGED' 'complementary partial post-UAC samples cannot independently prove the selected set'
+ Check ($script:NetworkCalls -eq 2 -and $script:Writes -eq 0) 'two partial probes leave the machine unchanged'
+}finally{Set-Item Function:Get-Network -Value $script:S02ProbeReader;$script:ExpectedRevision=''}
+Reset-Mocks
+Initialize-StateDirectory
+[IO.File]::WriteAllText((Get-BrowserPolicyBackupPath),'{}')
+$script:EngineService=$true
+function Invoke-EngineService($op,$payload){
+ if($op -ne 'browser-rollback'){throw 'unexpected browser service operation'}
+ return [pscustomobject]@{Ok=$false;Code='BROWSER_POLICY_FOREIGN_CONFLICT';Detail='fixture'}
+}
+Reject {Invoke-Restore} 'BROWSER_POLICY_FOREIGN_CONFLICT' 'browser policy restore failure is terminal even with an absent DNS journal'
+Check ((Get-Status).HasDisconnectRollbackPending) 'machine browser backup keeps guarded restore retry available'
+$script:EngineService=$false
+# Split Effective propagation, journal replacement during final readback and checked scope withdrawal.
+Reset-Mocks
+$null=Enable-State $true $false
+$script:RestoreEffectiveMaxAttempts=3
+$script:RestoreEffectiveRetryDelayMs=0
+$script:EffReads=0;$script:FinalEffReads=0;$script:FinalEffCheck=$false
+function Invoke-EngineCheckpoint([string]$Phase){if($Phase -eq 'BeforeRemoveDoh'){$script:FinalEffCheck=$true}}
+$script:SavedEffReader=${function:Get-Effective}
+function Get-Effective {
+ if($script:FinalEffCheck){$script:FinalEffCheck=$false;$script:FinalEffReads++;return @()}
+ $script:EffReads++
+ if($script:EffReads -le 2){return @([pscustomobject]@{Namespace=$script:CoreHosts[0];NameServers=$script:Servers})}
+ if($script:EffReads -le 4){return @([pscustomobject]@{Namespace=$script:CoreHosts[0];NameServers=$script:Servers[1]})}
+ return @()
+}
+$rest=Restore-State (Read-State)
+Check ($script:EffReads -eq 5 -and $script:FinalEffReads -eq 2 -and $rest.Code -eq 'ROLLED_BACK' -and @($script:FakeDoh).Count -eq 0) 'Independent lag on two DoH addresses, five propagation reads plus two final ownership checks, no orphan'
+Set-Item Function:Get-Effective -Value $script:SavedEffReader
+Reset-Mocks
+function Invoke-EngineCheckpoint([string]$Phase) {
+ if($Phase -eq 'ActiveJournal'){
+  $s=[IO.File]::ReadAllText($script:StatePath) | ConvertFrom-Json
+  $s.Generation=[long]$s.Generation+1
+  $script:Replacement=($s | ConvertTo-Json -Depth 20 -Compress)
+  [IO.File]::WriteAllText($script:StatePath,$script:Replacement,[Text.UTF8Encoding]::new($false))
+ }
+}
+Reject {Enable-State $true $false} 'STATE_CHANGED_CONCURRENTLY' 'CAS conflict on readback'
+Check ($script:Replacement -ceq [IO.File]::ReadAllText($script:StatePath) -and @($script:FakeRules).Count -gt 0) 'Refuses compensation over a new journal'
+function Invoke-EngineCheckpoint([string]$Phase) {}
+Reset-Mocks
+$script:Targets=@($script:CoreHosts)+@($script:GoogleNamespaces)
+$null=Enable-State $true $false
+$script:Targets=@($script:CoreHosts)
+$changed=Enable-State $true $false
+Check ($changed.Active -and $changed.BrowserScopeRemoved -and $script:FakeRules.Count -eq $script:CoreHosts.Count) 'Switch to Core alone signals user rollback after verified commit'
+$null=Invoke-Restore
+# Change only the generation between consent validation and the first restore write.
+function Replace-TestGeneration {
+ $j=[IO.File]::ReadAllText($script:StatePath)|ConvertFrom-Json
+ $j.Generation=[long]$j.Generation+1
+ $script:Replacement=$j|ConvertTo-Json -Compress -Depth 20
+ [IO.File]::WriteAllText($script:StatePath,$script:Replacement)
+}
+Reset-Mocks
+$null=Enable-State $true $false
+$script:ExpectedRevision=(Get-AssistedContext).Revision
+$script:ExpectedUntilMs=[DateTimeOffset]::UtcNow.AddMinutes(2).ToUnixTimeMilliseconds()
+$approvedWrites=$script:Writes
+$script:OriginalAssert=${function:Assert-AssistedRevision}
+function Assert-AssistedRevision($Context){& $script:OriginalAssert $Context;Replace-TestGeneration}
+$refusal=''
+try{$null=Invoke-Restore}catch{$refusal=$_.Exception.Message}finally{Set-Item Function:Assert-AssistedRevision -Value $script:OriginalAssert;$script:ExpectedRevision=''}
+$casOk=$refusal -like '*STATE_CHANGED_CONCURRENTLY*' -and $approvedWrites -eq $script:Writes -and $script:Replacement -ceq [IO.File]::ReadAllText($script:StatePath)
+Write-Output "Restore CAS: $refusal writes=$($script:Writes-$approvedWrites)"
+Reset-Mocks
+$null=Enable-State $true $false
+$initial=@($script:Servers)
+$script:Servers=@('9.9.9.9')
+function Invoke-EngineCheckpoint([string]$Phase){if($Phase -eq 'RestoredJournal'){Replace-TestGeneration}}
+$refusal=''
+try{$null=Enable-State $true $false}catch{$refusal=$_.Exception.Message}finally{$script:Servers=$initial}
+function Invoke-EngineCheckpoint([string]$Phase){}
+Write-Output "Switch CAS: $refusal"
+Check ($refusal -like '*STATE_CHANGED_CONCURRENTLY*' -and $script:Replacement -ceq [IO.File]::ReadAllText($script:StatePath) -and !$script:FakeRules.Count) 'Switch never compensates over another generation'
+Check $casOk 'Restore remains bound to approved journal'
+# A failed switch may not claim recovery with only one previously active server.
+Reset-Mocks
+$prev=Enable-State $true $false
+$null=Restore-State (Read-State)
+$script:PriorProbe=${function:Get-Network}
+function Get-Network {$sample=& $script:PriorProbe;$sample.Candidates[1].DohValidated=$false;return $sample}
+$failure=''
+try{Restore-PreviousProfile $prev 'fixture'}catch{$failure=$_.Exception.Message}finally{Set-Item Function:Get-Network -Value $script:PriorProbe}
+Write-Output "Compensation: $failure"
+Reset-Mocks
+$null=Enable-State $true $false
+function Invoke-EngineCheckpoint([string]$Phase){
+ if($Phase -eq 'BeforeRemoveDoh'){$script:FakeDoh[0].DohTemplate='https://changed.example/dns-query'}
+}
+$drift=''
+try{$null=Restore-State (Read-State)}catch{$drift=$_.Exception.Message}
+Write-Output "BeforeRemoveDoh: $drift retained=$($script:FakeDoh.Count)"
+$protected=$drift -like 'DOH_CHANGED_INDEPENDENTLY*' -and $script:FakeDoh.Count -eq 2
+Reset-Mocks
+$script:LagReads=0;$script:HideNew=$false;$script:PriorDoh=${function:Get-Doh}
+function Invoke-EngineCheckpoint([string]$Phase){if($Phase -eq 'AfterAddDoh'){$script:HideNew=$true}}
+function Get-Doh {
+ if($script:HideNew){$script:HideNew=$false;$script:LagReads++;return @()}
+ return (& $script:PriorDoh)
+}
+$lag='';$applied=$null
+try{$applied=Enable-State $true $false}catch{$lag=$_.Exception.Message}finally{Set-Item Function:Get-Doh -Value $script:PriorDoh}
+function Invoke-EngineCheckpoint([string]$Phase){}
+Write-Output "AfterAddDoh: $lag missed=$script:LagReads"
+Check ($failure -like 'RECOVERY_REQUIRED*') 'Compensation requires the entire previous address set'
+Check $protected 'Restore preserves a registration changed immediately before removal'
+Check ($applied.Active -and $script:LagReads -eq 2 -and $script:DohAdds -eq 2) 'Delayed DoH visibility after each add requires reads only'
+$null=Invoke-Restore
+# Gray code changes a single service at a time, including shared Core and the last removal.
+Reset-Mocks
+$script:Targets=@($script:LegacyCoreHosts)+@($script:GeminiHosts)+@($script:GoogleNamespaces)
+$legacy=Enable-State $true $false
+$script:Targets=@($script:CoreHosts)+@($script:GeminiHosts)+@($script:GoogleNamespaces)
+$full=Enable-State $true $false
+Check ($legacy.AppliedTargets.Count -eq 18 -and $full.AppliedTargets.Count -eq 20 -and $script:FakeRules.Count -eq 20) 'Legacy 18 to 20 with browser active'
+$null=Invoke-Restore
+for($n=1;$n -le 31;$n++){
+ $mask=$n -bxor ($n -shr 1)
+ $script:Targets=@(if($mask -band 7){$script:CoreHosts};if($mask -band 8){$script:GeminiHosts};if($mask -band 16){$script:GoogleNamespaces})
+ $writesBefore=$script:Writes
+ $same=$n -gt 1 -and (Same-Set $scopeBefore $script:Targets)
+ $r=Enable-State $true $false
+ Check ($r.Active -and !$r.Partial -and (Same-Set $r.AppliedTargets $script:Targets) -and $script:FakeRules.Count -eq $script:Targets.Count -and (!$same -or $writesBefore -eq $script:Writes)) "Gray scope mask=$mask active, unchanged Core is read-only"
+ $scopeBefore=@($script:Targets)
+}
+$null=Invoke-Restore
+$writesBefore=$script:Writes
+$null=Invoke-Restore
+Check ($script:Writes -eq $writesBefore -and !$script:FakeRules.Count -and !$script:FakeDoh.Count) 'Gray scope mask=0 disconnect twice'
+Reset-Mocks
+$script:Targets=@($script:CoreHosts)
+$profileA=Enable-State $true $false
+$originalTemplate=$script:Template
+$script:Servers=@('9.9.9.9');$script:Template='https://dns.quad9.net/dns-query'
+$profileB=Enable-State $true $false
+$script:Servers=$initial;$script:Template=$originalTemplate
+$back=Enable-State $true $false
+Check ($profileB.Active -and $back.Active -and $profileB.Template -ne $profileA.Template -and $back.Template -eq $profileA.Template -and $back.JournalGeneration -gt $profileB.JournalGeneration -and (Same-Set $back.Servers $initial)) 'A to B to A commits the expected generation and servers'
+$null=Invoke-Restore
+Reset-Mocks
+$script:WarmReader=${function:Get-SystemAnswers}
+$script:VpnReader=${function:Get-ActiveVpnAdapters}
+function Get-ActiveVpnAdapters {return @()}
+function Get-SystemAnswers($Domain,$Type='A'){
+ if($script:CacheFlushRuleCounts.Count -eq 1 -and $Type -eq 'A'){return @()}
+ return (& $script:WarmReader $Domain $Type)
+}
+try{
+ $r=Enable-State $true $false
+ $warm=Enable-State $true $false
+ Check ($r.Active -and $warm.Active -and $script:CacheFlushRuleCounts.Count -eq 2) 'Cold cache empty A then valid A and AAAA NODATA, warm reconnect does not flush'
+}finally{Set-Item Function:Get-SystemAnswers -Value $script:WarmReader;Set-Item Function:Get-ActiveVpnAdapters -Value $script:VpnReader}
+$null=Invoke-Restore
+$disabledCount=& { . (Join-Path $AppPath 'Engine.ps1') -LibraryOnly -Targets ''; @($script:Targets).Count }
+Write-Output "Disabled targets: $disabledCount"
+Check ($disabledCount -eq 0) 'Explicit empty mask never enables default Core'
 Write-Output ('ENGINE_S02_PASS '+$script:Tests)

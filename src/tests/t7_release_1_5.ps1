@@ -64,7 +64,7 @@ function Invoke-Enable([bool]$UseP2 = $false) {
 }
 function Test-P1Active {
     $st = Read-State
-    return ($st.Phase -eq 'Active' -and (Same-Set $st.Servers $P1s) -and $script:MockRules.Count -eq 2 -and $script:MockDoh.Count -eq 2 -and (Get-Status).State -eq 'DNS active')
+    return ($st.Phase -eq 'Active' -and (Same-Set $st.Servers $P1s) -and $script:MockRules.Count -eq $script:CoreHosts.Count -and $script:MockDoh.Count -eq 2 -and (Get-Status).State -eq 'DNS active')
 }
 
 # V01: an owned rule that was edited behind our back makes Restore-State refuse. The switch has to learn that BEFORE it removes anything
@@ -73,14 +73,14 @@ New-ActiveBridge 't7_v01' | Out-Null
 $script:MockRules[1].DnsSecEnabled = $true
 $writes = $script:MockWriteCount
 $msg = Invoke-Enable $true
-Assert-Condition ($msg -like '*OWNED_RULE_CHANGED*' -and $script:MockWriteCount -eq $writes -and $script:MockRules.Count -eq 2 -and (Read-State).Phase -eq 'Active' -and $script:MockDoh.Count -eq 2) 'T7_V01' 'Switch: an owned rule edited by someone else is refused before anything is removed (both rules, both DoH records and the Active journal stay)' 'R15-V' -FailureMessage $msg
+Assert-Condition ($msg -like '*OWNED_RULE_CHANGED*' -and $script:MockWriteCount -eq $writes -and $script:MockRules.Count -eq $script:CoreHosts.Count -and (Read-State).Phase -eq 'Active' -and $script:MockDoh.Count -eq 2) 'T7_V01' 'Switch: an owned rule edited by someone else is refused before anything is removed (all rules, both DoH records and the Active journal stay)' 'R15-V' -FailureMessage $msg
 
 # V02: the same for a DoH registration whose template was changed independently
 New-ActiveBridge 't7_v02' | Out-Null
 $script:MockDoh[1].DohTemplate = 'https://someone-else.example/dns-query'
 $writes = $script:MockWriteCount
 $msg = Invoke-Enable $true
-Assert-Condition ($msg -like '*DOH_CHANGED_INDEPENDENTLY*' -and $script:MockWriteCount -eq $writes -and $script:MockRules.Count -eq 2 -and (Read-State).Phase -eq 'Active') 'T7_V02' 'Switch: a DoH registration changed independently is refused before anything is removed' 'R15-V' -FailureMessage $msg
+Assert-Condition ($msg -like '*DOH_CHANGED_INDEPENDENTLY*' -and $script:MockWriteCount -eq $writes -and $script:MockRules.Count -eq $script:CoreHosts.Count -and (Read-State).Phase -eq 'Active') 'T7_V02' 'Switch: a DoH registration changed independently is refused before anything is removed' 'R15-V' -FailureMessage $msg
 
 # V03: the pre-check does not break a healthy switch (and a plain re-enable of a healthy bridge stays a no-op)
 New-ActiveBridge 't7_v03' | Out-Null
@@ -88,7 +88,7 @@ $writes = $script:MockWriteCount
 $same = Invoke-Enable $false
 Assert-Condition ($same -eq 'NO_ERROR' -and $script:MockWriteCount -eq $writes -and (Test-P1Active)) 'T7_V03' 'Re-enabling a healthy bridge changes nothing' 'R15-V'
 $sw = Invoke-Enable $true
-Assert-Condition ($sw -eq 'NO_ERROR' -and (Read-State).ProfileName -eq 'alt.example.test' -and $script:MockRules.Count -eq 2) 'T7_V03b' 'A healthy profile switch still completes after the new pre-check' 'R15-V' -FailureMessage $sw
+Assert-Condition ($sw -eq 'NO_ERROR' -and (Read-State).ProfileName -eq 'alt.example.test' -and $script:MockRules.Count -eq $script:CoreHosts.Count) 'T7_V03b' 'A healthy profile switch still completes after the new pre-check' 'R15-V' -FailureMessage $sw
 
 # V04: the elevated window waits longer than the engine deadline, and enable has room for two preflights (source contract)
 $prog = Get-Src 'Program.cs'
@@ -116,7 +116,7 @@ $script:MockRules.RemoveAt(0)
 $script:Repair = $true
 $msg = Invoke-Enable $false
 $script:Repair = $false
-Assert-Condition ($msg -eq 'NO_ERROR' -and (Test-P1Active)) 'T7_R02' 'Repair: a bridge that lost a rule is re-applied and verified (journal Active, 2 rules, 2 DoH, status active)' 'R15-1' -FailureMessage $msg
+Assert-Condition ($msg -eq 'NO_ERROR' -and (Test-P1Active)) 'T7_R02' 'Repair: a bridge that lost a rule is re-applied and verified (journal Active, one rule per target, 2 DoH, status active)' 'R15-1' -FailureMessage $msg
 
 # R03: a vanished DoH registration
 New-ActiveBridge 't7_r03' | Out-Null
@@ -133,7 +133,7 @@ $writes = $script:MockWriteCount
 $script:Repair = $true
 $msg = Invoke-Enable $false
 $script:Repair = $false
-Assert-Condition ($msg -like '*OWNED_RULE_CHANGED*' -and $script:MockWriteCount -eq $writes -and $script:MockRules.Count -eq 2 -and (Read-State).Phase -eq 'Active') 'T7_R04' 'Repair never overwrites an owned rule that someone edited (refused before any write)' 'R15-1' -FailureMessage $msg
+Assert-Condition ($msg -like '*OWNED_RULE_CHANGED*' -and $script:MockWriteCount -eq $writes -and $script:MockRules.Count -eq $script:CoreHosts.Count -and (Read-State).Phase -eq 'Active') 'T7_R04' 'Repair never overwrites an owned rule that someone edited (refused before any write)' 'R15-1' -FailureMessage $msg
 
 # R05: repair of a healthy bridge is a no-op
 New-ActiveBridge 't7_r05' | Out-Null
@@ -147,6 +147,9 @@ Assert-Condition ($msg -eq 'NO_ERROR' -and $script:MockWriteCount -eq $writes -a
 New-ActiveBridge 't7_r06' | Out-Null
 $script:MockRules.Add([pscustomobject]@{ Name = '{00000000-0000-0000-0000-0000000000f7}'; Namespace = @('daily-cloudcode-pa.googleapis.com'); NameServers = '9.9.9.9'; DisplayName = 'Foreign'; Comment = 'Foreign' })
 $script:MockRules.Add([pscustomobject]@{ Name = '{00000000-0000-0000-0000-0000000000f8}'; Namespace = @('generativelanguage.googleapis.com'); NameServers = '9.9.9.9'; DisplayName = 'Foreign2'; Comment = 'Foreign2' })
+foreach ($name in $script:CoreHosts | Select-Object -Skip 2) {
+    $script:MockRules.Add([pscustomobject]@{ Name = [guid]::NewGuid().ToString('B'); Namespace = @($name); NameServers = '9.9.9.9'; DisplayName = 'Foreign'; Comment = 'Foreign' })
+}
 $writes = $script:MockWriteCount
 $script:Repair = $true
 $msg = Invoke-Enable $false
@@ -181,7 +184,7 @@ Assert-Condition (([regex]::Matches($healthCode, 'Program\.Engine\(')).Count -eq
 
 $healthBlock = Get-MainFormHealthSource $main
 $tickBlock = (@('HealthTick','FailoverOfferAsync','ApplyHealth') | ForEach-Object {Get-CSharpUiMethodSource $main $_}) -join "`n"
-Assert-Condition ($healthBlock.Length -gt 500 -and $tickBlock.Length -gt 300 -and $tickBlock -notmatch 'Mutate\(' -and $tickBlock -notmatch 'Elevate\(' -and $tickBlock -notmatch 'Benchmark|ToggleBenchmark' -and $healthBlock -notmatch 'ToggleBenchmark|Benchmark\.' -and ([regex]::Matches($healthBlock, 'AutoRepairAsync\(')).Count -eq 1 -and $healthBlock.Contains('if(r.CanFix)_=AutoRepairAsync(r);')) 'T7_H03' 'The window code of the health check never starts an elevation or a benchmark; a confirmed fixable drift only hands over to the gated self-repair' 'R15-1' -FailureMessage ("len " + $healthBlock.Length + "/" + $tickBlock.Length)
+Assert-Condition ($healthBlock.Length -gt 500 -and $tickBlock.Length -gt 300 -and $tickBlock -notmatch 'Mutate(?:Core)?\(' -and $tickBlock -notmatch 'Elevate\(' -and $tickBlock -notmatch 'Benchmark|ToggleBenchmark' -and $healthBlock -notmatch 'ToggleBenchmark|Benchmark\.' -and ([regex]::Matches($healthBlock, 'AutoRepairAsync\(')).Count -eq 1 -and $healthBlock.Contains('else if(r.CanFix&&!autoReserveRunning&&AllowsAutomaticAction(r))_=AutoRepairAsync(r);')) 'T7_H03' 'The window code of the health check never starts an elevation or a benchmark; a confirmed fixable drift only hands over to the gated self-repair' 'R15-1' -FailureMessage ("len " + $healthBlock.Length + "/" + $tickBlock.Length)
 Assert-Condition ($tickBlock -match 'busy' -and $tickBlock -match 'benchRunning' -and $tickBlock -match 'TryStart' -and $healthBlock -match 'NetworkAddressChanged' -and $healthBlock -match 'PowerModes\.Resume' -and $healthBlock -match 'HealthTrigger\.Startup') 'T7_H04' 'Triggers: startup, network change, wake-up and the periodic timer; nothing runs while an operation or the benchmark is in progress' 'R15-1'
 Assert-Condition ($main -match 'if\(hasPhase&&!needsRestore\)health=null') 'T7_H05' 'A switched-off bridge clears any drift: the automation never argues with "Disconnect"' 'R15-1'
 # a check that overlapped an operation is queued again, not dropped: the state is checked once the operation has settled

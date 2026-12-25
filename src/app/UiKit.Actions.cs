@@ -36,7 +36,7 @@ namespace AGDNS {
    }
   }
   public Color Fill=Theme.Accent;Color fromFill=Theme.Accent;readonly Anim hoverA,downA,fillA;
-  public PillButton(){Cursor=Cursors.Hand;Font=Theme.F(10,true);ForeColor=Color.White;hoverA=new Anim(this,0f,Theme.HoverMs);downA=new Anim(this,0f,Theme.PressMs);fillA=new Anim(this,1f,Theme.ColorMs);}
+  public PillButton(){Cursor=Cursors.Hand;Font=Theme.F(Theme.ActionPt,true);ForeColor=Color.White;hoverA=new Anim(this,0f,Theme.HoverMs);downA=new Anim(this,0f,Theme.PressMs);fillA=new Anim(this,1f,Theme.ColorMs);}
   // The label is kept here, not in the native window text: a button is only painted, and the native text of a window created late came back empty.
   string label="";
   [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public override string Text{get=>label;set{value=value??"";if(label==value)return;label=value;AccessibleName=value;OnTextChanged(EventArgs.Empty);}}
@@ -54,25 +54,32 @@ namespace AGDNS {
   protected override void OnKeyUp(KeyEventArgs e){if(e.KeyCode==Keys.Space||e.KeyCode==Keys.Enter){downA.To(0f);if(Enabled)OnClick(EventArgs.Empty);}base.OnKeyUp(e);}
   // Icon: unified 16-grid vector icon drawn before the text. Glyph: legacy icon-font character fallback.
   // Subtle: a quiet tinted button (dark fill, hairline border, coloured text) for an action that is available but should not shout.
-  string glyph;bool subtle;IconKind icon;
+  string glyph;bool subtle;IconKind icon;Color iconColor=Color.Empty;
   [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public string Glyph{get=>glyph;set{if(glyph!=value){glyph=value;Invalidate();}}}
   [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public IconKind Icon{get=>icon;set{if(icon!=value){icon=value;Invalidate();}}}
+  [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public Color IconColor{get=>iconColor;set{if(iconColor!=value){iconColor=value;Invalidate();}}}
   [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public bool Subtle{get=>subtle;set{if(subtle!=value){subtle=value;Invalidate();}}}
-  const TextFormatFlags One=TextFormatFlags.SingleLine|TextFormatFlags.NoPadding;
-  Font GlyphFont()=>new Font(Theme.IconFont,Font.SizeInPoints*.98f);
-  float IconBoxSize()=>Math.Clamp(Font.SizeInPoints*1.45f,12f,16f)*K;
+  const TextFormatFlags One=TextFormatFlags.SingleLine|TextFormatFlags.NoPadding|TextFormatFlags.NoPrefix;
+  static readonly System.Collections.Concurrent.ConcurrentDictionary<string,Font> GlyphFontCache=new();
+  Font GlyphFont(){
+   float k=K;
+   float px=(float)Math.Round(Theme.LogicalPoints(Font,k)*.98f*k*96f/72f,1);
+   string key=Theme.IconFont+"|px|"+px.ToString("0.0",System.Globalization.CultureInfo.InvariantCulture);
+   return GlyphFontCache.GetOrAdd(key,_=>new Font(Theme.IconFont,px,GraphicsUnit.Pixel));
+  }
+  float IconBoxSize()=>Math.Clamp(Theme.LogicalPoints(Font,K)*1.45f,12f,16f)*K;
   float RadiusUnits()=>Height>=36*K?Theme.RadiusCtrl:Theme.RadiusMd;
   // Width the content needs in device pixels (text, icon/glyph, side padding); used to size the centred main button.
   public int PreferredWidth(){
    int w=TextRenderer.MeasureText(Text??"",Font,Size.Empty,One).Width;
    if(icon!=IconKind.None)w+=(int)Math.Ceiling(IconBoxSize())+(Text.Length>0?(int)(8*K):0);
-   else if(!string.IsNullOrEmpty(Glyph))using(var gf=GlyphFont())w+=TextRenderer.MeasureText(Glyph,gf,Size.Empty,One).Width+(int)(9*K);
+   else if(!string.IsNullOrEmpty(Glyph)){var gf=GlyphFont();w+=TextRenderer.MeasureText(Glyph,gf,Size.Empty,One).Width+(int)(9*K);}
    return w+(int)(52*K);
   }
   internal int CompactWidth(){
    int w=TextRenderer.MeasureText(Text??"",Font,Size.Empty,One).Width;
    if(icon!=IconKind.None)w+=(int)Math.Ceiling(IconBoxSize())+(Text.Length>0?(int)(6*K):0);
-   else if(!string.IsNullOrEmpty(Glyph))using(var gf=GlyphFont())w+=TextRenderer.MeasureText(Glyph,gf,Size.Empty,One).Width+(int)(7*K);
+   else if(!string.IsNullOrEmpty(Glyph)){var gf=GlyphFont();w+=TextRenderer.MeasureText(Glyph,gf,Size.Empty,One).Width+(int)(7*K);}
    return w+(int)Math.Ceiling(22*K);
   }
 
@@ -91,7 +98,8 @@ namespace AGDNS {
     if(Focused&&ShowFocusCues)using(var pen=new Pen(Theme.Focus,2*k)){circle.Inflate(4*k,4*k);g.DrawEllipse(pen,circle);}
     return;
    }
-   Color b=CurrentFill,ink=ForeColor,edge=Color.Empty,c;
+   Color b=CurrentFill,ink=ForeColor,edge=Color.Empty,c=Color.Empty;
+   bool customSurface=false;
    if(Theme.HighContrast){
     c=!Enabled?SystemColors.Control:downA.Value>.5f?SystemColors.Highlight:SystemColors.ButtonFace;
     ink=!Enabled?SystemColors.GrayText:downA.Value>.5f?SystemColors.HighlightText:SystemColors.ControlText;
@@ -114,11 +122,12 @@ namespace AGDNS {
       using(var pen=new Pen(edge,1f))g.DrawPath(pen,p);
      }
      if(ShowFocusCues)Theme.FocusRing(g,this,radUnitsSub);
-     goto DrawContent;
+     customSurface=true;
+    }else{
+     c=Theme.Mix(Theme.Mix(b,Theme.Bg,.82f),b,.16f*hoverA.Value);
+     c=Theme.Mix(c,Color.Black,.14f*downA.Value);
+     edge=Theme.Mix(b,Theme.Bg,.38f-.16f*hoverA.Value);
     }
-    c=Theme.Mix(Theme.Mix(b,Theme.Bg,.82f),b,.16f*hoverA.Value);
-    c=Theme.Mix(c,Color.Black,.14f*downA.Value);
-    edge=Theme.Mix(b,Theme.Bg,.38f-.16f*hoverA.Value);
    }else if(b==Theme.Accent){
     Color hovered=Theme.Mix(Theme.Accent,Theme.AccentHoverFill,hoverA.Value);
     c=Theme.Mix(hovered,Theme.AccentPressed,downA.Value);
@@ -141,43 +150,45 @@ namespace AGDNS {
     c=Theme.Mix(hovered,pressTarget,downA.Value);
     edge=Theme.Mix(c,Color.White,.08f);
    }
-   float radUnits=RadiusUnits();
-   float rad=Math.Min(Height/2f,radUnits*k);
-   var rect=new RectangleF(.5f,.5f,Math.Max(1,Width-2),Math.Max(1,Height-2));
-   bool useGradient=Enabled&&!Theme.HighContrast&&!subtle&&(b==Theme.Accent||b==Theme.GreenSolid||b==Theme.Danger);
-   using(var p=Theme.Round(rect,rad)){
-    if(useGradient){
-     Color top=Theme.Mix(c,Color.White,.08f*(1f-downA.Value));
-     Color bot=Theme.Mix(c,Color.Black,.06f);
-     Theme.FillGradientCard(g,p,rect,top,bot);
-     if(Width>6){
-      var saved=g.Save();g.SetClip(p,CombineMode.Intersect);
-      using(var sheen=new Pen(Color.FromArgb((int)(38*(1f-downA.Value)),Color.White),1f))g.DrawLine(sheen,1f,1f,Width-2f,1f);
-      g.Restore(saved);
+   if(!customSurface){
+    float radUnits=RadiusUnits();
+    float rad=Math.Min(Height/2f,radUnits*k);
+    var rect=new RectangleF(.5f,.5f,Math.Max(1,Width-2),Math.Max(1,Height-2));
+    bool useGradient=Enabled&&!Theme.HighContrast&&!subtle&&(b==Theme.Accent||b==Theme.GreenSolid||b==Theme.Danger);
+    using(var p=Theme.Round(rect,rad)){
+     if(useGradient){
+      Color top=Theme.Mix(c,Color.White,.08f*(1f-downA.Value));
+      Color bot=Theme.Mix(c,Color.Black,.06f);
+      Theme.FillGradientCard(g,p,rect,top,bot);
+      if(Width>6){
+       var saved=g.Save();g.SetClip(p,CombineMode.Intersect);
+       using(var sheen=new Pen(Color.FromArgb((int)(38*(1f-downA.Value)),Color.White),1f))g.DrawLine(sheen,1f,1f,Width-2f,1f);
+       g.Restore(saved);
+      }
+     }else{
+      using(var br=new SolidBrush(c))g.FillPath(br,p);
+      if(Enabled&&!Theme.HighContrast&&b==Theme.Raised&&Width>6){
+       var saved=g.Save();g.SetClip(p,CombineMode.Intersect);
+       using(var sheen=new Pen(Color.FromArgb(20,Color.White),1f))g.DrawLine(sheen,1f,1f,Width-2f,1f);
+       g.Restore(saved);
+      }
      }
-    }else{
-     using(var br=new SolidBrush(c))g.FillPath(br,p);
-     if(Enabled&&!Theme.HighContrast&&b==Theme.Raised&&Width>6){
-      var saved=g.Save();g.SetClip(p,CombineMode.Intersect);
-      using(var sheen=new Pen(Color.FromArgb(20,Color.White),1f))g.DrawLine(sheen,1f,1f,Width-2f,1f);
-      g.Restore(saved);
-     }
+     if(edge!=Color.Empty)using(var pen=new Pen(edge,1f))g.DrawPath(pen,p);
     }
-    if(edge!=Color.Empty)using(var pen=new Pen(edge,1f))g.DrawPath(pen,p);
+    if(ShowFocusCues)Theme.FocusRing(g,this,radUnits);
    }
-   if(ShowFocusCues)Theme.FocusRing(g,this,radUnits);
-   DrawContent:
    var flags=TextFormatFlags.VerticalCenter|One;
    if(icon!=IconKind.None){
     float sz=IconBoxSize();
+    Color ic=Enabled&&iconColor!=Color.Empty?iconColor:ink;
     if(string.IsNullOrEmpty(Text)){
-     Icons.Draw(g,icon,new RectangleF((Width-sz)/2f,(Height-sz)/2f,sz,sz),ink);
+     Icons.Draw(g,icon,new RectangleF((Width-sz)/2f,(Height-sz)/2f,sz,sz),ic);
      return;
     }
     int tw=TextRenderer.MeasureText(g,Text,Font,Size.Empty,One).Width,iw=(int)Math.Ceiling(sz),gap=(int)(8*k),pad=(int)(12*k);
     if(iw+gap+tw>Width-2*pad){gap=(int)Math.Max(4*k,5*k);pad=(int)Math.Max(6*k,7*k);}
     int total=iw+gap+tw,x0=Math.Max(pad,(Width-total)/2);
-    Icons.Draw(g,icon,new RectangleF(x0,(Height-sz)/2f,sz,sz),ink);
+    Icons.Draw(g,icon,new RectangleF(x0,(Height-sz)/2f,sz,sz),ic);
     TextRenderer.DrawText(g,Text,Font,new Rectangle(x0+iw+gap,0,Math.Max(0,Width-(x0+iw+gap)-pad),Height),ink,flags|TextFormatFlags.EndEllipsis);
     return;
    }
@@ -188,7 +199,8 @@ namespace AGDNS {
     return;
    }
    // glyph and text are centred together as one group
-   using(var gf=GlyphFont()){
+   var gf=GlyphFont();
+   {
     int tw=TextRenderer.MeasureText(g,Text??"",Font,Size.Empty,One).Width,gw=TextRenderer.MeasureText(g,Glyph,gf,Size.Empty,One).Width,gap=(int)(9*k);
     int total=gw+gap+tw,x0=Math.Max((int)(12*k),(Width-total)/2);
     TextRenderer.DrawText(g,Glyph,gf,new Rectangle(x0,0,gw,Height),ink,flags);
@@ -198,8 +210,9 @@ namespace AGDNS {
  }
 
  internal sealed class ToggleRow:Surface{
-  bool on;readonly Anim onA,hoverA;string sub;IconKind icon;bool divider;Color subColor=Theme.Muted;
+  bool on;readonly Anim onA,hoverA;string sub;IconKind icon;bool divider,subWarnIcon;Color subColor=Theme.Muted;
   [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public bool ShowIconTile{get;set;}=true;
+  [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public bool SubtitleWarningIcon{get=>subWarnIcon;set{if(subWarnIcon!=value){subWarnIcon=value;Invalidate();}}}
   [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public bool Checked{get=>on;set{if(on!=value){on=value;onA.To(on?1f:0f);AccessibilityNotifyClients(AccessibleEvents.StateChange,-1);CheckedChanged?.Invoke(this,EventArgs.Empty);}}}
   // Optional second line (what the switch does), an icon on the left and a hairline under the row (rows inside one card).
   [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public string Subtitle{get=>sub;set{if(sub!=value){sub=value;Invalidate();}}}
@@ -215,7 +228,7 @@ namespace AGDNS {
    public override string DefaultAction=>L.En?"Toggle":"Переключить";
    public override void DoDefaultAction(){if(owner.Enabled)owner.Checked=!owner.Checked;}
   }
-  public ToggleRow(){AccessibleRole=AccessibleRole.CheckButton;Cursor=Cursors.Hand;Font=Theme.F(9);Height=40;onA=new Anim(this,0f,160);hoverA=new Anim(this,0f,Theme.HoverMs);}
+  public ToggleRow(){AccessibleRole=AccessibleRole.CheckButton;Cursor=Cursors.Hand;Font=Theme.FontBody();Height=40;onA=new Anim(this,0f,160);hoverA=new Anim(this,0f,Theme.HoverMs);}
   protected override void OnMouseEnter(EventArgs e){if(Enabled)hoverA.To(1f);base.OnMouseEnter(e);}
   protected override void OnMouseLeave(EventArgs e){hoverA.To(0f);base.OnMouseLeave(e);}
   protected override void OnClick(EventArgs e){if(Enabled)Checked=!Checked;base.OnClick(e);}
@@ -228,7 +241,7 @@ namespace AGDNS {
    if(Enabled&&hoverA.Value>0)using(var hp=Theme.Round(new RectangleF(0,2*k,Math.Max(1,Width-1),Math.Max(1,Height-4*k)),Theme.RadiusMd*k))using(var hb=new SolidBrush(Color.FromArgb((int)(180*hoverA.Value),Theme.RowHover)))g.FillPath(hb,hp);
    int left=RowKit.Icon(g,icon,k,Height,Enabled,ShowIconTile);
    float w=40*k,h=22*k,x=Width-w-2*k,y=(Height-h)/2f;
-   RowKit.Texts(g,Text,sub,Font,new Rectangle(left,0,Math.Max(1,(int)(x-left-8*k)),Height),Enabled?Theme.Text:Theme.Muted,Enabled?subColor:Theme.MutedDim,k);
+   RowKit.Texts(g,Text,sub,Font,new Rectangle(left,0,Math.Max(1,(int)(x-left-8*k)),Height),Enabled?Theme.Text:Theme.Muted,Enabled?subColor:Theme.MutedDim,k,subWarnIcon&&!string.IsNullOrEmpty(sub));
    Color trackFill=Enabled?Theme.Mix(Theme.TrackOff,Theme.Accent,v):Theme.TrackDisabled;
    var trackRect=new RectangleF(x,y,w,h);
    using(var p=Theme.Round(trackRect,h/2f)){
@@ -247,7 +260,7 @@ namespace AGDNS {
   }
  }
 
- internal enum IconKind{None,Power,Tray,Minimize,Bell,Globe,Server,Compass,Download,Shield,Patch,Cli,Refresh,Undo,Copy,Search,Pulse,Stopwatch,Sliders,Terminal,Wrench,Info,Back,Close,Spark,Folder,Layers,Database,Award}
+ internal enum IconKind{None,Power,Tray,Minimize,Bell,Globe,Server,Compass,Download,Shield,Patch,Cli,Refresh,Undo,Copy,Search,Pulse,Stopwatch,Sliders,Terminal,Wrench,Info,Back,Close,Spark,Folder,Layers,Database,Award,Stop,Warning}
 
  internal enum ChevronDirection{Right,Down,Left,Up}
 
@@ -265,6 +278,7 @@ namespace AGDNS {
     case IconKind.Wrench:return new PointF(-.6f,.5f);
     case IconKind.Stopwatch:return new PointF(0f,.4f);
     case IconKind.Back:return new PointF(.85f,0f);
+    case IconKind.Warning:return new PointF(0f,-1.85f);
     default:return PointF.Empty;
    }
   }
@@ -448,6 +462,18 @@ namespace AGDNS {
       g.DrawEllipse(pen,3.6f,2.0f,8.8f,8.8f);
       g.DrawLines(pen,new[]{new PointF(5.6f,10.2f),new PointF(4.8f,14.0f),new PointF(8f,12.4f),new PointF(11.2f,14.0f),new PointF(10.4f,10.2f)});
       break;
+     case IconKind.Stop:   // rounded square stop symbol
+      using(var stp=Theme.Round(new RectangleF(2.2f,2.2f,11.6f,11.6f),2.2f))g.DrawPath(pen,stp);
+      break;
+     case IconKind.Warning:   // crisp warning triangle with exclamation mark
+      using(var wp=new GraphicsPath()){
+       wp.AddLines(new[]{new PointF(8f,2.1f),new PointF(14.1f,13.3f),new PointF(1.9f,13.3f)});
+       wp.CloseFigure();
+       g.DrawPath(pen,wp);
+      }
+      g.DrawLine(pen,8f,6.2f,8f,9.4f);
+      g.FillEllipse(fill,7.1f,10.7f,1.8f,1.8f);
+      break;
     }
    }
    g.SmoothingMode=sm;g.PixelOffsetMode=po;g.Restore(saved);
@@ -459,38 +485,46 @@ namespace AGDNS {
   // The tile and the line icon inside it. The icon is drawn by code on a 16-unit grid and centred on the tile's middle, so every tile looks the same
   // at every scale (no font metrics, no dependence on which icon font Windows has).
   public static readonly Color TileFill=Theme.IconTileBg;
-  public static int Icon(Graphics g,IconKind icon,float k,int h,bool enabled,bool tile=true){
+  public static int Icon(Graphics g,IconKind icon,float k,int h,bool enabled,bool tile=true)=>Icon(g,icon,k,h,enabled,tile,Color.Empty,Color.Empty);
+  public static int Icon(Graphics g,IconKind icon,float k,int h,bool enabled,bool tile,Color tileFill,Color tileInk){
    if(icon==IconKind.None)return 0;
    float box=16*k;
    if(!tile){
-    Icons.Draw(g,icon,new RectangleF(2*k,(h-box)/2f,box,box),enabled?Theme.Muted:Theme.MutedDim);
+    Color ink=tileInk!=Color.Empty&&enabled?tileInk:(enabled?Theme.Muted:Theme.MutedDim);
+    Icons.Draw(g,icon,new RectangleF(2*k,(h-box)/2f,box,box),ink);
     return (int)(26*k);
    }
    float s=26*k,y=(h-s)/2f;
    using(var p=Theme.Round(new RectangleF(0,y,s,s),Theme.RadiusSm*k))using(var b=new SolidBrush(TileFill))g.FillPath(b,p);
-   Icons.Draw(g,icon,new RectangleF((s-box)/2f,y+(s-box)/2f,box,box),enabled?Theme.IconInk:Theme.MutedDim);
+   Icons.Draw(g,icon,new RectangleF((s-box)/2f,y+(s-box)/2f,box,box),enabled?(tileInk!=Color.Empty?tileInk:Theme.IconInk):Theme.MutedDim);
    return (int)(s+8*k);
   }
-  public static void Texts(Graphics g,string title,string sub,Font font,Rectangle r,Color ink,Color subInk,float k){
+  public static void Texts(Graphics g,string title,string sub,Font font,Rectangle r,Color ink,Color subInk,float k,bool subWarningIcon=false){
    if(r.Width<=0||r.Height<=0)return;
    const TextFormatFlags f=TextFormatFlags.SingleLine|TextFormatFlags.NoPadding|TextFormatFlags.EndEllipsis;
    const TextFormatFlags m=TextFormatFlags.SingleLine|TextFormatFlags.NoPadding;
    Font fitTitle=null;
    try{
     if(!string.IsNullOrEmpty(title)&&TextRenderer.MeasureText(g,title,font,Size.Empty,m).Width>r.Width)
-     fitTitle=Theme.Fit(g,title,font.SizeInPoints,7.5f,r.Width,Theme.IsBoldWeight(font),scale:k);
+     fitTitle=Theme.Fit(g,title,Theme.LogicalPoints(font,k),Theme.MicroPt,r.Width,Theme.IsBoldWeight(font),scale:k);
     var tf=fitTitle??font;
     if(string.IsNullOrEmpty(sub)){TextRenderer.DrawText(g,title,tf,r,ink,f|TextFormatFlags.VerticalCenter);return;}
     Font fitSub=null;
     using(var baseSf=Theme.PaintFont(7.5f,k)){
      try{
-      if(TextRenderer.MeasureText(g,sub,baseSf,Size.Empty,m).Width>r.Width)
-       fitSub=Theme.Fit(g,sub,7.5f,6.75f,r.Width,scale:k);
+      int warnOff=subWarningIcon?(int)Math.Round(13*k):0;
+      int subW=Math.Max(1,r.Width-warnOff);
+      if(TextRenderer.MeasureText(g,sub,baseSf,Size.Empty,m).Width>subW)
+       fitSub=Theme.Fit(g,sub,7.5f,6.75f,subW,scale:k);
       var sf=fitSub??baseSf;
       int th=TextRenderer.MeasureText(g,"Ag",tf,Size.Empty,f).Height,sh=TextRenderer.MeasureText(g,"Ag",sf,Size.Empty,f).Height,gap=(int)(1*k);
       int top=r.Y+(r.Height-th-sh-gap)/2;
       TextRenderer.DrawText(g,title,tf,new Rectangle(r.X,top,r.Width,th),ink,f);
-      TextRenderer.DrawText(g,sub,sf,new Rectangle(r.X,top+th+gap,r.Width,sh),subInk,f);
+      if(subWarningIcon){
+       float wsz=10.5f*k;
+       Icons.Draw(g,IconKind.Warning,new RectangleF(r.X,top+th+gap+(sh-wsz)/2f,wsz,wsz),subInk);
+      }
+      TextRenderer.DrawText(g,sub,sf,new Rectangle(r.X+warnOff,top+th+gap,subW,sh),subInk,f);
      }finally{fitSub?.Dispose();}
     }
    }finally{fitTitle?.Dispose();}
@@ -502,7 +536,7 @@ namespace AGDNS {
  internal sealed class PathLabel:Surface{
   public bool Divider;
   [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public int RightReserve=86;
-  public PathLabel(){Font=Theme.F(8f);}
+  public PathLabel(){Font=Theme.FontMeta();}
   protected override void OnTextChanged(EventArgs e){AccessibleName=Text;Invalidate();base.OnTextChanged(e);}
   protected override void OnPaint(PaintEventArgs e){
    var g=e.Graphics;float k=K;int left=(int)(34*k);
@@ -516,10 +550,13 @@ namespace AGDNS {
   public enum Mark{Glyph,Telegram}
   public Mark Kind=Mark.Glyph;public IconKind Icon;public bool Divider,ShowChevron=true;string sub,rightVal="";readonly Anim hoverA;
   [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public bool ShowIconTile{get;set;}=true;
+  [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public Color IconTileFill{get;set;}=Color.Empty;
+  [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public Color IconTileInk{get;set;}=Color.Empty;
   [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public bool DangerAccent{get;set;}
   [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public string Subtitle{get=>sub;set{if(sub!=value){sub=value;Invalidate();}}}
   [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public string RightValue{get=>rightVal;set{value=value??"";if(rightVal!=value){rightVal=value;Invalidate();}}}
-  public LinkRow(){AccessibleRole=AccessibleRole.Link;Cursor=Cursors.Hand;Font=Theme.F(9.5f,true);Height=48;hoverA=new Anim(this,0f,Theme.HoverMs);}
+  internal bool Expanded;
+  public LinkRow(){AccessibleRole=AccessibleRole.Link;Cursor=Cursors.Hand;Font=Theme.F(Theme.RowTitlePt,true);Height=48;hoverA=new Anim(this,0f,Theme.HoverMs);}
   protected override void OnMouseEnter(EventArgs e){if(Enabled&&ShowChevron)hoverA.To(1f);base.OnMouseEnter(e);}
   protected override void OnMouseLeave(EventArgs e){hoverA.To(0f);base.OnMouseLeave(e);}
   protected override void OnEnabledChanged(EventArgs e){if(!Enabled)hoverA.To(0f,true);Cursor=Enabled&&ShowChevron?Cursors.Hand:Cursors.Default;Invalidate();base.OnEnabledChanged(e);}
@@ -533,14 +570,14 @@ namespace AGDNS {
    if(Enabled&&hoverA.Value>0&&ShowChevron)using(var p=Theme.Round(new RectangleF(0,2*k,Math.Max(1,Width-1),Math.Max(1,Height-4*k)),Theme.RadiusMd*k))using(var b=new SolidBrush(Color.FromArgb((int)(200*hoverA.Value),Theme.RowHover)))g.FillPath(b,p);
    int left;
    if(Kind==Mark.Telegram){float s=26*k;Branding.DrawTelegram(g,new RectangleF(0,(Height-s)/2f,s,s));left=(int)(s+8*k);}
-   else left=RowKit.Icon(g,Icon,k,Height,Enabled,ShowIconTile);
+   else left=RowKit.Icon(g,Icon,k,Height,Enabled,ShowIconTile,IconTileFill,DangerAccent&&IconTileInk==Color.Empty?Theme.Red:IconTileInk);
    int rightReserve=(int)Math.Round((ShowChevron?24:4)*k);
    if(!string.IsNullOrEmpty(rightVal)){
     using(var rf=Theme.PaintFont(9f,k)){
      int maxValW=Math.Max(1,(int)(Width*0.42f));
-     int vw=Math.Min(maxValW,TextRenderer.MeasureText(g,rightVal,rf,Size.Empty,TextFormatFlags.SingleLine|TextFormatFlags.NoPadding).Width);
-     int vx=Width-(ShowChevron?(int)(20*k):rightReserve)-vw;
-     TextRenderer.DrawText(g,rightVal,rf,new Rectangle(vx,0,vw,(int)Height),Enabled?Theme.Muted:Theme.MutedDim,TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.NoPadding|TextFormatFlags.EndEllipsis|TextFormatFlags.Right);
+     int tw=Math.Min(maxValW,TextRenderer.MeasureText(g,rightVal,rf,Size.Empty,TextFormatFlags.SingleLine|TextFormatFlags.NoPadding).Width);
+     int vx=Width-(ShowChevron?(int)(20*k):rightReserve)-tw;
+     TextRenderer.DrawText(g,rightVal,rf,new Rectangle(vx,0,tw,(int)Height),Enabled?Theme.Muted:Theme.MutedDim,TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.NoPadding|TextFormatFlags.EndEllipsis|TextFormatFlags.Right);
      rightReserve=Width-vx+(int)(8*k);
     }
    }
@@ -548,7 +585,7 @@ namespace AGDNS {
    RowKit.Texts(g,Text,sub,Font,new Rectangle(left,0,Math.Max(1,(int)(Width-left-rightReserve)),Height),titleInk,Enabled?Theme.Muted:Theme.MutedDim,k);
    if(ShowChevron){
     Color chevInk=Enabled?Theme.Mix(Theme.Muted,DangerAccent?Theme.Red:Theme.Text,hoverA.Value):Theme.MutedDim;
-    Icons.DrawChevron(g,new RectangleF(Width-16*k+1.5f*k*hoverA.Value,(Height-12*k)/2f,12*k,12*k),chevInk,ChevronDirection.Right,1.5f*k);
+    Icons.DrawChevron(g,new RectangleF(Width-16*k+1.5f*k*hoverA.Value,(Height-12*k)/2f,12*k,12*k),chevInk,Expanded?ChevronDirection.Down:ChevronDirection.Right,1.5f*k);
    }
    if(Divider)RowKit.Divider(g,left,Width,Height,k);if(ShowFocusCues)Theme.FocusRing(g,this,Theme.RadiusMd);
   }
@@ -893,7 +930,7 @@ namespace AGDNS {
    public override string DefaultAction=>L.En?"Toggle":"Переключить";
    public override void DoDefaultAction(){if(owner.Enabled)owner.Checked=!owner.Checked;}
   }
-  public DarkCheckBox(){AccessibleRole=AccessibleRole.CheckButton;Cursor=Cursors.Hand;Font=Theme.F(9f);Height=28;checkA=new Anim(this,0f,140);hoverA=new Anim(this,0f,Theme.HoverMs);downA=new Anim(this,0f,Theme.PressMs);}
+  public DarkCheckBox(){AccessibleRole=AccessibleRole.CheckButton;Cursor=Cursors.Hand;Font=Theme.FontBody();Height=28;checkA=new Anim(this,0f,140);hoverA=new Anim(this,0f,Theme.HoverMs);downA=new Anim(this,0f,Theme.PressMs);}
   protected override void OnMouseEnter(EventArgs e){if(Enabled)hoverA.To(1f);base.OnMouseEnter(e);}
   protected override void OnMouseLeave(EventArgs e){hoverA.To(0f);downA.To(0f);base.OnMouseLeave(e);}
   protected override void OnMouseDown(MouseEventArgs e){if(Enabled&&e.Button==MouseButtons.Left)downA.To(1f);base.OnMouseDown(e);}
@@ -932,7 +969,7 @@ namespace AGDNS {
   bool hovered;
   public DarkTextField(){
    Fill=Theme.Field;Border=Theme.Line;Radius=Theme.RadiusMd;Height=Theme.FieldHeight;
-   Box.Font=Theme.F(9f);
+   Box.Font=Theme.FontBody();
    cuePainter=new CuePainter(this,Box);
    Box.FontChanged+=(_,__)=>LayoutBox();
    Box.GotFocus+=(_,__)=>{Border=Theme.Accent;Box.Invalidate();Invalidate();};
@@ -947,7 +984,7 @@ namespace AGDNS {
   }
   protected override void Dispose(bool disposing){if(disposing)cuePainter.Detach();base.Dispose(disposing);}
   [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public override string Text{get=>Box.Text;set{Box.Text=value??"";Box.Invalidate();}}
-  [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public string Placeholder{get=>placeholder;set{placeholder=value??"";Box.PlaceholderText=placeholder;Box.Invalidate();}}
+  [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public string Placeholder{get=>placeholder;set{placeholder=value??"";Box.Invalidate();}}
   [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public bool ReadOnly{get=>Box.ReadOnly;set{Box.ReadOnly=value;if(Box.IsHandleCreated)Theme.AttachDarkEditMenu(Box,value);}}
   protected override void OnSizeChanged(EventArgs e){base.OnSizeChanged(e);LayoutBox();}
   void LayoutBox(){
@@ -957,6 +994,7 @@ namespace AGDNS {
    int h=Box.PreferredHeight;
    Box.SetBounds(padX,Math.Max(1,(Height-h)/2),Math.Max(1,Width-2*padX),h);
   }
+  // Paint once, including DrawToBitmap. A second native placeholder overlaps this cue.
   sealed class CuePainter:NativeWindow{
    const int WM_PAINT=0x000F,WM_PRINTCLIENT=0x0318;
    readonly DarkTextField owner;readonly TextBox box;bool detached;
@@ -994,7 +1032,7 @@ namespace AGDNS {
   readonly List<string> items=new List<string>();
   int selected=-1,hover=-1,scrollPx;
   public event EventHandler SelectedIndexChanged;
-  public DarkListBox(){AccessibleRole=AccessibleRole.List;Cursor=Cursors.Hand;Font=Theme.F(9f);}
+  public DarkListBox(){AccessibleRole=AccessibleRole.List;Cursor=Cursors.Hand;Font=Theme.FontBody();}
   [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public int ItemHeight{get;set;}=30;
   [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public string EmptyText{get;set;}="";
   [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public int SelectedIndex{get=>selected;set{if(value<-1||value>=items.Count)value=-1;if(selected!=value){selected=value;EnsureVisible(selected);Invalidate();SelectedIndexChanged?.Invoke(this,EventArgs.Empty);}}}
@@ -1096,7 +1134,7 @@ namespace AGDNS {
   Color dotColor=Theme.Green;
   public ToastOverlay(){
    Fill=Theme.Raised;Border=Theme.BorderStrong;Radius=Theme.RadiusCtrl;TopSheen=Color.FromArgb(24,Color.White);
-   Visible=false;Font=Theme.F(8.5f,true);
+   Visible=false;Font=Theme.FontSupport(true);
    fadeA=new Anim(this,0f,150);
   }
   public void ShowToast(string text,Color? accent=null,int durationMs=2600){
@@ -1182,7 +1220,7 @@ namespace AGDNS {
     Text="",
     UseMnemonic=false,
     AutoEllipsis=true,
-    Font=Theme.F(8.5f,true),
+    Font=Theme.FontSupport(true),
     ForeColor=Theme.Text,
     BackColor=Color.Transparent,
     TextAlign=ContentAlignment.MiddleLeft
@@ -1192,14 +1230,14 @@ namespace AGDNS {
     Icon=IconKind.Download,
     Fill=Theme.GreenSolid,
     ForeColor=Theme.ActionOn,
-    Font=Theme.F(8.25f,true)
+    Font=Theme.FontSecondary(true)
    };
    installBtn.Click+=(_,__)=>InstallClicked?.Invoke(this,EventArgs.Empty);
    notesBtn=new PillButton{
     Text=L.T("Что нового"),
     Fill=Theme.Raised,
     ForeColor=Theme.Text,
-    Font=Theme.F(8.25f,true)
+    Font=Theme.FontSecondary(true)
    };
    notesBtn.Click+=(_,__)=>NotesClicked?.Invoke(this,EventArgs.Empty);
    dismissBtn=new PillButton{
@@ -1207,7 +1245,7 @@ namespace AGDNS {
     Icon=IconKind.Close,
     Fill=Theme.Raised,
     ForeColor=Theme.Muted,
-    Font=Theme.F(8f,true),
+    Font=Theme.FontMeta(true),
     AccessibleName=L.T("Скрыть уведомление об обновлении")
    };
    dismissBtn.Click+=(_,__)=>DismissClicked?.Invoke(this,EventArgs.Empty);
@@ -1216,7 +1254,7 @@ namespace AGDNS {
     Text=L.T("Отмена"),
     Fill=Theme.Raised,
     ForeColor=Theme.Text,
-    Font=Theme.F(8f,true),
+    Font=Theme.FontMeta(true),
     Visible=false
    };
    cancelBtn.Click+=(_,__)=>CancelClicked?.Invoke(this,EventArgs.Empty);

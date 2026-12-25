@@ -103,6 +103,24 @@ function New-SyntheticDnsResponse {
     return $b.ToArray()
 }
 
+# Re-encode the secondary scripted answers for the other Core hosts. Each DNS packet must
+# carry the actual question and record owner, including after a scripted rotation or NXDOMAIN.
+function New-CoreQueryFixture($Primary, $Secondary) {
+    $coreNames = @((Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $PSScriptRoot '..\..\app\profiles.json') | ConvertFrom-Json).targets)
+    $queries = @{ $coreNames[0] = @($Primary); $coreNames[1] = @($Secondary) }
+    foreach ($domain in $coreNames | Select-Object -Skip 2) {
+        $queries[$domain] = @(foreach ($entry in $Secondary) {
+            if (!$entry.ContainsKey('packet')) { $entry; continue }
+            $reply = Parse-SyntheticWirePacketOrderIndependent ([Convert]::FromBase64String($entry.packet)) $coreNames[1] 1 1234
+            $records = @($reply.Addresses | ForEach-Object { New-ARecord $domain $_ })
+            $step = $entry.Clone()
+            $step.packet = [Convert]::ToBase64String((New-SyntheticDnsResponse -QuestionDomain $domain -AnswerRecords $records -RCode $reply.RCode))
+            $step
+        })
+    }
+    return $queries
+}
+
 # Helper record factories
 function New-ARecord($Owner, $IP, $TTL = 60) {
     return [PSCustomObject]@{ Owner = $Owner; Type = 1; Data = $IP; TTL = $TTL }

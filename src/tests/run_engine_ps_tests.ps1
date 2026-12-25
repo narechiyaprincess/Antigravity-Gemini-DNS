@@ -6,6 +6,25 @@
 # fixture keys created during this run are removed afterwards. Exit 0 only when every suite reports its PASS marker,
 # no FAIL/TRIPWIRE line appears, the GAP count matches the recorded baseline and the tripwire self-check fires.
 $ErrorActionPreference='Stop'
+# Enforce non-elevated execution and block module auto-loading in the wrapper process itself.
+if(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){
+ [Console]::Error.WriteLine('ISOLATION_FAIL: run_engine_ps_tests.ps1 must not run elevated (Administrator)')
+ throw 'ISOLATION_FAIL: run_engine_ps_tests.ps1 must not run elevated (Administrator)'
+}
+if($PSVersionTable.PSEdition -ne 'Core'){
+ $env:PSModulePath=[IO.Path]::Combine([Environment]::SystemDirectory,'WindowsPowerShell\v1.0\Modules')
+}
+Microsoft.PowerShell.Core\Import-Module -Name @('Microsoft.PowerShell.Management','Microsoft.PowerShell.Utility','Microsoft.PowerShell.Security') -ErrorAction Stop
+$global:PSModuleAutoLoadingPreference='None'
+$PSModuleAutoLoadingPreference='None'
+foreach($fm in @(Microsoft.PowerShell.Core\Get-Module -ErrorAction SilentlyContinue | Where-Object {
+ $_.Name -in @('NetSecurity','DnsClient','ScheduledTasks','NetAdapter','NetTCPIP','NetConnection','DnsServer') -or
+ $_.Path -match '(?i)\\(?:NetSecurity|DnsClient|ScheduledTasks|NetAdapter|NetTCPIP|NetConnection|DnsServer)\\'
+})){
+ $msg='ISOLATION_FAIL [wrapper-start]: forbidden module already loaded: '+$fm.Name+' ('+$fm.Path+')'
+ [Console]::Error.WriteLine($msg)
+ throw $msg
+}
 . (Join-Path $PSScriptRoot '..\tools\BoundedProcess.ps1')
 # -AppPath points at another copy of src\app (used to prove the tripwire with a deliberately removed mock).
 $app=if($AppPath){(Resolve-Path $AppPath).Path}else{(Resolve-Path (Join-Path $PSScriptRoot '..\app')).Path}
@@ -36,22 +55,97 @@ $suites=@(
 $expectedGaps=if($env:AGDNS_ENGINE_EXPECTED_GAPS -match '^\d+$'){[int]$env:AGDNS_ENGINE_EXPECTED_GAPS}else{0}
 $tripwire=@'
 $ErrorActionPreference='Stop'
-foreach($n in 'Add-DnsClientNrptRule','Remove-DnsClientNrptRule','Set-DnsClientNrptRule','Add-DnsClientDohServerAddress','Remove-DnsClientDohServerAddress','Set-DnsClientDohServerAddress','Set-DnsClientServerAddress','Reset-DnsClientServerAddress','Clear-DnsClientCache','Register-ScheduledTask','Unregister-ScheduledTask','Set-NetIPInterface','Set-DnsClientGlobalSetting','New-NetFirewallRule','Remove-NetFirewallRule','Set-NetFirewallRule','Disable-NetFirewallRule','Enable-NetFirewallRule'){
- Set-Item -Path ('function:global:'+$n) -Value ([scriptblock]::Create("throw 'TRIPWIRE $n reached the host: the suite did not mock it'"))
+if(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){
+ [Console]::Error.WriteLine('ISOLATION_FAIL: Engine offline tests must not run elevated (Administrator)')
+ throw 'ISOLATION_FAIL: Engine offline tests must not run elevated (Administrator)'
 }
+if($PSVersionTable.PSEdition -ne 'Core'){
+ $env:PSModulePath=[IO.Path]::Combine([Environment]::SystemDirectory,'WindowsPowerShell\v1.0\Modules')
+}
+Microsoft.PowerShell.Core\Import-Module -Name @('Microsoft.PowerShell.Management','Microsoft.PowerShell.Utility','Microsoft.PowerShell.Security') -ErrorAction Stop
+$global:PSModuleAutoLoadingPreference='None'
+$PSModuleAutoLoadingPreference='None'
+$global:AgDnsForbiddenModules=@('NetSecurity','DnsClient','ScheduledTasks','NetAdapter','NetTCPIP','NetConnection','DnsServer')
+$global:AgDnsForbiddenPathRx='(?i)\\(?:NetSecurity|DnsClient|ScheduledTasks|NetAdapter|NetTCPIP|NetConnection|DnsServer)\\'
+$global:AgDnsSystemModulesPathRx='(?i)\\(?:WindowsPowerShell\\v\d+\.\d+|PowerShell\\\d+)\\Modules\\'
+$global:AgDnsTripwireCommands=@(
+ 'Add-DnsClientNrptRule','Remove-DnsClientNrptRule','Set-DnsClientNrptRule','Get-DnsClientNrptRule','Get-DnsClientNrptPolicy',
+ 'Add-DnsClientDohServerAddress','Remove-DnsClientDohServerAddress','Set-DnsClientDohServerAddress','Get-DnsClientDohServerAddress',
+ 'Get-DnsClientServerAddress','Set-DnsClientServerAddress','Reset-DnsClientServerAddress',
+ 'Clear-DnsClientCache','Set-DnsClientGlobalSetting',
+ 'Set-NetIPInterface',
+ 'Get-NetFirewallProfile','Get-NetFirewallRule','Get-NetFirewallApplicationFilter','Get-NetFirewallPortFilter',
+ 'Get-NetFirewallSecurityFilter','Get-NetFirewallServiceFilter','Get-NetFirewallAddressFilter',
+ 'New-NetFirewallRule','Remove-NetFirewallRule','Set-NetFirewallRule','Disable-NetFirewallRule','Enable-NetFirewallRule',
+ 'Get-ScheduledTask','New-ScheduledTaskAction','New-ScheduledTaskTrigger','New-ScheduledTaskPrincipal',
+ 'New-ScheduledTaskSettingsSet','Register-ScheduledTask','Unregister-ScheduledTask',
+ 'Clear-DnsResolverCache','Invoke-ScheduledTaskTool','Get-LegacyAutostartTask'
+)
+function global:Assert-AgDnsNoForbiddenModules([string]$Phase){
+ foreach($fm in @(Microsoft.PowerShell.Core\Get-Module -ErrorAction SilentlyContinue | Where-Object {
+  $_.Name -in $global:AgDnsForbiddenModules -or $_.Path -match $global:AgDnsForbiddenPathRx
+ })){
+  $msg='ISOLATION_FAIL ['+$Phase+']: forbidden module loaded: '+$fm.Name+' ('+$fm.Path+')'
+  [Console]::Error.WriteLine($msg)
+  throw $msg
+ }
+}
+function global:Assert-AgDnsCommandIsolation([string]$Phase){
+ if($global:PSModuleAutoLoadingPreference -ne 'None' -or $PSModuleAutoLoadingPreference -ne 'None'){
+  $msg='ISOLATION_FAIL ['+$Phase+']: PSModuleAutoLoadingPreference is not None'
+  [Console]::Error.WriteLine($msg)
+  throw $msg
+ }
+ Assert-AgDnsNoForbiddenModules $Phase
+ foreach($n in (@($global:AgDnsTripwireCommands)+@('Get-NetAdapter'))){
+  $win=Microsoft.PowerShell.Core\Get-Command -Name $n -ErrorAction SilentlyContinue
+  if($null -eq $win){
+   $msg='ISOLATION_FAIL ['+$Phase+']: missing mock/tripwire for '+$n
+   [Console]::Error.WriteLine($msg)
+   throw $msg
+  }
+  $all=@(Microsoft.PowerShell.Core\Get-Command -Name $n -CommandType All -ErrorAction SilentlyContinue)
+  foreach($cand in $all){
+   $cMod=if($cand.PSObject.Properties['ModuleName']){[string]$cand.ModuleName}else{''}
+   $cSrc=if($cand.PSObject.Properties['Source']){[string]$cand.Source}else{''}
+   $cModObj=if($cand.PSObject.Properties['Module']){$cand.Module}else{$null}
+   $cSb=if($cand.PSObject.Properties['ScriptBlock']){$cand.ScriptBlock}else{$null}
+   $cSbMod=if($null -ne $cSb){$cSb.Module}else{$null}
+   $cSbFile=if($null -ne $cSb -and $cSb.File){[string]$cSb.File}else{''}
+   if($cand.CommandType -ne 'Function' -or
+      -not [string]::IsNullOrEmpty($cMod) -or
+      -not [string]::IsNullOrEmpty($cSrc) -or
+      $null -ne $cModObj -or
+      $null -eq $cSb -or
+      $null -ne $cSbMod -or
+      ($cSbFile -and $cSbFile -match $global:AgDnsSystemModulesPathRx)){
+    $msg='ISOLATION_FAIL ['+$Phase+']: unsafe command origin for '+$n+' (type='+$cand.CommandType+' mod='+$cMod+' src='+$cSrc+' file='+$cSbFile+')'
+    [Console]::Error.WriteLine($msg)
+    throw $msg
+   }
+  }
+ }
+}
+Assert-AgDnsNoForbiddenModules 'tripwire-preinit'
+foreach($n in $global:AgDnsTripwireCommands){
+ Set-Item -Path ('function:global:'+$n) -Value ([scriptblock]::Create("[Console]::Error.WriteLine('TRIPWIRE $n reached the host: the suite did not mock it'); throw 'TRIPWIRE $n reached the host: the suite did not mock it'"))
+}
+function global:Get-NetAdapter { [CmdletBinding()] param(); return @() }
 function global:Test-AgDnsFixturePath([string]$Path){return $Path -match '^(?i)HKCU:\\Software\\AgDns[A-Za-z0-9-]*(\\|$)'}
 function global:Set-ItemProperty {param([string]$LiteralPath,[string]$Path,$Name,$Value,$Type,$ErrorAction)
- $p=if($LiteralPath){$LiteralPath}else{$Path};if(!(Test-AgDnsFixturePath $p)){throw ('TRIPWIRE Set-ItemProperty outside fixture keys: '+$p)}
+ $p=if($LiteralPath){$LiteralPath}else{$Path};if(!(Test-AgDnsFixturePath $p)){[Console]::Error.WriteLine('TRIPWIRE Set-ItemProperty outside fixture keys: '+$p);throw ('TRIPWIRE Set-ItemProperty outside fixture keys: '+$p)}
  if(!(Test-Path -LiteralPath $p)){New-Item -Path $p -Force | Out-Null};Microsoft.PowerShell.Management\Set-ItemProperty -LiteralPath $p -Name $Name -Value $Value -Type $Type -ErrorAction Stop}
 function global:Remove-ItemProperty {param([string]$LiteralPath,[string]$Path,$Name,$ErrorAction)
- $p=if($LiteralPath){$LiteralPath}else{$Path};if(!(Test-AgDnsFixturePath $p)){throw ('TRIPWIRE Remove-ItemProperty outside fixture keys: '+$p)}
+ $p=if($LiteralPath){$LiteralPath}else{$Path};if(!(Test-AgDnsFixturePath $p)){[Console]::Error.WriteLine('TRIPWIRE Remove-ItemProperty outside fixture keys: '+$p);throw ('TRIPWIRE Remove-ItemProperty outside fixture keys: '+$p)}
  Microsoft.PowerShell.Management\Remove-ItemProperty -LiteralPath $p -Name $Name -ErrorAction SilentlyContinue}
-function global:New-ItemProperty {throw 'TRIPWIRE New-ItemProperty reached the host'}
+function global:New-ItemProperty {[Console]::Error.WriteLine('TRIPWIRE New-ItemProperty reached the host');throw 'TRIPWIRE New-ItemProperty reached the host'}
+Assert-AgDnsCommandIsolation -Phase 'tripwire-init'
 '@
 function Invoke-Wrapped([string]$Name,[string]$Body){
  $dir=Join-Path $scratchFull $Name;New-Item -ItemType Directory -Path $dir | Out-Null
  $wrapper=Join-Path $dir 'run.ps1'
- [IO.File]::WriteAllText($wrapper,$tripwire+"`r`n"+$Body,[Text.UTF8Encoding]::new($true))
+ $guarded=$tripwire+"`r`n"+'try {'+"`r`n"+$Body+"`r`n"+'} finally {'+"`r`n"+' Assert-AgDnsCommandIsolation -Phase ''post-suite'''+"`r`n"+'}'
+ [IO.File]::WriteAllText($wrapper,$guarded,[Text.UTF8Encoding]::new($true))
  $r=Invoke-BoundedProcess -FilePath (Get-WindowsPowerShellPath) -Arguments ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "'+$wrapper+'"') -WorkingDirectory $dir -TimeoutMilliseconds ($TimeoutSeconds*1000) -WindowsPowerShell
  $text=[string]$r.Stdout+[string]$r.Stderr+[string]$r.Error
  [IO.File]::WriteAllText((Join-Path $dir 'output.txt'),$text,[Text.UTF8Encoding]::new($true))
@@ -65,9 +159,9 @@ $env:AGDNS_ENGINE_TRIPWIRE=$tripwireFile
 $before=@(Get-ChildItem HKCU:\Software | Where-Object {$_.PSChildName -like 'AgDns*'} | ForEach-Object {$_.PSChildName})
 $results=@();$bad=0
 try{
- # The tripwire must fire for an unmocked mutation, otherwise a passing suite proves nothing.
- $self=Invoke-Wrapped 'tripwire-selfcheck' "try{Add-DnsClientNrptRule -Namespace '.example.invalid' -NameServers '192.0.2.1'}catch{Write-Output ('CAUGHT '+`$_.Exception.Message)}"
- $selfOk=$self.Text -match 'CAUGHT TRIPWIRE Add-DnsClientNrptRule'
+ # The tripwire must fire for an unmocked mutation and keep autoloading locked during discovery.
+ $self=Invoke-Wrapped 'tripwire-selfcheck' "try{Add-DnsClientNrptRule -Namespace '.example.invalid' -NameServers '192.0.2.1'}catch{Write-Output ('CAUGHT '+`$_.Exception.Message)}; `$disc=Microsoft.PowerShell.Core\Get-Command Get-NetFirewallSecurityFilter -ErrorAction SilentlyContinue; `$fw=Microsoft.PowerShell.Core\Get-Command New-NetFirewallRule; Assert-AgDnsCommandIsolation -Phase 'selfcheck-post-discovery'; Write-Output ('SELFCHECK_STATE auto='+[string]`$PSModuleAutoLoadingPreference+' discMod='+[string]`$disc.ModuleName+' fwMod='+[string]`$fw.ModuleName)"
+ $selfOk=($self.Exit -eq 0) -and ($self.Text -match 'CAUGHT TRIPWIRE Add-DnsClientNrptRule') -and ($self.Text -match 'SELFCHECK_STATE auto=None discMod= fwMod=')
  if(!$selfOk){$bad++}
  "TRIPWIRE_SELFCHECK "+$(if($selfOk){'PASS'}else{'FAIL'})
  foreach($s in $suites){
@@ -77,7 +171,7 @@ try{
   $body="& '"+(Join-Path $dir $s.File).Replace("'","''")+"' -ScratchPath '"+$scratch.Replace("'","''")+"'"+$extra
   $o=Invoke-Wrapped $s.Name $body
   $marker=[regex]::Match($o.Text,'(?m)^'+$s.Marker+' (\d+)(?: GAPS (\d+))?')
-  $fails=@([regex]::Matches($o.Text,'(?m)^(FAIL |.*TRIPWIRE ).*$') | ForEach-Object {$_.Value.Trim()})
+  $fails=@([regex]::Matches($o.Text,'(?m)^(FAIL |.*TRIPWIRE |.*ISOLATION_FAIL).*$') | ForEach-Object {$_.Value.Trim()})
   $gaps=@([regex]::Matches($o.Text,'(?m)^GAP .*$') | ForEach-Object {$_.Value.Trim()})
   $passed=if($marker.Success){[int]$marker.Groups[1].Value}else{0}
   $ok=($o.Exit -eq 0 -and $marker.Success -and $fails.Count -eq 0)

@@ -32,11 +32,11 @@ namespace AGDNS {
      Check(threw,"recovery UI: invalid null privilege delegate does not use the host token as fallback");
      form.CanRepairSilently=()=>false;form.Show();Application.DoEvents();form.SmokeState("active");
      int mutations=0;form.MutateHook=(action,repair)=>{if(action=="enable"&&repair)mutations++;return Task.CompletedTask;};
-     var denied=form.AutoRepairAsync(new HealthReport{Code="fixture"});Pump(denied);
+     var denied=form.AutoRepairAsync(new HealthReport{Kind=HealthKind.Drift,Code="fixture",CanFix=true,Utc=DateTime.UtcNow});Pump(denied);
      Check(!denied.Result&&mutations==0,"recovery UI: denied privilege prevents even the synthetic repair entry");
-     form.CanRepairSilently=()=>true;var allowed=form.AutoRepairAsync(new HealthReport{Code="fixture"});Pump(allowed);
+     form.CanRepairSilently=()=>true;var allowed=form.AutoRepairAsync(new HealthReport{Kind=HealthKind.Drift,Code="fixture",CanFix=true,Utc=DateTime.UtcNow});Pump(allowed);
      Check(allowed.Result&&mutations==1,"recovery UI: allowed privilege admits the ordinary repair path");
-     var limited=form.AutoRepairAsync(new HealthReport{Code="fixture"});Pump(limited);
+     var limited=form.AutoRepairAsync(new HealthReport{Kind=HealthKind.Drift,Code="fixture",CanFix=true,Utc=DateTime.UtcNow});Pump(limited);
      Check(!limited.Result&&mutations==1,"recovery UI: privilege override cannot bypass the five-minute repair limit");
     }
     if(productAssembly!=null) {

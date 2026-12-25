@@ -49,7 +49,7 @@ namespace AGDNS {
    ClientSize=new Size(420,450);
    BackColor=Theme.Bg;
    ForeColor=Theme.Text;
-   Font=Theme.F(9.5f);
+   Font=Theme.FontBody();
 
    headline.Text=L.En
     ?"Changes to other apps or Windows rules require your permission. A backup is saved before any edit."
@@ -57,7 +57,7 @@ namespace AGDNS {
    headline.Dock=DockStyle.Top;
    headline.Height=46;
    headline.Padding=new Padding(14,8,14,4);
-   headline.Font=Theme.F(8.8f);
+   headline.Font=Theme.FontSupport();
    headline.ForeColor=Theme.Muted;
    headline.UseMnemonic=false;
    Controls.Add(headline);
@@ -69,7 +69,7 @@ namespace AGDNS {
    SummaryBox.BorderStyle=BorderStyle.None;
    SummaryBox.BackColor=Theme.Card;
    SummaryBox.ForeColor=Theme.LogText;
-   SummaryBox.Font=Theme.F(8.8f);
+   SummaryBox.Font=Theme.FontSupport();
    SummaryBox.Dock=DockStyle.Fill;
    SummaryBox.Text=BuildReadableSummary();
    SummaryBox.AccessibleName=L.En?"Detected conflicts":"Обнаруженные конфликты";
@@ -132,7 +132,7 @@ namespace AGDNS {
    actions.RowStyles.Add(new RowStyle(SizeType.Percent,100));
 
    CancelBtn.Text=L.En?"Cancel":"Отмена";
-   CancelBtn.Font=Theme.F(9.5f,true);
+   CancelBtn.Font=Theme.FontBody(true);
    CancelBtn.SetFill(Theme.Soft);
    CancelBtn.Dock=DockStyle.Fill;
    CancelBtn.Margin=new Padding(4,0,4,0);
@@ -141,7 +141,7 @@ namespace AGDNS {
    CancelBtn.Click+=(_,__)=>Finish(false);
 
    ResolveBtn.Text=L.En?"Resolve & verify":"Устранить и проверить";
-   ResolveBtn.Font=Theme.F(9.5f,true);
+   ResolveBtn.Font=Theme.FontBody(true);
    ResolveBtn.SetFill(Theme.Accent);
    ResolveBtn.Dock=DockStyle.Fill;
    ResolveBtn.Margin=new Padding(4,0,4,0);
@@ -156,6 +156,7 @@ namespace AGDNS {
    BuildDialogChrome();
    headline.BringToFront();
    content.BringToFront();
+   CaptureDialogFonts(this);
    ResumeLayout(true);
    LayoutMetrics();
    scroll.SyncFromTarget();
@@ -164,9 +165,10 @@ namespace AGDNS {
    UpdateResolveButtonState();
   }
 
-  void LayoutMetrics() {
+  void LayoutMetrics(bool adjustExpandedDelta=false) {
    float k=Theme.ScaleOf(this);
    int R(int v)=>(int)Math.Round(v*k);
+   ScaleDialogFonts(k);
    headline.Padding=new Padding(R(14),R(8),R(14),R(4));
    int headlineW=Math.Max(100,ClientSize.Width-headline.Padding.Horizontal);
    int headlineTextH=TextRenderer.MeasureText(headline.Text,headline.Font,new Size(headlineW,int.MaxValue/4),TextFormatFlags.WordBreak).Height;
@@ -174,8 +176,23 @@ namespace AGDNS {
    if(actions!=null){actions.Height=R(56);actions.Padding=new Padding(R(10),R(10),R(10),R(12));}
    if(advFlow!=null){
     int checkMaxW=Math.Max(120,(subLinks.ClientSize.Width>0?subLinks.ClientSize.Width:ClientSize.Width-R(28))-R(26));
-    int checkH=R(24);
-    foreach(Control c in advFlow.Controls)if(c is DarkCheckBox cb){cb.Width=checkMaxW;cb.Height=checkH;}
+    int textMaxW=Math.Max(60,checkMaxW-R(22));
+    int minCheckH=R(24);
+    foreach(Control c in advFlow.Controls)if(c is DarkCheckBox cb){
+     cb.Width=checkMaxW;
+     int measuredH=TextRenderer.MeasureText(cb.Text??"",cb.Font,new Size(textMaxW,int.MaxValue/4),TextFormatFlags.WordBreak).Height+R(6);
+     cb.Height=Math.Max(minCheckH,measuredH);
+     cb.Margin=new Padding(R(2),R(1),R(2),R(1));
+    }
+    if(advExpanded){
+     int contentH=advFlow.Controls.Cast<Control>().Sum(c=>c.Height+c.Margin.Vertical)+R(24);
+     int targetAdvH=Math.Clamp(contentH,R(150),R(250));
+     int oldAdvH=advPanel.Height;
+     if(oldAdvH!=targetAdvH){
+      advPanel.Height=targetAdvH;
+      if(adjustExpandedDelta)lastExpandedDelta=Math.Max(0,lastExpandedDelta+(targetAdvH-oldAdvH));
+     }
+    }
    }
    LayoutSubLinks();
   }
@@ -211,7 +228,7 @@ namespace AGDNS {
     box.Text=text;
     box.Checked=isChecked;
     box.Enabled=enabled;
-    box.Font=Theme.F(8.3f);
+    box.Font=Theme.FontSecondary();
     box.Height=24;
     box.Width=360;
     box.Margin=new Padding(2,1,2,1);
@@ -227,8 +244,8 @@ namespace AGDNS {
    AddOpt(chkZapret,L.En?"Add scoped exclusions to Zapret (exclude-user)":"Добавить точечные исключения в Zapret (exclude-user)",def.ResolveZapret,scan.CanResolveZapret);
    AddOpt(chkProxy,L.En?"Disable unreachable local system/IDE proxy":"Отключить неработающий локальный прокси",def.CleanDeadProxy||def.CleanIdeProxy,scan.CanResolveProxy);
    bool hasExactTargets=scan.Input?.Targets==null||scan.Input.Targets.Any(t=>!string.IsNullOrWhiteSpace(t)&&!t.StartsWith(".",StringComparison.Ordinal));
-   bool altAllowed=hasExactTargets&&!(scan.Input?.BridgeActive??false);
-   AddOpt(chkAltHosts,L.En?"Use Scoped Alternative hosts mode (bypass GPO/VPN NRPT)":"Запасной режим hosts для доменов (обход GPO/VPN NRPT)",def.EnableAltHosts&&altAllowed,altAllowed);
+   bool altAllowed=!scan.HasGpoBlock&&hasExactTargets&&!(scan.Input?.BridgeActive??false);
+   AddOpt(chkAltHosts,L.En?"Use Scoped Alternative hosts mode":"Запасной режим hosts для доменов",def.EnableAltHosts&&altAllowed,altAllowed);
    AddOpt(chkPermanent,L.En?"Do not restore foreign rules on Disconnect":"Не возвращать сторонние правила при отключении моста",def.PermanentCleanup,true);
 
    card.Controls.Add(flow);
@@ -316,7 +333,7 @@ namespace AGDNS {
    ResolveFirewall=chkFirewall.Checked,
    ResolveZapret=chkZapret.Checked,
    CleanDeadProxy=chkProxy.Checked&&(scan.Input?.Proxy?.HasDeadLocalProxy??false),
-   CleanIdeProxy=chkProxy.Checked&&(scan.Input?.Proxy?.IdeOverrides?.Length>0),
+   CleanIdeProxy=chkProxy.Checked&&(scan.Input?.Proxy?.IdeOverridesProbed==true)&&(scan.Input?.Proxy?.IdeOverrides?.Length>0),
    EnableAltHosts=chkAltHosts.Checked,
    PermanentCleanup=chkPermanent.Checked
   };
@@ -331,7 +348,20 @@ namespace AGDNS {
 
   protected override void Dispose(bool disposing){if(disposing)advTip.Dispose();base.Dispose(disposing);}
   protected override void OnShown(EventArgs e){base.OnShown(e);LayoutMetrics();CancelBtn.Focus();}
-  protected override void OnDpiChanged(DpiChangedEventArgs e){base.OnDpiChanged(e);LayoutMetrics();}
+  protected override void OnDpiChanged(DpiChangedEventArgs e){
+   base.OnDpiChanged(e);
+   LayoutMetrics(adjustExpandedDelta:true);
+   if(advExpanded){
+    float k=Theme.ScaleOf(this);
+    int baseCollapsed=(int)Math.Round(450*k);
+    int targetH=Math.Min(Screen.FromControl(this).WorkingArea.Height,baseCollapsed+advPanel.Height);
+    if(Height<targetH)Height=targetH;
+    lastExpandedDelta=Math.Max(0,Height-Math.Min(Height,baseCollapsed));
+   }else{
+    lastExpandedDelta=0;
+   }
+   FitToWorkArea();
+  }
   protected override bool ProcessCmdKey(ref Message msg,Keys keyData) {
    if(keyData==Keys.Escape){Finish(false);return true;}
    if(keyData==Keys.Enter){

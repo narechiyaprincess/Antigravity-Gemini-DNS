@@ -20,7 +20,7 @@ namespace AGDNS {
   internal Func<string,Bitmap> IconSource{get=>BrowserTestServices.Icons;set=>BrowserTestServices.Icons=value;}
   [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
   internal Action<string> BrowserClipboard{get=>BrowserTestServices.Clipboard;set=>BrowserTestServices.Clipboard=value;}
-  // Smoke renders and self-tests read these invented browsers, never this computer: Chrome with its own secure DNS (yellow), Edge with none (green),
+  // Smoke renders and self-tests read these invented browsers, never this computer: Chrome with its own secure DNS (yellow), Edge with explicit off (green),
   // Firefox with nothing to go by (grey), Brave that never ran (grey).
   internal static MemoryBrowserEnv SmokeBrowsers() {
    var e=new MemoryBrowserEnv();
@@ -30,7 +30,7 @@ namespace AGDNS {
    Install("firefox.exe",@"C:\Program Files\Mozilla Firefox\firefox.exe");
    Install("brave.exe",@"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe");
    e.SetText(e.LocalAppData+@"\Google\Chrome\User Data\Local State","{\"dns_over_https\":{\"mode\":\"secure\",\"templates\":\"https://dns.example/dns-query\"}}");
-   e.SetText(e.LocalAppData+@"\Microsoft\Edge\User Data\Local State","{\"browser\":{}}");
+   e.SetText(e.LocalAppData+@"\Microsoft\Edge\User Data\Local State","{\"dns_over_https\":{\"mode\":\"off\"}}");
    e.SetText(e.AppData+@"\Mozilla\Firefox\profiles.ini","[Profile0]\nName=default\nIsRelative=1\nPath=Profiles/abc.default\nDefault=1\n");
    e.SetText(e.AppData+@"\Mozilla\Firefox\Profiles\abc.default\prefs.js","user_pref(\"browser.startup.homepage\", \"about:home\");\n");
    return e;

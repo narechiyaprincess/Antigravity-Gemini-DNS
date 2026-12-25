@@ -119,7 +119,7 @@ namespace AGDNS {
     progress?.Invoke(request,i);
     using var attempt=CancellationTokenSource.CreateLinkedTokenSource(total.Token);attempt.CancelAfter(candidateTimeout??TimeSpan.FromSeconds(70));
     last=await RunSingle(request,trust,attempt.Token,generation,token);
-    attempts.Add(new(request.Profile,FailureCode(last)??last.Code,last.Output));
+    attempts.Add(new(request.Profile,CodeTable.TokenOf(FailureCode(last)??last.Code),last.Output));
     last=last with{Attempts=attempts.ToImmutable()};
     if(last.Outcome==AssistedOutcome.CancelledNoChange&&!last.Changed&&!token.IsCancellationRequested&&!Superseded(generation)&&!ManualOff&&attempt.IsCancellationRequested)
      return last with{Outcome=AssistedOutcome.Refused,Code="CONNECTION_SELECTION_TIMEOUT"};

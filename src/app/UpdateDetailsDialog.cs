@@ -7,6 +7,7 @@ namespace AGDNS {
   internal sealed class UpdateDetailsDialog:CompactDialog {
     readonly UpdateCheckResult release;
     readonly bool isActionableUpdate;
+    readonly bool isSwitchToStable;
     readonly bool canInstall;
     readonly RoundPanel headerCard,notesCard;
     readonly Label titleLbl,metaLbl,shaBadge,noticeLbl;
@@ -18,8 +19,9 @@ namespace AGDNS {
 
     public UpdateDetailsDialog(UpdateCheckResult result,bool allowInstall) {
       release=result??new UpdateCheckResult{CurrentVersion=AppInfo.Version};
-      isActionableUpdate=release.State==UpdateState.UpdateAvailable;
-      canInstall=allowInstall&&isActionableUpdate&&release.CanSelfUpdate;
+      isSwitchToStable=release.CanSwitchToStable;
+      isActionableUpdate=release.State==UpdateState.UpdateAvailable||isSwitchToStable;
+      canInstall=allowInstall&&isActionableUpdate&&(release.CanSelfUpdate||isSwitchToStable);
       Text=L.T("Сведения об обновлении");
       FormBorderStyle=FormBorderStyle.None;
       BackColor=Theme.Bg;
@@ -39,12 +41,12 @@ namespace AGDNS {
         ?release.ReleaseName.Trim()
         :(!string.IsNullOrWhiteSpace(release.LatestVersion)?(release.IsBeta?L.F("Доступна бета {0}",release.LatestVersion):L.T("Версия")+" "+release.LatestVersion):L.T("Обновление"));
       titleLbl=new Label{Text=relTitle,UseMnemonic=false,Font=Theme.F(10.5f,true),ForeColor=Theme.Text,BackColor=Color.Transparent,AutoEllipsis=true};
-      metaLbl=new Label{Text=BuildMetaLine(release),UseMnemonic=false,Font=Theme.F(8f),ForeColor=Theme.Muted,BackColor=Color.Transparent,AutoEllipsis=true};
+      metaLbl=new Label{Text=BuildMetaLine(release),UseMnemonic=false,Font=Theme.FontMeta(),ForeColor=Theme.Muted,BackColor=Color.Transparent,AutoEllipsis=true};
       bool hasSha=!string.IsNullOrWhiteSpace(release.AssetDigestSha256)||!string.IsNullOrWhiteSpace(release.ChecksumAssetUrl);
       shaBadge=new Label{
         Text=hasSha?"SHA-256 ✓":L.T("Без SHA-256"),
         UseMnemonic=false,
-        Font=Theme.F(7.75f,true),
+        Font=Theme.FontMeta(true),
         ForeColor=hasSha?Theme.Green:Theme.Amber,
         BackColor=Color.Transparent,
         TextAlign=ContentAlignment.MiddleRight,
@@ -64,7 +66,7 @@ namespace AGDNS {
         DetectUrls=false,
         BackColor=Theme.Field,
         ForeColor=Theme.LogText,
-        Font=Theme.F(8.5f),
+        Font=Theme.FontSupport(),
         WordWrap=true
       };
       notesScroll=DarkVScrollBar.Attach(notesBox);
@@ -85,16 +87,16 @@ namespace AGDNS {
       noticeLbl=new Label{
         Text=L.T("Автоматическая установка недоступна для этого релиза — скачайте архив на GitHub."),
         UseMnemonic=false,
-        Font=Theme.F(8f),
+        Font=Theme.FontMeta(),
         ForeColor=Theme.Amber,
         BackColor=Color.Transparent,
-        Visible=isActionableUpdate&&!release.CanSelfUpdate
+        Visible=isActionableUpdate&&!release.CanSelfUpdate&&!isSwitchToStable
       };
       Controls.Add(noticeLbl);
 
-      closeBtn=new PillButton{Text=L.En?"Close":"Закрыть",Fill=Theme.Raised,ForeColor=Theme.Text,Font=Theme.F(9f,true)};
+      closeBtn=new PillButton{Text=L.En?"Close":"Закрыть",Fill=Theme.Raised,ForeColor=Theme.Text,Font=Theme.FontBody(true)};
       closeBtn.Click+=(_,__)=>{DialogResult=DialogResult.Cancel;Close();};
-      githubBtn=new PillButton{Text="GitHub ↗",Fill=Theme.Raised,ForeColor=Theme.Muted,Font=Theme.F(8.5f,false)};
+      githubBtn=new PillButton{Text="GitHub ↗",Fill=Theme.Raised,ForeColor=Theme.Muted,Font=Theme.FontSupport()};
       githubBtn.Click+=(_,__)=>{
         string url=UpdateChecker.SafeReleaseUrl(release.ReleaseUrl,release.Channel);
         if(!string.IsNullOrWhiteSpace(url)){
@@ -102,12 +104,12 @@ namespace AGDNS {
         }
       };
       installBtn=new PillButton{
-        Text=L.T("Скачать и установить"),
+        Text=isSwitchToStable?L.T("Перейти на стабильную"):L.T("Скачать и установить"),
         Icon=IconKind.Download,
-        Fill=Theme.GreenSolid,
+        Fill=isSwitchToStable?Theme.Accent:Theme.GreenSolid,
         ForeColor=Theme.ActionOn,
-        Font=Theme.F(9f,true),
-        Visible=isActionableUpdate&&release.CanSelfUpdate,
+        Font=Theme.FontBody(true),
+        Visible=isActionableUpdate&&(release.CanSelfUpdate||isSwitchToStable),
         Enabled=canInstall
       };
       installBtn.Click+=(_,__)=>{DialogResult=DialogResult.Yes;Close();};
@@ -120,12 +122,16 @@ namespace AGDNS {
       Controls.Add(githubBtn);
       Controls.Add(installBtn);
 
+      CaptureDialogFonts(this,notesBox);
       LayoutContents();
     }
 
+    float lastRenderedScale;
     void RenderNotes() {
+      float scale=Theme.ScaleOf(this);
+      lastRenderedScale=scale;
       var blocks=ReleaseNotesFormatter.Parse(release.ReleaseNotes);
-      ReleaseNotesFormatter.RenderToRichTextBox(notesBox,blocks,8.5f);
+      ReleaseNotesFormatter.RenderToRichTextBox(notesBox,blocks,8.5f,scale:scale);
       notesScroll?.ScrollToTop();
     }
 
@@ -160,7 +166,8 @@ namespace AGDNS {
       bool overDisabled=installBtn!=null&&installBtn.Visible&&!installBtn.Enabled&&installBtn.Bounds.Contains(e.Location);
       if(overDisabled&&!disabledInstallTipShown){
         disabledInstallTipShown=true;
-        tip?.Show(L.T("Обновление недоступно во время активной операции или при необходимости восстановления."),this,installBtn.Left,Math.Max(0,installBtn.Top-28),5000);
+        int tipOffsetY=(int)Math.Round(28*Theme.ScaleOf(this));
+        tip?.Show(L.T("Обновление недоступно во время активной операции или при необходимости восстановления."),this,installBtn.Left,Math.Max(0,installBtn.Top-tipOffsetY),5000);
       }else if(!overDisabled&&disabledInstallTipShown){
         disabledInstallTipShown=false;
         tip?.Hide(this);
@@ -181,6 +188,8 @@ namespace AGDNS {
       if(headerCard==null)return;
       float k=Theme.ScaleOf(this);
       int R(int v)=>(int)Math.Round(v*k);
+      ScaleDialogFonts(k);
+      if(notesBox!=null&&notesBox.IsHandleCreated&&Math.Abs(k-lastRenderedScale)>0.001f)RenderNotes();
       int pad=R(16),gap=R(10),top=R(ChromeH+12),w=Math.Max(1,ClientSize.Width-2*pad);
 
       int hdrH=R(60);
@@ -233,7 +242,7 @@ namespace AGDNS {
     internal static string BuildMetaLine(UpdateCheckResult r) {
       string cur=string.IsNullOrWhiteSpace(r.CurrentVersion)?AppInfo.Version:r.CurrentVersion;
       string lat=string.IsNullOrWhiteSpace(r.LatestVersion)?"?":r.LatestVersion;
-      string ver=r.State==UpdateState.UpdateAvailable?(cur+" → "+lat):("v"+lat);
+      string ver=(r.State==UpdateState.UpdateAvailable||r.CanSwitchToStable)?(cur+" → "+lat):("v"+lat);
       string ch=r.IsBeta?(" · "+L.T("Бета")):"";
       string date="";
       if(!string.IsNullOrWhiteSpace(r.PublishedUtc)&&DateTime.TryParse(r.PublishedUtc,CultureInfo.InvariantCulture,DateTimeStyles.RoundtripKind,out DateTime dt)) {
@@ -246,5 +255,16 @@ namespace AGDNS {
       }
       return ver+ch+date+size;
     }
+
+#if TESTS
+    internal bool IsActionableUpdateForTest=>isActionableUpdate;
+    internal bool CanInstallForTest=>canInstall;
+    internal bool ShaBadgeVisibleForTest=>shaBadge.Visible;
+    internal bool NoticeVisibleForTest=>noticeLbl.Visible;
+    internal bool InstallButtonVisibleForTest=>installBtn.Visible;
+    internal bool InstallButtonEnabledForTest=>installBtn.Enabled;
+    internal string InstallButtonTextForTest=>installBtn.Text;
+    internal static int TooltipOffsetYForScaleTest(float scale)=>(int)Math.Round(28*scale);
+#endif
   }
 }

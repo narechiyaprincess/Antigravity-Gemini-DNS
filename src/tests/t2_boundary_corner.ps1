@@ -148,6 +148,7 @@ Assert-Condition $checksReparse 'T2_F04_B03' 'Engine guards state directory agai
 
 # T2_F04_B04: Injected failure during DoH registration rolls back completely
 Reset-MockEnvironment (Join-Path $ScratchPath 't2_f04_b04')
+$script:Servers = @('179.254.166.171', '164.5.224.81'); $script:Template = 'https://dns.malw.link/dns-query'; $script:ProfileName = 'dns.malw.link'
 $script:MockFailDohAt = 2
 $dohRollbackSuccess = $false
 try {
@@ -301,6 +302,9 @@ $script:MockRules.Add([PSCustomObject]@{
     DisplayName = 'Foreign2'
     Comment = 'Foreign2'
 })
+foreach ($name in $script:CoreHosts | Select-Object -Skip 2) {
+    $script:MockRules.Add([PSCustomObject]@{ Name = [guid]::NewGuid().ToString('B'); Namespace = @($name); NameServers = '9.9.9.9'; DisplayName = 'Foreign'; Comment = 'Foreign' })
+}
 Assert-ThrowsException {
     Enable-State $true $false
 } 'NRPT_CONFLICT' 'T2_P1_B01' 'Foreign identical-namespace rule (daily-cloudcode-pa.googleapis.com) fails closed with NRPT_CONFLICT' 'P1'
@@ -358,7 +362,7 @@ $script:Servers = @('198.51.100.53')
 $script:Template = 'https://alt.example.test/dns-query'
 $script:ProfileName = 'alt.example.test'
 Enable-State $true $false | Out-Null
-$p2SingleValid = ($script:MockRules.Count -eq 2 -and $script:MockDoh.Count -eq 1)
+$p2SingleValid = ($script:MockRules.Count -eq $script:CoreHosts.Count -and $script:MockDoh.Count -eq 1)
 Assert-Condition $p2SingleValid 'T2_P2_B01' 'Secondary provider operates successfully with single endpoint configured' 'P2'
 
 # T2_P2_B02: Secondary custom template with query path preserved
@@ -402,6 +406,9 @@ $script:MockRules.Add([PSCustomObject]@{
     DisplayName = 'Foreign Conflict 2'
     Comment = 'Foreign'
 })
+foreach ($name in $script:CoreHosts | Select-Object -Skip 2) {
+    $script:MockRules.Add([PSCustomObject]@{ Name = [guid]::NewGuid().ToString('B'); Namespace = @($name); NameServers = '9.9.9.9'; DisplayName = 'Foreign'; Comment = 'Foreign' })
+}
 Assert-ThrowsException {
     Enable-State $true $false
 } 'NRPT_CONFLICT' 'T2_P2_B05' 'Foreign conflict on P2 target namespace fails closed with NRPT_CONFLICT' 'P2'

@@ -18,7 +18,7 @@ Reset-Mocks
 $one=Get-AssistedContext;$two=Get-AssistedContext
 Check ($one.Revision -ceq $two.Revision -and $one.Baseline -ceq $two.Baseline -and $script:Writes -eq 0) 'assisted read-only context is stable and performs no Windows writes'
 Arm-Preview;Enable-State $true $false | Out-Null
-Check ((Read-State).Phase -eq 'Active' -and $script:FakeRules.Count -eq 2) 'assisted current prepared context applies through original engine'
+Check ((Read-State).Phase -eq 'Active' -and $script:FakeRules.Count -eq $script:CoreHosts.Count) 'assisted current prepared context applies through original engine'
 Arm-Preview;Invoke-Restore | Out-Null
 Check ((Read-State).Phase -eq 'Restored' -and $script:FakeRules.Count -eq 0 -and $script:FakeDoh.Count -eq 0) 'assisted current prepared restore removes only owned resources'
 Disarm-Preview
@@ -37,7 +37,7 @@ Disarm-Preview
 Reset-Mocks;$script:FakeRules=@([pscustomobject]@{Name='{00000000-0000-0000-0000-000000000002}';Namespace=@('unrelated.example');NameServers='1.1.1.1';DisplayName='Foreign';Comment='Foreign'})
 $baseline=Get-AssistedContext;Arm-Preview;Enable-State $true $false | Out-Null
 $active=Get-AssistedContext
-Check ($active.Rules.Count -eq 3 -and @($active.Rules | Where-Object {$_.Owned}).Count -eq 2 -and !$active.ForeignConflict) 'assisted owned projection is bounded and foreign policy remains distinct'
+Check ($active.Rules.Count -eq ($script:CoreHosts.Count+1) -and @($active.Rules | Where-Object {$_.Owned}).Count -eq $script:CoreHosts.Count -and !$active.ForeignConflict) 'assisted owned projection is bounded and foreign policy remains distinct'
 Arm-Preview;Invoke-Restore | Out-Null
 $after=Get-AssistedContext
 Check ($after.Baseline -ceq $baseline.Baseline -and $script:FakeRules.Count -eq 1 -and $script:FakeRules[0].Comment -eq 'Foreign') 'assisted semantic preimage verifies original foreign rule after rollback'
@@ -101,7 +101,7 @@ foreach($phase in 'Applying','Restoring','Failed'){
  Reset-Mocks;Arm-Preview;Enable-State $true $false | Out-Null;Disarm-Preview
  $state=Read-State;$state.Phase=$phase;Save-State $state
  $partial=Get-AssistedContext
- Check (!$partial.ForeignConflict -and @($partial.Rules | Where-Object {$_.Owned}).Count -eq 2) ('interrupted '+$phase+' exact owned rules retain recovery authority')
+ Check (!$partial.ForeignConflict -and @($partial.Rules | Where-Object {$_.Owned}).Count -eq $script:CoreHosts.Count) ('interrupted '+$phase+' exact owned rules retain recovery authority')
  $savedComment=$script:FakeRules[0].Comment;$script:FakeRules[0].Comment='Foreign edit'
  Check ((Get-AssistedContext).ForeignConflict) ('interrupted '+$phase+' edited owner remains foreign conflict')
  $script:FakeRules[0].Comment=$savedComment

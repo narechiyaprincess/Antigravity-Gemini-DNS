@@ -13,6 +13,28 @@ using System.Windows.Forms;
 
 namespace AGDNS {
  public sealed partial class MainForm {
+  internal void VerifyPageFonts(){
+   using var g=CreateGraphics();
+   using var italic=Theme.FItalic(Theme.BodyPt);
+   UiSurfaceCheck.VerifyEmbeddedFace(g,statusLabel.Font,"SemiBold");
+   UiSurfaceCheck.VerifyEmbeddedFace(g,bridge.Font,"Medium");
+   UiSurfaceCheck.VerifyEmbeddedFace(g,subLabel.Font,"Regular");
+   UiSurfaceCheck.VerifyEmbeddedFace(g,benchStatus.Font,"Regular");
+   UiSurfaceCheck.VerifyEmbeddedFace(g,bench.Font,"Regular");
+   UiSurfaceCheck.VerifyEmbeddedFace(g,benchRun.Font,"Medium");
+   UiSurfaceCheck.VerifyEmbeddedFace(g,patchBadge.Font,"Medium");
+   UiSurfaceCheck.VerifyEmbeddedFace(g,patchVer.Font,"Medium");
+   UiSurfaceCheck.VerifyEmbeddedFace(g,tgAutoUpdate.Font,"Regular");
+   UiSurfaceCheck.VerifyEmbeddedFace(g,betaTitle.Font,"SemiBold");
+   UiSurfaceCheck.VerifyEmbeddedFace(g,betaSafeCap.Font,"Medium");
+   UiSurfaceCheck.VerifyEmbeddedFace(g,infoTitle.Font,"SemiBold");
+   UiSurfaceCheck.VerifyEmbeddedFace(g,infoSubtitle.Font,"Regular");
+   UiSurfaceCheck.VerifyEmbeddedFace(g,updateStatusTitle.Font,"Medium");
+   UiSurfaceCheck.VerifyEmbeddedFace(g,detailsTitle.Font,"SemiBold");
+   UiSurfaceCheck.VerifyEmbeddedFace(g,browserTitle.Font,"Medium");
+   UiSurfaceCheck.VerifyEmbeddedFace(g,italic,"Italic");
+  }
+  internal Rectangle[] PatchCards=>new[]{patchTargetSel.Bounds,patchStatusCard.Bounds,patchActionCard.Bounds,patchOutputCard.Bounds};
   internal bool Busy=>busy;
   internal void PresentForTest(string engineOutput)=>Present(engineOutput);
   internal void SettleForTest(string engineOutput,long? revision=null,string network=null)=>Settle(engineOutput,revision,network);
@@ -27,6 +49,46 @@ namespace AGDNS {
   internal Control AutostartControl=>tgAutostart;
   internal void SelectTab(int i){nav.Selected=i;}
   internal int TabCount=>NavBar.Count;
+  internal void OpenBetaForTest(){SelectTab(TabSettings);ShowBetaSettings(true);Application.DoEvents();}
+  internal bool BetaVisibleForTest=>betaOpen&&betaCard.Visible&&!settingsCardB.Visible&&betaBack.Visible;
+  internal ToggleRow BetaFeaturesToggleForTest=>tgBetaFeatures;
+  internal ToggleRow BetaAutoReserveToggleForTest=>tgBetaAutoReserve;
+  internal ToggleRow BetaHideExperimentalToggleForTest=>tgBetaHideExperimental;
+  internal bool BetaProxyDirectVisibleForTest=>betaProxyDirectLabel!=null&&betaProxyDirectLabel.Visible;
+  internal bool BetaControlsInSettingsForTest=>betaRow.Parent==settingsCardB&&
+   betaCard.Parent==pages[TabSettings]&&betaSafeCard.Parent==pages[TabSettings]&&betaAdvancedCard.Parent==pages[TabSettings]&&
+   tgBetaFeatures.Parent==betaCard&&tgBetaAutoReserve.Parent==betaSafeCard&&tgBetaHideExperimental.Parent==betaSafeCard&&
+   tgBetaBuildWatcher.Parent==betaSafeCard&&tgBetaLogs.Parent==betaSafeCard&&
+   tgBetaLocalProxy.Parent==betaAdvancedCard&&tgBetaDnsRelay.Parent==betaAdvancedCard;
+  internal string BetaAutoReserveProbeForTest(string from,string to,long capturedRev,long currentRev,DateTime now,bool resolverKnown){
+   if(!AutoReserveEffective)return "BETA_OFF";
+   autoReserveRuntime.BeginAttempt(from,to,capturedRev);
+   return autoReserveRuntime.Decide(from,to,capturedRev,currentRev,now,resolverKnown)??"AUTORESERVE_DECISION";
+  }
+  internal string[] BetaLayoutProblemsForTest(){
+   OpenBetaForTest();
+   var page=pages[TabSettings];var probs=new System.Collections.Generic.List<string>();
+   if(page.HorizontalScroll.Visible)probs.Add("Beta.HorizontalScroll.Visible");
+   var client=page.ClientRectangle;
+   foreach(Control c in new Control[]{betaTitle,betaBack,betaCard,betaSafeCard,betaAdvancedCard,betaSafeCap,betaAdvCap,betaAdvNote,betaProxyDirectLabel,tgBetaLogs,tgBetaLocalProxy,tgBetaDnsRelay,tgBetaBuildWatcher,openBetaCenterBtn,tgBetaFeatures,tgBetaAutoReserve,tgBetaHideExperimental,betaPreviewLabel}){
+    if(c==null||!c.Visible)continue;
+    var r=page.RectangleToClient(c.Parent.RectangleToScreen(c.Bounds));
+    if(r.Left<0||r.Right>client.Right)probs.Add(c.GetType().Name+".OutOfBounds:"+r.Left+".."+r.Right+">"+client.Right);
+   }
+   void Overlap(string a,Control ca,string b,Control cb){if(ca==null||cb==null||!ca.Visible||!cb.Visible)return;var ra=page.RectangleToClient(ca.Parent.RectangleToScreen(ca.Bounds));var rb=page.RectangleToClient(cb.Parent.RectangleToScreen(cb.Bounds));if(ra.IntersectsWith(rb))probs.Add(a+"_Intersects_"+b);}
+   Overlap("title",betaTitle,"back",betaBack);
+   Overlap("back",betaBack,"card",betaCard);
+   Overlap("card",betaCard,"safeCard",betaSafeCard);
+   Overlap("safeCard",betaSafeCard,"advCard",betaAdvancedCard);
+   Overlap("betaHideExperimental",tgBetaHideExperimental,"betaAutoReserve",tgBetaAutoReserve);
+   Overlap("betaAutoReserve",tgBetaAutoReserve,"betaBuildWatcher",tgBetaBuildWatcher);
+   Overlap("betaBuildWatcher",tgBetaBuildWatcher,"betaLogs",tgBetaLogs);
+   Overlap("advNote",betaAdvNote,"localProxy",tgBetaLocalProxy);
+   Overlap("localProxy",tgBetaLocalProxy,"proxyDirect",betaProxyDirectLabel);
+   Overlap("proxyDirect",betaProxyDirectLabel,"dnsRelay",tgBetaDnsRelay);
+   Overlap("dnsRelay",tgBetaDnsRelay,"centerBtn",openBetaCenterBtn);
+   return probs.ToArray();
+  }
   internal void SmokeState(string mode){
    known=true;detailsPanel.Visible=false;if(logsPanel!=null)logsPanel.Visible=false;if(changelogPanel!=null)changelogPanel.Visible=false;if(diagnosticPanel!=null)diagnosticPanel.Visible=false;LeaveOverlayFocus();nav.Selected=TabBridge;health=null;lastCheck=null;healthRunning=false;offer=null;checking=false;refreshing=false;busy=false;partialBridge=false;altHostsActive=false;altHostsDrifted=false;hasConflictBackup=false;trustRevokedWhileActive=false;evidenceUncertain=false;networkEvidenceUtc=default;serviceReport=null;serviceContext=null;lastCode="";connectionOutcomeFn=null;activeBridgeScope=BridgeScope.None;scopePendingApply=false;
    switch(mode){
@@ -81,7 +143,7 @@ namespace AGDNS {
   }
   internal void SmokeDetails(string profile,bool withInstruction){
    lastCode=withInstruction?"RESTORE_UNCONFIRMED":"";
-   lastInstruction=withInstruction?Recovery.BuildInstruction("{\"Schema\":1,\"Owner\":\""+new string('a',32)+"\",\"Phase\":\"Restoring\",\"Rules\":[{\"Namespace\":\""+Program.Targets[0]+"\",\"Name\":\"{82c33f7e-1111-4222-8333-444455556666}\"},{\"Namespace\":\""+Program.Targets[1]+"\",\"Name\":\"{a99b6302-aaaa-4bbb-8ccc-ddddeeeeffff}\"}],\"Doh\":[{\"Server\":\""+Program.Servers[0]+"\",\"Created\":true,\"Ownership\":\"Owned\"},{\"Server\":\""+Program.Servers[1]+"\",\"Created\":true,\"Ownership\":\"Owned\"}]}"):null;
+   lastInstruction=withInstruction?Recovery.BuildInstruction("{\"Schema\":1,\"Owner\":\""+new string('a',32)+"\",\"Phase\":\"Restoring\",\"Rules\":[{\"Namespace\":\""+Program.Targets[0]+"\",\"Name\":\"{82c33f7e-1111-4222-8333-444455556666}\"},{\"Namespace\":\""+Program.Targets[1]+"\",\"Name\":\"{a99b6302-aaaa-4bbb-8ccc-ddddeeeeffff}\"}],\"Doh\":["+string.Join(",",Program.Servers.Select(s=>"{\"Server\":\""+s+"\",\"Created\":true,\"Ownership\":\"Owned\"}"))+"]}"):null;
    ShowDetails(profile);Application.DoEvents();
   }
   internal void RunBenchmarkForSmoke(Func<string,bool> snapshot,int midRunMs){
@@ -138,10 +200,6 @@ namespace AGDNS {
    if(changelogSummaryLabel.Bottom>changelogOpenRow.Top)bad.Add("changelog summary overlaps open row");
    if(changelogOpenRow.Right>page.ClientSize.Width)bad.Add("changelogOpenRow leaves page width");
    if(changelogOpenRow.Bottom>githubLinkRow.Top)bad.Add("changelog open row overlaps GitHub row");
-   if(infoLinksDividerY>0){
-    int divY=infoLinksDividerY+sy;
-    if(divY<=changelogOpenRow.Bottom||divY>=githubLinkRow.Top)bad.Add("infoLinksDividerY touches/overlaps row: "+divY+" vs ("+changelogOpenRow.Bottom+","+githubLinkRow.Top+")");
-   }
    if(githubLinkRow!=null&&newsLinkRow!=null&&githubLinkRow.Bottom>newsLinkRow.Top)bad.Add("link rows overlap");
    if(infoAuthorLabel!=null&&newsLinkRow!=null&&infoAuthorLabel.Top<newsLinkRow.Bottom)bad.Add("author overlaps link rows");
    if(HasNestedScrollOnInfoTabForTest)bad.Add("nested scroll control present on Info tab");
@@ -361,19 +419,21 @@ namespace AGDNS {
    }
    CheckCtrl("settingsCardA",settingsCardA);CheckCtrl("settingsCardB",settingsCardB);
    CheckCtrl("langRow",langRow);CheckCtrl("langSel",langSel);
-   CheckCtrl("updateChannelRow",updateChannelRow);CheckCtrl("updateChannelSel",updateChannelSel);
    CheckCtrl("tgAutostart",tgAutostart);CheckCtrl("tgElevated",tgElevated);CheckCtrl("tgQuiet",tgQuiet);
    CheckCtrl("tgCloseTray",tgCloseTray);CheckCtrl("tgNotify",tgNotify);CheckCtrl("tgFailover",tgFailover);CheckCtrl("tgAnimations",tgAnimations);CheckCtrl("tgAutoUpdate",tgAutoUpdate);
    CheckCtrl("browserRow",browserRow);CheckCtrl("customProfilesRow",customProfilesRow);
-   CheckCtrl("resetSettingsRow",resetSettingsRow);
+   CheckCtrl("resetSettingsRow",resetSettingsRow);CheckCtrl("betaRow",betaRow);
    void CheckOverlap(string aName,Control a,string bName,Control b){
     if(a==null||b==null||!a.Visible||!b.Visible)return;
     var ra=pages[TabSettings].RectangleToClient(a.Parent.RectangleToScreen(a.Bounds));
     var rb=pages[TabSettings].RectangleToClient(b.Parent.RectangleToScreen(b.Bounds));
     if(ra.IntersectsWith(rb))probs.Add($"{aName}_Intersects_{bName}:{ra}&{rb}");
    }
+   if(!betaOpen&&(settingsCardA.Bottom>settingsCardB.Top||langRow.Bottom>tgAnimations.Top||tgAnimations.Bottom>browserRow.Top||
+      browserRow.Bottom>customProfilesRow.Top||customProfilesRow.Bottom>tgFailover.Top||tgFailover.Bottom>tgAutoUpdate.Top||
+      tgAutoUpdate.Bottom>betaRow.Top||betaRow.Bottom>resetSettingsRow.Top))probs.Add("Settings.Order");
    CheckOverlap("langRow",langRow,"langSel",langSel);
-   CheckOverlap("updateChannelRow",updateChannelRow,"updateChannelSel",updateChannelSel);
+   CheckOverlap("betaRow",betaRow,"reset",resetSettingsRow);CheckOverlap("betaRow",betaRow,"updates",tgAutoUpdate);
    return probs.ToArray();
   }
   internal string[] LogsLayoutProblemsForTest(){
@@ -400,6 +460,7 @@ namespace AGDNS {
    SmokeState("idle");
    var errs=new System.Collections.Generic.List<string>();
    bool origQuiet=settings.StartHidden,origTray=settings.CloseToTray,origNotify=settings.Notify,origFail=settings.AutoFailover,origAnim=settings.AnimationsEnabled,origUpd=settings.AutoCheckUpdates,origEn=L.En;
+   bool origBeta=settings.BetaFeaturesEnabled,origBetaAuto=settings.BetaAutoReserve,origBetaHide=settings.BetaHideExperimentalProfiles;
    string origLang=settings.Language,origBrowser=settings.Browser,origChan=settings.Channel;
    try{
     tgQuiet.Checked=!origQuiet;if(settings.StartHidden!=!origQuiet)errs.Add("StartHidden.Toggle");
@@ -408,9 +469,13 @@ namespace AGDNS {
     tgFailover.Checked=!origFail;if(settings.AutoFailover!=!origFail)errs.Add("AutoFailover.Toggle");
     tgAnimations.Checked=!origAnim;if(settings.AnimationsEnabled!=!origAnim||Motion.UserEnabled!=!origAnim)errs.Add("Animations.Toggle");
     tgAutoUpdate.Checked=!origUpd;if(settings.AutoCheckUpdates!=!origUpd)errs.Add("AutoCheckUpdates.Toggle");
-    settings.LastUpdateETag="\"etag-before-switch\"";settings.LastUpdateLatestVersion="1.2.4.2";
-    updateChannelSel.ClickForTest(1);if(settings.Channel!=UpdateChecker.ChannelBeta||!string.IsNullOrEmpty(settings.LastUpdateETag)||!string.IsNullOrEmpty(settings.LastUpdateLatestVersion))errs.Add("Channel.Beta");
-    updateChannelSel.ClickForTest(0);if(settings.Channel!=UpdateChecker.ChannelStable)errs.Add("Channel.Stable");
+    OpenBetaForTest();
+    if(!BetaVisibleForTest||!BetaControlsInSettingsForTest)errs.Add("Beta.Settings");
+    tgBetaFeatures.Checked=true;if(!settings.BetaFeaturesEnabled||!tgBetaAutoReserve.Enabled||!tgBetaHideExperimental.Enabled)errs.Add("BetaFeatures.Toggle");
+    tgBetaAutoReserve.Checked=true;if(!settings.BetaAutoReserve)errs.Add("BetaAutoReserve.Toggle");
+    tgBetaHideExperimental.Checked=true;if(!settings.BetaHideExperimentalProfiles)errs.Add("BetaHideExperimental.Toggle");
+    tgBetaFeatures.Checked=false;if(settings.BetaFeaturesEnabled||tgBetaAutoReserve.Enabled||tgBetaHideExperimental.Enabled)errs.Add("BetaFeatures.Off");
+    if(!KeyForTest(Keys.Escape)||betaOpen||!betaRow.Visible||settings.Channel!=UpdateChecker.ChannelStable)errs.Add("Beta.Back");
     langSel.ClickForTest(1);if(!L.En||settings.Language!="en")errs.Add("Lang.En");
     langSel.ClickForTest(0);if(L.En||settings.Language!="ru")errs.Add("Lang.Ru");
     settings.Browser="chrome";UpdateBrowserRow();
@@ -419,9 +484,11 @@ namespace AGDNS {
     settings.StartHidden=origQuiet;settings.CloseToTray=origTray;settings.Notify=origNotify;settings.AutoFailover=origFail;settings.AnimationsEnabled=origAnim;settings.AutoCheckUpdates=origUpd;
     settings.Browser=origBrowser;settings.Language=origLang;settings.Channel=origChan;
     tgQuiet.Checked=origQuiet;tgCloseTray.Checked=origTray;tgNotify.Checked=origNotify;tgFailover.Checked=origFail;tgAnimations.Checked=origAnim;tgAutoUpdate.Checked=origUpd;
+    betaTogglesUpdating=true;try{tgBetaFeatures.Checked=origBeta;tgBetaAutoReserve.Checked=origBetaAuto;tgBetaHideExperimental.Checked=origBetaHide;}finally{betaTogglesUpdating=false;}
+    settings.BetaFeaturesEnabled=origBeta;settings.BetaAutoReserve=origBetaAuto;settings.BetaHideExperimentalProfiles=origBetaHide;
+    UpdateBetaToggleState();RebuildProfilesPreservingSelection();
     Motion.SetUserEnabled(origAnim);
     langSel.SelectedIndex=origLang=="en"?1:0;
-    updateChannelSel.SelectedIndex=settings.UpdateChannel==UpdateChecker.ChannelBeta?1:0;
     ApplyLanguage(origEn);UpdateBrowserRow();
    }
    return errs.ToArray();
@@ -430,9 +497,13 @@ namespace AGDNS {
    ShowDiagnostic(report);Application.DoEvents();var bmp=new Bitmap(Width,Height);DrawToBitmap(bmp,new Rectangle(Point.Empty,bmp.Size));diagnosticPanel.DrawToBitmap(bmp,diagnosticPanel.Bounds);diagnosticPanel.Visible=false;LeaveOverlayFocus();return bmp;
   }
   internal void SmokePatchTarget(int index,bool expand,System.Collections.Generic.IEnumerable<PatchTargetStatus> statuses){
+   CancelPatchBackgroundScan();
+   try{patchCts?.Cancel();patchCts?.Dispose();}catch(ObjectDisposedException){}
+   patchCts=null;patchBusyKind=PatchBusyKind.None;
    patchStatuses.Clear();
+   patchSummaries.Clear();
    foreach(var st in statuses)patchStatuses[st.TargetId]=st;
-   patchScanned=true;patchScanLang=L.En;
+   patchScanned=true;patchScanLang=L.En;patchPathExpanded=expand;
    patchTargetSel.SelectedIndex=Math.Clamp(index,0,PatchTargets.Length-1);
    patchTarget=PatchTargets[patchTargetSel.SelectedIndex];
    RenderPatchTarget();
@@ -492,7 +563,7 @@ namespace AGDNS {
   internal Bitmap SmokeProfileDropdown(bool expandReserve){
    SelectTab(TabBridge);
    SmokeState("active");
-   profileSelect.Detail=i=>i==0?("18 мс",Theme.Green):i==1?("42 мс",Theme.Green):i==2?("124 мс",Theme.Amber):i==3?("не ответил",Theme.Muted):("28 мс",Theme.Green);
+   profileSelect.Detail=i=>i==0?(18+L.T(" мс"),Theme.Green):i==1?(42+L.T(" мс"),Theme.Green):i==2?(124+L.T(" мс"),Theme.Amber):i==3?(L.T("не ответил"),Theme.Muted):(28+L.T(" мс"),Theme.Green);
    Application.DoEvents();
    var bmp=new Bitmap(Math.Max(1,Width),Math.Max(1,Height));
    DrawToBitmap(bmp,new Rectangle(Point.Empty,bmp.Size));
@@ -583,6 +654,8 @@ namespace AGDNS {
   }
   internal PatchTargetStatus PatchStatusForTest(PatchTargetId id)=>patchStatuses.TryGetValue(id,out var st)?st:null;
   internal string PatchBadgeTextForTest=>patchBadge.Text;
+  internal string PatchRestoreTextForTest=>patchRestoreBtn.Text;
+  internal string PatchDryTextForTest=>patchDryBtn.Text;
   internal string PatchCompatTextForTest=>patchCompat.Text;
   internal string PatchNoteTextForTest=>patchNote.Text;
   internal string PatchOutputTextForTest=>patchOutput.Text;

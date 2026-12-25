@@ -44,14 +44,19 @@ namespace AGDNS {
   readonly LogoBox bigLogo=new LogoBox();
   readonly PillButton bridge=new PillButton(),checkDnsBtn=new PillButton(),switchProfileBtn=new PillButton(),diagBtn=new PillButton(),doctorBtn=new PillButton(),copyBtn=new PillButton(),clearBtn=new PillButton(),benchRun=new PillButton();
   // Scope of the bridge on the main page (Antigravity / + Gemini / all of Google) and the language switch in the settings.
-  readonly ServicePicker scopeSel=new ServicePicker();readonly Segmented langSel=new Segmented(),updateChannelSel=new Segmented();
-  RoundPanel settingsCardA,settingsCardB;bool scopeUpdating;readonly PathLabel prevCopy=new PathLabel();readonly PillButton prevDelete=new PillButton();readonly LinkRow browserRow=new LinkRow(),customProfilesRow=new LinkRow(),langRow=new LinkRow(),updateChannelRow=new LinkRow(),resetSettingsRow=new LinkRow();
+  readonly ServicePicker scopeSel=new ServicePicker();readonly Segmented langSel=new Segmented();
+  RoundPanel settingsCardA,settingsCardB,betaCard;bool scopeUpdating;readonly PathLabel prevCopy=new PathLabel();readonly PillButton prevDelete=new PillButton();readonly LinkRow browserRow=new LinkRow(),customProfilesRow=new LinkRow(),langRow=new LinkRow(),betaRow=new LinkRow(),resetSettingsRow=new LinkRow();
+  readonly ToggleRow tgBetaFeatures=new ToggleRow(),tgBetaAutoReserve=new ToggleRow(),tgBetaHideExperimental=new ToggleRow();readonly ToolTip betaTip=Theme.CreateToolTip(8000);
+  readonly ToggleRow tgBetaLogs=new ToggleRow(),tgBetaLocalProxy=new ToggleRow(),tgBetaDnsRelay=new ToggleRow(),tgBetaBuildWatcher=new ToggleRow();
+  readonly PillButton openBetaCenterBtn=new PillButton();
+  BetaServiceController betaSvc;
+  Label betaPreviewLabel;
   readonly PillSelect profileSelect=new PillSelect();
   // Ping of the working bridge (shown in the profile field): measured in the background, read-only; never while an operation runs.
   SpeedResult speed;bool speedRunning;string speedKey;
   // Pings of the profiles the list measured (by DoH template): read-only, in the background, at most once per BridgeSpeed.Fresh; shown for a few minutes.
-  readonly Dictionary<string,SpeedResult> pings=new Dictionary<string,SpeedResult>(StringComparer.OrdinalIgnoreCase);bool pingsRunning;
-  readonly HashSet<string> pingPending=new HashSet<string>(StringComparer.OrdinalIgnoreCase);   // templates being measured now: their rows show an ellipsis instead of a dash
+  readonly Dictionary<string,SpeedResult> pings=new Dictionary<string,SpeedResult>(DohTemplatePolicy.Comparer);bool pingsRunning;
+  readonly HashSet<string> pingPending=new HashSet<string>(DohTemplatePolicy.Comparer);   // templates being measured now: their rows show an ellipsis instead of a dash
   System.Windows.Forms.Timer pingTimer;
   static readonly TimeSpan PingShown=TimeSpan.FromMinutes(5);string[] activeServers=new string[0],activeTargets=new string[0];string activeTemplate;
   readonly IReadOnlyUiServices readUi;
@@ -68,8 +73,8 @@ namespace AGDNS {
   readonly BenchTable bench=new BenchTable();
   readonly System.Windows.Forms.Timer benchTimer=new System.Windows.Forms.Timer{Interval=400};
   System.Windows.Forms.Timer benchCooldownTimer;
-  NotifyIcon tray;ToolStripMenuItem trayToggle,trayStatus,trayFix,trayOpen,trayExit;string detailsProfile,detailsExtra;Icon iconOn,iconOff,trayOn,trayOff;
-  readonly Dictionary<(bool Active,TrayState State),Icon> trayDots=new Dictionary<(bool,TrayState),Icon>();   // the tray icon per state, made once and reused (GDI handles are few)
+  NotifyIcon tray;ToolStripMenuItem trayToggle,trayStatus,trayFix,trayOpen,trayExit;string detailsProfile,detailsExtra;Icon iconOn,iconOff,trayOff;
+  readonly Dictionary<(bool Active,TrayState State,int Size),Icon> trayDots=new Dictionary<(bool,TrayState,int),Icon>();   // the tray icon per state and icon size, made once and reused (GDI handles are few)
   // 1.5-1 tray health check (read-only, no UAC; "Починить" is always the user's click) and 1.5-2 support report.
   readonly PillButton fixBtn=new PillButton(),reportBtn=new PillButton();
   // another catalog profile that passed the check when the current one has no usable address; offered, never applied by itself.
@@ -96,7 +101,11 @@ namespace AGDNS {
 #endif
   void BuildProfiles(){
    profiles.Clear();
-   foreach(var p in ProfileCatalog.BuiltIn.Profiles)profiles.Add(new ProfileItem{Name=p.Id,Label=p.Label+(p.Experimental?L.T("  ·  эксп."):p.Reserve?L.T("  ·  резерв"):""),Slot=p.Slot,Servers=p.Servers,Template=p.Template,Experimental=p.Experimental,Reserve=p.Reserve});
+   bool hideExperimental=settings!=null&&settings.BetaFeaturesEnabled&&settings.BetaHideExperimentalProfiles;
+   foreach(var p in ProfileCatalog.BuiltIn.Profiles){
+    if(hideExperimental&&p.Experimental&&!string.Equals(p.Id,settings.Profile,StringComparison.OrdinalIgnoreCase))continue;
+    profiles.Add(new ProfileItem{Name=p.Id,Label=p.Label+(p.Experimental?L.T("  ·  эксп."):p.Reserve?L.T("  ·  резерв"):""),Slot=p.Slot,Servers=p.Servers,Template=p.Template,Experimental=p.Experimental,Reserve=p.Reserve});
+   }
    List<CustomProfileEntry> customs=null;
 #if TESTS
    if(CustomProfilesSourceForTests!=null)customs=CustomProfilesSourceForTests();
@@ -144,8 +153,12 @@ namespace AGDNS {
 
   Label MakeLabel(string text,Color color,Font font,Rectangle r,ContentAlignment a=ContentAlignment.TopLeft){return new Label{Text=text,ForeColor=color,Font=font,BackColor=Color.Transparent,AutoSize=false,Bounds=r,TextAlign=a};}
   RoundPanel Card(Panel page,int x,int y,int w,int h){var c=new RoundPanel{Bounds=new Rectangle(x,y,w,h)};page.Controls.Add(c);return c;}
-  void Btn(Control parent,PillButton b,string text,Rectangle r,Color fill,Action onClick){b.Text=text;b.Bounds=r;b.SetFill(fill);parent.Controls.Add(b);b.Click+=(_,__)=>{try{onClick();}catch(Exception e){CompactDialog.Alert(this,Text,e.Message,danger:true);}};}
-  void BtnAsync(Control parent,PillButton b,string text,Rectangle r,Color fill,Func<Task> onClick){b.Text=text;b.Bounds=r;b.SetFill(fill);parent.Controls.Add(b);b.Click+=async(_,__)=>{try{await onClick();}catch(Exception e){CompactDialog.Alert(this,Text,e.Message,danger:true);}};}
+  void ReportUiActionError(Exception e){
+   try{LogEvent(L.T("Не удалось выполнить действие"),"UI action failed: "+(e?.GetType().Name??"Exception")+": "+(e?.Message??""),"ERR");}catch{}
+   if(!IsDisposed)CompactDialog.Alert(this,Text,L.T("Не удалось выполнить действие. Подробности сохранены в журнале."),danger:true);
+  }
+  void Btn(Control parent,PillButton b,string text,Rectangle r,Color fill,Action onClick){b.Text=text;b.Bounds=r;b.SetFill(fill);parent.Controls.Add(b);b.Click+=(_,__)=>{try{onClick();}catch(Exception e){ReportUiActionError(e);}};}
+  void BtnAsync(Control parent,PillButton b,string text,Rectangle r,Color fill,Func<Task> onClick){b.Text=text;b.Bounds=r;b.SetFill(fill);parent.Controls.Add(b);b.Click+=async(_,__)=>{try{await onClick();}catch(Exception e){ReportUiActionError(e);}};}
 
   MainForm(IUiSession session,bool startHidden) {
    uiThreadId=Environment.CurrentManagedThreadId;
@@ -180,8 +193,8 @@ namespace AGDNS {
    nav.Bounds=new Rectangle(0,H-NavH,W,NavH);
    ((Control)nav).Paint+=(_,e)=>{if(!WindowsCapabilities.SupportsDwmBorderColor){using var pen=new Pen(Theme.Line,1f);e.Graphics.DrawLine(pen,0,0,0,nav.Height-1);e.Graphics.DrawLine(pen,nav.Width-1,0,nav.Width-1,nav.Height-1);e.Graphics.DrawLine(pen,0,nav.Height-1,nav.Width-1,nav.Height-1);}};
    Controls.Add(nav);Controls.Add(updateBanner);Controls.Add(updateToast);BuildChrome();
-   BuildProfiles();BuildMain(pages[TabBridge]);BuildBench(pages[TabBench]);BuildSettings(pages[TabSettings]);BuildLogs();BuildPatch(pages[TabPatch]);BuildInfo(pages[TabInfo]);BuildDetails();BuildBrowserPanel();BuildServiceStatus(pages[TabBridge]);
-   RememberPageWidths();ApplyTab();
+   BuildProfiles();BuildMain(pages[TabBridge]);BuildBench(pages[TabBench]);BuildSettings(pages[TabSettings]);BuildLogs();BuildPatch(pages[TabPatch]);BuildInfo(pages[TabInfo]);BuildBeta(pages[TabSettings]);BuildDetails();BuildBrowserPanel();BuildServiceStatus(pages[TabBridge]);
+   CapturePageFonts();RememberPageWidths();ApplyTab();
 
    int idx=profiles.FindIndex(p=>p.SelectionId==settings.Profile);
    if(idx<0){
@@ -196,7 +209,9 @@ namespace AGDNS {
    if(windowSession.Interactive&&string.IsNullOrWhiteSpace(settings.AutostartPath)&&!UpdateChecker.UpdateAckPending)AutostartHelper.RepointIfMissing(Environment.ProcessPath);
    try{autostartUpdating=true;tgAutostart.Checked=AutostartHelper.IsEnabled(AutostartExe);}catch{tgAutostart.Checked=false;}finally{autostartUpdating=false;}
    UpdateAutostartNote();
-   tgCloseTray.Checked=settings.CloseToTray;tgQuiet.Checked=settings.StartHidden;tgNotify.Checked=settings.Notify;scopeSel.SetOn(Program.Core,Program.Gemini,Program.Cli,Program.Ide,Program.Google);langSel.SelectedIndex=L.En?1:0;updateChannelSel.SelectedIndex=settings.UpdateChannel==UpdateChecker.ChannelBeta?1:0;
+   tgCloseTray.Checked=settings.CloseToTray;tgQuiet.Checked=settings.StartHidden;tgNotify.Checked=settings.Notify;scopeSel.SetOn(Program.Core,Program.Gemini,Program.Cli,Program.Ide,Program.Google);langSel.SelectedIndex=L.En?1:0;
+   tgBetaFeatures.Checked=settings.BetaFeaturesEnabled;tgBetaAutoReserve.Checked=settings.BetaAutoReserve;tgBetaHideExperimental.Checked=settings.BetaHideExperimentalProfiles;
+   SyncBetaQuickTogglesFromSettings();UpdateBetaToggleState();
    tgAutostart.CheckedChanged+=(_,__)=>OnAutostartToggled();
    elevatedBackend=windowSession.CreateElevatedBackend();InitializeElevatedBackendForTests();tgElevated.CheckedChanged+=(_,__)=>OnElevatedToggled();RefreshElevatedStartup();
    tgCloseTray.CheckedChanged+=(_,__)=>{settings.CloseToTray=tgCloseTray.Checked;SaveSettings();};
@@ -204,7 +219,10 @@ namespace AGDNS {
    tgNotify.CheckedChanged+=(_,__)=>{settings.Notify=tgNotify.Checked;SaveSettings();};
    scopeSel.SelectionChanged+=(_,__)=>OnScopeSelected();
    langSel.SelectedIndexChanged+=(_,__)=>OnLanguageSelected();
-   updateChannelSel.SelectedIndexChanged+=(_,__)=>OnUpdateChannelSelected();
+   tgBetaFeatures.CheckedChanged+=(_,__)=>OnBetaFeatureToggled();
+   tgBetaAutoReserve.CheckedChanged+=(_,__)=>{if(betaTogglesUpdating)return;settings.BetaAutoReserve=tgBetaAutoReserve.Checked;SaveSettings();};
+   tgBetaHideExperimental.CheckedChanged+=(_,__)=>{if(betaTogglesUpdating)return;settings.BetaHideExperimentalProfiles=tgBetaHideExperimental.Checked;SaveSettings();RebuildProfilesPreservingSelection();};
+   WireBetaQuickToggleEvents();
    benchTimer.Tick+=(_,__)=>UpdateBenchStatus();
    bench.RowClicked+=r=>InspectBenchRow(r);   // inspecting a benchmark row never mutates settings or active DNS
    if(windowSession.Interactive)LoadBenchHistory();
@@ -214,6 +232,7 @@ namespace AGDNS {
    UpdateButtons();
    if(windowSession.Interactive){
     InitTray();Log("Приложение запущено");ShowJournalHint();ShowCrashNotice();ShowUpdateNotice();InitHealth();RestoreWindowPosition();
+    InitBetaServicesIfEnabled();
     _=Task.Run(()=>UpdateChecker.CleanupStaleStageDirectories());
     startupTimer=new System.Windows.Forms.Timer{Interval=50};startupTimer.Tick+=async(_,__)=>{var st=startupTimer;startupTimer=null;if(st!=null){st.Stop();st.Dispose();}if(IsDisposed||Disposing)return;try{ShowLaunchEnvironmentNotice();await RefreshStatus();_=CheckUpdatesOnLaunchAsync();}catch(Exception ex){if(!IsDisposed)Log("Ошибка: "+ex.Message);}};startupTimer.Start();
     updateTimer=new System.Windows.Forms.Timer{Interval=15*60*1000};updateTimer.Tick+=(_,__)=>{if(!IsDisposed&&!Disposing)_=CheckUpdatesPeriodicAsync();};updateTimer.Start();
@@ -227,6 +246,7 @@ namespace AGDNS {
 
   void ApplyTab(){
    var tabClock=PerfLog.On?Stopwatch.StartNew():null;int sel=nav.Selected;if(!restoringDiagnosticTab)diagnosticReturnTab=null;if(diagnosticPanel!=null){doctorCts?.Cancel();diagnosticPanel.Visible=false;}if(logsPanel!=null)logsPanel.Visible=false;if(changelogPanel!=null)changelogPanel.Visible=false;if(detailsPanel!=null)detailsPanel.Visible=false;if(browserPanel!=null)CloseBrowserPanel(false);LeaveOverlayFocus();
+   if(sel!=TabSettings&&betaOpen)ShowBetaSettings(false);
    float s=LayoutScale;   // layout units were scaled by AutoScale after construction
    for(int i=0;i<pages.Length;i++){
     pages[i].Visible=i==sel;
@@ -241,85 +261,27 @@ namespace AGDNS {
    if(tabClock!=null){long ms=tabClock.ElapsedMilliseconds;PerfLog.Mark("tab "+sel+" applied in "+ms+" ms");EventHandler idle=null;idle=(_,__)=>{Application.Idle-=idle;PerfLog.Mark("tab "+sel+" idle after "+tabClock.ElapsedMilliseconds+" ms");};Application.Idle+=idle;}
   }
 
-  // pages
-
-  // One dense block under the logo: the main button, the profile field, the levels; each field has its caption right above it, with equal gaps.
-  // The gap (Theme.SectionGap) is the same above the profile caption, above the levels' caption and above the secondary button; a caption sits CapGap above its field.
+  // Layout metrics for the Bridge tab: vertical rhythm under the hero card.
   const int HeroY=6,LogoY=16,LogoS=58,StatusY=78,MainY=132,MainH=38,CapH=14,CapGap=5,ScopeCapY=196,ScopeY=ScopeCapY+CapH+CapGap,ScopeH=64,ProfileCapY=ScopeY+ScopeH+12,ProfileY=ProfileCapY+CapH+CapGap,SecondY=422,SecondH=22,ProfileCardFullH=175,CardHeaderH=36;   // the hero card sits above services and telemetry with balanced vertical rhythm
   readonly Label profileCaption=new MetricLabel(),scopeCaption=new MetricLabel();
 
-  // benchmark tab
   readonly List<BenchRow> benchRows=new List<BenchRow>();
-
-  // the row of the profile in use gets the accent outline (the same colour as its card on the main page)
-
-  // One way to pick a profile from anywhere (the list on the main page, a row of the measurement): the choice is saved,
-  // and a connected bridge moves to it at once (the same native apply as «Подключить мост»).
-
-  // Used by --ui-smoke --states: puts the main page into a given state without touching the system, so each state can be rendered and inspected.
-
-  // DrawToBitmap of the form skips the overlay panel; paint it on top of the form snapshot so the details panel can be inspected like every other state.
-
-  // Used by --ui-smoke --bench: runs the real benchmark through the real UI path and pumps messages until it ends.
-
-  // own provider: a panel over the window, like «Подробнее»
-
-  // Info tab fields live in MainForm.Info.cs.
-
-  // Every label of the page must show all of its text inside its card, and the cards must neither overlap nor leave the page's width: the list of what does not.
-
-  // "Подробнее": provider notes, last operation, manual recovery steps (replaces long tooltips)
-
-  // What the footer link used to show for a healthy bridge (the provider's notes and known issues, its DoH address and pinned servers) is written to the log whenever
-  // a profile is chosen, so it stays readable without a permanent link on the main page.
-
-  // The Telegram app when it is installed (tg://), the browser otherwise.
 
   // What goes through the bridge: any of Antigravity, Gemini and the browser (Google suffixes), in any combination; the hosts and suffixes themselves come from the catalog
   [Flags]internal enum BridgeScope{None=0,Core=1,Gemini=2,Google=4,Ide=8,Cli=16,CoreGemini=Core|Gemini,CoreGoogle=Core|Google,GeminiGoogle=Gemini|Google,All=Core|Gemini|Google|Ide|Cli}
 
-  // The names on the picker: the browser carries its own short name once the user has told which one it is.
-
-  // A new scope with no bridge: only the next connect changes. With a working bridge the choice is applied at once, as the ordinary connect (compensated switch):
-  // the picker shows that it is busy and ignores clicks, a failure puts the picker back and says why in the usual way, and the old bridge stays.
-  // Switching the browser on asks first which browser the user uses (a browser with its own secure DNS skips the bridge); backing out puts the picker back.
+  // Tracks an in-flight browser prompt / scope apply transition so the picker ignores concurrent clicks.
   bool scopeApplying;
 
-  // The scope of the bridge that exists is the journal's (a plain file, readable without elevation). No journal or a restored one: the selector keeps the user's choice.
-
-  // language: the whole window follows it at once; switching rewrites every text of the window, the tray and the tooltips, nothing restarts
-
-  // Static texts are exchanged through the dictionary (every control that holds a plain phrase); the texts that are built from state are made again by their own
-  // functions (status, line under it, buttons, tray, the rows of settings, the benchmark note, the open panels). The log keeps its Russian technical lines.
-
-  // A control's own phrase, when it is one the dictionary knows, is written in the new language; anything built from state is left to the functions above.
-
-  // the selection becomes v, as one change of the picker
-
-  // Autostart: only the switch turns it on, and it always names the running exe; no question, no copy
-  // The switch is on when the entry names this exe. An entry that names another file (a copy elsewhere) shows the switch off with a note; turning it on moves the entry
-  // here without asking and remembers the other file, which the row «Прежняя копия» offers to delete (the user confirms; nothing is deleted by itself).
+  // Retained for legacy autostart UI contract tests; never added to the Settings page.
   readonly LinkRow autostartRow=new LinkRow();
-  // The file autostart runs: the one the user chose, else this copy.
 
-  // The row under the switch takes room from the cards below it; positions are set in pixels from the layout units.
   bool settingsLayingOut;
 
-  // startup with administrator rights: one Windows confirmation creates a logon task for a protected copy; off = the task is deleted
+  // Startup with administrator rights: one Windows confirmation creates a logon task for a protected copy; off = the task is deleted.
   readonly IElevatedStartupBackend elevatedBackend;ElevatedStartupInfo elevatedInfo;bool elevatedUpdating,elevatedBusy;int elevatedRevision;
 
-  // want = administrator startup on/off. fromAutostartOff: the main autostart switch was turned off, so nothing may start at logon at all.
-
-  // Scrolls the settings page to its footer (or back to the top) and returns the scroll offset the card bounds now include.
-
-  // tray / lifecycle
-
-  // A short confirmation on the button itself instead of a dialog.
-  // The original label is held only while a flash runs, and it comes back in the language the window has then (the language may change meanwhile).
-
   RegisteredWaitHandle showRegistration;
-
-  // state
 
   internal float LayoutScale=>IsHandleCreated?DeviceDpi/96f:1f;
 

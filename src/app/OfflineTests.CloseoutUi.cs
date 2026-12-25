@@ -31,7 +31,7 @@ namespace AGDNS {
      preferences.CustomName="dns.malw.link";preferences.CustomServers="8.8.8.8";preferences.CustomTemplate="https://dns.google/dns-query";preferences.Profile=AppSettings.CustomProfileId;preferences.ProfileIdentityVersion=1;
      customForm.ApplyLanguage(false);
      Check(customForm.CurrentProfileId==ProfileCatalog.BuiltIn.Default&&!customForm.CollectReportInput().CustomProfile,"closeout identity: UI falls back cleanly from custom profile to built-in default");
-     var measurement=new BenchRun{StartedUtc=DateTime.UtcNow.ToString("o"),Synthetic=true,Results=new[]{new ProfileResult{Id="dns.malw.link",Template=ProfileCatalog.BuiltIn.DefaultProfile.Template,Final=true,MedianMs=11,P95Ms=12,SampleCount=6,WorstMs=12,TlsMs=13,Successes=3,Attempts=3}}};
+     var measurement=new BenchRun{StartedUtc=DateTime.UtcNow.ToString("o"),Synthetic=true,Results=new[]{new ProfileResult{Id=ProfileCatalog.BuiltIn.Default,Template=ProfileCatalog.BuiltIn.DefaultProfile.Template,Final=true,MedianMs=11,P95Ms=12,SampleCount=6,WorstMs=12,TlsMs=13,Successes=3,Attempts=3}}};
      string metrics=customForm.PrecisionMetricsForTest(measurement);Check(metrics.Contains("11"),"closeout identity: benchmark metrics work for built-in default");
      preferences.CustomName=preferences.CustomTemplate=preferences.CustomServers="";preferences.Profile=ProfileCatalog.BuiltIn.Default;customForm.ApplyLanguage(false);Check(!customForm.CollectReportInput().CustomProfile,"closeout identity: deleted custom safely selects builtin");
     }
@@ -96,6 +96,23 @@ namespace AGDNS {
     string recovery=Recovery.BuildInstruction("{\"Owner\":\""+new string('a',32)+"\",\"Phase\":\"Restoring\",\"Rules\":[],\"Doh\":[]}");
     Check(recovery!=null&&!recovery.Any(c=>c>='А'&&c<='я')&&recovery.Contains("Comment = AgDns:")&&recovery.Contains("Restart"),"closeout localization: English recovery includes complete ownership/restart instructions");
     using(var preview=new ReportPreviewForm(en))Check(preview.Box.TabStop&&preview.Box.ReadOnly,"closeout accessibility: support preview can be reached and scrolled by keyboard");
+    using(var b0=Branding.Render(0,float.NaN,float.PositiveInfinity))Check(b0!=null&&b0.Width==1&&b0.Height==1,"polish125 S7.1: Branding.Render guards size<=0 and non-finite act/orbit");
+    using(var b1=Branding.Render(24,0.5f,0.2f))Check(b1!=null&&b1.Width==24&&b1.Height==24,"polish125 S7.1: Branding.Render valid bitmap unchanged");
+    var enDocOff=Doctor.Evaluate(new DoctorInput{NetworkUp=true,BridgeOn=false},DateTime.UtcNow).ToText();
+    var enDocSilent=Doctor.Evaluate(new DoctorInput{NetworkUp=true,BridgeOn=true,EngineReason="timeout"},DateTime.UtcNow).ToText();
+    var enDocAlt=Doctor.Evaluate(new DoctorInput{NetworkUp=true,BridgeOn=true,AltHostsActive=true},DateTime.UtcNow).ToText();
+    Check(!enDocOff.Any(c=>c>='\u0410'&&c<='\u044f')&&!enDocSilent.Any(c=>c>='\u0410'&&c<='\u044f')&&!enDocAlt.Any(c=>c>='\u0410'&&c<='\u044f'),
+     "polish125 S2.6: Doctor EN text contains zero Cyrillic across BridgeOff/EngineSilent/AltHostsActive");
+    string cpRoot=Path.Combine(Path.GetTempPath(),"agdns-cp-polish-"+Guid.NewGuid().ToString("N"));
+    try{
+     Directory.CreateDirectory(cpRoot);
+     string cpFile=Path.Combine(cpRoot,"custom.json");
+     string j1=JsonSerializer.Serialize(new{Schema=CustomProfileStore.ExportSchema,Version=CustomProfileStore.CurrentSchema,Profiles=new[]{new{Id="custom.one",Name="One",Servers=new[]{"1.1.1.1"},Template="https://dns.example.test/dns-query",Note=""}}});
+     var r1=CustomProfileStore.ImportJson(j1,false,cpFile);
+     var r2=CustomProfileStore.ImportJson(j1,false,cpFile);
+     Check(r1.Ok&&r1.ImportedCount==1&&!r1.Message.Contains("~"),"polish125 S2.9: ImportJson counts new entries accurately");
+     Check(r2.Ok&&r2.ImportedCount==1&&r2.Message.Contains("+0 / ~1"),"polish125 S2.9: ImportJson reports updates separately from new additions");
+    }finally{try{Directory.Delete(cpRoot,true);}catch{}}
    }finally{L.En=previous;Program.Gemini=gemini;Program.Google=google;}
   }
  }

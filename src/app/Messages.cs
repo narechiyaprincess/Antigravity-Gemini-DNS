@@ -168,6 +168,7 @@ namespace AGDNS {
     I("BROWSER_POLICY_FOREIGN_CONFLICT","Чужая политика браузера","Обнаружена сторонняя корпоративная политика DNS браузера; AGDNS не перезаписывает её.","Проверьте политику в chrome://policy или about:policies.",ActionKind.Details),
     I("BROWSER_BUILTIN_VPN_ACTIVE","Включён встроенный VPN браузера","Встроенный VPN браузера перенаправляет весь трафик в обход DNS-моста Windows.","Отключите встроенный VPN в браузере (Opera VPN / Edge Secure Network / Brave VPN).",ActionKind.Details),
     I("NO_BROWSERS_TO_INJECT","Поддерживаемые браузеры не найдены","Для указанного выбора не найдено установленных браузеров с поддержкой автонастройки.","Проверьте список установленных браузеров через --browser-detect или настройте DNS вручную.",ActionKind.Details),
+    I("INVALID_BROWSER_SELECTION","Некорректный выбор браузеров","Указан пустой, смешанный или неподдерживаемый список браузеров.","Проверьте идентификаторы браузеров через --browser-detect и повторите.",ActionKind.Details),
    };
    var d=new Dictionary<string,CodeInfo>(StringComparer.Ordinal);foreach(var i in l)d[i.Code]=i;return d;
   }

@@ -57,7 +57,7 @@ def run(m):
     out = os.path.join(d, 'out')
     b = subprocess.run(['powershell.exe', '-NoProfile', '-File', os.path.join(d, 'app', 'Build.ps1'), '-Dotnet', dn, '-OutputDirectory', out], capture_output=True, text=True)
     open(os.path.join(logs, name + '.build.txt'), 'w', encoding='utf-8').write(b.stdout + b.stderr)
-    exe = os.path.join(out, 'AntigravityGeminiDns.exe')
+    exe = os.path.join(out, 'AGDNS.exe')
     if b.returncode != 0 or not os.path.exists(exe):
         return (name, 'BUILD-FAILED', '', '')
     try:

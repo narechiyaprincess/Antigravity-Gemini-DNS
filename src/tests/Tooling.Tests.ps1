@@ -185,6 +185,80 @@ $r=Invoke-BoundedProcess -FilePath $shell -Arguments ('-NoProfile -File "'+$pack
 $dualPortZip=Join-Path $dualOut "AGDNS-$productVersion-win-x64.zip"
 $dualSums=@(Get-Content -LiteralPath (Join-Path $dualOut 'SHA256SUMS.txt'))
 Check ($r.ExitCode -eq 0 -and $dualSums.Count -eq 2 -and $dualSums[0] -eq ((Get-FileHash -LiteralPath $dualPortZip).Hash+'  '+[IO.Path]::GetFileName($dualPortZip)) -and $dualSums[1] -eq ((Get-FileHash -LiteralPath $fakeSrcZip).Hash+'  '+[IO.Path]::GetFileName($fakeSrcZip))) 'portable package with -SourceZipPath writes exact two-line SHA256SUMS.txt'
+# G14: strict release-set packaging validator (positive + negative cases) and package-source.ps1 overwrite refusal.
+$strictDir=Join-Path $scratch 'strict release set';[IO.Directory]::CreateDirectory($strictDir)|Out-Null
+$strictReadme=Join-Path $scratch 'README.md';[IO.File]::WriteAllText($strictReadme,('# AGDNS fixture readme '+$productVersion+' '+('fixture line with enough substance. '*60)))
+$strictSrcZip=Join-Path $strictDir "AGDNS-$productVersion-src.zip"
+$srcPackTool=(Resolve-Path (Join-Path $PSScriptRoot '..\tools\package-source.ps1')).Path
+# F27: the strict fixture source ZIP carries the anchor inputs and an independent manifest with their hashes.
+$fixtureSrcEntries=[ordered]@{'src/app/AGDNS.csproj'='<Project></Project>';'src/app/Program.cs'='class Program{}';'README.md'='# fixture source readme';'LICENSE'='MIT fixture license text';'global.json'='{"sdk":{"version":"10.0.403"}}'}
+$fixtureManifestFiles=@()
+$fixtureSrcZipObj=[IO.Compression.ZipFile]::Open($strictSrcZip,[IO.Compression.ZipArchiveMode]::Create)
+try{
+  foreach($entryName in $fixtureSrcEntries.Keys){
+    $entryBytes=[Text.Encoding]::UTF8.GetBytes($fixtureSrcEntries[$entryName])
+    $entryTmp=Join-Path $scratch ('src-entry-'+[guid]::NewGuid().ToString('N')+'.txt');[IO.File]::WriteAllBytes($entryTmp,$entryBytes)
+    [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($fixtureSrcZipObj,$entryTmp,$entryName,[IO.Compression.CompressionLevel]::Optimal)
+    $fixtureManifestFiles+=[ordered]@{Path=$entryName;Bytes=$entryBytes.Length;SHA256=([BitConverter]::ToString(([Security.Cryptography.SHA256]::Create()).ComputeHash($entryBytes)).Replace('-',''))}
+  }
+}finally{$fixtureSrcZipObj.Dispose()}
+$strictManifest=Join-Path $strictDir 'source-manifest.json'
+[IO.File]::WriteAllText($strictManifest,([ordered]@{Schema=1;Algorithm='SHA256';Files=@($fixtureManifestFiles)}|ConvertTo-Json -Depth 6),[Text.UTF8Encoding]::new($false))
+$r=Invoke-BoundedProcess -FilePath $shell -Arguments ('-NoProfile -File "'+$packTool+'" -ExePath "'+$fixture+'" -OutputDirectory "'+$strictDir+'" -ReadmePath "'+$strictReadme+'" -SourceZipPath "'+$strictSrcZip+'"') -WindowsPowerShell
+$strictPortZip=Join-Path $strictDir "AGDNS-$productVersion-win-x64.zip"
+$strictSums=Join-Path $strictDir 'SHA256SUMS.txt'
+Check ($r.ExitCode -eq 0 -and (Test-Path -LiteralPath $strictPortZip)) 'G14: strict package with README and SourceZip created'
+$r=Invoke-BoundedProcess -FilePath $shell -Arguments ('-NoProfile -File "'+$validator+'" -ZipPath "'+$strictPortZip+'" -SumsPath "'+$strictSums+'" -SourceZipPath "'+$strictSrcZip+'" -ExpectedExeSha256 "'+$fixtureHash+'" -ExpectedVersion "'+$productVersion+'" -SourceManifestPath "'+$strictManifest+'" -StrictReleaseSet') -WindowsPowerShell
+Check ($r.ExitCode -eq 0 -and $r.Stdout.Contains('PACKAGE_CONTRACT_PASS')) 'G14/F27: Validate-Package -StrictReleaseSet accepts complete dual-zip release set with manifest'
+$r=Invoke-BoundedProcess -FilePath $shell -Arguments ('-NoProfile -File "'+$validator+'" -ZipPath "'+$strictPortZip+'" -SumsPath "'+(Join-Path $strictDir 'missing.txt')+'" -SourceZipPath "'+$strictSrcZip+'" -StrictReleaseSet') -WindowsPowerShell
+Check ($r.ExitCode -ne 0 -and ($r.Stdout+$r.Stderr+$r.Error) -match 'SUMS_MISSING') 'G14: StrictReleaseSet rejects missing SHA256SUMS.txt'
+$bad2Dir=Join-Path $scratch 'strict-zero-src';[IO.Directory]::CreateDirectory($bad2Dir)|Out-Null
+$bad2Sums=Join-Path $bad2Dir 'SHA256SUMS.txt'
+$pHash=(Get-FileHash -LiteralPath $strictPortZip).Hash
+[IO.File]::WriteAllText($bad2Sums,($pHash+'  '+[IO.Path]::GetFileName($strictPortZip)+"`n"+('0'*64)+'  '+[IO.Path]::GetFileName($strictSrcZip)+"`n"))
+$r=Invoke-BoundedProcess -FilePath $shell -Arguments ('-NoProfile -File "'+$validator+'" -ZipPath "'+$strictPortZip+'" -SumsPath "'+$bad2Sums+'" -SourceZipPath "'+$strictSrcZip+'" -StrictReleaseSet') -WindowsPowerShell
+Check ($r.ExitCode -ne 0 -and ($r.Stdout+$r.Stderr+$r.Error) -match 'SUMS_SOURCE_HASH_MISMATCH') 'G14: StrictReleaseSet rejects zeroed source ZIP hash line'
+$dupSums=Join-Path $bad2Dir 'DUP_SUMS.txt'
+[IO.File]::WriteAllText($dupSums,($pHash+'  '+[IO.Path]::GetFileName($strictPortZip)+"`n"+$pHash+'  '+[IO.Path]::GetFileName($strictPortZip)+"`n"))
+$r=Invoke-BoundedProcess -FilePath $shell -Arguments ('-NoProfile -File "'+$validator+'" -ZipPath "'+$strictPortZip+'" -SumsPath "'+$dupSums+'" -SourceZipPath "'+$strictSrcZip+'" -StrictReleaseSet') -WindowsPowerShell
+Check ($r.ExitCode -ne 0 -and ($r.Stdout+$r.Stderr+$r.Error) -match 'SUMS_DUPLICATE_ENTRY') 'G14: StrictReleaseSet rejects duplicate SHA256SUMS entry'
+$r=Invoke-BoundedProcess -FilePath $shell -Arguments ('-NoProfile -File "'+$validator+'" -ZipPath "'+$strictPortZip+'" -SumsPath "'+$strictSums+'" -SourceZipPath "'+$strictSrcZip+'" -ExpectedExeSha256 "'+('0'*64)+'" -StrictReleaseSet') -WindowsPowerShell
+Check ($r.ExitCode -ne 0 -and ($r.Stdout+$r.Stderr+$r.Error) -match 'EXE_HASH_MISMATCH') 'G14: StrictReleaseSet rejects wrong ExpectedExeSha256'
+# F27 negative probes: no exe pin, version-name mismatch, placeholder source, empty LICENSE.
+$r=Invoke-BoundedProcess -FilePath $shell -Arguments ('-NoProfile -File "'+$validator+'" -ZipPath "'+$strictPortZip+'" -SumsPath "'+$strictSums+'" -SourceZipPath "'+$strictSrcZip+'" -SourceManifestPath "'+$strictManifest+'" -StrictReleaseSet') -WindowsPowerShell
+Check ($r.ExitCode -ne 0 -and ($r.Stdout+$r.Stderr+$r.Error) -match 'EXPECTED_EXE_SHA_MISSING') 'F27: StrictReleaseSet without external EXE SHA pin fails closed'
+$mismatchDir=Join-Path $scratch 'strict-mismatch';[IO.Directory]::CreateDirectory($mismatchDir)|Out-Null
+Copy-Item -LiteralPath $strictPortZip -Destination (Join-Path $mismatchDir ([IO.Path]::GetFileName($strictPortZip)))
+$wrongSrcName="AGDNS-1.2.4-src.zip";Copy-Item -LiteralPath $strictSrcZip -Destination (Join-Path $mismatchDir $wrongSrcName)
+[IO.File]::WriteAllText((Join-Path $mismatchDir 'SHA256SUMS.txt'),((Get-FileHash -LiteralPath $strictPortZip).Hash+'  '+[IO.Path]::GetFileName($strictPortZip)+"`n"+(Get-FileHash -LiteralPath (Join-Path $mismatchDir $wrongSrcName)).Hash+'  '+$wrongSrcName+"`n"))
+$r=Invoke-BoundedProcess -FilePath $shell -Arguments ('-NoProfile -File "'+$validator+'" -ZipPath "'+(Join-Path $mismatchDir ([IO.Path]::GetFileName($strictPortZip)))+'" -SumsPath "'+(Join-Path $mismatchDir 'SHA256SUMS.txt')+'" -SourceZipPath "'+(Join-Path $mismatchDir $wrongSrcName)+'" -ExpectedExeSha256 "'+$fixtureHash+'" -SourceManifestPath "'+$strictManifest+'" -StrictReleaseSet') -WindowsPowerShell
+Check ($r.ExitCode -ne 0 -and ($r.Stdout+$r.Stderr+$r.Error) -match 'NAME_PAIR_VERSION_MISMATCH') 'F27: mismatched portable/source version names fail even with consistent sums'
+$badSrcDir=Join-Path $scratch 'strict-bad-source';[IO.Directory]::CreateDirectory($badSrcDir)|Out-Null
+$badSrcZip=Join-Path $badSrcDir "AGDNS-$productVersion-src.zip"
+$badSrcObj=[IO.Compression.ZipFile]::Open($badSrcZip,[IO.Compression.ZipArchiveMode]::Create)
+try{$placeholderTmp=Join-Path $scratch 'placeholder.txt';[IO.File]::WriteAllText($placeholderTmp,'placeholder');[void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($badSrcObj,$placeholderTmp,'placeholder.txt',[IO.Compression.CompressionLevel]::Optimal)}finally{$badSrcObj.Dispose()}
+Copy-Item -LiteralPath $strictPortZip -Destination (Join-Path $badSrcDir ([IO.Path]::GetFileName($strictPortZip)))
+[IO.File]::WriteAllText((Join-Path $badSrcDir 'SHA256SUMS.txt'),((Get-FileHash -LiteralPath $strictPortZip).Hash+'  '+[IO.Path]::GetFileName($strictPortZip)+"`n"+(Get-FileHash -LiteralPath $badSrcZip).Hash+'  '+[IO.Path]::GetFileName($badSrcZip)+"`n"))
+$r=Invoke-BoundedProcess -FilePath $shell -Arguments ('-NoProfile -File "'+$validator+'" -ZipPath "'+(Join-Path $badSrcDir ([IO.Path]::GetFileName($strictPortZip)))+'" -SumsPath "'+(Join-Path $badSrcDir 'SHA256SUMS.txt')+'" -SourceZipPath "'+$badSrcZip+'" -ExpectedExeSha256 "'+$fixtureHash+'" -SourceManifestPath "'+$strictManifest+'" -StrictReleaseSet') -WindowsPowerShell
+Check ($r.ExitCode -ne 0 -and ($r.Stdout+$r.Stderr+$r.Error) -match 'SOURCE_CONTENT_MISSING') 'F27: placeholder-only source ZIP fails even with consistent sums and a manifest'
+$emptyLicZip=Join-Path $scratch "AGDNS-$productVersion-win-x64.zip"
+$emptyLicObj=[IO.Compression.ZipFile]::Open($emptyLicZip,[IO.Compression.ZipArchiveMode]::Create)
+try{
+  [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($emptyLicObj,$fixture,'AGDNS.exe',[IO.Compression.CompressionLevel]::Optimal)
+  $emptyFile=Join-Path $scratch 'empty-license.txt';[IO.File]::WriteAllText($emptyFile,'')
+  [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($emptyLicObj,$emptyFile,'LICENSE',[IO.Compression.CompressionLevel]::Optimal)
+  foreach($n in @($requiredEntries|Where-Object{$_ -ne 'AGDNS.exe' -and $_ -ne 'LICENSE'})){
+    $noticeTmp=Join-Path $scratch ('notice-'+[guid]::NewGuid().ToString('N')+'.txt');[IO.File]::WriteAllText($noticeTmp,'fixture notice with enough substance for a license file placeholder text')
+    [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($emptyLicObj,$noticeTmp,$n,[IO.Compression.CompressionLevel]::Optimal)
+  }
+  [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($emptyLicObj,$strictReadme,'README.md',[IO.Compression.CompressionLevel]::Optimal)
+}finally{$emptyLicObj.Dispose()}
+$r=Invoke-BoundedProcess -FilePath $shell -Arguments ('-NoProfile -File "'+$validator+'" -ZipPath "'+$emptyLicZip+'" -ExpectedExeSha256 "'+$fixtureHash+'" -StrictReleaseSet') -WindowsPowerShell
+Check ($r.ExitCode -ne 0 -and ($r.Stdout+$r.Stderr+$r.Error) -match 'LICENSE_TRIVIAL') 'F27: empty LICENSE fails the strict content check'
+$r=Invoke-BoundedProcess -FilePath $shell -Arguments ('-NoProfile -File "'+$validator+'" -ZipPath "'+$zipPath+'" -SourceZipPath "'+$strictSrcZip+'" -SumsPath "'+$strictSums+'" -StrictReleaseSet') -WindowsPowerShell
+Check ($r.ExitCode -ne 0 -and ($r.Stdout+$r.Stderr+$r.Error) -match 'MISSING_ENTRY|README') 'G14: StrictReleaseSet rejects archive missing README.md'
+$r=Invoke-BoundedProcess -FilePath $shell -Arguments ('-NoProfile -File "'+$srcPackTool+'" -OutputPath "'+$strictSrcZip+'"') -WindowsPowerShell
+Check ($r.ExitCode -ne 0 -and ($r.Stdout+$r.Stderr+$r.Error) -match 'SOURCE_PACKAGE_OUTPUT_EXISTS') 'G14: package-source.ps1 refuses to overwrite existing output ZIP without -AllowOverwrite'
 # U4/U5/U6: publish-update.ps1 -DryRun validates beta & CustomManifest offline with zero network calls and build.yml supports 4-part versions.
 $pubTool=(Resolve-Path (Join-Path $PSScriptRoot '..\tools\publish-update.ps1')).Path
 $betaFixture=Join-Path $scratch 'beta version fixture.exe'
@@ -214,4 +288,12 @@ $rBadVer=Invoke-BoundedProcess -FilePath $shell -Arguments ('-NoProfile -Executi
 Check ($rBadVer.ExitCode -ne 0 -and ($rBadVer.Stdout+$rBadVer.Stderr+$rBadVer.Error) -match 'INVALID_VERSION') 'U4/P1-2: publish-update.ps1 rejects empty dot-segment prerelease version (1.2.4.3-beta..1)'
 $rSign51=Invoke-BoundedProcess -FilePath $shell -Arguments ('-NoProfile -ExecutionPolicy Bypass -File "'+$pubTool+'" -Channel beta -ExePath "'+$betaFixture+'" -OutputDirectory "'+(Join-Path $scratch 'publish-sign51')+'" -SigningKeyPath "C:\nonexistent\key.pem" -DryRun -SkipVerifyScripts') -WindowsPowerShell
 Check ($rSign51.ExitCode -ne 0 -and ($rSign51.Stdout+$rSign51.Stderr+$rSign51.Error) -match 'PWSH_REQUIRED_FOR_SIGNING') 'U4/P2-8: publish-update.ps1 -SigningKeyPath fails clearly on Windows PowerShell 5.1'
+$tsTool=Join-Path $PSScriptRoot '..\..\tools\TestStand.Qemu.ps1'
+$pwshExe=(Get-Command pwsh.exe -ErrorAction SilentlyContinue).Source
+if($pwshExe -and (Test-Path -LiteralPath $tsTool)){
+ $parityScript='Set-Location '''+(Split-Path -Parent (Split-Path -Parent $PSScriptRoot))+'''; . '''+$tsTool+'''; $s=Get-TestStandHostSnapshot; [pscustomobject]@{LocalNrpt=$s.LocalNrpt;EffectiveNrpt=$s.EffectiveNrpt;DoH=$s.DoH;InterfaceDns=$s.InterfaceDns;FirewallAgdns=$s.FirewallAgdns} | ConvertTo-Json -Compress'
+ $r51=Invoke-BoundedProcess -FilePath $shell -Arguments ('-NoProfile -ExecutionPolicy Bypass -Command "'+$parityScript.Replace('"','\"')+'"') -WindowsPowerShell
+ $r7=Invoke-BoundedProcess -FilePath $pwshExe -Arguments ('-NoProfile -ExecutionPolicy Bypass -Command "'+$parityScript.Replace('"','\"')+'"')
+ Check ($r51.ExitCode -eq 0 -and $r7.ExitCode -eq 0 -and $r51.Stdout.Trim() -ceq $r7.Stdout.Trim()) 'S8.1: TestStand.Qemu.ps1 Hash-Rows snapshot hashes match identically between PS 5.1 and PS 7'
+}
 Write-Output ('TOOLING_FIXTURES_PASS '+$count+' scratch='+$scratch)

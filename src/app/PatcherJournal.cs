@@ -469,8 +469,9 @@ namespace AGDNS {
      if (!matched && !string.IsNullOrEmpty(appRoot) && procPath.StartsWith(appRoot, StringComparison.OrdinalIgnoreCase)) {
       matched = true;
      }
-     if (!matched && includeUpdater && !string.IsNullOrEmpty(localApp) &&
-         procPath.StartsWith(localApp, StringComparison.OrdinalIgnoreCase) &&
+     string localAppPrefix = string.IsNullOrEmpty(localApp) ? null : localApp.TrimEnd('\\') + "\\";
+     if (!matched && includeUpdater && !string.IsNullOrEmpty(localAppPrefix) &&
+         procPath.StartsWith(localAppPrefix, StringComparison.OrdinalIgnoreCase) &&
          procPath.IndexOf("antigravity", StringComparison.OrdinalIgnoreCase) >= 0 &&
          (procPath.IndexOf("-updater\\pending\\", StringComparison.OrdinalIgnoreCase) >= 0 ||
           procPath.EndsWith("-updater\\installer.exe", StringComparison.OrdinalIgnoreCase))) {
@@ -656,7 +657,15 @@ namespace AGDNS {
     if (fs.Length > 512L * 1024 * 1024) {
      throw new PatcherException(PatcherCodes.ReadFailed, "Target file exceeds 512 MiB safety limit: " + canonical);
     }
-    return Convert.ToHexString(SHA256.HashData(fs));
+    // Stream in 1 MiB chunks: SHA256.HashData(Stream) on large vault backups was ~2x slower
+    // (~600 ms vs ~280 ms for 244 MiB) due to tiny stream reads. Digest and result are identical.
+    using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+    byte[] buffer = new byte[1024 * 1024];
+    int read;
+    while ((read = fs.Read(buffer, 0, buffer.Length)) > 0) {
+     hash.AppendData(buffer, 0, read);
+    }
+    return Convert.ToHexString(hash.GetHashAndReset());
    }
   }
 
@@ -799,13 +808,38 @@ namespace AGDNS {
    }
   }
 
-  internal static void AtomicWriteNewOrReplace(string targetPath, byte[] data, string expectedSha256, Func<string, bool> beforeReplaceTestHook = null) {
+  internal const string PostReplaceErrorDataKey = "AgdnsPostReplace";
+
+  internal static bool IsPostReplaceError(Exception ex) =>
+   ex?.Data != null && ex.Data.Contains(PostReplaceErrorDataKey);
+
+  static PatcherException MarkPostReplace(PatcherException ex) {
+   ex.Data[PostReplaceErrorDataKey] = true;
+   return ex;
+  }
+
+  internal static void AtomicWriteNewOrReplace(
+   string targetPath,
+   byte[] data,
+   string expectedSha256,
+   Func<string, bool> beforeReplaceTestHook = null,
+   string expectedDestinationSha256 = null,
+   bool requireExistingDestination = false,
+   Action<int> beforeReplaceAttemptTestHook = null,
+   bool retainPreviousOnMismatch = false
+#if TESTS
+   , Action<string> afterDestShaCheckBeforeReplaceTestHook = null
+   , Func<string, int, Exception> readbackFaultTestHook = null
+#endif
+  ) {
    string canonical = Path.GetFullPath(targetPath);
    string dir = Path.GetDirectoryName(canonical) ?? throw new ArgumentException("Target has no parent directory.");
    VerifyNoReparseInPath(dir, allowMissingTail: false);
 
    if (File.Exists(canonical)) {
     VerifyNoReparseInPath(canonical, allowMissingTail: false);
+   } else if (requireExistingDestination) {
+    throw new PatcherException(PatcherCodes.TargetChangedSinceScan, L.T("Целевой файл исчез перед заменой; повторное создание отменено."));
    }
 
    // Proactive free-space check before staging large binaries so low-disk failures fail fast and cleanly.
@@ -869,25 +903,100 @@ namespace AGDNS {
     }
 
     bool wasReadOnly = false;
+    string prevBackupPath = null;
+    bool keepPrevBackup = false;
+    bool replaceCompleted = false;
+    string ReadPostReplaceSha(string path, out Exception lastError) {
+     lastError = null;
+     for (int rb = 0; rb < 3; rb++) {
+      try {
+#if TESTS
+       Exception injected = readbackFaultTestHook?.Invoke(path, rb);
+       if (injected != null) throw injected;
+#endif
+       string sha = ComputeSha256Safe(path);
+       lastError = null;
+       return sha;
+      } catch (Exception rex) {
+       lastError = rex;
+       bool retryable = rex is IOException || rex is UnauthorizedAccessException;
+       if (rex is PatcherException pe && pe.Code == PatcherCodes.SymlinkOrReparseRejected) {
+        retryable = false;
+       }
+       if (rb < 2 && retryable) {
+        System.Threading.Thread.Sleep(35 * (rb + 1));
+        continue;
+       }
+       break;
+      }
+     }
+     return null;
+    }
     try {
      for (int replaceAttempt = 0; ; replaceAttempt++) {
       try {
-       if (File.Exists(canonical)) {
+       beforeReplaceAttemptTestHook?.Invoke(replaceAttempt);
+       bool existsNow = File.Exists(canonical);
+       if (requireExistingDestination && !existsNow) {
+        throw new PatcherException(PatcherCodes.TargetChangedSinceScan, L.T("Целевой файл исчез перед заменой; повторное создание отменено."));
+       }
+       if (existsNow) {
         VerifyNoReparseInPath(canonical, allowMissingTail: false);
+        if (!string.IsNullOrWhiteSpace(expectedDestinationSha256)) {
+         string liveSha = ComputeSha256Safe(canonical);
+         if (!string.Equals(liveSha, expectedDestinationSha256, StringComparison.OrdinalIgnoreCase)) {
+          throw new PatcherException(PatcherCodes.TargetChangedSinceScan, L.T("Целевой файл изменился перед заменой; запись отменена, обе версии сохранены."));
+         }
+        }
+#if TESTS
+        afterDestShaCheckBeforeReplaceTestHook?.Invoke(canonical);
+#endif
         var attrs = File.GetAttributes(canonical);
         if ((attrs & FileAttributes.ReadOnly) != 0) {
          wasReadOnly = true;
          File.SetAttributes(canonical, attrs & ~FileAttributes.ReadOnly);
         }
-        File.Replace(tempPath, canonical, null, ignoreMetadataErrors: true);
+        if (retainPreviousOnMismatch) {
+         prevBackupPath = Path.Combine(dir, "." + Path.GetFileName(canonical) + "." + Guid.NewGuid().ToString("N") + ".agdns.prev");
+         keepPrevBackup = true;
+        }
+        File.Replace(tempPath, canonical, prevBackupPath, ignoreMetadataErrors: true);
+        replaceCompleted = true;
+        if (retainPreviousOnMismatch && prevBackupPath != null) {
+         string readbackSha = ReadPostReplaceSha(canonical, out Exception lastRb);
+         if (lastRb != null || !string.Equals(readbackSha, expectedSha256, StringComparison.OrdinalIgnoreCase)) {
+          throw MarkPostReplace(new PatcherException(PatcherCodes.PostWriteVerifyFailed, "Post-replace readback mismatch; previous file preserved at " + prevBackupPath, lastRb));
+         }
+         string displacedSha = ReadPostReplaceSha(prevBackupPath, out Exception lastPrevRb);
+         if (lastPrevRb != null) {
+          throw MarkPostReplace(new PatcherException(PatcherCodes.PostWriteVerifyFailed, "Post-replace displaced backup readback failed; previous file preserved at " + prevBackupPath, lastPrevRb));
+         }
+         if (!string.IsNullOrWhiteSpace(expectedDestinationSha256) &&
+             !string.Equals(displacedSha, expectedDestinationSha256, StringComparison.OrdinalIgnoreCase)) {
+          throw MarkPostReplace(new PatcherException(PatcherCodes.TargetChangedSinceScan, "Displaced destination hash mismatch after replace; previous file preserved at " + prevBackupPath));
+         }
+         keepPrevBackup = false;
+        }
        } else {
         VerifyNoReparseInPath(canonical, allowMissingTail: true);
         File.Move(tempPath, canonical, overwrite: true);
+        replaceCompleted = true;
        }
        break;
+      } catch (PatcherException ex) {
+       if (replaceCompleted || (prevBackupPath != null && File.Exists(prevBackupPath))) {
+        throw MarkPostReplace(ex);
+       }
+       throw;
       } catch (IOException ex) when ((ex.HResult & 0xffff) == ERROR_DISK_FULL || (ex.HResult & 0xffff) == ERROR_HANDLE_DISK_FULL) {
+       if (replaceCompleted || (prevBackupPath != null && File.Exists(prevBackupPath))) {
+        throw MarkPostReplace(new PatcherException(PatcherCodes.InsufficientSpace, L.T("Недостаточно места на диске для записи файла."), ex));
+       }
        throw new PatcherException(PatcherCodes.InsufficientSpace, L.T("Недостаточно места на диске для записи файла."), ex);
       } catch (IOException ex) when ((ex.HResult & 0xffff) == ERROR_SHARING_VIOLATION || (ex.HResult & 0xffff) == ERROR_LOCK_VIOLATION || (ex.HResult & 0xffff) == 1175 || (ex.HResult & 0xffff) == 1176) {
+       if (replaceCompleted || (prevBackupPath != null && File.Exists(prevBackupPath))) {
+        throw MarkPostReplace(new PatcherException(PatcherCodes.PostWriteVerifyFailed, "Replace outcome uncertain; previous file preserved at " + prevBackupPath, ex));
+       }
        if (replaceAttempt >= 2) {
         throw new PatcherException(PatcherCodes.TargetInUse, "Target file became locked before atomic replace: " + canonical, ex);
        }
@@ -897,6 +1006,9 @@ namespace AGDNS {
     } finally {
      if (wasReadOnly && File.Exists(canonical)) {
       try { File.SetAttributes(canonical, File.GetAttributes(canonical) | FileAttributes.ReadOnly); } catch { }
+     }
+     if (!keepPrevBackup && prevBackupPath != null && File.Exists(prevBackupPath)) {
+      try { File.Delete(prevBackupPath); } catch { }
      }
     }
    } finally {
@@ -934,6 +1046,313 @@ namespace AGDNS {
   string FileSha256,
   long Generation
  );
+
+ internal readonly record struct ResolvedPatcherPaths(
+  bool IsFixtureMode,
+  bool IsIsolatedMode,
+  bool IncludeHostPaths,
+  bool AllowElevation,
+  string FixtureRoot,
+  string VaultRoot,
+  string PendingRoot,
+  string ReceiptRoot,
+  string CallerUserProfileOverride
+ );
+
+ // Centralized path validation and isolation boundary for fixture / non-host patcher runs (G01).
+ internal static class PatcherIsolation {
+#if TESTS
+  internal static string[] ForbiddenRootsOverrideForTests;
+#endif
+
+  internal static string[] GetForbiddenHostRoots() {
+#if TESTS
+   if (ForbiddenRootsOverrideForTests != null) return ForbiddenRootsOverrideForTests;
+#endif
+   var roots = new List<string>();
+   void AddIfSet(string p) {
+    if (!string.IsNullOrWhiteSpace(p)) {
+     try { roots.Add(Path.GetFullPath(p).TrimEnd('\\')); } catch { }
+    }
+   }
+   string appData = "";
+   string localApp = "";
+   string safeLocal = "";
+   string progData = "";
+   string progFiles = "";
+   string progFilesX86 = "";
+   string userProfile = "";
+   try { appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData); } catch { }
+   try { localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData); } catch { }
+   try { safeLocal = AppPaths.SafeLocalAppData(); } catch { }
+   try { progData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData); } catch { }
+   try { progFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles); } catch { }
+   try { progFilesX86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86); } catch { }
+   try { userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile); } catch { }
+
+   // Never allow isolated/fixture runs into Roaming AppData (Electron caches), ProgramData, or Program Files.
+   AddIfSet(appData);
+   AddIfSet(progData);
+   AddIfSet(progFiles);
+   AddIfSet(progFilesX86);
+   // Block real AGDNS storage/vault/pending/beta-gate and standard user client roots while allowing %TEMP%.
+   foreach (string la in new[] { localApp, safeLocal }.Distinct(StringComparer.OrdinalIgnoreCase)) {
+    if (string.IsNullOrWhiteSpace(la)) continue;
+    AddIfSet(Path.Combine(la, AppIdentity.StorageName));
+    AddIfSet(Path.Combine(la, "Programs", "Antigravity"));
+    AddIfSet(Path.Combine(la, "Programs", "Antigravity IDE"));
+    AddIfSet(Path.Combine(la, "Programs", "agy"));
+    AddIfSet(Path.Combine(la, "Antigravity"));
+    AddIfSet(Path.Combine(la, "Antigravity IDE"));
+    AddIfSet(Path.Combine(la, "agy"));
+    AddIfSet(Path.Combine(la, "Microsoft", "WinGet", "Packages"));
+   }
+   if (!string.IsNullOrWhiteSpace(userProfile)) {
+    AddIfSet(Path.Combine(userProfile, ".gemini"));
+    AddIfSet(Path.Combine(userProfile, ".antigravity"));
+    AddIfSet(Path.Combine(userProfile, ".local"));
+    AddIfSet(Path.Combine(userProfile, "scoop"));
+   }
+   return roots.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+  }
+
+  internal static bool IsUncOrRelative(string raw) {
+   if (string.IsNullOrWhiteSpace(raw)) return true;
+   string clean = raw.Trim().Trim('"', '\'');
+   return string.IsNullOrWhiteSpace(clean) ||
+          !Path.IsPathFullyQualified(clean) ||
+          clean.StartsWith(@"\\", StringComparison.Ordinal) ||
+          clean.StartsWith("//", StringComparison.Ordinal);
+  }
+
+  internal static bool IsPathWithin(string root, string candidate) {
+   if (string.IsNullOrWhiteSpace(root) || string.IsNullOrWhiteSpace(candidate)) return false;
+   try {
+    string r = Path.GetFullPath(root).TrimEnd('\\', '/');
+    string c = Path.GetFullPath(candidate).TrimEnd('\\', '/');
+    if (string.IsNullOrEmpty(r) || string.IsNullOrEmpty(c)) return false;
+    if (string.Equals(c, r, StringComparison.OrdinalIgnoreCase)) return true;
+    return c.StartsWith(r + "\\", StringComparison.OrdinalIgnoreCase);
+   } catch {
+    return false;
+   }
+  }
+
+  internal static bool ConflictsWithForbiddenHostRoot(string fullPath) {
+   foreach (string forbidden in GetForbiddenHostRoots()) {
+    if (string.IsNullOrWhiteSpace(forbidden)) continue;
+    if (IsPathWithin(forbidden, fullPath) || IsPathWithin(fullPath, forbidden)) return true;
+   }
+   return false;
+  }
+
+  static string NormalizeValidatedIsolatedPath(string raw, string label, bool allowMissingTail, string requiredRoot = null) {
+   if (IsUncOrRelative(raw)) {
+    throw new PatcherException(PatcherCodes.InvalidRule, label + " must be a local absolute path.");
+   }
+   string full;
+   try {
+    full = Path.GetFullPath(raw.Trim().Trim('"', '\''));
+   } catch (Exception ex) when (ex is ArgumentException || ex is NotSupportedException || ex is PathTooLongException) {
+    throw new PatcherException(PatcherCodes.InvalidRule, label + " is not a valid local path.", ex);
+   }
+   if (ConflictsWithForbiddenHostRoot(full)) {
+    throw new PatcherException(PatcherCodes.InvalidRule, label + " cannot target host AppData, ProgramData, or user client directories in isolated/fixture mode.");
+   }
+   if (!string.IsNullOrWhiteSpace(requiredRoot) && !IsPathWithin(requiredRoot, full)) {
+    throw new PatcherException(PatcherCodes.InvalidRule, label + " must stay inside FixtureRoot in fixture mode.");
+   }
+   PatcherNativeIo.VerifyNoReparseInPath(full, allowMissingTail: allowMissingTail);
+   return full;
+  }
+
+  internal static string ValidateIsolatedRoot(string raw, string label, bool allowMissingTail) =>
+   NormalizeValidatedIsolatedPath(raw, label, allowMissingTail);
+
+  internal static string ValidateTargetOverride(in ResolvedPatcherPaths paths, string rawOverride) {
+   if (string.IsNullOrWhiteSpace(rawOverride)) return null;
+   if (!paths.IsIsolatedMode) return rawOverride;
+   return NormalizeValidatedIsolatedPath(
+    rawOverride,
+    "TargetPathOverride",
+    allowMissingTail: true,
+    requiredRoot: paths.IsFixtureMode ? paths.FixtureRoot : null);
+  }
+
+  // Re-verifies a resolved target path AFTER launcher/directory/discovery resolution and BEFORE version read, scan, storage choice, or write.
+  internal static string ValidateResolvedTarget(in ResolvedPatcherPaths paths, string resolvedPath, bool allowMissingTail = false) {
+   if (string.IsNullOrWhiteSpace(resolvedPath)) {
+    throw new PatcherException(PatcherCodes.InvalidRule, "Resolved target path is empty.");
+   }
+   if (!paths.IsIsolatedMode) {
+    string hostFull;
+    try {
+     hostFull = Path.GetFullPath(resolvedPath.Trim().Trim('"', '\''));
+    } catch (Exception ex) when (ex is ArgumentException || ex is NotSupportedException || ex is PathTooLongException) {
+     throw new PatcherException(PatcherCodes.InvalidRule, "Resolved target path is invalid.", ex);
+    }
+    PatcherNativeIo.VerifyNoReparseInPath(hostFull, allowMissingTail: allowMissingTail);
+    return hostFull;
+   }
+   return NormalizeValidatedIsolatedPath(
+    resolvedPath,
+    "Resolved target",
+    allowMissingTail: allowMissingTail,
+    requiredRoot: paths.IsFixtureMode ? paths.FixtureRoot : null);
+  }
+
+  internal static ResolvedPatcherPaths Resolve(
+   string fixtureRoot,
+   string vaultRoot,
+   string pendingRoot,
+   string receiptRoot,
+   bool includeHostPaths,
+   bool allowElevation,
+   string targetPathForVault,
+   string callerUserProfileOverride,
+   bool allowMissingVaultForReadOnly = false
+  ) {
+   bool isFixture = !string.IsNullOrWhiteSpace(fixtureRoot);
+   bool isIsolated = isFixture || !includeHostPaths;
+   if (!isIsolated) {
+    string effVault = PatchJournal.ResolveEffectiveVaultRoot(vaultRoot, targetPathForVault, callerUserProfileOverride);
+    string effPending = string.IsNullOrWhiteSpace(pendingRoot) ? PatcherPendingLatch.DefaultPendingRoot : Path.GetFullPath(pendingRoot);
+    string effReceipt = string.IsNullOrWhiteSpace(receiptRoot) ? Path.Combine(effVault, "receipts") : Path.GetFullPath(receiptRoot);
+    return new ResolvedPatcherPaths(false, false, true, allowElevation, null, effVault, effPending, effReceipt, callerUserProfileOverride);
+   }
+
+   string effFixture = isFixture ? ValidateIsolatedRoot(fixtureRoot, "FixtureRoot", allowMissingTail: true) : null;
+   string effIsoVault = null;
+   if (!string.IsNullOrWhiteSpace(vaultRoot)) {
+    effIsoVault = ValidateIsolatedRoot(vaultRoot, "VaultRoot", allowMissingTail: true);
+   } else if (effFixture != null) {
+    effIsoVault = Path.Combine(effFixture, ".agdns-test", "vault");
+   } else if (!allowMissingVaultForReadOnly) {
+    throw new PatcherException(PatcherCodes.InvalidRule, "VaultRoot is required when IncludeHostPaths is false without FixtureRoot.");
+   }
+
+   string effIsoPending = !string.IsNullOrWhiteSpace(pendingRoot)
+    ? ValidateIsolatedRoot(pendingRoot, "PendingRoot", allowMissingTail: true)
+    : (effIsoVault != null ? Path.Combine(effIsoVault, "pending") : null);
+   string effIsoReceipt = !string.IsNullOrWhiteSpace(receiptRoot)
+    ? ValidateIsolatedRoot(receiptRoot, "ReceiptRoot", allowMissingTail: true)
+    : (effIsoVault != null ? Path.Combine(effIsoVault, "receipts") : null);
+
+   if (effIsoVault != null) PatcherNativeIo.VerifyNoReparseInPath(effIsoVault, allowMissingTail: true);
+   if (effIsoPending != null) PatcherNativeIo.VerifyNoReparseInPath(effIsoPending, allowMissingTail: true);
+   if (effIsoReceipt != null) PatcherNativeIo.VerifyNoReparseInPath(effIsoReceipt, allowMissingTail: true);
+   return new ResolvedPatcherPaths(isFixture, true, false, false, effFixture, effIsoVault, effIsoPending, effIsoReceipt, null);
+  }
+
+  internal static bool ContainsReparseDescendant(string directory) {
+   try {
+    foreach (var info in new DirectoryInfo(directory).EnumerateFileSystemInfos("*", SearchOption.AllDirectories)) {
+     if ((info.Attributes & FileAttributes.ReparsePoint) != 0) return true;
+    }
+   } catch {
+    return true;
+   }
+   return false;
+  }
+ }
+
+ internal enum PatchRestoreEligibility {
+  NoBackup,
+  MissingOrUnreadable,
+  AlreadyOriginal,
+  RestorePatched,
+  RestoreProvenPartial,
+  StaleExternalChange
+ }
+
+ // Shared restore authorization predicate used by Scanner, Executor, GUI, and CLI (G02).
+ internal static class PatcherRestorePolicy {
+  public static PatchRestoreEligibility Evaluate(
+   PatchJournalEntry entry,
+   string canonicalTargetPath,
+   string currentSha,
+   bool hasVerifiedBackup,
+   byte[] origBytes = null,
+   byte[] currentBytes = null,
+   PatchRule recordedRule = null
+  ) {
+   if (entry == null || string.IsNullOrWhiteSpace(entry.OrigHash) || string.IsNullOrWhiteSpace(entry.TargetPath)) {
+    return PatchRestoreEligibility.NoBackup;
+   }
+   string entryPath;
+   try { entryPath = Path.GetFullPath(entry.TargetPath); } catch { return PatchRestoreEligibility.StaleExternalChange; }
+   if (!string.Equals(entryPath, Path.GetFullPath(canonicalTargetPath), StringComparison.OrdinalIgnoreCase)) {
+    return PatchRestoreEligibility.StaleExternalChange;
+   }
+   bool isRestorablePhase = entry.Phase == "Patched" || entry.Phase == "Applying" || entry.Phase == "Restoring" || entry.Phase == "Failed";
+   bool isIdempotentRestored = entry.Phase == "Restored" &&
+    !string.IsNullOrWhiteSpace(currentSha) &&
+    string.Equals(currentSha, entry.OrigHash, StringComparison.OrdinalIgnoreCase);
+   if (!isRestorablePhase && !isIdempotentRestored) {
+    return PatchRestoreEligibility.NoBackup;
+   }
+   if (string.IsNullOrWhiteSpace(currentSha)) {
+    return PatchRestoreEligibility.MissingOrUnreadable;
+   }
+   if (!hasVerifiedBackup) {
+    return PatchRestoreEligibility.NoBackup;
+   }
+   if (string.Equals(currentSha, entry.OrigHash, StringComparison.OrdinalIgnoreCase)) {
+    return PatchRestoreEligibility.AlreadyOriginal;
+   }
+   if (!string.IsNullOrWhiteSpace(entry.PatchedHash) &&
+       string.Equals(currentSha, entry.PatchedHash, StringComparison.OrdinalIgnoreCase)) {
+    return PatchRestoreEligibility.RestorePatched;
+   }
+   if ((entry.Phase == "Applying" || entry.Phase == "Restoring" || entry.Phase == "Failed") &&
+       IsProvenPartialWrite(recordedRule, origBytes, currentBytes)) {
+    return PatchRestoreEligibility.RestoreProvenPartial;
+   }
+   return PatchRestoreEligibility.StaleExternalChange;
+  }
+
+  // Strictly proves that EVERY byte differing from origBytes belongs solely to a subset of exact
+  // replacement edits generated by recordedRule on origBytes. Zero foreign bytes are permitted.
+  public static bool IsProvenPartialWrite(PatchRule rule, byte[] origBytes, byte[] currentBytes) {
+   if (rule == null || rule.Kind != PatchKind.BinaryFixedLength ||
+       origBytes == null || currentBytes == null ||
+       origBytes.Length == 0 || origBytes.Length != currentBytes.Length) {
+    return false;
+   }
+   var eval = PatchRuleEvaluator.EvaluateBytesOnly(rule, origBytes, computePredictedBytes: false);
+   if (!eval.Compatible || eval.Edits.IsDefaultOrEmpty || eval.Edits.Length < 2) {
+    return false;
+   }
+   var edits = eval.Edits.OrderBy(e => e.Offset).ToArray();
+   int pos = 0;
+   int patchedCount = 0;
+   int unpatchedCount = 0;
+   foreach (var edit in edits) {
+    int len = edit.ReplacementBytes?.Length ?? 0;
+    if (len <= 0 || edit.OriginalBytes == null || edit.OriginalBytes.Length != len || edit.Offset < pos || edit.Offset + len > origBytes.Length) {
+     return false;
+    }
+    for (int i = pos; i < edit.Offset; i++) {
+     if (currentBytes[i] != origBytes[i]) return false;
+    }
+    bool matchesOrig = true;
+    bool matchesRepl = true;
+    for (int j = 0; j < len; j++) {
+     byte cur = currentBytes[edit.Offset + j];
+     if (cur != edit.OriginalBytes[j]) matchesOrig = false;
+     if (cur != edit.ReplacementBytes[j]) matchesRepl = false;
+    }
+    if (matchesRepl) patchedCount++;
+    else if (matchesOrig) unpatchedCount++;
+    else return false;
+    pos = edit.Offset + len;
+   }
+   for (int i = pos; i < origBytes.Length; i++) {
+    if (currentBytes[i] != origBytes[i]) return false;
+   }
+   return patchedCount > 0 && unpatchedCount > 0;
+  }
+ }
 
  public sealed class PatchJournal {
   const string SystemSid = "S-1-5-18";
@@ -979,10 +1398,9 @@ namespace AGDNS {
   }
 
   internal static string ResolveCallerUserVaultRoot(string callerUserProfileOverride, string fallbackUserVaultRoot) {
-   if (!string.IsNullOrWhiteSpace(callerUserProfileOverride)) {
+   if (PatchScanner.TryValidateCallerUserProfile(callerUserProfileOverride, out string validCaller)) {
     try {
-     string callerProfile = Path.GetFullPath(callerUserProfileOverride);
-     string candidate = Path.Combine(callerProfile, "AppData", "Local", AppIdentity.StorageName, "patcher");
+     string candidate = Path.Combine(validCaller, "AppData", "Local", AppIdentity.StorageName, "patcher");
      if (Directory.Exists(candidate)) {
       PatcherNativeIo.VerifyNoReparseInPath(candidate, allowMissingTail: false);
       return candidate;
@@ -1139,7 +1557,7 @@ namespace AGDNS {
    } catch (Exception ex) when (ex is JsonException || ex is DecoderFallbackException || ex is ArgumentException) {
     throw new PatcherException(PatcherCodes.VaultCasMismatch, "Patcher journal JSON is corrupted or unreadable.", ex);
    }
-   if (doc == null || doc.Schema != 1 || doc.Entries == null) {
+   if (doc == null || doc.Schema != 1 || doc.Entries == null || doc.Entries.Any(e => e == null)) {
     throw new PatcherException(PatcherCodes.VaultCasMismatch, "Patcher journal format or schema is invalid.");
    }
    return new PatchJournalSnapshot(doc, sha, doc.Generation);
@@ -1152,6 +1570,19 @@ namespace AGDNS {
    string full = Path.GetFullPath(targetPath);
    var doc = ReadSnapshotReadOnly().Document;
    return doc.Entries.FirstOrDefault(e => string.Equals(e.TargetPath, full, StringComparison.OrdinalIgnoreCase));
+  }
+
+  public PatchBackupState ClassifyBackupForEntry(PatchJournalEntry entry) {
+   if (entry == null || string.IsNullOrWhiteSpace(entry.OrigHash)) return PatchBackupState.NotNeeded;
+   string upper = entry.OrigHash.ToUpperInvariant();
+   if (!Sha256Regex.IsMatch(upper)) return PatchBackupState.Corrupted;
+   string path = BackupPathFor(upper);
+   if (!File.Exists(path)) {
+    return string.Equals(entry.Phase, "Restored", StringComparison.OrdinalIgnoreCase)
+     ? PatchBackupState.NotNeeded
+     : PatchBackupState.Missing;
+   }
+   return HasVerifiedBackup(upper) ? PatchBackupState.Valid : PatchBackupState.Corrupted;
   }
 
   public bool HasVerifiedBackup(string origHash) {
@@ -1313,25 +1744,47 @@ namespace AGDNS {
    DurableOperationIO.WriteChecked(fs, text, () => fs.Flush(true));
   }
 
-  public static void ClearForTarget(PatchTargetId targetId, string pendingRoot = null, string omitId = null) {
+  // Clears ONLY completed/terminal or previous-boot markers for targetId — never removes another active/unresolved operation's marker (G03).
+  public static void ClearForTarget(PatchTargetId targetId, string pendingRoot = null, string receiptRoot = null, string omitId = null) {
    string pRoot = string.IsNullOrWhiteSpace(pendingRoot) ? DefaultPendingRoot : Path.GetFullPath(pendingRoot);
+   string rRoot = string.IsNullOrWhiteSpace(receiptRoot) ? DefaultReceiptRoot : Path.GetFullPath(receiptRoot);
    if (!Directory.Exists(pRoot)) return;
+   var at = DateTimeOffset.UtcNow;
    try {
     PatcherNativeIo.VerifyNoReparseInPath(pRoot, allowMissingTail: false);
     foreach (string marker in Directory.GetFiles(pRoot, "patcher-pending-*.json")) {
      var m = MarkerName.Match(Path.GetFileName(marker));
      if (!m.Success) continue;
-     if (!string.IsNullOrEmpty(omitId) && string.Equals(m.Groups[1].Value, omitId, StringComparison.Ordinal)) continue;
+     string id = m.Groups[1].Value;
+     if (!string.IsNullOrEmpty(omitId) && string.Equals(id, omitId, StringComparison.Ordinal)) continue;
      try {
       PatcherNativeIo.VerifyNoReparseInPath(marker, allowMissingTail: false);
       using var doc = JsonDocument.Parse(File.ReadAllText(marker));
-      if (doc.RootElement.TryGetProperty("TargetId", out var tidEl) && tidEl.ValueKind == JsonValueKind.String &&
-          string.Equals(tidEl.GetString(), targetId.ToString(), StringComparison.OrdinalIgnoreCase)) {
-       Clear(m.Groups[1].Value, pRoot);
+      var root = doc.RootElement;
+      if (!root.TryGetProperty("TargetId", out var tidEl) || tidEl.ValueKind != JsonValueKind.String ||
+          !string.Equals(tidEl.GetString(), targetId.ToString(), StringComparison.OrdinalIgnoreCase)) {
+       continue;
       }
-     } catch { }
+      string action = root.TryGetProperty("Action", out var actEl) && actEl.ValueKind == JsonValueKind.String ? actEl.GetString() : null;
+      bool canClear = IsFromPreviousBoot(root, at);
+      if (!canClear && !string.IsNullOrWhiteSpace(action) && ValidAction(action)) {
+       string receipt = ReceiptPath(rRoot, id);
+       if (File.Exists(receipt)) {
+        PatcherNativeIo.VerifyNoReparseInPath(receipt, allowMissingTail: false);
+        using var rDoc = JsonDocument.Parse(File.ReadAllText(receipt));
+        canClear = IsTerminalReceipt(rDoc.RootElement, id, action);
+       }
+      }
+      if (canClear) Clear(id, pRoot);
+     } catch (Exception ex) {
+      // Safe: best-effort cleanup of completed/previous-boot markers; leave the marker intact (fail-closed) on error.
+      System.Diagnostics.Trace.TraceWarning("PatcherPendingLatch.ClearForTarget skipped marker: " + ex.GetType().Name);
+     }
     }
-   } catch { }
+   } catch (Exception ex) {
+    // Safe: if pending directory cannot be enumerated or fails reparse check, leave markers intact (fail-closed).
+    System.Diagnostics.Trace.TraceWarning("PatcherPendingLatch.ClearForTarget aborted: " + ex.GetType().Name);
+   }
   }
 
   static bool IsFromPreviousBoot(JsonElement root, DateTimeOffset now) => BootIdentity.IsFromPreviousBoot(root, now);
@@ -1339,8 +1792,14 @@ namespace AGDNS {
   public static void Clear(string id, string pendingRoot = null) {
    try {
     string path = MarkerPath(pendingRoot, id);
-    if (File.Exists(path)) File.Delete(path);
-   } catch { }
+    if (File.Exists(path)) {
+     PatcherNativeIo.VerifyNoReparseInPath(path, allowMissingTail: false);
+     File.Delete(path);
+    }
+   } catch (Exception ex) {
+    // Safe: a marker that cannot be deleted stays on disk (fail-closed against premature re-entry); record type only.
+    System.Diagnostics.Trace.TraceWarning("PatcherPendingLatch.Clear failed: " + ex.GetType().Name);
+   }
   }
 
   internal static bool IsTerminalReceipt(JsonElement root, string id, string action) =>
@@ -1348,7 +1807,8 @@ namespace AGDNS {
    root.TryGetProperty("OperationId", out var op) && op.ValueKind == JsonValueKind.String && op.GetString() == id &&
    root.TryGetProperty("Action", out var act) && act.ValueKind == JsonValueKind.String && act.GetString() == action &&
    root.TryGetProperty("Quiescent", out var quiet) && quiet.ValueKind == JsonValueKind.True &&
-   root.TryGetProperty("ExitCode", out var exit) && exit.ValueKind == JsonValueKind.Number && exit.TryGetInt32(out _);
+   root.TryGetProperty("ExitCode", out var exit) && exit.ValueKind == JsonValueKind.Number && exit.TryGetInt32(out _) &&
+   (!root.TryGetProperty("Status", out var st) || (st.ValueKind == JsonValueKind.String && !string.Equals(st.GetString(), "Started", StringComparison.OrdinalIgnoreCase)));
 
   public static LatchState Inspect(string pendingRoot = null, string receiptRoot = null, DateTimeOffset? now = null, string omitId = null, PatchTargetId? targetId = null) =>
    InspectCore(pendingRoot, receiptRoot, now, omitId, null, targetId);
@@ -1403,10 +1863,10 @@ namespace AGDNS {
     }
 
     string receipt = ReceiptPath(rRoot, id);
-    if (admittedReceipt?.OwnsApplyReceipt(id, action, pRoot, receipt) == true) continue;
+    if (admittedReceipt?.OwnsReceipt(id, action, pRoot, receipt, markerTarget) == true) continue;
     if (!File.Exists(receipt)) {
      if (string.Equals(id, omitId, StringComparison.Ordinal)) continue;
-     if (priorBoot) { Clear(id, pRoot); continue; }
+     if (priorBoot) continue; // Read-only Inspect never deletes markers (G03).
      if (at <= notAfter + StartGrace) busy = true;
      else unresolved = true;
      continue;
@@ -1420,7 +1880,7 @@ namespace AGDNS {
       text = sr.ReadToEnd();
      }
      using var doc = JsonDocument.Parse(text);
-     if (IsTerminalReceipt(doc.RootElement, id, action) || priorBoot) Clear(id, pRoot);
+     if (IsTerminalReceipt(doc.RootElement, id, action) || priorBoot) continue; // Read-only Inspect never deletes markers (G03).
      else unresolved = true;
     } catch (IOException ex) when ((ex.HResult & 0xffff) == 32 || (ex.HResult & 0xffff) == 33) {
      busy = true;
@@ -1438,21 +1898,27 @@ namespace AGDNS {
    internal string OperationId => id;
    readonly string action;
    readonly string pendingRoot;
+   readonly PatchTargetId? targetId;
+   internal PatchTargetId? TargetId => targetId;
    bool finished;
 
-   ReceiptSession(FileStream stream, string id, string action, string pendingRoot) {
+   ReceiptSession(FileStream stream, string id, string action, string pendingRoot, PatchTargetId? targetId) {
     this.stream = stream;
     this.id = id;
     this.action = action;
     this.pendingRoot = pendingRoot;
+    this.targetId = targetId;
    }
 
-   internal bool OwnsApplyReceipt(string markerId, string markerAction, string markerRoot, string receiptPath) =>
-    stream != null && !finished && action == "patcher-apply" && action == markerAction && id == markerId &&
+   internal bool OwnsReceipt(string markerId, string markerAction, string markerRoot, string receiptPath, string markerTarget = null) =>
+    stream != null && !finished && ValidAction(action) &&
+    string.Equals(action, markerAction, StringComparison.Ordinal) &&
+    string.Equals(id, markerId, StringComparison.Ordinal) &&
+    (!targetId.HasValue || (!string.IsNullOrWhiteSpace(markerTarget) && string.Equals(markerTarget, targetId.Value.ToString(), StringComparison.OrdinalIgnoreCase))) &&
     string.Equals(markerRoot, string.IsNullOrWhiteSpace(pendingRoot) ? DefaultPendingRoot : Path.GetFullPath(pendingRoot), StringComparison.OrdinalIgnoreCase) &&
     string.Equals(Path.GetFullPath(stream.Name), Path.GetFullPath(receiptPath), StringComparison.OrdinalIgnoreCase);
 
-   public static ReceiptSession Begin(string id, string action, PatchJournal journal, string pendingRoot = null) {
+   public static ReceiptSession Begin(string id, string action, PatchJournal journal, string pendingRoot = null, PatchTargetId? targetId = null) {
     if (!IdRegex.IsMatch(id ?? "") || !ValidAction(action)) {
      throw new ArgumentException("Invalid patcher operation id or action.");
     }
@@ -1468,12 +1934,20 @@ namespace AGDNS {
       StartedUtc = DateTimeOffset.UtcNow
      });
      DurableOperationIO.WriteChecked(fs, started, () => fs.Flush(true));
-     return new ReceiptSession(fs, id, action, pendingRoot);
+     return new ReceiptSession(fs, id, action, pendingRoot, targetId);
     } catch {
      fs.Dispose();
      throw;
     }
    }
+
+   internal void BindApprovedPlan(PatchApprovedPlan plan, string planSha256) {
+    approvedPlan = plan;
+    approvedPlanSha256 = planSha256;
+   }
+
+   PatchApprovedPlan approvedPlan;
+   string approvedPlanSha256;
 
    public string Finish(int exitCode, PatchOperationResult result) {
     if (stream == null || finished) throw new InvalidOperationException("Receipt session already closed.");
@@ -1482,6 +1956,8 @@ namespace AGDNS {
      Action = action,
      Quiescent = true,
      ExitCode = exitCode,
+     PlanSha256 = approvedPlanSha256,
+     ApprovedPlan = approvedPlan,
      Result = result
     };
     string text = JsonSerializer.Serialize(payload, PatcherJson.Options);
@@ -1494,6 +1970,7 @@ namespace AGDNS {
     stream.Dispose();
     stream = null;
     Clear(id, pendingRoot);
+    PatcherApprovedPlanStore.Delete(id, pendingRoot);
     return text;
    }
 
@@ -1502,6 +1979,256 @@ namespace AGDNS {
      stream.Dispose();
      stream = null;
     }
+   }
+  }
+ }
+
+ // F04 / G03: Trusted cross-process approved plan record binding an elevated/consented operation
+ // and EVERY copy to exact canonical path, SHA-256, version, rule, operationId, expiry, and owner SID.
+ internal sealed record PatchApprovedCopy(
+  string Path,
+  string Sha256,
+  string Version,
+  string RuleId,
+  bool IsPrimary
+ );
+
+ internal sealed record PatchApprovedPlan(
+  int Schema,
+  string OperationId,
+  string Action,
+  PatchTargetId TargetId,
+  string OwnerSid,
+  long NotAfterMs,
+  bool SyncAdditionalCopies,
+  string TargetPathOverride,
+  string CallerUserProfile,
+  PatchApprovedCopy[] Copies
+ );
+
+ internal static class PatcherApprovedPlanStore {
+  const int MaxPlanBytes = 65536;
+  const long MaxLifetimeMs = 10L * 60L * 1000L;
+  const string SystemSid = "S-1-5-18";
+  const string AdminsSid = "S-1-5-32-544";
+  static readonly Regex IdRegex = new Regex("^[a-f0-9]{32}$", RegexOptions.Compiled);
+  static readonly Regex Sha256Regex = new Regex("^[a-fA-F0-9]{64}$", RegexOptions.Compiled);
+
+  static bool ValidAction(string action) => action == "patcher-apply" || action == "patcher-restore";
+
+  internal static string PlanPath(string pendingRoot, string opId) {
+   string root = string.IsNullOrWhiteSpace(pendingRoot) ? PatcherPendingLatch.DefaultPendingRoot : Path.GetFullPath(pendingRoot);
+   return Path.Combine(root, "patcher-plan-" + opId + ".json");
+  }
+
+  internal static string CurrentOwnerSid() {
+   try {
+    using var id = WindowsIdentity.GetCurrent();
+    return id?.User?.Value;
+   } catch {
+    return null;
+   }
+  }
+
+  static bool IsValidSid(string sid) {
+   if (string.IsNullOrWhiteSpace(sid)) return false;
+   try {
+    _ = new SecurityIdentifier(sid.Trim());
+    return true;
+   } catch {
+    return false;
+   }
+  }
+
+  static string NormalizeOptPath(string p) {
+   if (string.IsNullOrWhiteSpace(p)) return "";
+   return Path.GetFullPath(p.Trim()).TrimEnd('\\');
+  }
+
+  static void ValidatePlanShape(PatchApprovedPlan plan) {
+   if (plan == null || plan.Schema != 1) {
+    throw new PatcherException(PatcherCodes.TargetChangedSinceScan, "Approved plan schema is invalid; fresh consent required.");
+   }
+   if (!IdRegex.IsMatch(plan.OperationId ?? "") || !ValidAction(plan.Action)) {
+    throw new PatcherException(PatcherCodes.TargetChangedSinceScan, "Approved plan operation identity or action is invalid.");
+   }
+   if (!IsValidSid(plan.OwnerSid)) {
+    throw new PatcherException(PatcherCodes.TargetChangedSinceScan, "Approved plan owner SID is invalid.");
+   }
+   if (plan.NotAfterMs <= 0) {
+    throw new PatcherException(PatcherCodes.TargetChangedSinceScan, "Approved plan expiry is invalid.");
+   }
+   if (plan.SyncAdditionalCopies && !string.IsNullOrWhiteSpace(plan.TargetPathOverride)) {
+    throw new PatcherException(PatcherCodes.TargetChangedSinceScan, "Approved plan cannot combine TargetPathOverride with SyncAdditionalCopies.");
+   }
+   if (!string.IsNullOrWhiteSpace(plan.CallerUserProfile) && !plan.SyncAdditionalCopies) {
+    throw new PatcherException(PatcherCodes.TargetChangedSinceScan, "Approved plan CallerUserProfile requires SyncAdditionalCopies.");
+   }
+   if (plan.Copies == null || plan.Copies.Length == 0) {
+    throw new PatcherException(PatcherCodes.TargetChangedSinceScan, "Approved plan copy list is empty; fresh consent required.");
+   }
+   var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+   foreach (var copy in plan.Copies) {
+    if (copy == null || PatcherIsolation.IsUncOrRelative(copy.Path)) {
+     throw new PatcherException(PatcherCodes.TargetChangedSinceScan, "Approved plan contains an invalid copy path.");
+    }
+    string canon = Path.GetFullPath(copy.Path);
+    if (!seen.Add(canon)) {
+     throw new PatcherException(PatcherCodes.TargetChangedSinceScan, "Approved plan contains duplicate copy path: " + canon);
+    }
+    if (string.IsNullOrWhiteSpace(copy.Sha256) || !Sha256Regex.IsMatch(copy.Sha256.Trim())) {
+     throw new PatcherException(PatcherCodes.TargetChangedSinceScan, "Approved plan copy SHA-256 is invalid.");
+    }
+    if (plan.Action == "patcher-apply" && string.IsNullOrWhiteSpace(copy.RuleId)) {
+     throw new PatcherException(PatcherCodes.TargetChangedSinceScan, "Approved apply plan copy is missing rule id.");
+    }
+   }
+   if (!string.IsNullOrWhiteSpace(plan.TargetPathOverride)) {
+    string overrideCanon = Path.GetFullPath(plan.TargetPathOverride);
+    if (plan.Copies.Length != 1 || !seen.Contains(overrideCanon)) {
+     throw new PatcherException(PatcherCodes.TargetChangedSinceScan, "Approved plan copies do not match explicit TargetPathOverride.");
+    }
+   }
+  }
+
+  internal static string Write(PatchApprovedPlan plan, string pendingRoot = null) {
+   ValidatePlanShape(plan);
+   string root = string.IsNullOrWhiteSpace(pendingRoot) ? PatcherPendingLatch.DefaultPendingRoot : Path.GetFullPath(pendingRoot);
+   PatcherNativeIo.VerifyNoReparseInPath(root, allowMissingTail: true);
+   Directory.CreateDirectory(root);
+   PatcherNativeIo.VerifyNoReparseInPath(root, allowMissingTail: false);
+
+   string path = PlanPath(root, plan.OperationId);
+   PatcherNativeIo.VerifyNoReparseInPath(path, allowMissingTail: true);
+
+   string json = JsonSerializer.Serialize(plan, PatcherJson.Options);
+   byte[] bytes = new UTF8Encoding(false).GetBytes(json);
+   if (bytes.Length > MaxPlanBytes) {
+    throw new PatcherException(PatcherCodes.TargetChangedSinceScan, "Approved plan exceeds maximum allowed size.");
+   }
+   string sha = PatcherNativeIo.Sha256Hex(bytes);
+   using var fs = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read, 4096, FileOptions.WriteThrough);
+   DurableOperationIO.WriteChecked(fs, json, () => fs.Flush(true));
+   return sha;
+  }
+
+  internal static PatchApprovedPlan LoadAndVerify(
+   string opId,
+   string action,
+   PatchTargetId targetId,
+   long notAfterMs,
+   string expectedPlanSha256,
+   string expectedOwnerSid,
+   bool syncAdditionalCopies,
+   string targetPathOverride,
+   string callerUserProfile,
+   string pendingRoot = null
+  ) {
+   if (!IdRegex.IsMatch(opId ?? "") || !ValidAction(action)) {
+    throw new PatcherException(PatcherCodes.TargetChangedSinceScan, L.T("Некорректный идентификатор или действие подтверждённого плана."));
+   }
+   if (string.IsNullOrWhiteSpace(expectedPlanSha256) || !Sha256Regex.IsMatch(expectedPlanSha256.Trim())) {
+    throw new PatcherException(PatcherCodes.TargetChangedSinceScan, L.T("Отсутствует или некорректен SHA-256 подтверждённого плана; требуется новое согласие."));
+   }
+   if (!IsValidSid(expectedOwnerSid)) {
+    throw new PatcherException(PatcherCodes.TargetChangedSinceScan, L.T("Отсутствует или некорректен владелец подтверждённого плана; требуется новое согласие."));
+   }
+   long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+   if (notAfterMs <= 0 || nowMs > notAfterMs) {
+    throw new PatcherException(PatcherCodes.ElevationExpired, L.T("Срок действия подтверждённого плана истёк; изменения не выполнялись."));
+   }
+   if (notAfterMs > nowMs + MaxLifetimeMs) {
+    throw new PatcherException(PatcherCodes.TargetChangedSinceScan, L.T("Срок действия подтверждённого плана выходит за допустимое окно."));
+   }
+
+   string root = string.IsNullOrWhiteSpace(pendingRoot) ? PatcherPendingLatch.DefaultPendingRoot : Path.GetFullPath(pendingRoot);
+   string path = PlanPath(root, opId);
+   if (!File.Exists(path)) {
+    throw new PatcherException(PatcherCodes.TargetChangedSinceScan, L.T("Файл подтверждённого плана отсутствует; требуется новое согласие."));
+   }
+   PatcherNativeIo.VerifyNoReparseInPath(path, allowMissingTail: false);
+
+   byte[] bytes;
+   try {
+    using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
+    PatcherNativeIo.AssertHandleNotReparse(fs.SafeFileHandle, path, expectDirectory: false);
+    if (fs.Length <= 0 || fs.Length > MaxPlanBytes) {
+     throw new PatcherException(PatcherCodes.TargetChangedSinceScan, L.T("Размер файла подтверждённого плана недопустим."));
+    }
+    bytes = new byte[fs.Length];
+    int offset = 0;
+    while (offset < bytes.Length) {
+     int read = fs.Read(bytes, offset, bytes.Length - offset);
+     if (read <= 0) break;
+     offset += read;
+    }
+    if (offset != bytes.Length) Array.Resize(ref bytes, offset);
+   } catch (PatcherException) {
+    throw;
+   } catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) {
+    throw new PatcherException(PatcherCodes.TargetChangedSinceScan, L.T("Не удалось безопасно прочитать файл подтверждённого плана."), ex);
+   }
+
+   string actualSha = PatcherNativeIo.Sha256Hex(bytes);
+   if (!string.Equals(actualSha, expectedPlanSha256.Trim(), StringComparison.OrdinalIgnoreCase)) {
+    throw new PatcherException(PatcherCodes.TargetChangedSinceScan, L.T("Контрольная сумма подтверждённого плана не совпала; изменения отменены."));
+   }
+
+   try {
+    var owner = new FileInfo(path).GetAccessControl().GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+    if (owner == null ||
+        (!string.Equals(owner.Value, expectedOwnerSid.Trim(), StringComparison.OrdinalIgnoreCase) &&
+         owner.Value != SystemSid && owner.Value != AdminsSid)) {
+     throw new PatcherException(PatcherCodes.VaultUntrustedAcl, L.T("Владелец файла подтверждённого плана не совпадает с инициатором операции."));
+    }
+   } catch (PatcherException) {
+    throw;
+   } catch (Exception ex) {
+    throw new PatcherException(PatcherCodes.VaultUntrustedAcl, L.T("Не удалось проверить владельца файла подтверждённого плана."), ex);
+   }
+
+   PatchApprovedPlan plan;
+   try {
+    string text = new UTF8Encoding(false, true).GetString(bytes);
+    plan = JsonSerializer.Deserialize<PatchApprovedPlan>(text, PatcherJson.Options);
+   } catch (Exception ex) when (ex is JsonException || ex is DecoderFallbackException || ex is ArgumentException) {
+    throw new PatcherException(PatcherCodes.TargetChangedSinceScan, L.T("Файл подтверждённого плана повреждён; требуется новое согласие."), ex);
+   }
+
+   ValidatePlanShape(plan);
+   if (!string.Equals(plan.OperationId, opId, StringComparison.Ordinal) ||
+       !string.Equals(plan.Action, action, StringComparison.Ordinal) ||
+       plan.TargetId != targetId ||
+       !string.Equals(plan.OwnerSid.Trim(), expectedOwnerSid.Trim(), StringComparison.OrdinalIgnoreCase) ||
+       plan.NotAfterMs != notAfterMs ||
+       plan.SyncAdditionalCopies != syncAdditionalCopies ||
+       !string.Equals(NormalizeOptPath(plan.TargetPathOverride), NormalizeOptPath(targetPathOverride), StringComparison.OrdinalIgnoreCase) ||
+       !string.Equals(NormalizeOptPath(plan.CallerUserProfile), NormalizeOptPath(callerUserProfile), StringComparison.OrdinalIgnoreCase)) {
+    throw new PatcherException(PatcherCodes.TargetChangedSinceScan, L.T("Параметры подтверждённого плана не совпадают с запросом операции; требуется новое согласие."));
+   }
+   return plan;
+  }
+
+  internal static Dictionary<string, (string Sha256, string Version, string RuleId)> ToExpectedCopyPlan(PatchApprovedPlan plan) {
+   var map = new Dictionary<string, (string, string, string)>(StringComparer.OrdinalIgnoreCase);
+   if (plan?.Copies == null) return map;
+   foreach (var copy in plan.Copies) {
+    map[Path.GetFullPath(copy.Path)] = (copy.Sha256.Trim(), copy.Version ?? "", copy.RuleId ?? "");
+   }
+   return map;
+  }
+
+  internal static void Delete(string opId, string pendingRoot = null) {
+   if (!IdRegex.IsMatch(opId ?? "")) return;
+   try {
+    string path = PlanPath(pendingRoot, opId);
+    if (File.Exists(path)) {
+     PatcherNativeIo.VerifyNoReparseInPath(path, allowMissingTail: false);
+     File.Delete(path);
+    }
+   } catch (Exception ex) {
+    // Safe: best-effort cleanup of consumed plan file; leave intact on error and record type only.
+    System.Diagnostics.Trace.TraceWarning("PatcherApprovedPlanStore.Delete failed: " + ex.GetType().Name);
    }
   }
  }
