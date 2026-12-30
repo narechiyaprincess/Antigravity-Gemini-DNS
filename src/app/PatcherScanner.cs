@@ -1112,7 +1112,7 @@ namespace AGDNS {
           !string.Equals(extraSha, entry.PatchedHash, StringComparison.OrdinalIgnoreCase)) {
        try { twinOrig = journal.ReadVerifiedBackup(entry.OrigHash); twinCur = PatcherNativeIo.ReadAllBytesSafe(full, out _); } catch { }
       }
-      var elig = PatcherRestorePolicy.Evaluate(entry, full, extraSha, hasBackup, twinOrig, twinCur, twinRule);
+      var elig = PatcherRestorePolicy.Evaluate(entry, full, extraSha, hasBackup, twinOrig, twinCur, twinRule, effVer);
       if (elig == PatchRestoreEligibility.StaleExternalChange) {
        copyStatus = new PatchCopyStatus(extraPath, PatchState.StaleAfterUpdate, effVer, CanApply: false, CanRestore: false, RequiresElevation: needsElevation, IsIdeHub: isIdeHub);
        return true;
@@ -1130,16 +1130,19 @@ namespace AGDNS {
     }
 
     if (entry != null && entry.Phase == "Patched") {
-     if (string.Equals(extraSha, entry.PatchedHash, StringComparison.OrdinalIgnoreCase)) {
+     bool twinVersionDrift = PatcherRestorePolicy.IsVersionMismatch(entry, effVer);
+     bool twinMatchesPatched = string.Equals(extraSha, entry.PatchedHash, StringComparison.OrdinalIgnoreCase);
+     if (twinMatchesPatched && !twinVersionDrift) {
       var twinRule = string.IsNullOrWhiteSpace(entry.RuleId) ? null : catalog.Find(entry.RuleId);
       var twinState = twinRule != null && twinRule.IsFallback ? PatchState.PartialPatched : PatchState.Patched;
       copyStatus = new PatchCopyStatus(extraPath, twinState, effVer, CanApply: false, CanRestore: hasBackup, RequiresElevation: needsElevation, IsIdeHub: isIdeHub);
       return true;
      }
      if (!string.Equals(extraSha, entry.OrigHash, StringComparison.OrdinalIgnoreCase)) {
+      bool versionOnlyDrift = twinMatchesPatched && twinVersionDrift;
       bool extPatched = primaryReuse.Evaluations.Any(e => e.IsAlreadyPatched);
       bool cleanUpd = primaryReuse.Evaluations.Any(e => e.Compatible && !e.IsAlreadyPatched && !e.IsPartial);
-      if (!extPatched && !cleanUpd) {
+      if (versionOnlyDrift || (!extPatched && !cleanUpd)) {
        copyStatus = new PatchCopyStatus(extraPath, PatchState.StaleAfterUpdate, effVer, CanApply: false, CanRestore: false, RequiresElevation: needsElevation, IsIdeHub: isIdeHub);
        return true;
       }
@@ -1584,7 +1587,7 @@ namespace AGDNS {
     currentSha, targetBytes.LongLength, effectiveVer, effectiveVerSource, targetArch,
     evaluations, anySigMatched, sigState, sigDetail, sigPublisher, sigHr
    );
-   var additionalCopies = inspectAdditionalCopies
+   var additionalCopies = inspectAdditionalCopies && !discovered.IsCustomPath
     ? InspectAdditionalCopies(targetId, discovered.AdditionalPaths, options, primaryReuse)
     : ImmutableArray<PatchCopyStatus>.Empty;
 
@@ -1609,7 +1612,7 @@ namespace AGDNS {
          !string.Equals(currentSha, entry.PatchedHash, StringComparison.OrdinalIgnoreCase)) {
       try { recOrig = journal.ReadVerifiedBackup(entry.OrigHash); } catch { }
      }
-     var elig = PatcherRestorePolicy.Evaluate(entry, canonTarget, currentSha, hasBackup, recOrig, targetBytes, recRule);
+     var elig = PatcherRestorePolicy.Evaluate(entry, canonTarget, currentSha, hasBackup, recOrig, targetBytes, recRule, effectiveVer);
      if (elig == PatchRestoreEligibility.StaleExternalChange) {
       string staleMsg = L.F("Файл изменился после прерванной операции (старое правило {0}, версия {1}). Оригинал прошлой сборки валиден в хранилище AGDNS (SHA-256 {2}); путь: {3}. Старый файл не подставляется в новую сборку.",
        entry.RuleId ?? "?", entry.Version ?? "?", entry.OrigHash, journal?.BackupPathFor(entry.OrigHash) ?? "");
@@ -1686,16 +1689,19 @@ namespace AGDNS {
    string staleJournalVersion = null;
    // Journal-recorded Patched state check (detects auto-update drift!).
    if (entry != null && entry.Phase == "Patched") {
-    if (!string.Equals(currentSha, entry.PatchedHash, StringComparison.OrdinalIgnoreCase)) {
+    bool versionDrift = PatcherRestorePolicy.IsVersionMismatch(entry, effectiveVer);
+    bool matchesPatchedHash = string.Equals(currentSha, entry.PatchedHash, StringComparison.OrdinalIgnoreCase);
+    if (!matchesPatchedHash || versionDrift) {
      if (!string.Equals(currentSha, entry.OrigHash, StringComparison.OrdinalIgnoreCase)) {
       staleVaultBackupSha = vaultBackupSha;
       staleJournalVersion = entry.Version;
       updatedSinceLastPatch = true;
       hasBackup = false;
       vaultBackupSha = null;
+      bool versionOnlyDrift = matchesPatchedHash && versionDrift;
       bool externallyPatchedNewBuild = evaluations.Any(e => e.IsAlreadyPatched);
       bool cleanUpdatedBuild = evaluations.Any(e => e.Compatible && !e.IsAlreadyPatched && !e.IsPartial);
-      if (!externallyPatchedNewBuild && !cleanUpdatedBuild) {
+      if (versionOnlyDrift || (!externallyPatchedNewBuild && !cleanUpdatedBuild)) {
        string staleMsg = AppendCliDiagnosticNotes(
         L.F("Файл изменился после установки патча (старое правило {0}, версия {1}). Оригинал прошлой сборки валиден в хранилище AGDNS (SHA-256 {2}); путь: {3}. Старый файл не подставляется в новую сборку. Скопируйте оригинал вручную из vault при необходимости или нажмите «Пересканировать сборку» для нового плана.",
          entry.RuleId ?? "?", entry.Version ?? "?", entry.OrigHash, journal.BackupPathFor(entry.OrigHash)),
@@ -2099,7 +2105,7 @@ namespace AGDNS {
   static bool TryResolveGlobbedLanguageServer(string baseDir, string rootDir, string boundaryRoot, out string resolvedPath, out string error) {
    resolvedPath = null;
    error = null;
-   foreach (string sub in new[] { @"resources\bin", @"resources\app\extensions\antigravity\bin", @"resources\app.asar.unpacked\bin", "" }) {
+   foreach (string sub in StandardLanguageServerRelDirs) {
     string dir = string.IsNullOrEmpty(sub) ? baseDir : Path.Combine(baseDir, sub);
     if (!IsSubPath(rootDir, dir) || (boundaryRoot != null && !IsSubPath(boundaryRoot, dir))) continue;
     try {
@@ -2446,7 +2452,36 @@ namespace AGDNS {
    _ => Array.Empty<string>()
   };
 
-  static readonly Regex AllowedLanguageServerExeRegex = new Regex(@"^language_server(?:_[a-z0-9_]+)?\.exe$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+  // Shared H40 relative install layout definitions reused by BetaTargetInspector and PatchScanner.
+  internal static readonly ImmutableArray<string> StandardInstallArtifactRelPaths = ImmutableArray.Create(
+   @"resources\bin\language_server.exe",
+   @"resources\bin\language_server_windows_x64.exe",
+   @"resources\app\extensions\antigravity\bin\language_server_windows_x64.exe",
+   @"resources\app.asar.unpacked\extensions\antigravity\bin\language_server_windows_x64.exe",
+   @"resources\app.asar.unpacked\bin\language_server.exe",
+   @"resources\app.asar.unpacked\bin\language_server_windows_x64.exe",
+   @"resources\app\out\main.js",
+   @"resources\app\main.js",
+   @"resources\app.asar.unpacked\out\main.js",
+   @"out\main.js",
+   @"resources\bin\agy.exe",
+   @"agy\bin\agy.exe",
+   @"agy\agy.exe",
+   @"bin\agy.exe",
+   "agy.exe",
+   @".gemini\bin\agy.exe",
+   @".antigravity\bin\agy.exe",
+   @".local\bin\agy.exe"
+  );
+
+  internal static readonly ImmutableArray<string> StandardLanguageServerRelDirs = ImmutableArray.Create(
+   @"resources\bin",
+   @"resources\app\extensions\antigravity\bin",
+   @"resources\app.asar.unpacked\bin",
+   ""
+  );
+
+  internal static readonly Regex AllowedLanguageServerExeRegex = new Regex(@"^language_server(?:_[a-z0-9_]+)?\.exe$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
   static bool IsAllowedFilename(PatchTargetId targetId, string fullPath) {
    string name = Path.GetFileName(fullPath);
@@ -2466,7 +2501,8 @@ namespace AGDNS {
    List<(string FilePath, string AllowRoot, string RegistryVersion)> candidates
   ) {
    if (string.IsNullOrWhiteSpace(baseDir) || !Directory.Exists(baseDir)) return;
-   foreach (string sub in new[] { @"resources\bin", @"resources\app\extensions\antigravity\bin", @"resources\app.asar.unpacked\bin" }) {
+   foreach (string sub in StandardLanguageServerRelDirs) {
+    if (sub.Length == 0) continue;
     string dir = Path.Combine(baseDir, sub);
     if (!IsSubPath(allowRoot, dir)) continue;
     try {
@@ -2702,8 +2738,17 @@ namespace AGDNS {
       candidates.Add((Path.Combine(agyProg, "agy.exe"), agyProg, null));
       candidates.Add((Path.Combine(agyProg, "bin", "agy.exe"), agyProg, null));
       AddRootWithSquirrelCandidates(targetId, Path.Combine(profLocal, "Programs", "Antigravity"), null, candidates);
+      AddRootWithSquirrelCandidates(targetId, Path.Combine(profLocal, "Antigravity"), null, candidates);
       AddRootWithSquirrelCandidates(targetId, Path.Combine(profLocal, "Programs", "Antigravity IDE"), null, candidates);
       AddRootWithSquirrelCandidates(targetId, Path.Combine(profLocal, "Antigravity IDE"), null, candidates);
+      AddRootWithSquirrelCandidates(targetId, Path.Combine(profLocal, "AntigravityIDE"), null, candidates);
+      if (Directory.Exists(profLocal)) {
+       try {
+        foreach (string sub in Directory.GetDirectories(profLocal, "Antigravity*")) {
+         AddRootWithSquirrelCandidates(targetId, sub, null, candidates);
+        }
+       } catch { }
+      }
      }
      string gemRoot = Path.Combine(prof, ".gemini");
      candidates.Add((Path.Combine(gemRoot, "bin", "agy.exe"), gemRoot, null));

@@ -7,7 +7,6 @@ using System.Linq;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
-using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -24,12 +23,13 @@ namespace AGDNS {
  internal sealed record BetaPortBlocker(string Slot, int Port, string Protocol, BetaBindCause Cause, string Owner, string Hint);
 
  internal static class BetaPortDiagnostics {
+  // Locale-independent: every range row starts with two integer port tokens.
+  static readonly Regex ExcludedRangeRx = new Regex(@"^\s*(\d{1,5})\s+(\d{1,5})\b", RegexOptions.Multiline, TimeSpan.FromSeconds(1));
+
   public static (int Low, int High)[] ParseExcludedRanges(string netshOutput) {
    var list = new List<(int, int)>();
    if (string.IsNullOrWhiteSpace(netshOutput)) return list.ToArray();
-   // Locale-independent: every range row starts with two integer port tokens.
-   var rx = new Regex(@"^\s*(\d{1,5})\s+(\d{1,5})\b", RegexOptions.Multiline);
-   foreach (Match m in rx.Matches(netshOutput)) {
+   foreach (Match m in ExcludedRangeRx.Matches(netshOutput)) {
     if (int.TryParse(m.Groups[1].Value, out int lo) && int.TryParse(m.Groups[2].Value, out int hi) &&
         lo >= 1 && hi >= lo && hi <= 65535) {
      list.Add((lo, hi));
@@ -79,30 +79,6 @@ namespace AGDNS {
      "Доступ к порту запрещён (10013/WSAEACCES): проверьте брандмауэр, антивирус или устаревшие фильтры WFP.",
     _ => string.IsNullOrEmpty(b.Hint) ? "Не удалось открыть локальный порт." : b.Hint
    };
-  }
-
-  public static string RunNetshExcluded(string proto) {
-   try {
-    using var p = Process.Start(new ProcessStartInfo {
-     FileName = "netsh.exe",
-     Arguments = "int ipv4 show excludedportrange protocol=" + (proto == "udp" ? "udp" : "tcp"),
-     RedirectStandardOutput = true,
-     RedirectStandardError = true,
-     UseShellExecute = false,
-     CreateNoWindow = true
-    });
-    if (p == null) return "";
-    var outTask = p.StandardOutput.ReadToEndAsync();
-    var errTask = p.StandardError.ReadToEndAsync();
-    if (!p.WaitForExit(4000)) {
-     try { p.Kill(entireProcessTree: true); } catch { }
-     try { p.WaitForExit(500); } catch { }
-     try { Task.WhenAll(outTask, errTask).Wait(500); } catch { }
-     return "";
-    }
-    try { Task.WhenAll(outTask, errTask).Wait(500); } catch { }
-    return outTask.IsCompletedSuccessfully ? outTask.Result : "";
-   } catch { return ""; }
   }
 
   // Attributes a set of local outbound source IPs to Physical vs VPN tunnel without disclosing adapter aliases or destination IPs.
@@ -211,16 +187,41 @@ namespace AGDNS {
   public const int MaxFileBytes = 64 * 1024;
   public const int MaxRingLines = 400;
   public string FilePath { get; }
-  public string LastWriteError { get; private set; }
+  string lastWriteError;
+  public string LastWriteError { get => Volatile.Read(ref lastWriteError); private set => Volatile.Write(ref lastWriteError, value); }
+  public bool DefaultCompactFile { get; set; } = true;
 
   public BetaCompactLog(string filePath = null) { FilePath = filePath; }
 
-  public void Append(string level, string message, bool compactFile = true) {
+  static string FitUtf8(string text, int maxBytes) {
+   if (string.IsNullOrEmpty(text) || maxBytes <= 0) return "";
+   if (Encoding.UTF8.GetByteCount(text) <= maxBytes) return text;
+   const string ellipsis = "\u2026";
+   int ellipsisBytes = Encoding.UTF8.GetByteCount(ellipsis);
+   int budget = maxBytes >= ellipsisBytes ? maxBytes - ellipsisBytes : maxBytes;
+   var sb = new System.Text.StringBuilder(text.Length);
+   int used = 0;
+   for (int i = 0; i < text.Length; i++) {
+    char c = text[i];
+    int chars = char.IsHighSurrogate(c) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]) ? 2 : 1;
+    int bytes = Encoding.UTF8.GetByteCount(text, i, chars);
+    if (used + bytes > budget) break;
+    sb.Append(text, i, chars);
+    used += bytes;
+    if (chars == 2) i++;
+   }
+   if (maxBytes >= ellipsisBytes && used + ellipsisBytes <= maxBytes) sb.Append(ellipsis);
+   return sb.ToString();
+  }
+
+  public void Append(string level, string message) => Append(level, message, DefaultCompactFile);
+
+  public void Append(string level, string message, bool compactFile) {
    string clean = BetaLogScrubber.Scrub(message ?? "");
    string formatted = DateTime.Now.ToString("HH:mm:ss") + " [" + (level ?? "INFO") + "] " + clean;
    var now = DateTime.UtcNow;
    lock (gate) {
-    if (string.Equals(clean, lastLine, StringComparison.Ordinal) && now - lastUtc <= TimeSpan.FromSeconds(30) && repeatCount < 50) {
+    if (compactFile && string.Equals(clean, lastLine, StringComparison.Ordinal) && now - lastUtc <= TimeSpan.FromSeconds(30) && repeatCount < 50) {
      repeatCount++;
      if (ring.Count > 0) ring[ring.Count - 1] = formatted + " (×" + (repeatCount + 1) + ")";
      return;
@@ -236,10 +237,38 @@ namespace AGDNS {
       PatcherNativeIo.VerifyNoReparseInPath(fullPath, allowMissingTail: true);
       string dir = Path.GetDirectoryName(fullPath);
       if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-      if (compactFile && File.Exists(fullPath) && new FileInfo(fullPath).Length > MaxFileBytes) {
-       File.WriteAllText(fullPath, formatted + Environment.NewLine, new UTF8Encoding(false));
+      string newline = Environment.NewLine;
+      int newlineBytes = Encoding.UTF8.GetByteCount(newline);
+      string compactRecord = FitUtf8(formatted, Math.Max(0, MaxFileBytes - newlineBytes)) + newline;
+      if (compactFile) {
+       int recBytes = Encoding.UTF8.GetByteCount(compactRecord);
+       long existing = File.Exists(fullPath) ? new FileInfo(fullPath).Length : 0;
+       if (existing + recBytes > MaxFileBytes) {
+        // Keep the newest tail lines that fit inside MaxFileBytes (preserving valid UTF-8).
+        var kept = new List<string>();
+        int used = recBytes;
+        if (File.Exists(fullPath) && existing <= MaxFileBytes * 4L) {
+         try {
+          var prevLines = File.ReadAllLines(fullPath, new UTF8Encoding(false, true));
+          for (int i = prevLines.Length - 1; i >= 0; i--) {
+           string cand = prevLines[i] + newline;
+           int cb = Encoding.UTF8.GetByteCount(cand);
+           if (used + cb > MaxFileBytes) break;
+           kept.Add(cand);
+           used += cb;
+          }
+          kept.Reverse();
+         } catch { }
+        }
+        var rolled = new StringBuilder(used);
+        foreach (var k in kept) rolled.Append(k);
+        rolled.Append(compactRecord);
+        BetaAtomicFile.WriteUtf8Atomic(fullPath, rolled.ToString(), withBom: false);
+       } else {
+        File.AppendAllText(fullPath, compactRecord, new UTF8Encoding(false));
+       }
       } else {
-       File.AppendAllText(fullPath, formatted + Environment.NewLine, new UTF8Encoding(false));
+       File.AppendAllText(fullPath, formatted + newline, new UTF8Encoding(false));
       }
       LastWriteError = null;
      } catch (Exception ex) {
@@ -275,6 +304,9 @@ namespace AGDNS {
 
   public int BoundPort { get; private set; }
   public BetaPortBlocker LastBlocker { get; private set; }
+#if TESTS
+  internal void SetBlockerForTest(BetaPortBlocker blocker) { LastBlocker = blocker; }
+#endif
   public int ActiveConnections => activeSockets.Count;
   public bool IsRunning {
    get {
@@ -320,7 +352,7 @@ namespace AGDNS {
       return true;
      } catch (Exception ex) {
       try { candidate?.Stop(); } catch { }
-      LastBlocker = BetaPortDiagnostics.Diagnose("proxy", port, "TCP", ex, explicitPort.HasValue ? null : BetaPortDiagnostics.RunNetshExcluded);
+      LastBlocker = BetaPortDiagnostics.Diagnose("proxy", port, "TCP", ex, null);
       if (LastBlocker.Cause == BetaBindCause.Denied) break; // security block applies to every port
      }
     }
@@ -419,18 +451,18 @@ namespace AGDNS {
        routeTable.RecordProbe(BetaRouteKind.Own, true, sw.Elapsed.TotalMilliseconds, DateTime.UtcNow);
        break;
       } catch { routeTable.Stumble(BetaRouteKind.Own, DateTime.UtcNow); }
-     } else if (kind == BetaRouteKind.Direct || kind == BetaRouteKind.Fallback) {
+     } else if (kind == BetaRouteKind.Direct) {
       var sw = Stopwatch.StartNew();
       try {
        var tcp = await DialDirectAsync(host, port, TimeSpan.FromSeconds(10), token).ConfigureAwait(false);
        remoteHolder = tcp;
        remoteStream = tcp.GetStream();
        remoteSocket = tcp.Client;
-       usedKind = kind;
+       usedKind = BetaRouteKind.Direct;
        if (tcp.Client.RemoteEndPoint is IPEndPoint ep) remoteIp = BetaDnsWire.NormalizeIp(ep.Address);
-       routeTable.RecordProbe(kind, true, sw.Elapsed.TotalMilliseconds, DateTime.UtcNow);
+       routeTable.RecordProbe(BetaRouteKind.Direct, true, sw.Elapsed.TotalMilliseconds, DateTime.UtcNow);
        break;
-      } catch { routeTable.Stumble(kind, DateTime.UtcNow); }
+      } catch { routeTable.Stumble(BetaRouteKind.Direct, DateTime.UtcNow); }
      }
     }
     if (remoteStream == null) {
@@ -575,6 +607,9 @@ namespace AGDNS {
   public int BoundPort { get; private set; }
   public IPAddress BoundAddress { get; private set; }
   public BetaPortBlocker LastBlocker { get; private set; }
+#if TESTS
+  internal void SetBlockerForTest(BetaPortBlocker blocker) { LastBlocker = blocker; }
+#endif
   public bool IsRunning {
    get {
     var u = udp;
@@ -630,7 +665,7 @@ namespace AGDNS {
      udp = null;
      BoundAddress = null;
      BoundPort = 0;
-     LastBlocker = BetaPortDiagnostics.Diagnose("dns", port, "UDP", ex, port == 53 ? BetaPortDiagnostics.RunNetshExcluded : null);
+     LastBlocker = BetaPortDiagnostics.Diagnose("dns", port, "UDP", ex, null);
      log?.Append("ERR", "Beta DNS relay failed to bind: " + LastBlocker.Hint);
      return false;
     }
@@ -731,6 +766,9 @@ namespace AGDNS {
   CancellationTokenSource cts;
   int opening;
   public BetaPortBlocker LastBlocker { get; private set; }
+#if TESTS
+  internal void SetBlockerForTest(BetaPortBlocker blocker) { LastBlocker = blocker; }
+#endif
   public int[] BoundPorts { get; private set; } = Array.Empty<int>();
   public bool IsRunning {
    get {
@@ -958,9 +996,12 @@ namespace AGDNS {
   BetaConnectProxy proxy;
   BetaDnsRelay dnsRelay;
   BetaLoopbackDoor door;
+  BetaPortBlocker upstreamBlocker;
   System.Threading.Timer watchTimer;
+  int watchGeneration;
   int watchBusy;
   volatile bool watchStopped;
+  volatile bool disposed;
   int watchThreadId;
   volatile AppSettings currentSettings;
   string lastDnsFingerprint;
@@ -970,8 +1011,14 @@ namespace AGDNS {
   DateTime lastBlamedRefusalUtc = DateTime.MinValue;
   DateTime lastEofDropUtc = DateTime.MinValue;
   DateTime lastTrafficFailureUtc = DateTime.MinValue; // F23: observed blame/drop evidence for gate snapshots
+  readonly HashSet<string> seenLogEventKeys = new HashSet<string>(StringComparer.Ordinal);
+  readonly Queue<string> seenLogEventOrder = new Queue<string>();
   public BetaLogSummary LastLogSummary { get; private set; } = new BetaLogSummary();
   public string[] LastBuildAlerts { get; private set; } = Array.Empty<string>();
+  public static readonly TimeSpan BuildAlertTtl = TimeSpan.FromMinutes(10);
+  const int MaxBuildAlerts = 64;
+  readonly Dictionary<string, DateTime> buildAlertTimes = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+  bool watcherEnabledLast;
   public event Action StateUpdated;
 
   public bool ProxyRunning => proxy?.IsRunning == true;
@@ -979,7 +1026,17 @@ namespace AGDNS {
   public bool DnsRelayRunning => dnsRelay?.IsRunning == true;
   public int DnsRelayPort => dnsRelay?.BoundPort ?? 0;
   public bool LoopbackDoorRunning => door?.IsRunning == true;
-  public BetaPortBlocker LastBlocker => proxy?.LastBlocker ?? dnsRelay?.LastBlocker ?? door?.LastBlocker;
+  public bool UpstreamBlocked => upstreamBlocker != null;
+  public BetaPortBlocker[] CurrentBlockers => CollectBlockers(proxy, dnsRelay, door, upstreamBlocker);
+  public BetaPortBlocker LastBlocker => CurrentBlockers.FirstOrDefault();
+#if TESTS
+  internal Func<BetaConnectProxy> ProxyForTest;
+  internal Func<BetaDnsRelay> DnsForTest;
+  internal Func<BetaLoopbackDoor> DoorForTest;
+  internal Func<BetaConnectProxy, bool> StartProxyForTest;
+  internal Func<BetaDnsRelay, bool> StartDnsForTest;
+  internal Func<BetaLoopbackDoor, bool> StartDoorForTest;
+#endif
 
   public BetaServiceController(string logPath = null, string gatePath = null) {
    Log = new BetaCompactLog(logPath);
@@ -988,8 +1045,23 @@ namespace AGDNS {
   }
 
   int lastPinGeneration = -1;
-  static string BuildRouteContextKey(AppSettings s) =>
-   "pin-" + BetaNetPin.PinInterfaceIndex + "|strict-" + (s?.BetaStrictSystemRouting == true) + "|up-" + (s?.BetaUpstreamProxyProtected ?? "").GetHashCode();
+  static string BuildRouteContextKey(AppSettings s) {
+   string raw = s?.BetaUpstreamProxyProtected ?? "";
+   string hash = raw.Length == 0 ? "none" : Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(raw))).Substring(0, 12);
+   return "pin-" + BetaNetPin.PinInterfaceIndex + "|strict-" + (s?.BetaStrictSystemRouting == true) + "|up-" + hash;
+  }
+
+  void ClearLogDiagnosticsState() {
+   LastLogSummary = new BetaLogSummary();
+   lastCreditedAnswerUtc = DateTime.MinValue;
+   lastBlamedRefusalUtc = DateTime.MinValue;
+   lastEofDropUtc = DateTime.MinValue;
+   lastTrafficFailureUtc = DateTime.MinValue;
+   lock (seenLogEventKeys) {
+    seenLogEventKeys.Clear();
+    seenLogEventOrder.Clear();
+   }
+  }
 
   void RefreshPinContext(AppSettings settings) {
    int gen = BetaNetPin.PinGeneration;
@@ -1002,22 +1074,47 @@ namespace AGDNS {
 
   public void Sync(AppSettings settings) {
    lock (lifecycleLock) {
+    if (disposed) return;
     if (settings == null || !settings.BetaFeaturesEnabled) {
+     Log.DefaultCompactFile = true;
      Routes.SetUsable(BetaRouteKind.Own, false);
+     upstreamBlocker = null;
+     ClearBuildAlerts();
+     ClearLogDiagnosticsState();
+     BuildWatcher.Reset();
+     watcherEnabledLast = false;
      StopAllUnlocked();
      return;
     }
+    if (!settings.BetaClientLogDiagnostics) {
+     ClearLogDiagnosticsState();
+    }
+    bool watcherNow = settings.BetaBuildWatcher;
+    if (!watcherNow || !watcherEnabledLast) {
+     ClearBuildAlerts();
+     BuildWatcher.Reset();
+    }
+    watcherEnabledLast = watcherNow;
     bool wasAnyRunning = ProxyRunning || DnsRelayRunning || LoopbackDoorRunning;
     currentSettings = settings;
+    Log.DefaultCompactFile = settings.BetaKeepLogsCompact;
     BetaNetPin.PinInterfaceIndex = settings.BetaStrictSystemRouting ? 0 : BetaNetPin.GetBestInterfaceForIpv4(IPAddress.Parse("8.8.8.8"));
     RefreshPinContext(settings);
     Routes.SetContext(BuildRouteContextKey(settings));
+    bool upstreamConfigured = !string.IsNullOrWhiteSpace(settings.BetaUpstreamProxyProtected);
     bool hasConfiguredUpstream = false;
-    if (!string.IsNullOrWhiteSpace(settings.BetaUpstreamProxyProtected)) {
+    BetaUpstreamProxy decodedUpstream = null;
+    if (upstreamConfigured) {
      string decCheck = BetaUpstreamProxy.Unprotect(settings.BetaUpstreamProxyProtected);
-     hasConfiguredUpstream = !string.IsNullOrWhiteSpace(decCheck) && BetaUpstreamProxy.TryParse(decCheck, out _, out _);
+     hasConfiguredUpstream = !string.IsNullOrWhiteSpace(decCheck) && BetaUpstreamProxy.TryParse(decCheck, out decodedUpstream, out _);
     }
+    // H02: fail closed — a non-empty unreadable/invalid upstream must NEVER silently route traffic directly.
+    bool upstreamDecodeFailed = upstreamConfigured && !hasConfiguredUpstream;
     Routes.SetUsable(BetaRouteKind.Own, hasConfiguredUpstream);
+    upstreamBlocker = (settings.BetaLocalProxy && upstreamDecodeFailed)
+     ? new BetaPortBlocker("proxy", 0, "TCP", BetaBindCause.Other, "UPSTREAM_UNREADABLE",
+        "Saved external proxy could not be read; proxy and port 443 are paused to avoid direct traffic.")
+     : null;
 
     string dnsFp = $"{settings.BetaCustomDnsPool}|{settings.BetaDnsProviderOrder}|{settings.BetaDisabledDnsProviders}|{settings.BetaDnsRotation}|{settings.BetaLoopbackDoor}|{settings.BetaStrictSystemRouting}";
     string proxyFp = $"{settings.BetaUpstreamProxyProtected}|{settings.BetaDirectBypassRules}|{settings.BetaStrictSystemRouting}";
@@ -1036,34 +1133,57 @@ namespace AGDNS {
     if (settings.BetaLocalDnsRelay) {
      if (!DnsRelayRunning) {
       // G09: zero implicit third-party UDP (1.1.1.1) reference queries; synthetic loopback IP only when door+proxy are actually running.
+#if TESTS
+      dnsRelay = DnsForTest != null ? DnsForTest() : new BetaDnsRelay(ResolverPool, () => BetaResolverPool.BuildPoolFromCatalog(currentSettings ?? settings),
+       () => Array.Empty<BetaResolverEntry>(),
+       () => (currentSettings ?? settings).BetaDnsRotation,
+       host => (LoopbackDoorRunning && ProxyRunning && ProxyPort > 0 && (currentSettings ?? settings).BetaLoopbackDoor) ? LoopbackIpFor(host) : null,
+       Log);
+      if (StartDnsForTest != null) StartDnsForTest(dnsRelay); else dnsRelay.Start(IPAddress.Parse("127.0.0.53"), 53);
+#else
       dnsRelay = new BetaDnsRelay(ResolverPool, () => BetaResolverPool.BuildPoolFromCatalog(currentSettings ?? settings),
        () => Array.Empty<BetaResolverEntry>(),
        () => (currentSettings ?? settings).BetaDnsRotation,
        host => (LoopbackDoorRunning && ProxyRunning && ProxyPort > 0 && (currentSettings ?? settings).BetaLoopbackDoor) ? LoopbackIpFor(host) : null,
        Log);
       dnsRelay.Start(IPAddress.Parse("127.0.0.53"), 53);
+#endif
      }
-    } else if (dnsRelay != null) { dnsRelay.Dispose(); dnsRelay = null; }
+    } else if (dnsRelay != null) {
+     ResolverPool.InvalidateAll();
+     dnsRelay.Dispose();
+     dnsRelay = null;
+    }
 
-    if (settings.BetaLocalProxy) {
+    if (settings.BetaLocalProxy && !upstreamDecodeFailed) {
      if (!ProxyRunning) {
       var bypass = BetaBypassMatcher.Parse(settings.BetaDirectBypassRules, out _);
-      BetaUpstreamProxy up = null;
-      string dec = BetaUpstreamProxy.Unprotect(settings.BetaUpstreamProxyProtected);
-      if (!string.IsNullOrWhiteSpace(dec)) BetaUpstreamProxy.TryParse(dec, out up, out _);
-      Routes.SetUsable(BetaRouteKind.Own, up != null);
-      proxy = new BetaConnectProxy(Routes, bypass, up, Log);
+      Routes.SetUsable(BetaRouteKind.Own, decodedUpstream != null);
+#if TESTS
+      proxy = ProxyForTest != null ? ProxyForTest() : new BetaConnectProxy(Routes, bypass, decodedUpstream, Log);
+      if (StartProxyForTest != null) StartProxyForTest(proxy); else proxy.Start();
+#else
+      proxy = new BetaConnectProxy(Routes, bypass, decodedUpstream, Log);
       proxy.Start();
+#endif
      }
     } else {
      if (door != null) { door.Dispose(); door = null; }
      if (proxy != null) { proxy.Dispose(); proxy = null; }
+     if (upstreamDecodeFailed && settings.BetaLocalProxy) {
+      Log.Append("ERR", "Upstream proxy could not be decrypted or parsed; local proxy and :443 stay stopped.", compactFile: settings.BetaKeepLogsCompact);
+     }
     }
 
     if (settings.BetaLoopbackDoor && ProxyRunning) {
      if (!LoopbackDoorRunning) {
+#if TESTS
+      door = DoorForTest != null ? DoorForTest() : new BetaLoopbackDoor(DefaultLoopbackHosts(), () => ProxyPort, Log);
+      if (StartDoorForTest != null) StartDoorForTest(door); else door.Start(443);
+#else
       door = new BetaLoopbackDoor(DefaultLoopbackHosts(), () => ProxyPort, Log);
       door.Start(443);
+#endif
      }
     } else if (door != null) { door.Dispose(); door = null; }
 
@@ -1083,8 +1203,76 @@ namespace AGDNS {
    }
   }
 
+  void ClearBuildAlerts() {
+   buildAlertTimes.Clear();
+   LastBuildAlerts = Array.Empty<string>();
+  }
+
+  void ExpireBuildAlerts(DateTime nowUtc) {
+   if (buildAlertTimes.Count == 0 && LastBuildAlerts.Length == 0) return;
+   bool removed = false;
+   foreach (var kv in buildAlertTimes.ToArray()) {
+    if (nowUtc - kv.Value > BuildAlertTtl) {
+     buildAlertTimes.Remove(kv.Key);
+     removed = true;
+    }
+   }
+   if (removed || buildAlertTimes.Count != LastBuildAlerts.Length) {
+    LastBuildAlerts = buildAlertTimes
+     .OrderByDescending(kv => kv.Value)
+     .Take(MaxBuildAlerts)
+     .Select(kv => kv.Key)
+     .ToArray();
+   }
+  }
+
+  bool RememberLogEvent(string key) {
+   if (string.IsNullOrEmpty(key)) return false;
+   lock (seenLogEventKeys) {
+    if (!seenLogEventKeys.Add(key)) return false;
+    seenLogEventOrder.Enqueue(key);
+    while (seenLogEventOrder.Count > 4096) seenLogEventKeys.Remove(seenLogEventOrder.Dequeue());
+    return true;
+   }
+  }
+
   internal void ProcessLogSummary(BetaLogSummary summary) {
    if (summary == null) return;
+   if (summary.Events != null && summary.Events.Count > 0) {
+    // H36: events carry their own source/session/host context; hostless EOF never borrows a host from another file.
+    var ordered = summary.Events.Where(e => e != null).OrderBy(e => e.Utc).ThenBy(e => e.Key ?? "", StringComparer.Ordinal).ToArray();
+    foreach (var ev in ordered) {
+     if (!RememberLogEvent(ev.Key)) continue;
+     if (string.IsNullOrWhiteSpace(ev.Host)) continue;
+     string host = ev.Host;
+     if (ev.Kind == "answer") {
+      if (ev.Utc > lastCreditedAnswerUtc) lastCreditedAnswerUtc = ev.Utc;
+      var ansTun = Routes.Attribute(host, ev.Utc);
+      if (ansTun != null) {
+       Routes.MarkAnswered(ansTun, ev.Utc);
+       Routes.Credit(ansTun.Kind, ev.Utc);
+       lastTrafficFailureUtc = DateTime.MinValue;
+       if (ansTun.TargetIp != null) DnsRoutes.RecordTrafficFeedback(host, ansTun.TargetIp, modelAnswered: true, ev.Utc);
+      }
+     } else if (ev.Kind == "refusal") {
+      if (ev.Utc > lastBlamedRefusalUtc) lastBlamedRefusalUtc = ev.Utc;
+      var refTun = Routes.Attribute(host, ev.Utc);
+      if (refTun != null) {
+       if (Routes.Blame(refTun.Kind, ev.Utc)) Routes.CutRefusedTunnel(refTun.Id);
+       lastTrafficFailureUtc = ev.Utc;
+       if (refTun.TargetIp != null) DnsRoutes.RecordTrafficFeedback(host, refTun.TargetIp, modelAnswered: false, ev.Utc);
+      }
+     } else if (ev.Kind == "stream_drop") {
+      if (ev.Utc > lastEofDropUtc) lastEofDropUtc = ev.Utc;
+      var dropTun = Routes.Attribute(host, ev.Utc);
+      if (dropTun != null) {
+       Routes.NoteEofDrop(dropTun.Kind, ev.Utc);
+       lastTrafficFailureUtc = ev.Utc;
+      }
+     }
+    }
+    return;
+   }
    if (summary.LastAnswerUtc.HasValue && summary.LastAnswerUtc.Value > lastCreditedAnswerUtc) {
     lastCreditedAnswerUtc = summary.LastAnswerUtc.Value;
     var ansTun = !string.IsNullOrEmpty(summary.LastAnsweredHost)
@@ -1111,67 +1299,98 @@ namespace AGDNS {
    }
    if (summary.LastStreamDropUtc.HasValue && summary.LastStreamDropUtc.Value > lastEofDropUtc &&
        summary.LastStreamDropUtc.Value > (summary.LastAnswerUtc ?? DateTime.MinValue)) {
+    // A legacy summary carries no EOF host of its own; never borrow an answer/refusal/first-target host.
     lastEofDropUtc = summary.LastStreamDropUtc.Value;
-    string dropHost = summary.LastAnsweredHost ?? summary.LastRefusalHost ?? ProfileCatalog.BuiltIn.Targets.FirstOrDefault();
-    var dropTun = string.IsNullOrEmpty(dropHost) ? null : Routes.Attribute(dropHost, summary.LastStreamDropUtc.Value);
-    if (dropTun != null) { Routes.NoteEofDrop(dropTun.Kind, summary.LastStreamDropUtc.Value); lastTrafficFailureUtc = summary.LastStreamDropUtc.Value; }
    }
   }
 
-  void StartWatchLoop() {
-   if (watchTimer != null && !watchStopped) return;
-   StopWatchLoop();
-   watchStopped = false;
-   watchTimer = new System.Threading.Timer(_ => {
-    if (watchStopped || Interlocked.Exchange(ref watchBusy, 1) != 0) return;
-    watchThreadId = Environment.CurrentManagedThreadId;
-    bool notify = false;
+  bool WatchCurrent(int generation) =>
+   !watchStopped && !disposed && generation == Volatile.Read(ref watchGeneration);
+
+  void WatchTick(int generation) {
+   if (!WatchCurrent(generation) || Interlocked.Exchange(ref watchBusy, 1) != 0) return;
+   watchThreadId = Environment.CurrentManagedThreadId;
+   bool notify = false;
+   try {
+    bool entered = false;
     try {
-     bool entered = false;
-     try {
-      if (watchStopped || !Monitor.TryEnter(lifecycleLock)) return;
-      entered = true;
-      var s = currentSettings;
-      if (watchStopped || s == null || !s.BetaFeaturesEnabled) return;
-      // Refresh interface pin periodically so VPN/network switches don't leave a stale interface index.
-      BetaNetPin.PinInterfaceIndex = s.BetaStrictSystemRouting ? 0 : BetaNetPin.GetBestInterfaceForIpv4(IPAddress.Parse("8.8.8.8"));
-      RefreshPinContext(s);
-      if (s.BetaClientLogDiagnostics) {
-       var paths = BetaLogAnalyzer.DiscoverClientLogs();
-       LastLogSummary = BetaLogAnalyzer.ScanFiles(paths, DateTime.UtcNow);
+     if (!WatchCurrent(generation) || !Monitor.TryEnter(lifecycleLock)) return;
+     entered = true;
+     var s = currentSettings;
+     if (!WatchCurrent(generation) || s == null || !s.BetaFeaturesEnabled) return;
+     // Refresh interface pin periodically so VPN/network switches don't leave a stale interface index.
+     BetaNetPin.PinInterfaceIndex = s.BetaStrictSystemRouting ? 0 : BetaNetPin.GetBestInterfaceForIpv4(IPAddress.Parse("8.8.8.8"));
+     RefreshPinContext(s);
+     if (!WatchCurrent(generation)) return;
+     if (s.BetaClientLogDiagnostics) {
+      var paths = BetaLogAnalyzer.DiscoverClientLogs();
+      var scanned = BetaLogAnalyzer.ScanFiles(paths, DateTime.UtcNow);
+      if (!WatchCurrent(generation) || currentSettings == null || !currentSettings.BetaFeaturesEnabled || !currentSettings.BetaClientLogDiagnostics) {
+       ClearLogDiagnosticsState();
+      } else {
+       LastLogSummary = scanned;
        ProcessLogSummary(LastLogSummary);
        if (LastLogSummary.LastRegionRefusalUtc.HasValue && LastLogSummary.LastRegionRefusalUtc.Value > (LastLogSummary.LastAnswerUtc ?? DateTime.MinValue) &&
            DateTime.UtcNow - LastLogSummary.LastRegionRefusalUtc.Value <= TimeSpan.FromMinutes(2)) {
         Log.Append("WARN", "Recent region refusal observed on " + (LastLogSummary.LastRefusalHost ?? "gate host"), compactFile: s.BetaKeepLogsCompact);
        }
       }
-      if (s.BetaBuildWatcher) {
-       var targets = BetaTargetInspector.DiscoverStandardInstalls(s.BetaManualInstalls);
-       var alerts = BuildWatcher.Poll(targets);
-       if (alerts.Length > 0) {
-        LastBuildAlerts = alerts;
-        Log.Append("INFO", "Client build changed (rescan recommended): " + string.Join(", ", alerts), compactFile: s.BetaKeepLogsCompact);
-       }
-      }
-      if (!watchStopped && (ProxyRunning || DnsRelayRunning) && !string.IsNullOrWhiteSpace(gatePath)) {
-       if (BetaGateSnapshot.TryWriteAtomic(gatePath, BuildSnapshot(), out string gateErr)) wroteGate = true;
-       else Log.Append("WARN", "beta-gate refresh failed: " + gateErr, compactFile: s.BetaKeepLogsCompact);
-      }
-      notify = !watchStopped;
-     } finally {
-      if (entered) Monitor.Exit(lifecycleLock);
+     } else {
+      ClearLogDiagnosticsState();
      }
-     if (notify && !watchStopped) StateUpdated?.Invoke();
-    } catch { }
-    finally {
-     watchThreadId = 0;
-     Volatile.Write(ref watchBusy, 0);
+     if (!WatchCurrent(generation)) return;
+     if (s.BetaBuildWatcher) {
+      watcherEnabledLast = true;
+      var nowBuild = DateTime.UtcNow;
+      ExpireBuildAlerts(nowBuild);
+      var targets = BetaTargetInspector.DiscoverStandardInstalls(s.BetaManualInstalls);
+      var alerts = BuildWatcher.Poll(targets);
+      if (alerts.Length > 0) {
+       foreach (string a in alerts) buildAlertTimes[a] = nowBuild;
+       if (buildAlertTimes.Count > MaxBuildAlerts) {
+        foreach (string stale in buildAlertTimes.OrderBy(kv => kv.Value).Take(buildAlertTimes.Count - MaxBuildAlerts).Select(kv => kv.Key).ToArray())
+         buildAlertTimes.Remove(stale);
+       }
+       LastBuildAlerts = buildAlertTimes.OrderByDescending(kv => kv.Value).Select(kv => kv.Key).ToArray();
+       Log.Append("INFO", "Client file changed (rescan recommended): " + string.Join(", ", alerts), compactFile: s.BetaKeepLogsCompact);
+      }
+     } else {
+      if (watcherEnabledLast || LastBuildAlerts.Length > 0) {
+       ClearBuildAlerts();
+       BuildWatcher.Reset();
+       watcherEnabledLast = false;
+      }
+     }
+     if (WatchCurrent(generation) && (ProxyRunning || DnsRelayRunning) && !string.IsNullOrWhiteSpace(gatePath)) {
+      if (BetaGateSnapshot.TryWriteAtomic(gatePath, BuildSnapshot(), out string gateErr)) wroteGate = true;
+      else Log.Append("WARN", "beta-gate refresh failed: " + gateErr, compactFile: s.BetaKeepLogsCompact);
+     }
+     notify = WatchCurrent(generation);
+    } finally {
+     if (entered) Monitor.Exit(lifecycleLock);
     }
-   }, null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(15));
+    if (notify && WatchCurrent(generation)) StateUpdated?.Invoke();
+   } catch { }
+   finally {
+    watchThreadId = 0;
+    Volatile.Write(ref watchBusy, 0);
+   }
+  }
+
+  void StartWatchLoop() {
+   if (disposed) return;
+   if (watchTimer != null && !watchStopped) return;
+   StopWatchLoop();
+   if (disposed) return;
+   watchStopped = false;
+   int gen = Interlocked.Increment(ref watchGeneration);
+   var timer = new System.Threading.Timer(_ => WatchTick(gen), null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(15));
+   watchTimer = timer;
   }
 
   void StopWatchLoop() {
    watchStopped = true;
+   Interlocked.Increment(ref watchGeneration);
    var t = Interlocked.Exchange(ref watchTimer, null);
    if (t != null) {
     if (Environment.CurrentManagedThreadId == watchThreadId) {
@@ -1212,8 +1431,9 @@ namespace AGDNS {
   static IPAddress LoopbackIpFor(string host) =>
    !string.IsNullOrWhiteSpace(host) && LoopbackIpByHost.TryGetValue(host, out var ip) ? ip : null;
 
-  static BetaPortBlocker[] CollectBlockers(BetaConnectProxy p, BetaDnsRelay d, BetaLoopbackDoor dr) {
+  static BetaPortBlocker[] CollectBlockers(BetaConnectProxy p, BetaDnsRelay d, BetaLoopbackDoor dr, BetaPortBlocker up = null) {
    var blockers = new List<BetaPortBlocker>();
+   if (up != null) blockers.Add(up);
    var pb = p?.LastBlocker; if (pb != null) blockers.Add(pb);
    var db = d?.LastBlocker; if (db != null) blockers.Add(db);
    var drb = dr?.LastBlocker; if (drb != null) blockers.Add(drb);
@@ -1237,7 +1457,7 @@ namespace AGDNS {
     VpnProduct = egress.Product,
     // F23: derived from observed traffic evidence, never assigned by hand in product paths.
     HasTrafficFailures = lastTrafficFailureUtc != DateTime.MinValue && nowUtc - lastTrafficFailureUtc <= TimeSpan.FromMinutes(10),
-    Blockers = CollectBlockers(p, d, dr),
+    Blockers = CollectBlockers(p, d, dr, upstreamBlocker),
     Routes = Routes.Snapshot(nowUtc)
    };
   }
@@ -1255,7 +1475,7 @@ namespace AGDNS {
     DnsRelayPort = 0,
     LoopbackDoorActive = false,
     EgressKind = "unknown",
-    Blockers = CollectBlockers(p, d, dr),
+    Blockers = CollectBlockers(p, d, dr, upstreamBlocker),
     Routes = Routes.Snapshot(nowUtc)
    };
   }
@@ -1267,11 +1487,17 @@ namespace AGDNS {
 
   void StopAllUnlocked() {
    StopWatchLoop();
+   ClearBuildAlerts();
+   ClearLogDiagnosticsState();
+   upstreamBlocker = null;
+   BuildWatcher.Reset();
+   watcherEnabledLast = false;
    bool keepCompact = currentSettings?.BetaKeepLogsCompact ?? true;
    bool hadActiveService = door != null || proxy != null || dnsRelay != null;
    try { door?.Dispose(); } catch { } door = null;
    try { proxy?.Dispose(); } catch { } proxy = null;
    try { dnsRelay?.Dispose(); } catch { } dnsRelay = null;
+   ResolverPool.InvalidateAll();
    lastDnsFingerprint = null;
    lastProxyFingerprint = null;
    currentSettings = null;
@@ -1285,9 +1511,20 @@ namespace AGDNS {
 
   public void Dispose() {
    lock (lifecycleLock) {
+    if (disposed) return;
+    disposed = true;
     StopAllUnlocked();
     ResolverPool.Dispose();
    }
   }
+#if TESTS
+  internal int ActiveWatchTimerCountForTest => Volatile.Read(ref watchTimer) != null && !watchStopped ? 1 : 0;
+  internal int WatchGenerationForTest => Volatile.Read(ref watchGeneration);
+  internal void InvokeWatchTickForTest(int generation) => WatchTick(generation);
+  internal void SetBuildAlertTimeForTest(DateTime utc) {
+   foreach (string key in buildAlertTimes.Keys.ToArray()) buildAlertTimes[key] = utc;
+  }
+  internal void ExpireBuildAlertsForTest(DateTime nowUtc) => ExpireBuildAlerts(nowUtc);
+#endif
  }
 }

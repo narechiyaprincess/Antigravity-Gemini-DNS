@@ -93,7 +93,7 @@ namespace AGDNS {
  internal static class Theme {
   public const int ContentInset=14,SectionGap=10,FieldHeight=36,SurfaceRadius=12;
   public const int RadiusSm=6,RadiusMd=8,RadiusCtrl=10;
-  public const float StatusPt=14.5f,PageTitlePt=11.5f,ActionPt=10f,RowTitlePt=9.5f,BodyPt=9f,LinkTitlePt=8.75f,SupportPt=8.5f,SecondaryPt=8.25f,MetaPt=8f,RowSubPt=7.5f,MicroPt=7.5f,BadgePt=7f;
+  public const float PageTitlePt=11.5f,ActionPt=10f,RowTitlePt=9.5f,BodyPt=9f,LinkTitlePt=8.75f,SupportPt=8.5f,SecondaryPt=8.25f,MetaPt=8f,RowSubPt=7.5f,MicroPt=7.5f,BadgePt=7f;
   public const int HoverMs=120,PressMs=80,ColorMs=160,StatusMs=180;
   public const int TooltipInitialDelayMs=850,TooltipReshowDelayMs=450;
   public static ToolTip CreateToolTip(int autoPopMs=8000)=>new ToolTip{InitialDelay=TooltipInitialDelayMs,ReshowDelay=TooltipReshowDelayMs,AutoPopDelay=autoPopMs};
@@ -334,7 +334,7 @@ namespace AGDNS {
     selectAll.Enabled=box.TextLength>0;
     if(!readOnly){
      if(menu.Items[0] is ToolStripMenuItem cutItem)cutItem.Enabled=hasSel;
-     if(menu.Items.Count>3&&menu.Items[2] is ToolStripMenuItem pasteItem)pasteItem.Enabled=Clipboard.ContainsText();
+     if(menu.Items.Count>3&&menu.Items[2] is ToolStripMenuItem pasteItem){bool canPaste=false;try{canPaste=Clipboard.ContainsText();}catch(System.Runtime.InteropServices.ExternalException){}pasteItem.Enabled=canPaste;}
      if(menu.Items.Count>4&&menu.Items[3] is ToolStripMenuItem delItem)delItem.Enabled=hasSel;
     }
    };

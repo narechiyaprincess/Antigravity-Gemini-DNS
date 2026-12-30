@@ -123,6 +123,9 @@ namespace AGDNS {
    if(isActive&&activeBridgeScope.HasFlag(BridgeScope.Google))await RefreshSavedBrowserStatusAsync();
   }
   readonly BetaAutoReserveRuntime autoReserveRuntime=new BetaAutoReserveRuntime();bool autoReserveRunning;
+#if TESTS
+  internal Func<bool,Task<SwitchOutcome>> AlternativeSearchForTest;
+#endif
   internal static string AutoReserveStatePath=>Path.Combine(AppSettings.UserDataDir,"auto-reserve-state.json");
   internal BetaAutoReserveRuntime AutoReserveRuntime=>autoReserveRuntime;
   internal void ConfigureAutoReserveStore(string path,DateTime? nowUtc=null)=>autoReserveRuntime.AttachStore(string.IsNullOrWhiteSpace(path)?null:new AutoReserveStateStore(path),nowUtc??DateTime.UtcNow);
@@ -154,7 +157,7 @@ namespace AGDNS {
   HealthReport offeredFailure;
   string offeredContext;
   async Task AutoReserveAsync(){
-   if(IsDisposed||busy||autoReserveRunning||autoReserveRuntime.Stopped)return;
+   if(IsDisposed||busy||autoReserveRunning||autoReserveRuntime.Stopped||autoReserveRuntime.StorageBlocked||settings.AutoFailover)return;
    if(assisted!=null&&(assisted.ManualOff||assisted.RecoveryPending)){if(assisted.ManualOff)autoReserveRuntime.Stop();return;}
    var from=Current?.Name;
    if(string.IsNullOrEmpty(from))return;
@@ -166,14 +169,25 @@ namespace AGDNS {
    autoReserveRunning=true;
    try{
     await OfferAlternativeAsync(Current,failure,true,lifeCts.Token);
-    if(!CanOfferFor(failure)||!AutoReserveEffective||Current?.Name!=from||capturedRev!=Volatile.Read(ref evidenceSerial)||IsHttpRefusalReport(failure))return;
+    if(!CanOfferFor(failure)||!AutoReserveEffective||autoReserveRuntime.Stopped||Current?.Name!=from||capturedRev!=Volatile.Read(ref evidenceSerial)||offeredContext!=HealthContext()||IsHttpRefusalReport(failure))return;
     var o=offer;
     if(o==null||offeredFailure!=failure)return;
-    // G07: never auto-switch to an experimental profile without explicit user consent.
+    // H08: offer mode wins a mid-search conflict; keep the offer visible but never consume an auto decision.
+    if(settings.AutoFailover){
+     history.Append("auto-reserve-deferred","AUTORESERVE_OFFER_MODE",false,o.ProfileId);
+     LogEvent(L.T("Автопереключение отложено: включён режим предложения"),"auto-reserve deferred: AutoFailover offer mode is enabled ("+o.ProfileId+")");
+     return;
+    }
+    // G07: never auto-switch to an unknown or experimental profile without explicit user consent.
     var targetProfile=profiles.FirstOrDefault(p=>string.Equals(p.SelectionId,o.ProfileId,StringComparison.OrdinalIgnoreCase)||string.Equals(p.Name,o.ProfileId,StringComparison.OrdinalIgnoreCase));
-    if(targetProfile!=null&&targetProfile.Experimental){
+    if(targetProfile==null||targetProfile.Experimental){
      history.Append("auto-reserve","AUTORESERVE_EXPERIMENTAL_REFUSED",false,o.ProfileId);
-     LogEvent(L.T("Автопереключение на экспериментальный профиль требует явного согласия"),"auto-reserve refused experimental target ("+o.ProfileId+")");
+     LogEvent(L.T("Автопереключение на экспериментальный профиль требует явного согласия"),"auto-reserve refused experimental/unknown target ("+o.ProfileId+")");
+     return;
+    }
+    // H32: verify live state BEFORE consuming a decision slot in the hourly budget.
+    if(IsDisposed||busy||!CanOfferFor(failure)||!AutoReserveEffective||autoReserveRuntime.Stopped||settings.AutoFailover||Current?.Name!=from||capturedRev!=Volatile.Read(ref evidenceSerial)||offeredContext!=HealthContext()||(assisted!=null&&(assisted.ManualOff||assisted.RecoveryPending))){
+     history.Append("auto-reserve-cancelled","AUTORESERVE_CONTEXT_CHANGED",false,o.ProfileId);
      return;
     }
     var evidence=failure.Kind==HealthKind.Drift&&failure.Code==HealthMonitor.ProviderDown&&!failure.Light
@@ -184,12 +198,6 @@ namespace AGDNS {
     if(code!=null){
      history.Append("auto-reserve",code,false,o.ProfileId);
      LogEvent(L.T("Автопереключение на резервный профиль отложено"),"auto-reserve "+code+" ("+o.ProfileId+")");
-     return;
-    }
-    // G07: re-verify state right before UAC.
-    if(IsDisposed||busy||!CanOfferFor(failure)||!AutoReserveEffective||autoReserveRuntime.Stopped||Current?.Name!=from||capturedRev!=Volatile.Read(ref evidenceSerial)||offeredContext!=HealthContext()||(assisted!=null&&(assisted.ManualOff||assisted.RecoveryPending))){
-     autoReserveRuntime.RecordSwitchResult(from,o.ProfileId,capturedRev,confirmed:false,cancelled:true,"AUTORESERVE_CONTEXT_CHANGED",DateTime.UtcNow);
-     history.Append("auto-reserve-cancelled","AUTORESERVE_CONTEXT_CHANGED",false,o.ProfileId);
      return;
     }
     history.Append("auto-reserve-decision","AUTORESERVE_DECISION",false,o.ProfileId);
@@ -285,11 +293,19 @@ namespace AGDNS {
    try{
     SwitchOutcome res;
     string poolContext=BenchmarkContext();
-    var preferred=ProviderPool.Usable(settings.Pool,DateTime.UtcNow,failed.Name,poolContext);
-    try{using(var live=new LiveTransport())res=await Task.Run(()=>ProviderSwitch.FindAsync(ProviderSwitch.Pool(ProfileCatalog.BuiltIn,settings.SavedAddrs,DateTime.UtcNow),failed.Name,live,new BenchOptions(),ct,preferred));}
+    try{
+#if TESTS
+     if(AlternativeSearchForTest!=null)res=await AlternativeSearchForTest(automatic);
+     else
+#endif
+     {
+      var preferred=ProviderPool.Usable(settings.Pool,DateTime.UtcNow,failed.Name,poolContext);
+      using(var live=new LiveTransport())res=await Task.Run(()=>ProviderSwitch.FindAsync(ProviderSwitch.Pool(ProfileCatalog.BuiltIn,settings.SavedAddrs,DateTime.UtcNow),failed.Name,live,new BenchOptions(),ct,preferred));
+     }
+    }
     catch(OperationCanceledException){return;}
     catch(Exception e){Log("Другого провайдера найти не удалось: "+e.Message);return;}
-    if(!CanOfferFor(failure)||ct.IsCancellationRequested||(automatic?!AutoReserveEffective:!settings.AutoFailover))return;
+    if(!CanOfferFor(failure)||ct.IsCancellationRequested||(automatic?(!AutoReserveEffective||autoReserveRuntime.Stopped):!settings.AutoFailover))return;
     ResetEvidenceContextCache();
     if(origin!=HealthContext()||res.Kind==SwitchKind.Cancelled||IsDisposed||capturedSerial!=opSerial||capturedEvidence!=Volatile.Read(ref evidenceSerial)||poolContext==null||poolContext!=BenchmarkContext()||assisted!=null&&(assisted.ManualOff||assisted.RecoveryPending))return;
     if(res.Kind==SwitchKind.Offer&&profiles.Any(x=>x.Name==res.Offer.ProfileId)){
@@ -321,7 +337,7 @@ namespace AGDNS {
    int prevIdx=profileSelect.SelectedIndex;string prevId=settings.Profile;
    string attemptFrom=o.FromId;long attemptRev=Volatile.Read(ref evidenceSerial);
    await ProviderSwitch.ApplyAsync(o,id=>true,async id=>{
-    if(fromAutoReserve&&(IsDisposed||busy||!AutoReserveEffective||autoReserveRuntime.Stopped||!CanOfferFor(offeredFailure)||offeredContext!=HealthContext()||(assisted!=null&&(assisted.ManualOff||assisted.RecoveryPending)))){
+    if(fromAutoReserve&&(IsDisposed||busy||!AutoReserveEffective||autoReserveRuntime.Stopped||settings.AutoFailover||!CanOfferFor(offeredFailure)||offeredContext!=HealthContext()||(assisted!=null&&(assisted.ManualOff||assisted.RecoveryPending)))){
      autoReserveRuntime.RecordSwitchResult(attemptFrom,id,attemptRev,confirmed:false,cancelled:true,"AUTORESERVE_CONTEXT_CHANGED",DateTime.UtcNow);
      history.Append("auto-reserve-cancelled","AUTORESERVE_CONTEXT_CHANGED",false,id);
      offer=null;UpdateButtons();return;
@@ -335,7 +351,7 @@ namespace AGDNS {
     Log("Переключение на «"+id+"»: начинаю обычное подключение.");
     await MutateCore("enable",false,false);
     if(IsDisposed)return;
-    if(isActive&&!recoveryNeeded&&DohTemplatePolicy.AreEqual(activeTemplate,profiles[i].Template)){
+    if(isActive&&!recoveryNeeded&&!partialBridge&&checksPassed&&DohTemplatePolicy.AreEqual(activeTemplate,profiles[i].Template)){
      SaveSettings();failover.Switched(DateTime.UtcNow);
      if(fromAutoReserve){
       autoReserveRuntime.RecordSwitchResult(attemptFrom,id,attemptRev,confirmed:true,cancelled:false,"AUTORESERVE_SWITCH_CONFIRMED",DateTime.UtcNow);

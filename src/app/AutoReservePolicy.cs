@@ -27,6 +27,9 @@ namespace AGDNS {
   public string FilePath { get; }
   public bool Blocked { get; private set; }
   public string BlockedCode { get; private set; }
+#if TESTS
+  internal Action<string, string> ReplaceFileForTest;
+#endif
 
   public AutoReserveStateStore(string filePath) {
    FilePath = filePath;
@@ -193,10 +196,21 @@ namespace AGDNS {
      fs.Write(bytes, 0, bytes.Length);
      fs.Flush(true);
     }
-    if (File.Exists(full)) {
-     File.Replace(tmp, full, destinationBackupFileName: null, ignoreMetadataErrors: true);
-    } else {
-     File.Move(tmp, full);
+    for (int attempt = 0; ; attempt++) {
+     try {
+      if (File.Exists(full)) {
+#if TESTS
+       if (ReplaceFileForTest != null) ReplaceFileForTest(tmp, full);
+       else
+#endif
+       File.Replace(tmp, full, destinationBackupFileName: null, ignoreMetadataErrors: true);
+      } else {
+       File.Move(tmp, full);
+      }
+      break;
+     } catch (Exception ex) when (attempt < 3 && (ex is IOException io && ((io.HResult & 0xffff) == 32 || (io.HResult & 0xffff) == 33))) {
+      System.Threading.Thread.Sleep(35 * (attempt + 1));
+     }
     }
     tmp = null;
     return true;

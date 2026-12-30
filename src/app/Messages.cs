@@ -161,6 +161,7 @@ namespace AGDNS {
     I("NRPT_READBACK_FAILED","Правила NRPT не подтверждены","После изменения правила Windows NRPT не подтвердились при обратной проверке.","Откройте «Подробнее» и нажмите «Диагностика».",ActionKind.Details),
     I("CUSTOM_PROFILE_NOT_FOUND","Профиль не найден","Свой DNS-профиль с таким именем или идентификатором не найден.","Проверьте список своих профилей в настройках.",ActionKind.None),
     // browser policy inject (1.2.4)
+    I("BROWSER_INJECT_NO_CHANGES","Изменений не требуется","Выбранные браузеры уже используют нужные настройки DNS; новые значения не записаны.","Проверьте DNS в браузере или перезапустите его, если настройки ещё не применились.",ActionKind.None),
     I("BROWSER_INJECT_APPLIED","Браузер настроен","Временная политика DNS применена; браузер использует мост Windows NRPT и откатится при отключении.","Если вкладка уже была открыта, обновите её через Ctrl+F5.",ActionKind.None),
     I("BROWSER_INJECT_RESTART_REQUIRED","Нужен перезапуск браузера","Политика DNS записана, но вступит в силу после перезапуска браузера.","Закройте и откройте браузер заново.",ActionKind.None),
     I("BROWSER_INJECT_CLOSE_REQUIRED","Закройте Opera","Opera сейчас запущена; закройте её для безопасной правки Local State или отключите DoH в настройках.","Закройте Opera и повторите, либо откройте opera://settings/?search=dns.",ActionKind.Retry),
@@ -175,7 +176,9 @@ namespace AGDNS {
 
   // Wording the window composes from a table entry; kept here so the text-fit test measures it as well.
   public static string SwitchOfferText(string from,string to)=>L.F("«{0}» не ответил, «{1}» работает. Мост не менялся.",from,to);
+#if TESTS
   public const string ProfileNotAppliedTitle="Профиль не применён";
+#endif
   public const string ProfileNotAppliedText="Новый профиль не применился, прежний вернуть не удалось. Мост отключён, записей программы нет.";
   public const string ProfileNotAppliedAction="Повторите или выберите другой профиль.";
   // With a wider scope (+ Gemini, all Google), a provider that has no address for the extra hosts fails like any provider without addresses; the way out is the scope selector.

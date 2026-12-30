@@ -172,7 +172,7 @@ function Get-DiagnosticBundleV1 {
             }
         })
     } catch { @() }
-    $knownDohHosts = @('dns.google','cloudflare-dns.com','chrome.cloudflare-dns.com','dns.quad9.net','dns9.quad9.net','dns10.quad9.net','dns11.quad9.net','dns.adguard-dns.com','unfiltered.adguard-dns.com','dns.nextdns.io','dns.controld.com','freedns.controld.com','dns.mullvad.net','base.dns.mullvad.net','doh.opendns.com','doh.cleanbrowsing.org','common.dot.dns.yandex.net','safe.dot.dns.yandex.net','dns.sb','doh.libredns.gr','dns.comss.one','dns.dns-ai.ru','xbox-dns.ru','dns.geohide.ru')
+    $knownDohHosts = @('dns.google','cloudflare-dns.com','chrome.cloudflare-dns.com','dns.quad9.net','dns9.quad9.net','dns10.quad9.net','dns11.quad9.net','dns.adguard-dns.com','unfiltered.adguard-dns.com','dns.nextdns.io','dns.controld.com','freedns.controld.com','dns.mullvad.net','base.dns.mullvad.net','doh.opendns.com','doh.cleanbrowsing.org','common.dot.dns.yandex.net','safe.dot.dns.yandex.net','dns.sb','doh.libredns.gr','dns.comss.one','xbox-dns.ru','dns.geohide.ru')
     $dohSummary = try {
         @(Get-DnsClientDohServerAddress -ErrorAction Stop | ForEach-Object {
             $tmplHost = try { ([uri]$_.DohTemplate).Host.ToLowerInvariant() } catch { '<invalid>' }

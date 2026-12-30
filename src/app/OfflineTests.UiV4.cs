@@ -404,7 +404,7 @@ namespace AGDNS {
        "IMP-13 F-009/F-016: CodeTable EN translation complete for "+codeInfo.Code);
      }
      var cat=ProfileCatalog.BuiltIn;
-     Check(cat.Profiles.Length==11,"IMP-13 F-029: profiles.json retains 11 clean active catalog entries (CF Gateway P30, duplicate mirrors P18/P26/P28, and timed-out doh.dagami.ru-2053 P15 retired)");
+     Check(cat.Profiles.Length==12,"IMP-13 F-029: profiles.json retains 12 clean active catalog entries (added ru.magicdns.ru P31 reserve; CF Gateway P30, duplicate mirrors P18/P26/P28, and timed-out doh.dagami.ru-2053 P15 retired; P5/P14 purged)");
      foreach(var prof in cat.Profiles){
       string nEn=prof.NoteFor(true);
       Check(!string.IsNullOrWhiteSpace(nEn)&&!Cyr.IsMatch(nEn),
@@ -1527,14 +1527,27 @@ namespace AGDNS {
     try{
      foreach(bool en in new[]{false,true}){
       L.En=en;
-      // Finalized 1.2.5 release date must match the ReleaseNotesFormatter constants.
+      // Finalized 1.2.5.1 release date must match the ReleaseNotesFormatter constants.
       string relDate=AppChangelog.ReleaseDate;
-      Check(relDate==(en?"2026-12-25":"25.12.2026"),
-       "B1: 1.2.5 changelog shows release date (en="+en+", got='"+relDate+"')");
+      Check(relDate==(en?"2026-12-28":"28.12.2026"),
+       "B1: 1.2.5.1 changelog shows release date (en="+en+", got='"+relDate+"')");
       Check(!forbiddenRx.IsMatch(AppChangelog.CurrentSummary()),"U5/U6: AppChangelog.CurrentSummary contains no forbidden words (en="+en+")");
-      foreach(var blk in AppChangelog.CurrentBlocks()){
+      var h60Blocks=AppChangelog.CurrentBlocks();
+      foreach(var blk in h60Blocks){
        Check(!forbiddenRx.IsMatch(blk.Text),"U5/U6: AppChangelog block contains no forbidden words (en="+en+")");
       }
+      string h60Current=AppChangelog.CurrentSummary()+"\n"+string.Join("\n",h60Blocks.Take(4).Select(b=>b.Text));
+      Check(h60Blocks[0].Kind==ReleaseNoteBlockKind.Heading&&h60Blocks[0].Text==(en?"Version 1.2.5.1 — 2026-12-28":"Версия 1.2.5.1 — 28.12.2026"),
+       "H60: current changelog heading matches version 1.2.5.1 and date in RU/EN");
+      Check(h60Current.Contains(en?"5 primary + 7 reserve":"5 основных + 7 резервных",StringComparison.Ordinal)&&h60Current.Contains("P31",StringComparison.Ordinal)&&
+            h60Current.Contains("ru.magicdns.ru",StringComparison.Ordinal)&&h60Current.Contains("LIMITED_EVIDENCE",StringComparison.Ordinal),
+       "H60: changelog summary and current entry state 5+7, P31 and LIMITED_EVIDENCE in RU/EN");
+      Check(!h60Current.Contains("VERIFIED",StringComparison.Ordinal)&&!h60Current.Contains("all networks",StringComparison.OrdinalIgnoreCase)&&
+            !h60Current.Contains("всех сетей",StringComparison.OrdinalIgnoreCase)&&!h60Current.Contains("re-verified",StringComparison.OrdinalIgnoreCase),
+       "H60: changelog makes no VERIFIED or all-network availability promise");
+      foreach(string oldVersion in new[]{"1.2.5","1.2.4.2","1.2.4.1","1.2.4","1.2.3","1.2.2","1.2.1","1.2.0"})
+       Check(h60Blocks.Any(b=>b.Kind==ReleaseNoteBlockKind.Heading&&b.Text.Contains((en?"Version ":"Версия ")+oldVersion+" —",StringComparison.Ordinal)),
+        "H60: previous changelog history preserved for "+oldVersion+" en="+en);
       var available=new UpdateCheckResult{
        State=UpdateState.UpdateAvailable,
        CurrentVersion="1.2.4.2",
@@ -1679,10 +1692,10 @@ namespace AGDNS {
      var bt=form.BenchForTest;
      int primaryCount=ProfileCatalog.BuiltIn.Profiles.Count(p=>!p.Reserve);
      int reserveCount=ProfileCatalog.BuiltIn.Profiles.Count(p=>p.Reserve);
-     Check(primaryCount==5&&reserveCount==6,"DNS pool: 5 primary + 6 reserve profiles in catalog en="+en);
-     Check(!bt.ReserveExpanded&&bt.HasReserve&&bt.DisplayRows.Length==primaryCount&&bt.Rows.Count(r=>r.Reserve)==reserveCount,"BenchTable: reserve pool starts collapsed showing 5 primary rows with 6 reserve ready en="+en);
+     Check(primaryCount==5&&reserveCount==7,"DNS pool: 5 primary + 7 reserve profiles in catalog en="+en);
+     Check(!bt.ReserveExpanded&&bt.HasReserve&&bt.DisplayRows.Length==primaryCount&&bt.Rows.Count(r=>r.Reserve)==reserveCount,"BenchTable: reserve pool starts collapsed showing 5 primary rows with 7 reserve ready en="+en);
      bt.ReserveExpanded=true;Application.DoEvents();
-     Check(bt.ReserveExpanded&&bt.DisplayRows.Length==primaryCount+reserveCount,"BenchTable: reserve pool expands cleanly to all 11 profiles en="+en);
+     Check(bt.ReserveExpanded&&bt.DisplayRows.Length==primaryCount+reserveCount,"BenchTable: reserve pool expands cleanly to all 12 profiles en="+en);
      bt.ReserveExpanded=false;Application.DoEvents();
      Check(!bt.ReserveExpanded&&bt.DisplayRows.Length==primaryCount,"BenchTable: reserve pool collapses cleanly back to primary pool en="+en);
     }

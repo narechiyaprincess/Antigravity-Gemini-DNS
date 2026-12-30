@@ -279,7 +279,7 @@ namespace AGDNS {
   }
 
   void OfferPatchErrorDiagnostics(PatchTargetStatus st,PatchOperationResult res) {
-   if(IsDisposed||res==null||res.Success||res.ReasonCode==PatcherCodes.ElevationCancelled)return;
+   if(IsDisposed||st==null||res==null||res.Success||res.ReasonCode==PatcherCodes.ElevationCancelled)return;
    string shortReason=FriendlyPatchReason(res.ReasonCode);
    string detail=L.Swap(res.Message??"",L.En);
    string msg=st.DisplayName+" — "+shortReason+(string.IsNullOrWhiteSpace(detail)?"":("\n\n"+detail));
@@ -315,7 +315,7 @@ namespace AGDNS {
 
   static string ShortSha(string sha) => string.IsNullOrWhiteSpace(sha) ? "?" : (sha.Length > 12 ? sha.Substring(0, 12) : sha);
 
-  static Dictionary<string, (string Sha256, string Version, string RuleId)> BuildCopyPlanBinding(PatchTargetStatus st, PatchRuleSummary rule, bool isRestore, out string error, string explicitVaultRoot = null, string primaryRuleOverride = null, string callerUserProfile = null) {
+  static Dictionary<string, (string Sha256, string Version, string RuleId)> BuildCopyPlanBinding(PatchTargetStatus st, PatchRuleSummary rule, bool isRestore, out string error, string explicitVaultRoot = null, string primaryRuleOverride = null, string callerUserProfile = null, PatchScanOptions copyScanOpts = null) {
    error = null;
    var plan = new Dictionary<string, (string, string, string)>(StringComparer.OrdinalIgnoreCase);
    if (st == null) {
@@ -343,6 +343,28 @@ namespace AGDNS {
        rId = new PatchJournal(ev, enforceProtectedAcl: false).FindEntryReadOnly(cCanon)?.RuleId ?? "";
       } else {
        rId = applyRule;
+       if (!string.Equals(copy.Version ?? "", st.Version ?? "", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(rId)) {
+        var cOpts = new PatchScanOptions {
+         FixtureRoot = copyScanOpts?.FixtureRoot,
+         IncludeHostPaths = copyScanOpts?.IncludeHostPaths ?? true,
+         VaultRoot = copyScanOpts?.VaultRoot ?? explicitVaultRoot,
+         PendingRoot = copyScanOpts?.PendingRoot,
+         ReceiptRoot = copyScanOpts?.ReceiptRoot,
+         Catalog = copyScanOpts?.Catalog,
+         CallerUserProfileOverride = copyScanOpts?.CallerUserProfileOverride,
+         TargetPathOverride = cCanon,
+         CancellationToken = copyScanOpts?.CancellationToken ?? CancellationToken.None,
+         AllowScanCache = true
+        };
+        var cScan = PatchScanner.ScanTarget(st.TargetId, cOpts);
+        if (cScan != null && !cScan.AvailableRules.IsDefaultOrEmpty) {
+         bool primaryCompat = !string.IsNullOrWhiteSpace(rId) && cScan.AvailableRules.Any(sr => string.Equals(sr.RuleId, rId, StringComparison.Ordinal) && sr.Compatible);
+         if (!primaryCompat) {
+          var bestRule = cScan.AvailableRules.FirstOrDefault(sr => sr.Compatible);
+          if (bestRule != null) rId = bestRule.RuleId;
+         }
+        }
+       }
       }
       plan[cCanon] = (sha, copy.Version ?? "", rId);
      } catch (Exception ex) {
@@ -474,12 +496,19 @@ namespace AGDNS {
    };
   }
 
-  PatchExecutionOptions BuildPatchExecutionOptions(bool forMutation=false) {
+  PatchExecutionOptions BuildPatchExecutionOptions(bool forMutation=false,PatchTargetStatus mutationStatus=null,bool mutationIsRestore=false) {
    PatchScanOptions s=null;PatchExecutionOptions e=null;
    ConfigurePatchOptionsForTests(ref s,ref e);
    if(e!=null)return e;
    var ov=BuildSavedPatchPathOverrides();
-   if(!forMutation&&patchViewedCopies.Count>0){
+   bool allowViewed=!forMutation;
+   if(forMutation&&mutationStatus!=null&&patchViewedCopies.TryGetValue(mutationStatus.TargetId,out string viewedPath)&&
+      !string.IsNullOrWhiteSpace(viewedPath)&&string.Equals(mutationStatus.TargetPath,viewedPath,StringComparison.OrdinalIgnoreCase)){
+    bool syncingCopies=!mutationIsRestore&&mutationStatus.CanSyncCopies;
+    bool restoringCopiesOnly=mutationIsRestore&&!mutationStatus.CanRestore&&mutationStatus.HasRestorableAdditionalCopy;
+    if(!syncingCopies&&!restoringCopiesOnly)allowViewed=true;
+   }
+   if(allowViewed&&patchViewedCopies.Count>0){
     var merged=new Dictionary<PatchTargetId,string>(ov);
     foreach(var kv in patchViewedCopies){
      if(!string.IsNullOrWhiteSpace(kv.Value)&&!merged.ContainsKey(kv.Key))merged[kv.Key]=kv.Value;
@@ -683,7 +712,7 @@ namespace AGDNS {
   }
 
   void ShowPatchBrowseMenu() {
-   if(patchBusy||!windowSession.Interactive)return;
+   if(PatchBusyOrPreflight||!windowSession.Interactive)return;
    if(patchBrowseMenu==null){
     var menu=new ContextMenuStrip();
     Theme.StyleContextMenu(menu);
@@ -701,12 +730,12 @@ namespace AGDNS {
   }
 
   void ChoosePatchTargetFile() {
-   if(patchBusy||!windowSession.Interactive)return;
+   if(PatchBusyOrPreflight||!windowSession.Interactive)return;
    string targetFile=Path.GetFileName(PatchTargetCatalog.Get(patchTarget).RelativeBinaryHint);
    string filter=patchTarget switch{
-    PatchTargetId.Antigravity=>"Antigravity (language_server*.exe;Antigravity.exe)|language_server.exe;language_server_windows_x64.exe;Antigravity.exe;Antigravity IDE.exe|"+L.T("Все файлы")+" (*.*)|*.*",
+    PatchTargetId.Antigravity=>"Antigravity (language_server*.exe;Antigravity.exe)|language_server*.exe;Antigravity.exe;Antigravity IDE.exe|"+L.T("Все файлы")+" (*.*)|*.*",
     PatchTargetId.AntigravityIde=>"Antigravity IDE (main.js;Antigravity IDE.exe)|main.js;Antigravity IDE.exe;Antigravity.exe|"+L.T("Все файлы")+" (*.*)|*.*",
-    PatchTargetId.CliAgy=>"CLI (agy.exe;Antigravity.exe;Antigravity IDE.exe)|agy.exe;agy.cmd;Antigravity.exe;Antigravity IDE.exe|"+L.T("Все файлы")+" (*.*)|*.*",
+    PatchTargetId.CliAgy=>"CLI (agy.exe;agy.cmd;agy.bat;agy.ps1;Antigravity.exe)|agy.exe;agy.cmd;agy.bat;agy.ps1;Antigravity.exe;Antigravity IDE.exe|"+L.T("Все файлы")+" (*.*)|*.*",
     _=>targetFile+"|"+targetFile+"|"+L.T("Все файлы")+" (*.*)|*.*"
    };
    using var dlg=new OpenFileDialog{
@@ -726,7 +755,7 @@ namespace AGDNS {
   }
 
   void ChoosePatchTargetFolder() {
-   if(patchBusy||!windowSession.Interactive)return;
+   if(PatchBusyOrPreflight||!windowSession.Interactive)return;
    string targetLabel=PatchTargetCatalog.Get(patchTarget).DisplayName;
    using var dlg=new FolderBrowserDialog{
     Description=L.F("Выберите папку установки {0}",targetLabel),
@@ -743,27 +772,38 @@ namespace AGDNS {
    ApplyManualPatchTargetPath(dlg.SelectedPath);
   }
 
-  void ApplyManualPatchTargetPath(string rawSelection) {
-   if(!PatchScanner.ResolveUserTargetPath(patchTarget,rawSelection,out string resolved,out string err)){
-    patchSummaries[patchTarget]=PatchDetailContent.Notice(err,Theme.Amber,PatcherMessages.ServerLimitationNote);
+  async void ApplyManualPatchTargetPath(string rawSelection) {
+   if(PatchBusyOrPreflight||IsDisposed)return;
+   var target=patchTarget;
+   try{
+    if(!PatchScanner.ResolveUserTargetPath(target,rawSelection,out string resolved,out string err)){
+     patchSummaries[target]=PatchDetailContent.Notice(err,Theme.Amber,PatcherMessages.ServerLimitationNote);
+     RenderPatchTarget();
+     return;
+    }
+    patchSummaries.Remove(target);
+    bool isAuto=await Task.Run(()=>PatchScanner.IsAutoDiscoveredPath(target,resolved));
+    if(IsDisposed)return;
+    if(isAuto){
+     SetSavedPatchPath(target,"");
+     patchViewedCopies[target]=resolved;
+    }else{
+     patchViewedCopies.Remove(target);
+     SetSavedPatchPath(target,resolved);
+    }
+    string targetLabel=PatchTargetCatalog.Get(target).DisplayName;
+    LogEvent(L.F("Патч ({0}): выбран файл {1}",targetLabel,PatchExecutor.FormatCopyShortLabel(resolved)),"Patch custom target ("+target+"): "+resolved,"PATCH");
+    await ScanPatchTargetAsync(target,allowScanCache:false);
+   }catch(Exception ex){
+    if(IsDisposed)return;
+    patchSummaries[target]=PatchDetailContent.Notice(L.T("Ошибка сканирования: ")+ex.Message,Theme.Red,PatcherMessages.ServerLimitationNote);
+    LogEvent(L.T("Патч: ошибка проверки файлов"),"Patch manual target error ("+target+"): "+ex.Message,"ERR");
     RenderPatchTarget();
-    return;
    }
-   patchSummaries.Remove(patchTarget);
-   if(PatchScanner.IsAutoDiscoveredPath(patchTarget,resolved)){
-    SetSavedPatchPath(patchTarget,"");
-    patchViewedCopies[patchTarget]=resolved;
-   }else{
-    patchViewedCopies.Remove(patchTarget);
-    SetSavedPatchPath(patchTarget,resolved);
-   }
-   string targetLabel=PatchTargetCatalog.Get(patchTarget).DisplayName;
-   LogEvent(L.F("Патч ({0}): выбран файл {1}",targetLabel,PatchExecutor.FormatCopyShortLabel(resolved)),"Patch custom target ("+patchTarget+"): "+resolved,"PATCH");
-   _=ScanPatchTargetAsync(patchTarget,allowScanCache:false);
   }
 
   async Task ResetPatchTargetPathAsync() {
-   if(patchBusy||IsDisposed)return;
+   if(PatchBusyOrPreflight||IsDisposed)return;
    patchSummaries.Remove(patchTarget);
    patchViewedCopies.Remove(patchTarget);
    SetSavedPatchPath(patchTarget,"");
@@ -1121,12 +1161,19 @@ namespace AGDNS {
      foreach(string p in patchCopyPaths)patchCopySelect.Items.Add(CompactPatchPath(p,patchCopySelect.Font,200));
      patchCopySelect.SetSelectedSilently(hasPath?0:-1);
      patchCopySelect.Detail=i=>{
-      if(i==0)return (!string.IsNullOrWhiteSpace(st.Version)?("v"+st.Version):"",Theme.Muted);
-      if(i>0&&i<patchCopyPaths.Count&&!st.AdditionalCopies.IsDefaultOrEmpty){
+      if(i==0&&hasPath)return (!string.IsNullOrWhiteSpace(st.Version)?("v"+st.Version):"",Theme.Muted);
+      if(i>=0&&i<patchCopyPaths.Count&&!st.AdditionalCopies.IsDefaultOrEmpty){
        var ci=st.AdditionalCopies.FirstOrDefault(c=>string.Equals(c.Path,patchCopyPaths[i],StringComparison.OrdinalIgnoreCase));
        if(ci!=null){
         bool ciPatched=PatchTargetStatus.IsPatchedState(ci.State)||ci.State==PatchState.ExternalPatch;
-        string tag=ciPatched?(ci.State==PatchState.PartialPatched?L.T("частично"):(string.IsNullOrWhiteSpace(ci.Version)?"OK":"v"+ci.Version)):L.T("без патча");
+        string tag=ciPatched
+         ?(ci.State==PatchState.PartialPatched?L.T("частично"):(string.IsNullOrWhiteSpace(ci.Version)?"OK":"v"+ci.Version))
+         :ci.State switch{
+          PatchState.StaleAfterUpdate=>L.T("устарело"),
+          PatchState.IncompatibleVersion=>L.T("несовм."),
+          PatchState.RecoveryNeeded=>L.T("восст."),
+          _=>L.T("без патча")
+         };
         return (tag,ciPatched?Theme.Green:Theme.Amber);
        }
       }
@@ -1171,10 +1218,23 @@ namespace AGDNS {
   static string PlainIncompatibleReason(string reasonCode) {
    return (reasonCode??"").Trim() switch{
     PatcherCodes.UnknownVersion=>L.T("Версию файла определить не удалось — применение отключено. Проверьте версию приложения или обновите AGDNS."),
+    PatcherCodes.VersionMismatch=>L.T("Эта версия приложения не входит в поддерживаемый диапазон правила. Обновите AGDNS или выберите подходящую версию."),
+    PatcherCodes.NoVerifiedRuleForBuild=>L.T("Для этой сборки пока нет проверенного правила патча."),
     PatcherCodes.SymlinkOrReparseRejected=>L.T("Файл находится по небезопасной ссылке — патч отключён."),
     PatcherCodes.AmbiguousMatch=>L.T("Файл отличается от ожидаемой сборки — патч отключён для безопасности."),
     PatcherCodes.PartialPatchDetected=>L.T("Файл изменён частично — восстановите частичный патч или переустановите приложение."),
     PatcherCodes.TargetInUse=>L.T("Целевой файл используется запущенным процессом. Закройте приложение и повторите."),
+    PatcherCodes.ElevationRequired=>L.T("Для операции с этой папкой требуются права администратора (UAC)."),
+    PatcherCodes.InsufficientSpace=>L.T("Недостаточно свободного места на диске для безопасной резервной копии и записи файла."),
+    PatcherCodes.PatcherLockContention or PatcherCodes.PendingOperationInProgress=>L.T("Другая операция патчера ещё выполняется. Подождите и повторите."),
+    PatcherCodes.PendingOperationUnresolved=>L.T("Предыдущая операция патчера не завершилась чисто. Проверьте состояние и восстановите оригинал."),
+    PatcherCodes.VaultCasMismatch or PatcherCodes.VaultUntrustedAcl=>L.T("Хранилище резервных копий не прошло проверку целостности или прав доступа."),
+    PatcherCodes.WriteBlockedBySecurity=>L.T("Запись заблокирована защитой системы или антивирусом."),
+    PatcherCodes.NoBackupAvailable=>L.T("Нет проверенной резервной копии для восстановления."),
+    PatcherCodes.StaleAfterUpdate=>L.T("Файл изменился после патча — старая копия не подставляется. Пересканируйте сборку."),
+    PatcherCodes.TargetChangedSinceScan=>L.T("Файл изменился после проверки"),
+    PatcherCodes.PostWriteVerifyFailed=>L.T("Ошибка проверки файла после записи"),
+    PatcherCodes.InvalidRule=>L.T("Некорректное правило патча"),
     PatcherCodes.ReadFailed=>L.T("Не удалось прочитать файл (нет доступа или блокировка антивирусом). Проверьте права и нажмите «Проверить»."),
     _=>L.T("Эта версия пока не поддерживается. Дождитесь обновления AGDNS.")
    };
@@ -1277,15 +1337,6 @@ namespace AGDNS {
    if(bytes>=1024L*1024L)return (bytes/(1024.0*1024.0)).ToString("0.0",System.Globalization.CultureInfo.InvariantCulture)+(L.En?" MB":" МБ");
    if(bytes>=1024L)return (bytes/1024.0).ToString("0.0",System.Globalization.CultureInfo.InvariantCulture)+(L.En?" KB":" КБ");
    return bytes+" B";
-  }
-
-  static string FormatSiteSummary(ImmutableArray<PatchSiteDiagnostic> sites) {
-   if(sites.IsDefaultOrEmpty)return null;
-   int total=sites.Length;
-   int ok=sites.Count(s=>s.State==PatchSiteMatchState.Unpatched||s.State==PatchSiteMatchState.Patched);
-   var missing=sites.Where(s=>s.State==PatchSiteMatchState.Missing||s.State==PatchSiteMatchState.Ambiguous||s.State==PatchSiteMatchState.Mixed).Select(s=>s.SiteId).ToArray();
-   if(missing.Length==0)return L.F("{0}/{1} участков подтверждено",ok,total);
-   return L.F("{0}/{1} участков · изменено: {2}",ok,total,string.Join(", ",missing));
   }
 
   static string FormatSiteDiagnosticsForCopy(ImmutableArray<PatchSiteDiagnostic> sites) {
@@ -1426,8 +1477,10 @@ namespace AGDNS {
       string siteDetail=FormatSiteDiagnosticsForCopy(r.SiteDiagnostics);
       string copyRule=r.RuleId+" · "+(r.Compatible?"compatible":L.Swap(r.CompatibilityNote,L.En))+(string.IsNullOrEmpty(siteDetail)?"":" ["+siteDetail+"]");
       if(ReferenceEquals(r,preferredRule)){
-       string screenCompat=r.Compatible?L.T("поддерживается"):L.T("нет патча для этой версии");
-       Add(L.T("Совместимость"),screenCompat,r.Compatible?Theme.Green:Theme.Amber,mono:false,fullWidth:false,copyValue:copyRule);
+       string screenCompat=st.State==PatchState.StaleAfterUpdate
+        ?L.T("требуется повторная проверка (устарело)")
+        :(r.Compatible?L.T("поддерживается"):L.T("нет патча для этой версии"));
+       Add(L.T("Совместимость"),screenCompat,st.State==PatchState.StaleAfterUpdate?Theme.Amber:(r.Compatible?Theme.Green:Theme.Amber),mono:false,fullWidth:false,copyValue:copyRule);
       }else{
        AddCopyOnly(L.T("Правило"),copyRule);
       }
@@ -1706,13 +1759,14 @@ namespace AGDNS {
    patchPreflightActive=true;
    CancelPatchBackgroundScan();
    UpdatePatchButtons();
-   var baseExecOpts=BuildPatchExecutionOptions(forMutation:true);
+   var baseExecOpts=BuildPatchExecutionOptions(forMutation:true,mutationStatus:st,mutationIsRestore:false);
    string applyRuleId=(st.CanSyncCopies&&!string.IsNullOrWhiteSpace(st.ActiveRuleId))?st.ActiveRuleId:rule?.RuleId;
    Dictionary<string,(string Sha256,string Version,string RuleId)> copyPlan;
    string planErr;
+   var baseScanOpts=BuildPatchScanOptions(CancellationToken.None,allowScanCache:true);
    try{
     (copyPlan,planErr)=await Task.Run(()=>{
-     var p=BuildCopyPlanBinding(st,rule,false,out string e,baseExecOpts.VaultRoot,applyRuleId,baseExecOpts.CallerUserProfileOverride);
+     var p=BuildCopyPlanBinding(st,rule,false,out string e,baseExecOpts.VaultRoot,applyRuleId,baseExecOpts.CallerUserProfileOverride,baseScanOpts);
      return (p,e);
     });
    }catch(Exception ex){
@@ -1803,7 +1857,7 @@ namespace AGDNS {
    patchPreflightActive=true;
    CancelPatchBackgroundScan();
    UpdatePatchButtons();
-   var baseExecOptsR=BuildPatchExecutionOptions(forMutation:true);
+   var baseExecOptsR=BuildPatchExecutionOptions(forMutation:true,mutationStatus:st,mutationIsRestore:true);
    Dictionary<string,(string Sha256,string Version,string RuleId)> copyPlanR;
    string planErrR;
    try{

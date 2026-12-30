@@ -460,6 +460,106 @@ namespace AGDNS {
      }
     }
 
+    // H58: cancellation/compensation and partial Zapret rollback with destination CAS after preview.
+    {
+     string h58Root=Path.Combine(Path.GetTempPath(),"agdns-h58-"+Guid.NewGuid().ToString("N"));
+     byte[] h58Orig=new byte[]{0xEF,0xBB,0xBF}.Concat(System.Text.Encoding.UTF8.GetBytes("orig-bom.example\r\n")).ToArray();
+     try{
+      // A) Foreign file change after apply plan/WAL preview refuses via preimage CAS; sibling compensation keeps foreign data intact.
+      {
+       string d=Path.Combine(h58Root,"apply-toctou");string lists=Path.Combine(d,"lists");
+       string u=Path.Combine(d,"user-backup.json");string hosts=Path.Combine(lists,"list-exclude-user.txt");string ips=Path.Combine(lists,"ipset-exclude-user.txt");
+       Directory.CreateDirectory(lists);File.WriteAllBytes(hosts,h58Orig);
+       var bk=new UserConflictBackup();
+       ConflictResolver.ZapretWalFaultHook=stage=>{if(stage=="after-wal-prepare")File.WriteAllText(ips,"foreign-after-preview.example\r\n");};
+       var res=ConflictResolver.ApplyZapretExclusionsTransactional(d,new[]{"9.9.9.9"},"https://dns.google/dns-query",new[]{"daily-cloudcode-pa.googleapis.com"},bk,"RestoreOnDisconnect",u);
+       ConflictResolver.ZapretWalFaultHook=null;
+       Check(!res.Ok&&res.Code=="ZAPRET_EXCLUSION_FAILED"&&res.Compensated&&!res.RecoverablePartial&&res.AppliedCount==0&&
+             File.ReadAllBytes(hosts).SequenceEqual(h58Orig)&&File.ReadAllText(ips)=="foreign-after-preview.example\r\n"&&
+             !ConflictResolver.HasUserBackup(u)&&bk.ZapretTransaction==null&&bk.ZapretFiles.Count==0,
+        "H58: foreign change after preview refused by preimage CAS; sibling apply compensated, foreign content untouched, no unfinished backup");
+      }
+
+      // B) Foreign edit during compensation after first file confirmed: destination CAS refuses overwrite, confirmed backup and Partial txn stay separated.
+      {
+       string d=Path.Combine(h58Root,"compensate-cas");string lists=Path.Combine(d,"lists");
+       string u=Path.Combine(d,"user-backup.json");string hosts=Path.Combine(lists,"list-exclude-user.txt");string ips=Path.Combine(lists,"ipset-exclude-user.txt");
+       Directory.CreateDirectory(lists);File.WriteAllBytes(hosts,h58Orig);
+       var bk=new UserConflictBackup();bool edited=false;
+       ConflictResolver.ZapretWalFaultHook=stage=>{
+        if(stage=="before-file-write|ipset-exclude-user.txt")throw new IOException("SIMULATED_SECOND_FILE_FAILURE");
+        if(stage=="rollback-before-write|list-exclude-user.txt"&&!edited){edited=true;File.AppendAllText(hosts,"foreign-during-compensation.example\r\n");}
+       };
+       var res=ConflictResolver.ApplyZapretExclusionsTransactional(d,new[]{"9.9.9.9"},"https://dns.google/dns-query",new[]{"daily-cloudcode-pa.googleapis.com"},bk,"RestoreOnDisconnect",u);
+       ConflictResolver.ZapretWalFaultHook=null;
+       string hostsText=File.ReadAllText(hosts);
+       var loaded=ConflictResolver.LoadUserBackup(u,out bool unreadable);
+       bool txPartial=loaded?.ZapretTransaction!=null&&loaded.ZapretTransaction.Phase=="Partial";
+       bool confirmedKept=loaded?.ZapretFiles!=null&&loaded.ZapretFiles.Any(z=>z.Path.Equals(hosts,StringComparison.OrdinalIgnoreCase)&&z.ConfirmedApplied);
+       bool firstUnknown=loaded?.ZapretTransaction?.Files!=null&&loaded.ZapretTransaction.Files.Any(f=>f.State=="PartialUnknown");
+       Check(!res.Ok&&res.Code=="ZAPRET_PARTIAL_RECOVERY_REQUIRED"&&!res.Compensated&&res.RecoverablePartial&&res.AppliedCount==0&&
+             hostsText.Contains("dns.google")&&hostsText.Contains("foreign-during-compensation.example")&&!File.Exists(ips)&&
+             !unreadable&&File.Exists(u)&&txPartial&&confirmedKept&&firstUnknown,
+        "H58: compensation destination CAS refuses post-preview foreign edit; confirmed backup and Partial transaction remain separated");
+      }
+
+      // C) Partial rollback: exact-postimage CAS refusal retains edited file and only failed backup entry; surgical retry also refuses post-preview edit.
+      {
+       string d=Path.Combine(h58Root,"rollback-cas");string lists=Path.Combine(d,"lists");
+       string u=Path.Combine(d,"user-backup.json");string hosts=Path.Combine(lists,"list-exclude-user.txt");string ips=Path.Combine(lists,"ipset-exclude-user.txt");
+       Directory.CreateDirectory(lists);File.WriteAllBytes(hosts,h58Orig);
+       var bk=new UserConflictBackup();
+       var ap=ConflictResolver.ApplyZapretExclusionsTransactional(d,new[]{"9.9.9.9"},"https://dns.google/dns-query",new[]{"daily-cloudcode-pa.googleapis.com"},bk,"RestoreOnDisconnect",u);
+       bool h1=false,h2=false;
+       ConflictResolver.ZapretWalFaultHook=stage=>{if(stage=="rollback-before-write|list-exclude-user.txt"&&!h1){h1=true;File.AppendAllText(hosts,"foreign-one.example\r\n");}};
+       bool rb1=ConflictResolver.RollbackUserBackup(u,onlyRestoreOnDisconnect:false);
+       ConflictResolver.ZapretWalFaultHook=null;
+       var loaded1=ConflictResolver.LoadUserBackup(u,out bool unreadable1);
+       string text1=File.ReadAllText(hosts);
+       Check(ap.Ok&&!rb1&&h1&&text1.Contains("dns.google")&&text1.Contains("foreign-one.example")&&!File.Exists(ips)&&
+             !unreadable1&&loaded1!=null&&loaded1.ZapretFiles.Count==1&&loaded1.ZapretFiles[0].Path.Equals(hosts,StringComparison.OrdinalIgnoreCase)&&loaded1.ZapretTransaction==null,
+        "H58: rollback exact-postimage CAS refuses edit after preview, keeps foreign line, restores sibling and retains only failed backup entry");
+       ConflictResolver.ZapretWalFaultHook=stage=>{if(stage=="rollback-before-write|list-exclude-user.txt"&&!h2){h2=true;File.AppendAllText(hosts,"foreign-two.example\r\n");}};
+       bool rb2=ConflictResolver.RollbackUserBackup(u,onlyRestoreOnDisconnect:false);
+       ConflictResolver.ZapretWalFaultHook=null;
+       var loaded2=ConflictResolver.LoadUserBackup(u,out bool unreadable2);
+       string text2=File.ReadAllText(hosts);
+       Check(!rb2&&h2&&!unreadable2&&loaded2!=null&&loaded2.ZapretFiles.Count==1&&
+             text2.Contains("dns.google")&&text2.Contains("foreign-one.example")&&text2.Contains("foreign-two.example"),
+        "H58: rollback surgical CAS refuses destination changed after preview; latest foreign line and AGDNS lines untouched, backup retained");
+       bool rb3=ConflictResolver.RollbackUserBackup(u,onlyRestoreOnDisconnect:false);
+       string text3=File.ReadAllText(hosts);
+       Check(rb3&&!ConflictResolver.HasUserBackup(u)&&text3.Contains("orig-bom.example")&&text3.Contains("foreign-one.example")&&text3.Contains("foreign-two.example")&&!text3.Contains("dns.google"),
+        "H58: retry after CAS refusals surgically removes only AGDNS lines, preserves both foreign lines and clears backup");
+      }
+
+      // D) Absent-original rollback delete refuses when foreign line appears after preview; retry preserves foreign line.
+      {
+       string d=Path.Combine(h58Root,"rollback-delete-cas");string lists=Path.Combine(d,"lists");
+       string u=Path.Combine(d,"user-backup.json");string hosts=Path.Combine(lists,"list-exclude-user.txt");string ips=Path.Combine(lists,"ipset-exclude-user.txt");
+       Directory.CreateDirectory(lists);
+       var bk=new UserConflictBackup();
+       var ap=ConflictResolver.ApplyZapretExclusionsTransactional(d,new[]{"9.9.9.9"},"https://dns.google/dns-query",new[]{"daily-cloudcode-pa.googleapis.com"},bk,"RestoreOnDisconnect",u);
+       bool hd=false;
+       ConflictResolver.ZapretWalFaultHook=stage=>{if(stage=="rollback-before-write|ipset-exclude-user.txt"&&!hd){hd=true;File.AppendAllText(ips,"foreign-keep.example\r\n");}};
+       bool rb1=ConflictResolver.RollbackUserBackup(u,onlyRestoreOnDisconnect:false);
+       ConflictResolver.ZapretWalFaultHook=null;
+       var loaded1=ConflictResolver.LoadUserBackup(u,out bool unreadable1);
+       string ipsText1=File.ReadAllText(ips);
+       Check(ap.Ok&&!rb1&&hd&&!File.Exists(hosts)&&File.Exists(ips)&&ipsText1.Contains("9.9.9.9")&&ipsText1.Contains("foreign-keep.example")&&
+             !unreadable1&&loaded1!=null&&loaded1.ZapretFiles.Count==1&&loaded1.ZapretFiles[0].Path.Equals(ips,StringComparison.OrdinalIgnoreCase),
+        "H58: rollback delete CAS refuses newly appeared foreign content, keeps file, restores sibling and retains unfinished delete backup entry");
+       bool rb2=ConflictResolver.RollbackUserBackup(u,onlyRestoreOnDisconnect:false);
+       string ipsText2=File.ReadAllText(ips);
+       Check(rb2&&!ConflictResolver.HasUserBackup(u)&&File.Exists(ips)&&ipsText2.Contains("foreign-keep.example")&&!ipsText2.Contains("9.9.9.9"),
+        "H58: retry after delete CAS refusal removes only AGDNS lines from formerly absent file and keeps foreign content");
+      }
+     }finally{
+      ConflictResolver.ZapretWalFaultHook=null;
+      try{Directory.Delete(h58Root,true);}catch{}
+     }
+    }
+
     // IMP-05 (F-008): Trusted elevated HKLM+SCM verification, ACL rejection, EngineChannel admission guard, and machine backup apply/rollback.
     {
      string rootDir=Path.Combine(Path.GetTempPath(),"agdns-imp05-"+Guid.NewGuid().ToString("N"));

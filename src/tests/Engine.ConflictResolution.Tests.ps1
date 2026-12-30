@@ -1822,7 +1822,7 @@ foreach($fc in $f11Cases){
  Check ($okCode -and $fSt.State -ne 'Not configured' -and $fSt.HasDisconnectRollbackPending) ('R2 F11 (restored-'+$fc.Name+'-only): reports '+$fSt.Code+' instead of NOT_CONFIGURED (state='+$fSt.State+')')
 }
 
-# 40. R4 F12 (G06) unified validated address tests + all 12 DNS-*-MOCK slot checks (P9, P6, P16, P11, P13, P7, P1, P25, P10, P15, P29, P27)
+# 40. R4 F12 (G06) unified validated address tests + all 12 DNS-*-MOCK slot checks (P9, P6, P16, P11, P13, P7, P1, P25, P10, P29, P27, P31)
 $f12Failures=New-Object System.Collections.Generic.List[string]
 function F12Check([bool]$Cond,[string]$Msg){
  if($Cond){$script:Pass++;Write-Output ('PASS '+$Msg)}
@@ -2005,9 +2005,15 @@ $f12DiagB=Diagnose
 F12Check ($f12EnOk.Active -and !$f12DiagB.Status.Active -and $f12DiagB.Status.Code -eq 'NRPT_NOT_EFFECTIVE') ('R4 F12 (Diagnose refuses Active on unvalidated B): active='+$f12DiagB.Status.Active+' code='+$f12DiagB.Status.Code)
 $null=Invoke-Restore
 
-# F12-SLOTS: All 11 active DNS-*-MOCK slots from profiles.json (P9, P6, P16, P11, P13, P7, P1, P25, P10, P29, P27)
+# F12-SLOTS: All 12 active DNS-*-MOCK slots from independent expected set (P9, P6, P16, P11, P13, P7, P1, P25, P10, P29, P27, P31)
 $f12Catalog=Get-Content -LiteralPath (Join-Path $srcRoot 'profiles.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-$f12SlotOrder=@('P9','P6','P16','P11','P13','P7','P1','P25','P10','P29','P27')
+$f12SlotOrder=@('P9','P6','P16','P11','P13','P7','P1','P25','P10','P29','P27','P31')
+$f12CatalogProfiles=@($f12Catalog.profiles)
+$f12CatalogSlots=@($f12CatalogProfiles | ForEach-Object {[string]$_.slot})
+$f12DuplicateSlots=@($f12CatalogSlots | Group-Object | Where-Object {$_.Count -ne 1} | ForEach-Object {$_.Name})
+$f12MissingExpected=@($f12SlotOrder | Where-Object {$_ -cnotin $f12CatalogSlots})
+$f12UnexpectedCatalog=@($f12CatalogSlots | Where-Object {$_ -cnotin $f12SlotOrder})
+F12Check ($f12SlotOrder.Count -eq 12 -and @($f12SlotOrder | Select-Object -Unique).Count -eq 12 -and $f12CatalogProfiles.Count -eq 12 -and $f12CatalogSlots.Count -eq 12 -and $f12DuplicateSlots.Count -eq 0 -and $f12MissingExpected.Count -eq 0 -and $f12UnexpectedCatalog.Count -eq 0) ('F12 slot matrix matches independent 12-slot set without duplicates (profiles='+$f12CatalogProfiles.Count+' unique='+@($f12CatalogSlots | Select-Object -Unique).Count+' missing='+($f12MissingExpected -join ',')+' unexpected='+($f12UnexpectedCatalog -join ',')+' duplicates='+($f12DuplicateSlots -join ','))
 $f12OrigGetSys=(Get-Item function:Get-SystemAnswers).ScriptBlock
 $f12SysV6=@{}
 function Get-SystemAnswers([string]$Domain,[string]$Type='A'){
@@ -2121,13 +2127,38 @@ try{
     $script:Servers=@($p13.servers);$script:Template=[string]$p13.template;$script:ProfileName=[string]$p13.id;$script:FakeNet=New-F12SlotNet $p13 $f12A
     $en13=Enable-State $true $false
     if(!$en13.Active -or $en13.Template -cne [string]$p13.template){$slotOk=$false;$slotDetail+='p10-to-p13-failed;'}
-   }elseif($slotId -eq 'P15'){
-    if($st.Template -notmatch ':2053/dns-query$'){$slotOk=$false;$slotDetail+='p15-port-lost;'}
    }elseif($slotId -eq 'P29'){
     if($st.Template -cnotlike '*/rpc'){$slotOk=$false;$slotDetail+='p29-rpc-path-lost;'}
     if(Same-DohTemplate 'https://api.magicinfo.art/rpc' 'https://api.magicinfo.art/RPC'){$slotOk=$false;$slotDetail+='p29-path-case-collapsed;'}
    }elseif($slotId -eq 'P27'){
     if($st.Template -notmatch ':8443/dns-query$'){$slotOk=$false;$slotDetail+='p27-port-lost;'}
+   }elseif($slotId -eq 'P31'){
+    $p31Id='ru.magicdns.ru';$p31Template='https://ru.magicdns.ru/dns-query';$p31Pin='170.168.16.84'
+    $p31Servers=@($prof.servers);$p31StateServers=@($st.Servers)
+    if([string]$prof.id -cne $p31Id -or [string]$prof.template -cne $p31Template -or -not [bool]$prof.reserve -or -not [bool]$prof.experimental -or $p31Servers.Count -ne 1 -or [string]$p31Servers[0] -cne $p31Pin){
+     $slotOk=$false;$slotDetail+='p31-catalog-metadata-mismatch;'
+    }
+    $p31GoodNet=New-F12SlotNet $prof $f12A
+    $p31GoodBad=@(Get-FailedSystemHosts @([pscustomobject]@{Host=$f12H;A=@($f12A)}) $p31GoodNet @($p31Pin) $false $true $null $p31Template)
+    if(@($p31GoodNet.Candidates).Count -ne 1 -or @($p31GoodNet.Candidates | Where-Object {Test-EligibleCandidate $_ $false $p31Template}).Count -ne 1 -or $p31GoodBad.Count -ne 0){
+     $slotOk=$false;$slotDetail+='p31-positive-fixture-rejected;'
+    }
+    $p31WrongTemplate='https://ru.magicdns.ru/wrong-query'
+    $p31BadTplNet=[pscustomobject]@{
+     Resolver=$p31Template
+     Candidates=@([pscustomobject]@{Server=$p31Pin;Template=$p31WrongTemplate;DohValidated=$true;PlainValidated=$false;Validated=$true;TargetAnswers=[pscustomobject]@{$f12H=@($f12A)};TargetValidatedAddresses=[pscustomobject]@{$f12H=@($f12A)}})
+    }
+    $p31BadTpl=@(Get-FailedSystemHosts @([pscustomobject]@{Host=$f12H;A=@($f12A)}) $p31BadTplNet @($p31Pin) $false $true $null $p31Template)
+    if($p31BadTpl.Count -ne 1){$slotOk=$false;$slotDetail+='p31-negative-template-accepted;'}
+    $p31WrongPin='170.168.16.85'
+    $p31BadPinNet=[pscustomobject]@{
+     Resolver=$p31Template
+     Candidates=@([pscustomobject]@{Server=$p31WrongPin;Template=$p31Template;DohValidated=$true;PlainValidated=$false;Validated=$true;TargetAnswers=[pscustomobject]@{$f12H=@($f12A)};TargetValidatedAddresses=[pscustomobject]@{$f12H=@($f12A)}})
+    }
+    $p31BadPin=@(Get-FailedSystemHosts @([pscustomobject]@{Host=$f12H;A=@($f12A)}) $p31BadPinNet @($p31Pin) $false $true $null $p31Template)
+    if($p31BadPin.Count -ne 1 -or @($p31BadPinNet.Candidates | Where-Object {Test-EligibleCandidate $_ $false $p31Template}).Count -ne 1){$slotOk=$false;$slotDetail+='p31-negative-pin-accepted;'}
+    if($p31StateServers.Count -ne 1 -or [string]$p31StateServers[0] -cne $p31Pin){$slotOk=$false;$slotDetail+='p31-pin-not-applied;'}
+    if($null -eq $dohRec -or [string]$dohRec.ServerAddress -cne $p31Pin -or [string]$dohRec.DohTemplate -cne $p31Template){$slotOk=$false;$slotDetail+='p31-doh-binding-mismatch;'}
    }
 
    # 4. Restore cleanly removes owned rules & DoH and preserves unrelated foreign rule verbatim

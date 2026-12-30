@@ -1192,25 +1192,17 @@ namespace AGDNS {
    if(hasBrowserInject&&hasBrowserRollback)throw new ArgumentException("Conflicting actions: --browser-inject and --browser-inject-rollback cannot be combined.");
    if(browserIdCount==1&&!hasBrowserRollback)throw new ArgumentException("--browser-id requires --browser-inject-rollback.");
    var primaryActions=new List<string>();
-   if(HasCliFlag(args,"--status"))primaryActions.Add("--status");
+   foreach(string act in new[]{"--status","--enable","--restore","--rollback-conflicts","--browser-inject","--browser-inject-rollback","--network","--doctor","--port53","--browser-detect","--preflight","--benchmark","--bootstrap","--autostart-status","--autostart-enable","--autostart-disable","--version","--codes-list","--profiles-list","--verify-scripts","--export-scripts","--export-icon","--config-export","--config-import","--recovery-instructions","--update-recover","--bootstrap-resolvers","--route-context","--system-dns","--system-dns-batch","--probe-domain","--integration"})
+    if(HasCliFlag(args,act))primaryActions.Add(act);
    if(HasCliFlag(args,"--diagnose")||HasCliFlag(args,"--export-report"))primaryActions.Add("--diagnose");
-   if(HasCliFlag(args,"--enable"))primaryActions.Add("--enable");
-   if(HasCliFlag(args,"--restore"))primaryActions.Add("--restore");
    if(HasCliFlag(args,"--resolve-conflicts")||HasCliFlag(args,"--resolve-zapret"))primaryActions.Add("--resolve-conflicts");
-   if(HasCliFlag(args,"--rollback-conflicts"))primaryActions.Add("--rollback-conflicts");
-   if(hasBrowserInject)primaryActions.Add("--browser-inject");
-   if(hasBrowserRollback)primaryActions.Add("--browser-inject-rollback");
-   if(HasCliFlag(args,"--network"))primaryActions.Add("--network");
-   if(HasCliFlag(args,"--doctor"))primaryActions.Add("--doctor");
-   if(HasCliFlag(args,"--port53"))primaryActions.Add("--port53");
-   if(HasCliFlag(args,"--browser-detect"))primaryActions.Add("--browser-detect");
-   if(HasCliFlag(args,"--preflight"))primaryActions.Add("--preflight");
-   if(HasCliFlag(args,"--benchmark"))primaryActions.Add("--benchmark");
-   if(HasCliFlag(args,"--bootstrap"))primaryActions.Add("--bootstrap");
-   if(HasCliFlag(args,"--autostart-status"))primaryActions.Add("--autostart-status");
-   if(HasCliFlag(args,"--autostart-enable"))primaryActions.Add("--autostart-enable");
-   if(HasCliFlag(args,"--autostart-disable"))primaryActions.Add("--autostart-disable");
    if(primaryActions.Count>1)throw new ArgumentException("Conflicting actions: "+string.Join(" and ",primaryActions)+" cannot be combined.");
+   // H09: informational actions are standalone except for the optional --en; both orders must be refused before dispatch.
+   if(HasCliFlag(args,"--version")||HasCliFlag(args,"--codes-list")){
+    foreach(string infoArg in args)
+     if(!string.Equals(infoArg,"--version",StringComparison.OrdinalIgnoreCase)&&!string.Equals(infoArg,"--codes-list",StringComparison.OrdinalIgnoreCase)&&!string.Equals(infoArg,"--en",StringComparison.OrdinalIgnoreCase))
+      throw new ArgumentException("Informational actions --version and --codes-list must be standalone (optional --en only).");
+   }
    if(HasCliFlag(args,"--network")){
     var allowedInNetwork=new HashSet<string>(StringComparer.OrdinalIgnoreCase){
      "--network","--plain","--servers","--template","--profile","--operation-id","--antigravity","--ide","--cli","--gemini-desktop","--gemini","--google","--browser","--no-core","--en"
@@ -1319,6 +1311,39 @@ namespace AGDNS {
    }
    return(servers,template,plain);
   }
+  internal static int RunCustomProfileExport(string requestedPath) {
+   string full;
+   try {
+    full = Path.GetFullPath(requestedPath);
+    PatcherNativeIo.VerifyNoReparseInPath(full, allowMissingTail: true);
+   } catch (Exception ex) {
+    Console.WriteLine(JsonSerializer.Serialize(new { Ok = false, Code = "REPARSE_REJECTED", Message = ex.Message }, JsonOptions));
+    return 1;
+   }
+   if (!CustomProfileStore.TryExportJson(out string json, out string loadError)) {
+    Console.WriteLine(JsonSerializer.Serialize(new { Ok = false, Code = loadError ?? "READ_FAILED", Message = "Custom profiles could not be read; export refused." }, JsonOptions));
+    return 1;
+   }
+   byte[] data = new UTF8Encoding(false).GetBytes(json);
+   string tmp = full + "." + Guid.NewGuid().ToString("N") + ".tmp";
+   try {
+    try {
+     using var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough);
+     fs.Write(data, 0, data.Length);
+     fs.Flush(true);
+    } catch (Exception ex) {
+     Console.WriteLine(JsonSerializer.Serialize(new { Ok = false, Code = "WRITE_FAILED", Message = ex.Message }, JsonOptions));
+     return 1;
+    }
+    if (File.Exists(full)) File.Replace(tmp, full, null, ignoreMetadataErrors: true);
+    else File.Move(tmp, full);
+   } catch (Exception ex) {
+    Console.WriteLine(JsonSerializer.Serialize(new { Ok = false, Code = "WRITE_FAILED", Message = ex.Message }, JsonOptions));
+    return 1;
+   } finally { try { if (File.Exists(tmp)) File.Delete(tmp); } catch { } }
+   Console.WriteLine("CUSTOM_PROFILES_EXPORTED " + requestedPath);
+   return 0;
+  }
   internal static (int Code,object Response)? RunAutostartCli(string[] args) {
    if(HasCliFlag(args,"--autostart-status"))return(0,AutostartHelper.GetStatus());
    if(HasCliFlag(args,"--autostart-enable")){bool ok=AutostartHelper.SetEnabled(true);return(ok?0:1,new{Success=ok,Action="Enable",Status=AutostartHelper.GetStatus()});}
@@ -1327,7 +1352,7 @@ namespace AGDNS {
   }
   // Commands only the test build implements; the release build names them explicitly instead of "unknown command".
   internal static readonly string[] TestStandCommands={"--uikit-boundary-contract-test","--ui-session-contract-test","--ui-seam-contract-test","--autostart-registry-contract-test","--autostart-registry-fixture","--startup-protocol-contract-test","--startup-process-contract-test","--startup-runner-parent-fixture","--elevated-ui-contract-test","--autostart-ui-contract-test","--trust-dependency-contract-test","--durable-path-contract-test","--recovery-ui-contract-test","--mutation-ui-contract-test","--diagnostic-ui-contract-test","--read-ui-contract-test","--browser-contract-test","--foundation-test","--self-test","--ui-smoke","--ui-stress","--ui-surfaces",
-   "--prepare-reader-fixture","--prepare-reader-parent-fixture","--semantic-trust-test","--catalog-evidence-test",
+   "--prepare-reader-fixture","--prepare-reader-parent-fixture","--beta-guide-fixture","--semantic-trust-test","--catalog-evidence-test",
    "--benchmark-coverage-test","--prepare-reader-test","--prepare-reader-live-test","--network-lifetime-test",
    "--route-contract-test","--state-snapshot-contract-test","--transport-comparison-test","--legacy-admission-test","--legacy-expired-admission-test",
    "--assisted-contract-test","--scenario-contract-test","--policy-contract-test","--conflict-resolution-test","--patcher-self-test","--benchmark-synthetic",
@@ -1373,6 +1398,7 @@ namespace AGDNS {
    if(args.Length==1&&args[0]=="--foundation-test")return OfflineTests.RunFoundationContracts();
    if(args.Length==3&&args[0]=="--prepare-reader-fixture")return OfflineTests.PrepareReaderFixture(args[1],args[2]);
    if(args.Length==2&&args[0]=="--prepare-reader-parent-fixture")return OfflineTests.RunPrepareReaderParentFixture(args[1]).GetAwaiter().GetResult();
+   if(args.Length==2&&args[0]=="--beta-guide-fixture")return OfflineTests.WriteBetaGuideFixture(args[1]);
    if(args.Length==1&&args[0]=="--semantic-trust-test")return OfflineTests.RunSemanticTrustTests();
    if(args.Length==1&&args[0]=="--catalog-evidence-test")return OfflineTests.RunCatalogEvidenceTests();
    if(args.Length==1&&args[0]=="--benchmark-coverage-test")return OfflineTests.RunBenchmarkCoverageTests();
@@ -1432,7 +1458,7 @@ namespace AGDNS {
       Console.WriteLine("\nCustom DNS profiles (local JSON store; never mutates Windows DNS):\n  --custom-profile-list\n  --custom-profile-add --template <https-url> [--name <name>] [--servers <csv>] [--note <text>] [--id <custom.id>]\n  --custom-profile-remove <id> | --custom-profile-test <id> | --custom-profile-reset\n  --custom-profile-export <file> | --custom-profile-import <file> [--replace]");
       Console.WriteLine("\nS02 policy preview (no system writes or network requests):\n  --policy-legacy-preview [--gemini | --browser | --google]   catalog compatibility; trust/capabilities unverified\n  --policy-direct-preview [--gemini | --browser | --google]   Direct without changes; scenario readiness unchecked\n  --policy-dry-run <request.json>   bounded JSON contract simulation only");
       Console.WriteLine("\nLocal test signed catalog (no native policy or TrustGrant changes):\n  --catalog-local-ui <dir> <roots.json>   window with local verified scenarios\n  --catalog-local-status <dir> <roots.json>\n  --catalog-local-import <dir> <roots.json> <signed.json>\n  --catalog-local-rollback <dir> <roots.json>");
-      Console.WriteLine("\nBeta diagnostics (read-only; never mutates system DNS):\n  --beta-diag | --beta-log-scan   one-time read of client logs by your explicit command (ignores background UI toggle)\n  --beta-targets | --beta-pac-preview | --beta-egress\n  --beta-check-bypass <host[:port]> | --beta-report-save <path> | --beta-native-host (extension experiment deferred in 1.2.5)");
+      Console.WriteLine("\nBeta diagnostics (read-only; never mutates system DNS):\n  --beta-diag | --beta-log-scan   one-time read of client logs by your explicit command (ignores background UI toggle)\n  --beta-targets | --beta-pac-preview | --beta-egress\n  --beta-check-bypass <host[:port]> | --beta-report-save <path> | --beta-native-host (extension experiment deferred in 1.2.5.1)");
 #if TESTS
       Console.WriteLine("\nTest stand (Test build only):\n  --self-test | --all-contract-tests [assembly] | --conflict-resolution-test | --patcher-self-test | --policy-contract-test | --catalog-contract-test\n  --assisted-contract-test | --scenario-contract-test | --foundation-test\n  --ui-smoke <output.png> [--bench] [--states] [--en] [--dpi N]   window snapshots (--states: offline fixtures, --bench: live benchmark)\n  --ui-surfaces | --ui-stress   dialog, tray and clipboard checks\n  --patcher-test-root <dir>   isolated test root for patcher");
 #endif
@@ -1441,7 +1467,7 @@ namespace AGDNS {
       Console.WriteLine("\nСвои DNS-профили (локальное хранилище JSON; без изменения DNS Windows):\n  --custom-profile-list\n  --custom-profile-add --template <https-ссылка> [--name <имя>] [--servers <csv>] [--note <заметка>] [--id <custom.id>]\n  --custom-profile-remove <id> | --custom-profile-test <id> | --custom-profile-reset\n  --custom-profile-export <файл> | --custom-profile-import <файл> [--replace]");
       Console.WriteLine("\nS02, только предварительный план (без применения и сетевых запросов):\n  --policy-legacy-preview [--gemini | --browser | --google]   совместимость каталога; trust/capabilities пока не подтверждены\n  --policy-direct-preview [--gemini | --browser | --google]   Direct без изменений; готовность сценария не проверяется\n  --policy-dry-run <request.json>   ограниченный контракт JSON, только моделирование");
       Console.WriteLine("\nЛокальный тестовый подписанный каталог (без изменения native policy и TrustGrant):\n  --catalog-local-ui <папка> <roots.json>   окно с локальными проверенными сценариями\n  --catalog-local-status <папка> <roots.json>\n  --catalog-local-import <папка> <roots.json> <signed.json>\n  --catalog-local-rollback <папка> <roots.json>");
-      Console.WriteLine("\nБета-диагностика (только чтение; системный DNS не меняется):\n  --beta-diag | --beta-log-scan   разовое чтение журналов клиентов по вашей команде (не зависит от фонового переключателя UI)\n  --beta-targets | --beta-pac-preview | --beta-egress\n  --beta-check-bypass <хост[:порт]> | --beta-report-save <путь> | --beta-native-host (эксперимент расширения отложен в 1.2.5)");
+      Console.WriteLine("\nБета-диагностика (только чтение; системный DNS не меняется):\n  --beta-diag | --beta-log-scan   разовое чтение журналов клиентов по вашей команде (не зависит от фонового переключателя UI)\n  --beta-targets | --beta-pac-preview | --beta-egress\n  --beta-check-bypass <хост[:порт]> | --beta-report-save <путь> | --beta-native-host (эксперимент расширения отложен в 1.2.5.1)");
 #if TESTS
       Console.WriteLine("\nТестовый стенд (только Test-сборка):\n  --self-test | --all-contract-tests [сборка] | --conflict-resolution-test | --patcher-self-test | --policy-contract-test | --catalog-contract-test\n  --assisted-contract-test | --scenario-contract-test | --foundation-test\n  --ui-smoke <output.png> [--bench] [--states] [--en] [--dpi N]   снимки окна (--states: офлайн-фикстуры, --bench: живой сетевой замер)\n  --ui-surfaces | --ui-stress   проверка диалогов, трея и буфера обмена\n  --patcher-test-root <папка>   изолированный корень для тестов patcher");
 #endif
@@ -1454,8 +1480,9 @@ namespace AGDNS {
     if(CatalogCli.TryRun(args,out int catalogExit))return catalogExit;
     if(args.Length>=1&&args[0].StartsWith("--custom-profile-",StringComparison.Ordinal)){
      if(args[0]=="--custom-profile-list"){
-      Console.WriteLine(JsonSerializer.Serialize(new{Schema=CustomProfileStore.ExportSchema,Version=CustomProfileStore.CurrentSchema,Path=CustomProfileStore.ActivePath,LoadNote=CustomProfileStore.LastLoadNote,Profiles=CustomProfileStore.Load()},JsonOptions));
-      return 0;
+      var read=CustomProfileStore.Read();
+      Console.WriteLine(JsonSerializer.Serialize(new{Schema=CustomProfileStore.ExportSchema,Version=CustomProfileStore.CurrentSchema,Path=CustomProfileStore.ActivePath,Ok=read.Ok,LoadNote=read.Code??CustomProfileStore.LastLoadNote,read.CollisionCount,read.CollisionIds,Profiles=read.Profiles},JsonOptions));
+      return read.Ok?0:1;
      }
      if(args[0]=="--custom-profile-reset"){
       var res=CustomProfileStore.ResetAll();
@@ -1468,16 +1495,7 @@ namespace AGDNS {
       return res.Ok?0:1;
      }
      if(args[0]=="--custom-profile-export"){
-      string full=Path.GetFullPath(args[1]);
-      PatcherNativeIo.VerifyNoReparseInPath(full,allowMissingTail:true);
-      byte[] data=new UTF8Encoding(false).GetBytes(CustomProfileStore.ExportJson());
-      string tmp=full+"."+Guid.NewGuid().ToString("N")+".tmp";
-      try{
-       using(var fs=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None,4096,FileOptions.WriteThrough)){fs.Write(data,0,data.Length);fs.Flush(true);}
-       if(File.Exists(full))File.Replace(tmp,full,null,ignoreMetadataErrors:true);else File.Move(tmp,full);
-      }finally{try{if(File.Exists(tmp))File.Delete(tmp);}catch{}}
-      Console.WriteLine("CUSTOM_PROFILES_EXPORTED "+args[1]);
-      return 0;
+      return RunCustomProfileExport(args[1]);
      }
      if(args[0]=="--custom-profile-import"){
       string full=Path.GetFullPath(args[1]);
@@ -1619,7 +1637,7 @@ if(args.Length==1&&args[0]=="--policy-contract-test")return OfflineTests.RunPoli
     if(args.Length==3&&args[0]=="--system-dns"){Console.WriteLine(JsonSerializer.Serialize(Wire.SystemQuery(args[1],args[2]=="AAAA"?28:1),JsonOptions));return 0;}
     if(args.Length==2&&args[0]=="--probe-domain"){Console.WriteLine(JsonSerializer.Serialize(new{Host=args[1],DoH=Servers.Select(ip=>Wire.Doh(args[1],1,ip,6)).ToArray(),System=(args[1]=="www.microsoft.com"||Hosts.Contains(args[1])?Wire.SystemQuery(args[1],1):(object)"SKIPPED: system query limited to known hosts")},JsonOptions));return 0;}
     if(args.Length==4&&args[0]=="--tls-probe"){if(!int.TryParse(args[2],out int tp)||!IPAddress.TryParse(args[1],out _))throw new ArgumentException("--tls-probe <ip> <port> <sni>");Console.WriteLine(JsonSerializer.Serialize(Probing.TlsAsync(args[1],tp,args[3],6000).GetAwaiter().GetResult(),JsonOptions));return 0;}
-    if(HasCliFlag(args,"--profiles-list")){var cat=ProfileCatalog.BuiltIn;Console.WriteLine(JsonSerializer.Serialize(new{cat.Schema,cat.Version,cat.Updated,Targets=Targets,cat.GeminiTargets,cat.GoogleTargets,Profiles=cat.Profiles.Select(p=>new{p.Id,p.Slot,p.Template,p.Servers,p.Origin,p.KnownIssue,p.Experimental,p.Reserve,p.Evidence}).ToArray(),CustomProfiles=CustomProfileStore.Load(),cat.Pending},JsonOptions));return 0;}
+    if(HasCliFlag(args,"--profiles-list")){var cat=ProfileCatalog.BuiltIn;Console.WriteLine(JsonSerializer.Serialize(new{cat.Schema,cat.Version,cat.Updated,Targets=Targets,cat.GeminiTargets,cat.GoogleTargets,Profiles=cat.Profiles.Select(p=>new{p.Id,p.Slot,p.Template,p.Servers,p.Origin,KnownIssue=p.KnownIssueFor(L.En),p.Experimental,p.Reserve,p.Evidence}).ToArray(),CustomProfiles=CustomProfileStore.Load(),cat.Pending},JsonOptions));return 0;}
     if(HasCliFlag(args,"--verify-scripts")){var prep=ScriptStore.Prepare(false);ScriptStore.Verify(prep);Console.WriteLine(JsonSerializer.Serialize(new{Verified=true,prep.Directory,prep.Fingerprint,prep.Hashes,Exe=prep.ExePath},JsonOptions));return 0;}
     if(args.Length==2&&string.Equals(args[0],"--export-scripts",StringComparison.OrdinalIgnoreCase)){ScriptStore.Export(args[1]);Console.WriteLine("SCRIPTS_EXPORTED "+args[1]);return 0;}
 #if TESTS
@@ -1738,7 +1756,7 @@ if(args.Length==1&&args[0]=="--policy-contract-test")return OfflineTests.RunPoli
         form.SmokeState("active");
         using(var trayMenuShot=form.SmokeTrayMenu()){trayMenuShot?.Save(baseName+"_tray_menu.png");}
         using(var resetDlg=CompactDialog.CreateConfirmForTest(form,L.T("Сброс настроек"),
-         L.T("Сбросить настройки программы, кэш замеров и сохранённое доверие к провайдерам к значениям по умолчанию?\n\nСвои профили (custom-profiles.json), автозапуск Windows и хранилище патчера не затрагиваются."),
+         L.T("Сбросить настройки программы, кэш замеров и сохранённое доверие к провайдерам к значениям по умолчанию?\n\nТакже будут сброшены локальные бета-настройки, защищённый адрес прокси, исключения, ручные папки установок и выбранные пути патчера. Свои профили (custom-profiles.json), автозапуск Windows и хранилище патчера не затрагиваются."),
          L.En?"Reset":"Сбросить",L.En?"Cancel":"Отмена",danger:true,defaultNo:true)){
          resetDlg.PrepareForCapture();resetDlg.Show();Application.DoEvents();if(smokeDpi>0)UiSurfaceCheck.ChangeDpi(resetDlg,smokeDpi);resetDlg.FitToWorkArea();Application.DoEvents();
          using(var rs=new Bitmap(resetDlg.Width,resetDlg.Height)){resetDlg.DrawToBitmap(rs,new Rectangle(Point.Empty,rs.Size));rs.Save(baseName+"_reset_settings_dialog.png");}
@@ -1767,7 +1785,59 @@ if(args.Length==1&&args[0]=="--policy-contract-test")return OfflineTests.RunPoli
          if(betaPage!=null){betaPage.AutoScrollPosition=Point.Empty;Application.DoEvents();}
         }
         form.BetaFeaturesToggleForTest.Checked=false;Application.DoEvents();
-        using(var bw=new BetaWorkspaceForm(new AppSettings{BetaFeaturesEnabled=true},null,null)){
+        {
+         const System.Reflection.BindingFlags bf=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
+         var tForm=typeof(MainForm);
+         var fKind=tForm.GetField("betaQuickNoticeKind",bf);
+         var fDetail=tForm.GetField("betaQuickNoticeDetail",bf);
+         var fStopped=tForm.GetField("betaStoppedUnsaved",bf);
+         var fUpd=tForm.GetField("betaTogglesUpdating",bf);
+         var fSettings=tForm.GetField("settings",bf);
+         var fHide=tForm.GetField("tgBetaHideExperimental",bf);
+         var mPreview=tForm.GetMethod("UpdateBetaPreview",bf);
+         var mToggleState=tForm.GetMethod("UpdateBetaToggleState",bf);
+         var mLayout=tForm.GetMethod("LayoutSettings",bf);
+         var mBuildProf=tForm.GetMethod("BuildProfiles",bf);
+         if(fKind!=null&&fDetail!=null&&fStopped!=null&&fSettings!=null&&fHide!=null&&mPreview!=null&&mToggleState!=null&&mLayout!=null&&mBuildProf!=null){
+          object origKind=fKind.GetValue(form),origDetail=fDetail.GetValue(form),origStopped=fStopped.GetValue(form);
+          var formSettings=(AppSettings)fSettings.GetValue(form);
+          string origProf=formSettings.Profile;bool origHide=formSettings.BetaHideExperimentalProfiles;
+          var hideToggle=(ToggleRow)fHide.GetValue(form);
+          try{
+           form.BetaFeaturesToggleForTest.Checked=true;Application.DoEvents();
+           fKind.SetValue(form,Enum.Parse(fKind.FieldType,"SaveFailedEnable"));
+           fDetail.SetValue(form,"IOException");
+           mPreview.Invoke(form,null);mLayout.Invoke(form,null);Application.DoEvents();
+           shot(baseName+"_settings_beta_save_failed.png");
+           fStopped.SetValue(form,true);
+           fKind.SetValue(form,Enum.Parse(fKind.FieldType,"StoppedUnsaved"));
+           fDetail.SetValue(form,"IOException");
+           mPreview.Invoke(form,null);mLayout.Invoke(form,null);Application.DoEvents();
+           shot(baseName+"_settings_beta_stopped_unsaved.png");
+           fStopped.SetValue(form,false);
+           fKind.SetValue(form,Enum.Parse(fKind.FieldType,"None"));
+           fDetail.SetValue(form,null);
+           formSettings.Profile="dns.magicdns.ru";
+           formSettings.BetaHideExperimentalProfiles=true;
+           if(fUpd!=null)fUpd.SetValue(form,true);
+           try{hideToggle.Checked=true;}finally{if(fUpd!=null)fUpd.SetValue(form,false);}
+           mBuildProf.Invoke(form,null);
+           mToggleState.Invoke(form,null);mPreview.Invoke(form,null);mLayout.Invoke(form,null);Application.DoEvents();
+           shot(baseName+"_settings_beta_hide_exp_active.png");
+          }finally{
+           formSettings.Profile=origProf;formSettings.BetaHideExperimentalProfiles=origHide;
+           if(fUpd!=null)fUpd.SetValue(form,true);
+           try{hideToggle.Checked=origHide;}finally{if(fUpd!=null)fUpd.SetValue(form,false);}
+           mBuildProf.Invoke(form,null);
+           fStopped.SetValue(form,origStopped);fKind.SetValue(form,origKind);fDetail.SetValue(form,origDetail);
+           mToggleState.Invoke(form,null);mPreview.Invoke(form,null);mLayout.Invoke(form,null);
+           form.BetaFeaturesToggleForTest.Checked=false;Application.DoEvents();
+          }
+         }
+        }
+        using(var bw=new BetaWorkspaceForm(new AppSettings{BetaFeaturesEnabled=true,NoSave=true},null,null)){
+         bw.SuppressBackgroundProbeForTest=true;
+         bw.ConfirmDiscardForTest=()=>true;
          bw.PrepareForCapture();bw.Show();Application.DoEvents();if(smokeDpi>0)UiSurfaceCheck.ChangeDpi(bw,smokeDpi);bw.FitToWorkArea();bw.LoadSampleRoutesForCapture();Application.DoEvents();
          using(var bws=new Bitmap(bw.Width,bw.Height)){bw.DrawToBitmap(bws,new Rectangle(Point.Empty,bws.Size));bws.Save(baseName+"_beta_center.png");}
          bw.CheckSectionsForTest(i=>{
@@ -1782,6 +1852,11 @@ if(args.Length==1&&args[0]=="--policy-contract-test")return OfflineTests.RunPoli
          });
          bw.ScrollBodyToBottomForTest();
          using(var bwb=new Bitmap(bw.Width,bw.Height)){bw.DrawToBitmap(bwb,new Rectangle(Point.Empty,bwb.Size));bwb.Save(baseName+"_beta_center_bottom.png");}
+         bw.CaptureBetaStatesForTest(tag=>{
+          using var stBmp=new Bitmap(bw.Width,bw.Height);
+          bw.DrawToBitmap(stBmp,new Rectangle(Point.Empty,stBmp.Size));
+          stBmp.Save(baseName+"_beta_"+tag+".png");
+         });
          bw.Close();
         }
         // Render the three target states without discovering software paths on the host.
@@ -1871,9 +1946,32 @@ if(args.Length==1&&args[0]=="--policy-contract-test")return OfflineTests.RunPoli
          ud.PrepareForCapture();ud.Show();Application.DoEvents();if(smokeDpi>0)UiSurfaceCheck.ChangeDpi(ud,smokeDpi);ud.FitToWorkArea();Application.DoEvents();
          using(var us=new Bitmap(ud.Width,ud.Height)){ud.DrawToBitmap(us,new Rectangle(Point.Empty,us.Size));us.Save(baseName+"_update_details.png");}ud.Close();
         }
-        using(var cp=new CustomProfilesForm(Path.Combine(Path.GetTempPath(),"agdns_smoke_custom_profiles_"+Guid.NewGuid().ToString("N")+".json"))){
-         cp.PrepareForCapture();cp.Show();Application.DoEvents();if(smokeDpi>0)UiSurfaceCheck.ChangeDpi(cp,smokeDpi);cp.FitToWorkArea();Application.DoEvents();
-         using(var cps=new Bitmap(cp.Width,cp.Height)){cp.DrawToBitmap(cps,new Rectangle(Point.Empty,cps.Size));cps.Save(baseName+"_custom_profiles.png");}cp.Close();
+        {
+         void DeleteSmokeStore(string path){
+          try{if(File.Exists(path))File.Delete(path);}catch{}
+          try{string d=Path.GetDirectoryName(path),n=Path.GetFileName(path);if(!string.IsNullOrEmpty(d)&&Directory.Exists(d))foreach(string x in Directory.EnumerateFiles(d,n+".broken-*"))try{File.Delete(x);}catch{}}catch{}
+         }
+         string cpPath=Path.Combine(Path.GetTempPath(),"agdns_smoke_custom_profiles_"+Guid.NewGuid().ToString("N")+".json");
+         string cpColPath=Path.Combine(Path.GetTempPath(),"agdns_smoke_custom_profiles_col_"+Guid.NewGuid().ToString("N")+".json");
+         string cpDirtyPath=Path.Combine(Path.GetTempPath(),"agdns_smoke_custom_profiles_dirty_"+Guid.NewGuid().ToString("N")+".json");
+         try{
+          using(var cp=new CustomProfilesForm(cpPath)){
+           cp.PrepareForCapture();cp.Show();Application.DoEvents();if(smokeDpi>0)UiSurfaceCheck.ChangeDpi(cp,smokeDpi);cp.FitToWorkArea();Application.DoEvents();
+           using(var cps=new Bitmap(cp.Width,cp.Height)){cp.DrawToBitmap(cps,new Rectangle(Point.Empty,cps.Size));cps.Save(baseName+"_custom_profiles.png");}cp.Close();
+          }
+          File.WriteAllText(cpColPath,"{\"Schema\":\""+CustomProfileStore.ExportSchema+"\",\"Version\":"+CustomProfileStore.CurrentSchema+",\"Profiles\":[{\"Id\":\"custom.p31\",\"Name\":\"ru.magicdns.ru\",\"Template\":\"https://ru.magicdns.ru/dns-query\",\"Servers\":[],\"Note\":\"H06 collision fixture\"}]}",new UTF8Encoding(false));
+          using(var cp=new CustomProfilesForm(cpColPath)){
+           cp.PrepareForCapture();cp.Show();Application.DoEvents();if(smokeDpi>0)UiSurfaceCheck.ChangeDpi(cp,smokeDpi);cp.FitToWorkArea();Application.DoEvents();
+           using(var cps=new Bitmap(cp.Width,cp.Height)){cp.DrawToBitmap(cps,new Rectangle(Point.Empty,cps.Size));cps.Save(baseName+"_custom_profiles_collision.png");}cp.Close();
+          }
+          File.WriteAllText(cpDirtyPath,"{\"Schema\":\""+CustomProfileStore.ExportSchema+"\",\"Version\":"+CustomProfileStore.CurrentSchema+",\"Profiles\":[{\"Id\":\"custom.one\",\"Name\":\"Fixture One\",\"Template\":\"https://dns1.example/dns-query\",\"Servers\":[],\"Note\":\"\"},{\"Id\":\"custom.two\",\"Name\":\"Fixture Two\",\"Template\":\"https://dns2.example/dns-query\",\"Servers\":[],\"Note\":\"\"}]}",new UTF8Encoding(false));
+          using(var cp=new CustomProfilesForm(cpDirtyPath)){
+           cp.ConfirmDiscardForTest=_=>true;
+           cp.PrepareForCapture();cp.Show();Application.DoEvents();if(smokeDpi>0)UiSurfaceCheck.ChangeDpi(cp,smokeDpi);cp.FitToWorkArea();
+           cp.SelectedIndexForTest=0;cp.NameTextForTest="Fixture One (edited draft)";Application.DoEvents();
+           using(var cps=new Bitmap(cp.Width,cp.Height)){cp.DrawToBitmap(cps,new Rectangle(Point.Empty,cps.Size));cps.Save(baseName+"_custom_profiles_dirty.png");}cp.Close();
+          }
+         }finally{DeleteSmokeStore(cpPath);DeleteSmokeStore(cpColPath);DeleteSmokeStore(cpDirtyPath);}
         }
         form.SelectTab(3);form.ApplyElevatedInfo(new ElevatedStartupInfo(ElevatedStartupState.On,ElevatedStartup.InstalledExe,"OK"));Application.DoEvents();shot(baseName+"_tab4_settings.png");
         form.SelectTab(0);

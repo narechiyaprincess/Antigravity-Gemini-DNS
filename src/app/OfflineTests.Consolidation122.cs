@@ -536,6 +536,128 @@ namespace AGDNS {
     Check(!CustomProfileStore.ImportJson("{\"Schema\":\"agdns-custom-profiles\",\"Version\":1,\"Profiles\":[{\"Id\":\"custom.inj\",\"Name\":\"Inj\",\"Template\":\"https://a.example.com/dns-query\",\"Servers\":[\"1.1.1.1,8.8.8.8\"]}]}", path: Path.Combine(scratch, "imp-inj.json")).Ok,
      "audit122-E: ParseValidated rejects comma-injected Servers array element");
 
+    // H05: export distinguishes read failure from a valid empty list and never overwrites target on failure.
+    {
+     string h05PrevOverride = CustomProfileStore.OverridePath;
+     string h05Dir = Path.Combine(scratch, "h05-export");
+     Directory.CreateDirectory(h05Dir);
+     string h05Target = Path.Combine(h05Dir, "target.json");
+     byte[] h05Sentinel = Encoding.UTF8.GetBytes("H05_KEEP_TARGET_EXACT");
+     void ResetH05Target() => File.WriteAllBytes(h05Target, h05Sentinel);
+     bool H05TargetIntact() => File.ReadAllBytes(h05Target).SequenceEqual(h05Sentinel);
+
+     string futureSrc = Path.Combine(h05Dir, "future-source.json");
+     string futureBody = "{\"Schema\":\"agdns-custom-profiles\",\"Version\":99,\"Profiles\":[]}";
+     File.WriteAllText(futureSrc, futureBody, new UTF8Encoding(false));
+     Check(!CustomProfileStore.TryExportJson(out _, out string h05Code, futureSrc) && h05Code == "FUTURE_VERSION",
+      "H05: TryExportJson reports FUTURE_VERSION instead of an empty export");
+     CustomProfileStore.OverridePath = futureSrc;
+     ResetH05Target();
+     Check(Program.RunCustomProfileExport(h05Target) == 1 && H05TargetIntact() && File.ReadAllText(futureSrc) == futureBody,
+      "H05: CLI export refuses FUTURE_VERSION before writing and preserves target/source bytes");
+     using (var h05Form = new CustomProfilesForm(futureSrc)) {
+      h05Form.ExportDialogPathForTest = h05Target;
+      Check(!h05Form.ExportEnabledForTest, "H05: form disables export for FUTURE_VERSION store");
+      h05Form.ExportFileForTest();
+      Check(H05TargetIntact(), "H05: form export leaves existing target untouched for FUTURE_VERSION");
+     }
+
+     // Valid empty list (missing store file) is a successful export.
+     string emptySrc = Path.Combine(h05Dir, "empty-source.json");
+     CustomProfileStore.OverridePath = emptySrc;
+     Check(CustomProfileStore.TryExportJson(out string h05EmptyJson, out string h05EmptyErr, emptySrc) &&
+           h05EmptyErr == null && h05EmptyJson.Contains("\"Schema\": \"agdns-custom-profiles\"") && h05EmptyJson.Contains("\"Profiles\": []"),
+      "H05: TryExportJson exports a valid empty profile list");
+     string emptyTarget = Path.Combine(h05Dir, "empty-export.json");
+     Check(Program.RunCustomProfileExport(emptyTarget) == 0 && File.Exists(emptyTarget) &&
+           JsonDocument.Parse(File.ReadAllText(emptyTarget)).RootElement.GetProperty("Profiles").GetArrayLength() == 0,
+      "H05: CLI exports valid empty list");
+     string formEmptyTarget = Path.Combine(h05Dir, "empty-export-form.json");
+     using (var h05EmptyForm = new CustomProfilesForm(emptySrc)) {
+      h05EmptyForm.ExportDialogPathForTest = formEmptyTarget;
+      Check(h05EmptyForm.ExportEnabledForTest, "H05: form allows exporting a valid empty list");
+      h05EmptyForm.ExportFileForTest();
+      Check(File.Exists(formEmptyTarget) &&
+            JsonDocument.Parse(File.ReadAllText(formEmptyTarget)).RootElement.GetProperty("Profiles").GetArrayLength() == 0,
+       "H05: form exports valid empty list");
+     }
+
+     // READ_FAILED: lock the store file exclusively.
+     string readFailSrc = Path.Combine(h05Dir, "read-fail-source.json");
+     File.WriteAllText(readFailSrc, "{\"Schema\":\"agdns-custom-profiles\",\"Version\":1,\"Profiles\":[]}", new UTF8Encoding(false));
+     CustomProfileStore.OverridePath = readFailSrc;
+     using (var h05Lock = new FileStream(readFailSrc, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) {
+      Check(!CustomProfileStore.TryExportJson(out _, out string h05ReadCode, readFailSrc) && h05ReadCode == "READ_FAILED",
+       "H05: TryExportJson reports READ_FAILED on an unreadable store");
+      ResetH05Target();
+      Check(Program.RunCustomProfileExport(h05Target) == 1 && H05TargetIntact(),
+       "H05: CLI export leaves existing target intact on READ_FAILED");
+      using var h05ReadForm = new CustomProfilesForm(readFailSrc);
+      h05ReadForm.ExportDialogPathForTest = h05Target;
+      Check(!h05ReadForm.ExportEnabledForTest, "H05: form disables export on READ_FAILED");
+      h05ReadForm.ExportFileForTest();
+      Check(H05TargetIntact(), "H05: form export leaves existing target intact on READ_FAILED");
+     }
+
+     // STORE_BUSY: hold the store's named mutex from another thread.
+     string busySrc = Path.Combine(h05Dir, "busy-source.json");
+     File.WriteAllText(busySrc, "{\"Schema\":\"agdns-custom-profiles\",\"Version\":1,\"Profiles\":[]}", new UTF8Encoding(false));
+     CustomProfileStore.OverridePath = busySrc;
+     string h05MutexKey = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+      Encoding.UTF8.GetBytes(Path.GetFullPath(busySrc).ToUpperInvariant()))).Substring(0, 16);
+     string h05MutexName = "AgDnsCustomProfiles-" + h05MutexKey;
+     using (var h05Ready = new ManualResetEventSlim(false))
+     using (var h05Release = new ManualResetEventSlim(false)) {
+      var h05Holder = new Thread(() => {
+       using var m = new Mutex(false, h05MutexName, new NamedWaitHandleOptions { CurrentUserOnly = true, CurrentSessionOnly = false });
+       m.WaitOne();
+       h05Ready.Set();
+       h05Release.Wait();
+       m.ReleaseMutex();
+      });
+      h05Holder.IsBackground = true;
+      h05Holder.Start();
+      h05Ready.Wait();
+      try {
+       Check(!CustomProfileStore.TryExportJson(out _, out string h05BusyCode, busySrc) && h05BusyCode == "STORE_BUSY",
+        "H05: TryExportJson reports STORE_BUSY when the store mutex is held");
+       ResetH05Target();
+       Check(Program.RunCustomProfileExport(h05Target) == 1 && H05TargetIntact(),
+        "H05: CLI export leaves existing target intact on STORE_BUSY");
+      } finally {
+       h05Release.Set();
+       h05Holder.Join();
+      }
+     }
+
+     // Reparse-rejected store path (file reached via an NTFS directory junction).
+     string h05RealDir = Path.Combine(h05Dir, "real-store");
+     string h05Junction = Path.Combine(h05Dir, "junction-store");
+     Directory.CreateDirectory(h05RealDir);
+     File.WriteAllText(Path.Combine(h05RealDir, "store.json"), "{\"Schema\":\"agdns-custom-profiles\",\"Version\":1,\"Profiles\":[]}", new UTF8Encoding(false));
+     if (TryCreateDirectoryJunction(h05Junction, h05RealDir)) {
+      try {
+       string h05ReparseSrc = Path.Combine(h05Junction, "store.json");
+       CustomProfileStore.OverridePath = h05ReparseSrc;
+       Check(!CustomProfileStore.TryExportJson(out _, out string h05ReparseCode, h05ReparseSrc) && h05ReparseCode == "REPARSE_REJECTED",
+        "H05: TryExportJson reports REPARSE_REJECTED for a path through a junction");
+       ResetH05Target();
+       Check(Program.RunCustomProfileExport(h05Target) == 1 && H05TargetIntact(),
+        "H05: CLI export refuses reparse store path before writing");
+       using var h05ReparseForm = new CustomProfilesForm(h05ReparseSrc);
+       h05ReparseForm.ExportDialogPathForTest = h05Target;
+       Check(!h05ReparseForm.ExportEnabledForTest, "H05: form disables export for reparse store path");
+       h05ReparseForm.ExportFileForTest();
+       Check(H05TargetIntact(), "H05: form export leaves target intact for reparse store path");
+      } finally {
+       try { Directory.Delete(h05Junction); } catch { }
+      }
+     } else {
+      Check(false, "H05: could not create NTFS junction fixture");
+     }
+     CustomProfileStore.OverridePath = h05PrevOverride;
+    }
+
     foreach (string badTmpl in new[] { "https://localhost/dns-query", "https://dns.local/dns-query", "https://doh.internal/dns-query", "https://home.arpa/dns-query", "https://dns.malw.link/dns-query" })
      Check(!CustomProfileStore.TryValidateEntry(null, "Test", "1.1.1.1", badTmpl, "", null, out _, out _),
       "audit122-E: TryValidateEntry rejects " + badTmpl);
@@ -1768,6 +1890,264 @@ namespace AGDNS {
        try { Directory.Delete(uiFxRoot, true); } catch { }
       }
      }
+   }
+
+   // H06, H07, H43, CustomProfilesForm dirty-switch, and DarkListBox accessibility regressions (0 B in Release EXE).
+   {
+    string prevOverrideH = CustomProfileStore.OverridePath;
+    bool prevEnH = L.En;
+    string hDir = Path.Combine(Path.GetTempPath(), "agdns-h06h07h43-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(hDir);
+    try {
+     // H06: BUILTIN_COLLISION_PRESERVED keeps colliding user data verbatim (Note + Servers), blocks activation, surfaces UI notice.
+     var p31 = ProfileCatalog.BuiltIn.Find("ru.magicdns.ru") ?? ProfileCatalog.BuiltIn.Profiles[0];
+     string h06Path = Path.Combine(hDir, "h06-collision.json");
+     CustomProfileStore.OverridePath = h06Path;
+     string h06Json = JsonSerializer.Serialize(new {
+      Schema = CustomProfileStore.ExportSchema,
+      Version = CustomProfileStore.CurrentSchema,
+      Profiles = new[] {
+       new { Id = "custom.p31old", Name = "Old P31 Custom", Template = p31.Template, Servers = new[] { "1.1.1.1", "8.8.4.4" }, Note = "keep-my-note" },
+       new { Id = "custom.keepok", Name = "Keep OK", Template = "https://keep-ok.example.com/dns-query", Servers = new[] { "1.1.1.1" }, Note = "valid" }
+      }
+     });
+     File.WriteAllText(h06Path, h06Json, new UTF8Encoding(false));
+     var h06Read = CustomProfileStore.Read(h06Path);
+     Check(h06Read.Ok && CustomProfileStore.LastLoadNote == "BUILTIN_COLLISION_PRESERVED" &&
+           h06Read.CollisionCount == 1 && h06Read.CollisionIds.SequenceEqual(new[] { "custom.p31old" }) &&
+           h06Read.Profiles.Count == 1 && h06Read.Profiles[0].Id == "custom.keepok" &&
+           CustomProfileStore.Find("custom.p31old", h06Path) == null &&
+           !CustomProfileStore.Upsert("custom.p31new", "New Collide", "1.1.1.1", p31.Template, "", h06Path).Ok,
+      "H06: BUILTIN_COLLISION_PRESERVED flags collision, blocks Find/activation and new Upsert collision");
+     var h06Mut = CustomProfileStore.Upsert("custom.otherok", "Other OK", "8.8.8.8", "https://other-ok.example.com/dns-query", "added", h06Path);
+     using (var h06Doc = JsonDocument.Parse(File.ReadAllText(h06Path))) {
+      var arr = h06Doc.RootElement.GetProperty("Profiles").EnumerateArray().ToArray();
+      var preserved = arr.FirstOrDefault(e => e.GetProperty("Id").GetString() == "custom.p31old");
+      bool rawOk = h06Mut.Ok && arr.Length == 3 && preserved.ValueKind == JsonValueKind.Object &&
+       preserved.GetProperty("Note").GetString() == "keep-my-note" &&
+       preserved.GetProperty("Template").GetString() == p31.Template &&
+       preserved.GetProperty("Servers").EnumerateArray().Select(x => x.GetString()).SequenceEqual(new[] { "1.1.1.1", "8.8.4.4" });
+      Check(rawOk, "H06: mutating another entry preserves colliding custom profile note and server pins verbatim on disk");
+     }
+     L.En = false;
+     using (var h06Form = new CustomProfilesForm(h06Path)) {
+      int h06Prompts = 0;
+      h06Form.ConfirmDiscardForTest = _ => { h06Prompts++; return false; };
+      h06Form.Show(); Application.DoEvents();
+      Check(h06Prompts == 0 && h06Form.StatusForTest.Contains("отключены") && h06Form.StatusForTest.Contains("custom.p31old"),
+       "H06: CustomProfilesForm surfaces collision notice on load without prompting ConfirmDiscardForTest");
+      h06Form.Close();
+     }
+
+     // H07: same-second distinct corrupt copies, >4 MiB refusal, bad UTF-8 handling, unwritable dir QUARANTINE_FAILED.
+     string h07Dir = Path.Combine(hDir, "h07");
+     Directory.CreateDirectory(h07Dir);
+     string h07SameSec = Path.Combine(h07Dir, "same-sec.json");
+     byte[] badA = Encoding.UTF8.GetBytes("{corrupt-A-111");
+     byte[] badB = Encoding.UTF8.GetBytes("{corrupt-B-222");
+     File.WriteAllBytes(h07SameSec, badA);
+     var rBadA = CustomProfileStore.Read(h07SameSec);
+     File.WriteAllBytes(h07SameSec, badB);
+     var rBadB = CustomProfileStore.Read(h07SameSec);
+     var snaps = Directory.GetFiles(h07Dir, "same-sec.json.broken-*");
+     Check(!rBadA.Ok && !rBadB.Ok && snaps.Length == 2 &&
+           snaps.Any(f => File.ReadAllBytes(f).SequenceEqual(badA)) &&
+           snaps.Any(f => File.ReadAllBytes(f).SequenceEqual(badB)),
+      "H07: distinct corrupt copies within the same second produce 2 intact quarantine snapshots");
+
+     string h07BigDir = Path.Combine(hDir, "h07-big");
+     Directory.CreateDirectory(h07BigDir);
+     string h07Big = Path.Combine(h07BigDir, "big.json");
+     long bigLen = 4L * 1024 * 1024 + 1;
+     using (var bfs = new FileStream(h07Big, FileMode.Create, FileAccess.Write, FileShare.None)) bfs.SetLength(bigLen);
+     var rBig = CustomProfileStore.Read(h07Big);
+     var uBig = CustomProfileStore.Upsert(null, "AfterBig", "1.1.1.1", "https://after-big.example.com/dns-query", "", h07Big);
+     Check(!rBig.Ok && rBig.Code == "FILE_TOO_LARGE" && !uBig.Ok && uBig.Code == "QUARANTINE_FAILED" &&
+           File.Exists(h07Big) && new FileInfo(h07Big).Length == bigLen &&
+           Directory.GetFiles(h07BigDir, "big.json.broken-*").Length == 0,
+      "H07: >4 MiB corrupt file returns FILE_TOO_LARGE/QUARANTINE_FAILED without creating snapshot or losing source");
+
+     string h07UtfDir = Path.Combine(hDir, "h07-utf8");
+     Directory.CreateDirectory(h07UtfDir);
+     string h07Utf = Path.Combine(h07UtfDir, "badutf8.json");
+     byte[] badUtf8 = new byte[] { 0xFF, 0xFE, 0x80, 0x81 };
+     File.WriteAllBytes(h07Utf, badUtf8);
+     var rUtf = CustomProfileStore.Read(h07Utf);
+     var uUtf = CustomProfileStore.Upsert(null, "AfterUtf", "1.1.1.1", "https://after-utf.example.com/dns-query", "", h07Utf);
+     var utfSnaps = Directory.GetFiles(h07UtfDir, "badutf8.json.broken-*");
+     string recLog = Path.Combine(h07UtfDir, "settings-recovery.log");
+     Check(!rUtf.Ok && rUtf.Code == "READ_FAILED" && uUtf.Ok && utfSnaps.Length == 1 &&
+           File.ReadAllBytes(utfSnaps[0]).SequenceEqual(badUtf8) &&
+           File.Exists(recLog) && File.ReadAllText(recLog).Contains("CUSTOM_PROFILES_BAD_UTF8"),
+      "H07: bad UTF-8 fails closed on Read and quarantines raw bytes with BAD_UTF8 on Mutate");
+
+     string h07RoDir = Path.Combine(hDir, "h07-ro");
+     Directory.CreateDirectory(h07RoDir);
+     string h07RoFile = Path.Combine(h07RoDir, "ro.json");
+     byte[] roOrig = Encoding.UTF8.GetBytes("{corrupt-ro");
+     File.WriteAllBytes(h07RoFile, roOrig);
+     var meSid = System.Security.Principal.WindowsIdentity.GetCurrent().User;
+     var denyCreate = new System.Security.AccessControl.FileSystemAccessRule(
+      meSid,
+      System.Security.AccessControl.FileSystemRights.CreateFiles,
+      System.Security.AccessControl.AccessControlType.Deny);
+     var roDi = new DirectoryInfo(h07RoDir);
+     bool aclApplied = false;
+     try {
+      var sec = roDi.GetAccessControl();
+      sec.AddAccessRule(denyCreate);
+      roDi.SetAccessControl(sec);
+      aclApplied = true;
+      var uRo = CustomProfileStore.Upsert(null, "AfterRo", "1.1.1.1", "https://after-ro.example.com/dns-query", "", h07RoFile);
+      Check(!uRo.Ok && uRo.Code == "QUARANTINE_FAILED" && File.ReadAllBytes(h07RoFile).SequenceEqual(roOrig) &&
+            Directory.GetFiles(h07RoDir, "ro.json.broken-*").Length == 0,
+       "H07: unwritable quarantine directory returns QUARANTINE_FAILED and preserves original source bytes");
+     } finally {
+      if (aclApplied) {
+       try {
+        var sec = roDi.GetAccessControl();
+        sec.RemoveAccessRule(denyCreate);
+        roDi.SetAccessControl(sec);
+       } catch { }
+      }
+     }
+
+     // H43: --custom-profile-list uses LoadNote from the same Read() across error -> success -> error in one process.
+     string h43Path = Path.Combine(hDir, "h43-cli.json");
+     CustomProfileStore.OverridePath = h43Path;
+     (int Exit, bool Ok, string LoadNote) RunListCli() {
+      var oldOut = Console.Out;
+      try {
+       using var sw = new StringWriter();
+       Console.SetOut(sw);
+       int ex = Program.Main(new[] { "--custom-profile-list" });
+       using var doc = JsonDocument.Parse(sw.ToString());
+       var rootEl = doc.RootElement;
+       bool okEl = rootEl.GetProperty("Ok").GetBoolean();
+       string ln = rootEl.TryGetProperty("LoadNote", out var nEl) && nEl.ValueKind == JsonValueKind.String ? nEl.GetString() : null;
+       return (ex, okEl, ln);
+      } finally { Console.SetOut(oldOut); }
+     }
+     File.WriteAllText(h43Path, "{bad-1", new UTF8Encoding(false));
+     var h43Err1 = RunListCli();
+     File.WriteAllText(h43Path, JsonSerializer.Serialize(new { Schema = CustomProfileStore.ExportSchema, Version = CustomProfileStore.CurrentSchema, Profiles = Array.Empty<object>() }), new UTF8Encoding(false));
+     var h43Ok = RunListCli();
+     File.WriteAllText(h43Path, h06Json, new UTF8Encoding(false));
+     var h43Col = RunListCli();
+     File.WriteAllText(h43Path, "{bad-2", new UTF8Encoding(false));
+     var h43Err2 = RunListCli();
+     Check(h43Err1.Exit == 1 && !h43Err1.Ok && h43Err1.LoadNote == "BROKEN" &&
+           h43Ok.Exit == 0 && h43Ok.Ok && h43Ok.LoadNote == null &&
+           h43Col.Exit == 0 && h43Col.Ok && h43Col.LoadNote == "BUILTIN_COLLISION_PRESERVED" &&
+           h43Err2.Exit == 1 && !h43Err2.Ok && h43Err2.LoadNote == "BROKEN",
+      "H43: --custom-profile-list returns non-zero on error and emits LoadNote from the same Read() (error -> ok -> collision -> error)");
+
+     // CustomProfilesForm dirty-check on row switch, ClickNew, and programmatic ClearEditor (items 1-4 from #25).
+     string cpUiPath = Path.Combine(hDir, "cp-ui.json");
+     CustomProfileStore.OverridePath = cpUiPath;
+     var pA = CustomProfileStore.Upsert(null, "Alpha", "1.1.1.1", "https://alpha.example.com/dns-query", "", cpUiPath);
+     var pB = CustomProfileStore.Upsert(null, "Beta", "8.8.8.8", "https://beta.example.com/dns-query", "", cpUiPath);
+     Check(pA.Ok && pB.Ok, "cp-dirty: fixture seeded with 2 custom profiles");
+     foreach (bool en in new[] { false, true }) {
+      L.En = en;
+      using var cpForm = new CustomProfilesForm(cpUiPath);
+      cpForm.StartPosition = FormStartPosition.Manual; cpForm.Location = new Point(-3000, -3000);
+      cpForm.Show(); Application.DoEvents();
+      var prompts = new List<string>();
+      bool answer = false;
+      cpForm.ConfirmDiscardForTest = msg => { prompts.Add(msg ?? ""); return answer; };
+      cpForm.SelectedIndexForTest = 0; Application.DoEvents();
+      string row0Id = cpForm.EditingIdForTest;
+      Check(!cpForm.DirtyForTest && prompts.Count == 0, "cp-dirty en=" + en + ": selecting row 0 clean does not prompt");
+      cpForm.NameTextForTest = "Alpha-edited"; Application.DoEvents();
+      Check(cpForm.DirtyForTest, "cp-dirty en=" + en + ": editing Name marks dirty");
+      cpForm.SelectedIndexForTest = 1; Application.DoEvents();
+      Check(prompts.Count == 1 &&
+            (en ? prompts[0].Contains("Switch without saving") : prompts[0].Contains("Переключиться без сохранения")) &&
+            cpForm.SelectedIndexForTest == 0 && cpForm.EditingIdForTest == row0Id &&
+            cpForm.NameTextForTest == "Alpha-edited" && cpForm.DirtyForTest,
+       "cp-dirty en=" + en + ": cancelling switch keeps row 0, draft, dirty flag, with single non-recursive prompt");
+      answer = true;
+      cpForm.SelectedIndexForTest = 1; Application.DoEvents();
+      Check(prompts.Count == 2 && cpForm.SelectedIndexForTest == 1 &&
+            cpForm.EditingIdForTest != row0Id && cpForm.NameTextForTest == "Beta" && !cpForm.DirtyForTest,
+       "cp-dirty en=" + en + ": confirming switch loads row 1 cleanly");
+      int promptsBeforeProg = prompts.Count;
+      cpForm.ClearEditorForTest(); Application.DoEvents();
+      Check(prompts.Count == promptsBeforeProg && cpForm.EditingIdForTest == null,
+       "cp-dirty en=" + en + ": programmatic ClearEditor never prompts");
+      cpForm.NameTextForTest = "New-draft"; Application.DoEvents();
+      answer = false;
+      cpForm.SelectedIndexForTest = 0; Application.DoEvents();
+      Check(cpForm.SelectedIndexForTest == -1 && cpForm.EditingIdForTest == null &&
+            cpForm.NameTextForTest == "New-draft" && cpForm.DirtyForTest,
+       "cp-dirty en=" + en + ": cancelling switch away from new draft keeps -1 and draft intact");
+      int promptsBeforeNew = prompts.Count;
+      cpForm.ClickNewForTest(); Application.DoEvents();
+      Check(prompts.Count == promptsBeforeNew + 1 && cpForm.NameTextForTest == "New-draft" && cpForm.DirtyForTest,
+       "cp-dirty en=" + en + ": ClickNew while dirty respects cancel and preserves draft");
+      cpForm.Close();
+     }
+
+     // DarkListBox accessibility, scrolling, revert alignment, keyboard navigation, disabled state.
+     using (var host = new Form { StartPosition = FormStartPosition.Manual, Location = new Point(-3000, -3000), ClientSize = new Size(300, 200) })
+     using (var lb = new DarkListBox { Size = new Size(240, 120), ItemHeight = 30, EmptyText = "None" }) {
+      host.Controls.Add(lb);
+      host.Show(); Application.DoEvents();
+      Check(lb.TabStop && lb.AccessibilityObject.Role == AccessibleRole.List &&
+            lb.AccessibilityObject.GetChildCount() == 0 && lb.AccessibilityObject.Value == "None",
+       "DarkListBox: TabStop, Role.List, empty GetChildCount=0 and Value=EmptyText");
+      lb.SetItems(Enumerable.Range(0, 10).Select(i => "Profile " + i));
+      Application.DoEvents();
+      var c0 = lb.AccessibilityObject.GetChild(0);
+      var c9 = lb.AccessibilityObject.GetChild(9);
+      Check(lb.AccessibilityObject.GetChildCount() == 10 &&
+            c0.Role == AccessibleRole.ListItem &&
+            (c9.State & AccessibleStates.Offscreen) != 0,
+       "DarkListBox: child 0 is ListItem and child 9 is Offscreen before scroll");
+      c9.DoDefaultAction(); Application.DoEvents();
+      Check(lb.SelectedIndex == 9 && lb.AccessibilityObject.GetSelected()?.Name == "Profile 9" &&
+            lb.AccessibilityObject.Value == "Profile 9" &&
+            (lb.AccessibilityObject.GetChild(9).State & AccessibleStates.Selected) != 0 &&
+            (lb.AccessibilityObject.GetChild(9).State & AccessibleStates.Offscreen) == 0 &&
+            !lb.AccessibilityObject.GetChild(9).Bounds.IsEmpty,
+       "DarkListBox: DoDefaultAction selects index 9, scrolls onscreen, aligns Bounds/Selected/Value");
+
+      // Revert inside SelectedIndexChanged keeps GetSelected aligned.
+      EventHandler revert = (_, __) => { if (lb.SelectedIndex == 2) lb.SelectedIndex = 9; };
+      lb.SelectedIndexChanged += revert;
+      lb.AccessibilityObject.GetChild(2).Select(AccessibleSelection.TakeSelection);
+      lb.SelectedIndexChanged -= revert;
+      Check(lb.SelectedIndex == 9 && lb.AccessibilityObject.GetSelected()?.Name == "Profile 9",
+       "DarkListBox: reverted selection keeps SelectedIndex and GetSelected aligned");
+
+      // Keyboard navigation + Space from -1.
+      var kdMi = typeof(DarkListBox).GetMethod("OnKeyDown", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+      var mdMi = typeof(DarkListBox).GetMethod("OnMouseDown", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+      void PressKey(Keys k) => kdMi.Invoke(lb, new object[] { new KeyEventArgs(k) });
+      lb.SelectedIndex = -1;
+      PressKey(Keys.Space); int kSpace = lb.SelectedIndex;
+      PressKey(Keys.Down); int kDown = lb.SelectedIndex;
+      PressKey(Keys.Up); int kUp = lb.SelectedIndex;
+      PressKey(Keys.PageDown); int kPgDn = lb.SelectedIndex;
+      PressKey(Keys.PageUp); int kPgUp = lb.SelectedIndex;
+      PressKey(Keys.End); int kEnd = lb.SelectedIndex;
+      PressKey(Keys.Home); int kHome = lb.SelectedIndex;
+      Check(kSpace == 0 && kDown == 1 && kUp == 0 && kPgDn > 0 && kPgUp == 0 && kEnd == 9 && kHome == 0,
+       $"DarkListBox: keyboard nav Space={kSpace} Down={kDown} Up={kUp} PgDn={kPgDn} PgUp={kPgUp} End={kEnd} Home={kHome}");
+
+      lb.Enabled = false;
+      lb.SelectedIndex = 3;
+      PressKey(Keys.Down);
+      mdMi.Invoke(lb, new object[] { new MouseEventArgs(MouseButtons.Left, 1, 10, 10, 0) });
+      Check(lb.SelectedIndex == 3 && (lb.AccessibilityObject.GetChild(3).State & AccessibleStates.Unavailable) != 0,
+       "DarkListBox: disabled state ignores keyboard/mouse and exposes Unavailable");
+     }
+    } finally {
+     L.En = prevEnH;
+     CustomProfileStore.OverridePath = prevOverrideH;
+     try { Directory.Delete(hDir, true); } catch { }
+    }
    }
   }
 

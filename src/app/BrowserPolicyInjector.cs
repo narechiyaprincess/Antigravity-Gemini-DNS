@@ -142,6 +142,12 @@ namespace AGDNS {
   public string[] ForeignConflictBrowserIds=Array.Empty<string>();
   public string[] RolledBackBrowserIds=Array.Empty<string>();
   public string[] DriftedKeysRetained=Array.Empty<string>();
+  [System.Text.Json.Serialization.JsonIgnore]
+  public bool HasAppliedChanges=>AppliedBrowserIds!=null&&AppliedBrowserIds.Any(id=>!string.IsNullOrWhiteSpace(id));
+  [System.Text.Json.Serialization.JsonIgnore]
+  public bool IsNoChangeSuccess=>Ok&&!HasAppliedChanges;
+  [System.Text.Json.Serialization.JsonIgnore]
+  public bool IsPartial=>!Ok&&HasAppliedChanges;
  }
 
  public sealed class BrowserInjectStatus {
@@ -1056,7 +1062,8 @@ namespace AGDNS {
 
    // Deduplicate shared HKLM policy keys (e.g. multiple Firefox channels share SOFTWARE\Policies\Mozilla\Firefox).
    var writtenKeysThisRun=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-   bool WriteOwnedReg(BrowserInfo browser,string subKey,string name,object value,string kind,bool splitPreferences=false){
+   bool WriteOwnedReg(BrowserInfo browser,string subKey,string name,object value,string kind,out bool changed,bool splitPreferences=false){
+    changed=false;
     string tag=subKey+"|"+name;
     if(writtenKeysThisRun.Contains(tag))return true;
     string expected=RegValueString(value,kind);
@@ -1089,6 +1096,7 @@ namespace AGDNS {
     if(!RegistryEntryMatches(store,entry))throw new IOException("Browser registry verification failed: "+tag);
     SaveMachineBackup(store,backup);
     writtenKeysThisRun.Add(tag);
+    changed=true;
     return true;
    }
 
@@ -1108,10 +1116,12 @@ namespace AGDNS {
      }
      var desiredTags=new HashSet<string>(pairs.Select(p=>k.Policy+"|"+p.Name),StringComparer.OrdinalIgnoreCase);
      PruneObsoleteOwnedRegValues(PolicyRootForSubKey(k.Policy),desiredTags);
-     bool anyWrittenOrOwned=false;
-     foreach(var (vName,vObj,vKind) in pairs)
-      if(WriteOwnedReg(b,k.Policy,vName,vObj,vKind))anyWrittenOrOwned=true;
-     if(anyWrittenOrOwned){
+     bool anyChanged=false;
+     foreach(var (vName,vObj,vKind) in pairs){
+      WriteOwnedReg(b,k.Policy,vName,vObj,vKind,out bool pairChanged);
+      if(pairChanged)anyChanged=true;
+     }
+     if(anyChanged){
       UpsertAppliedSummary(backup,new BrowserAppliedSummary{
        BrowserId=b.Id,BrowserName=b.Name,Exe=b.Exe,Mechanism="ChromiumRegistry",
        Mode=options.QuicCompat?"DohOff+QuicCompat":"DohOff",
@@ -1135,7 +1145,7 @@ namespace AGDNS {
      PruneObsoleteOwnedRegValues(PolicyRootForSubKey(root),desiredTags);
 
 
-     bool anyOwned=false;
+     bool anyChanged=false;
      if(options.FirefoxSplitMode){
       string merged=BuildMergedFirefoxExcludedDomains(CollectMergedFirefoxUserExclusions(root,b));
       var prefObj=new JsonObject{
@@ -1145,15 +1155,16 @@ namespace AGDNS {
        prefObj["network.http.http3.enable"]=new JsonObject{["Value"]=false,["Status"]="locked"};
       }
       string prefJson=prefObj.ToJsonString();
-      if(WriteOwnedReg(b,root,"Preferences",prefJson,"String",splitPreferences:true))anyOwned=true;
-      if(options.QuicCompat&&WriteOwnedReg(b,root,"DisableEncryptedClientHello",1,"DWord"))anyOwned=true;
+      WriteOwnedReg(b,root,"Preferences",prefJson,"String",out bool pChg,splitPreferences:true);
+      if(pChg)anyChanged=true;
+      if(options.QuicCompat){WriteOwnedReg(b,root,"DisableEncryptedClientHello",1,"DWord",out bool eChg);if(eChg)anyChanged=true;}
      }else{
       // Mozilla Policies.sys.mjs requires Locked=1 alongside Enabled=0 so user_pref("network.trr.mode", 2/3) in prefs.js is overridden.
-      if(WriteOwnedReg(b,dohKey,"Enabled",0,"DWord"))anyOwned=true;
-      if(WriteOwnedReg(b,dohKey,"Locked",1,"DWord"))anyOwned=true;
-      if(options.QuicCompat&&WriteOwnedReg(b,root,"DisableEncryptedClientHello",1,"DWord"))anyOwned=true;
+      WriteOwnedReg(b,dohKey,"Enabled",0,"DWord",out bool enChg);if(enChg)anyChanged=true;
+      WriteOwnedReg(b,dohKey,"Locked",1,"DWord",out bool lkChg);if(lkChg)anyChanged=true;
+      if(options.QuicCompat){WriteOwnedReg(b,root,"DisableEncryptedClientHello",1,"DWord",out bool eChg);if(eChg)anyChanged=true;}
      }
-     if(anyOwned){
+     if(anyChanged){
       UpsertAppliedSummary(backup,new BrowserAppliedSummary{
        BrowserId=b.Id,BrowserName=b.Name,Exe=b.Exe,Mechanism="FirefoxRegistry",
        Mode=options.FirefoxSplitMode?"SplitExcludedDomains":"DirectDisable",
@@ -1210,7 +1221,8 @@ namespace AGDNS {
       };
       backup.PoliciesJsonEntries.Add(exEntry);
      }
-     if(postSha!=exEntry.PostimageSha256){
+     bool fileChanged=postSha!=exEntry.PostimageSha256;
+     if(fileChanged){
       exEntry.PendingSha256=postSha;
       SaveMachineBackup(store,backup);
       if(!FileStillMatches(store,pPath,exEntry.PostimageSha256??origSha))return Failure(pPath,"BROWSER_POLICY_FOREIGN_CONFLICT");
@@ -1219,15 +1231,17 @@ namespace AGDNS {
       exEntry.PostimageSha256=postSha;
       exEntry.PendingSha256=null;
      }
-     exEntry.AppliedExcludedDomains=merged;exEntry.Mode=options.FirefoxSplitMode?"SplitExcludedDomains":"DirectDisable";exEntry.QuicCompat=options.QuicCompat;exEntry.AppliedUtc=nowUtc;
-     UpsertAppliedSummary(backup,new BrowserAppliedSummary{
-      BrowserId=b.Id,BrowserName=b.Name,Exe=b.Exe,Mechanism="GeckoPoliciesJson",
-      Mode=options.FirefoxSplitMode?"SplitExcludedDomains":"DirectDisable",
-      RequiresRestart=true,RunningAtApply=running,QuicCompat=options.QuicCompat,AppliedUtc=nowUtc
-     });
-     SaveMachineBackup(store,backup);
-     appliedIds.Add(b.Id);
-     if(running)restartIds.Add(b.Id);
+     if(fileChanged){
+      exEntry.AppliedExcludedDomains=merged;exEntry.Mode=options.FirefoxSplitMode?"SplitExcludedDomains":"DirectDisable";exEntry.QuicCompat=options.QuicCompat;exEntry.AppliedUtc=nowUtc;
+      UpsertAppliedSummary(backup,new BrowserAppliedSummary{
+       BrowserId=b.Id,BrowserName=b.Name,Exe=b.Exe,Mechanism="GeckoPoliciesJson",
+       Mode=options.FirefoxSplitMode?"SplitExcludedDomains":"DirectDisable",
+       RequiresRestart=true,RunningAtApply=running,QuicCompat=options.QuicCompat,AppliedUtc=nowUtc
+      });
+      SaveMachineBackup(store,backup);
+      appliedIds.Add(b.Id);
+      if(running)restartIds.Add(b.Id);
+     }
     }
    }
 
@@ -1235,8 +1249,8 @@ namespace AGDNS {
    bool needsRestart=restartIds.Count>0;
    return new BrowserInjectResult{
     Ok=true,
-    Code=needsRestart?"BROWSER_INJECT_RESTART_REQUIRED":"BROWSER_INJECT_APPLIED",
-    Detail=needsRestart?"Policies applied; restart required for: "+string.Join(", ",restartIds):"Policies applied dynamically for: "+string.Join(", ",appliedIds),
+    Code=appliedIds.Count==0?"BROWSER_INJECT_NO_CHANGES":(needsRestart?"BROWSER_INJECT_RESTART_REQUIRED":"BROWSER_INJECT_APPLIED"),
+    Detail=appliedIds.Count==0?"Selected DNS settings already match; no values written":(needsRestart?"Policies applied; restart required for: "+string.Join(", ",restartIds):"Policies applied dynamically for: "+string.Join(", ",appliedIds)),
     RequiresRestart=needsRestart,
     AppliedBrowserIds=appliedIds.ToArray(),
     RestartRequiredBrowserIds=restartIds.ToArray()
@@ -1265,7 +1279,9 @@ namespace AGDNS {
    var rolledBackIds=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
    var drifted=new List<string>();
    var keepReg=new List<BrowserRegistryBackupEntry>();
+   var keepJson=new List<BrowserPoliciesJsonBackupEntry>();
    var candidateEmptyKeys=new List<string>();
+   bool backupChanged=false;
 
    var remainingBrowsers=string.IsNullOrEmpty(onlyBrowserId)
     ?new List<BrowserAppliedSummary>()
@@ -1283,15 +1299,21 @@ namespace AGDNS {
     var sibling=remainingBrowsers.FirstOrDefault(a=>string.Equals(SharedPolicyRootForBrowser(a.BrowserId),entryRoot,StringComparison.OrdinalIgnoreCase));
     if(sibling!=null){
      // G08: keep the shared HKLM policy active for sibling, and do NOT claim onlyBrowserId was rolled back from disk.
+     if(!string.Equals(entry.BrowserId,sibling.BrowserId,StringComparison.OrdinalIgnoreCase))backupChanged=true;
      entry.BrowserId=sibling.BrowserId;
      keepReg.Add(entry);
      drifted.Add(onlyBrowserId+":SHARED_POLICY_RETAINED_FOR_"+sibling.BrowserId);
      continue;
     }
     }
-    if(store.TryGetRegValue(true,entry.SubKey,entry.ValueName,out var curVal,out var curKind)){
-     if(entry.PendingValue!=null&&SameRegValue(curVal,curKind,entry.PendingValue,entry.ValueKind))
+    if(entry!=null&&store.TryGetRegValue(true,entry.SubKey,entry.ValueName,out var curVal,out var curKind)){
+     if(entry.PendingValue!=null&&SameRegValue(curVal,curKind,entry.PendingValue,entry.ValueKind)){
+      if(backupChanged){
+       backup.RegistryEntries=keepReg.Concat(backup.RegistryEntries.Skip(backup.RegistryEntries.IndexOf(entry))).ToList();
+       SaveMachineBackup(store,backup);
+      }
       return Failure("Pending browser policy requires review (run Re-check / Retry rollback after confirming no other AGDNS instance is running): "+entry.SubKey+"\\"+entry.ValueName);
+     }
      if(SameRegValue(curVal,curKind,entry.AppliedValue,entry.ValueKind)){
       if(entry.ExistedBefore&&entry.PreviousValue!=null){
        object prevObj=string.Equals(entry.PreviousKind,"DWord",StringComparison.OrdinalIgnoreCase)?(object)int.Parse(entry.PreviousValue,System.Globalization.CultureInfo.InvariantCulture):entry.PreviousValue;
@@ -1300,13 +1322,17 @@ namespace AGDNS {
        store.DeleteRegValue(entry.SubKey,entry.ValueName);
        if(RegistryEntryMatches(store,entry))return Failure("Browser policy deletion unconfirmed: "+entry.SubKey+"\\"+entry.ValueName);
       }
+      backupChanged=true;
       if(!string.IsNullOrEmpty(onlyBrowserId))rolledBackIds.Add(onlyBrowserId);
       else if(!string.IsNullOrEmpty(entry.BrowserId))rolledBackIds.Add(entry.BrowserId);
      }else{
-      // User or administrator manually modified the key after inject -> preserve their edit (BO-04)!
+      // User or administrator manually modified the key after inject -> preserve their edit (BO-04)
+      // and keep the unfinished journal entry so repeated rollback still sees it.
       drifted.Add(@"HKLM\"+entry.SubKey+"\\"+entry.ValueName);
+      keepReg.Add(entry);
      }
     }else{
+     backupChanged=true;
      if(!string.IsNullOrEmpty(onlyBrowserId))rolledBackIds.Add(onlyBrowserId);
      else if(!string.IsNullOrEmpty(entry.BrowserId))rolledBackIds.Add(entry.BrowserId);
     }
@@ -1320,16 +1346,29 @@ namespace AGDNS {
     if(store.IsRegKeyEmpty(sk))store.DeleteEmptyRegSubKey(sk);
    }
 
-   var keepJson=new List<BrowserPoliciesJsonBackupEntry>();
    foreach(var entry in backup.PoliciesJsonEntries){
     if(!string.IsNullOrEmpty(onlyBrowserId)&&!string.Equals(entry.BrowserId,onlyBrowserId,StringComparison.OrdinalIgnoreCase)){
      keepJson.Add(entry);continue;
     }
     if(store.FileExists(entry.Path)){
      byte[] curBytes=store.ReadFileBytes(entry.Path,MaxFileBytes);
-     if(curBytes==null)return Failure("Browser policy disappeared during rollback: "+entry.Path);
+     if(curBytes==null){
+      if(backupChanged){
+       backup.RegistryEntries=keepReg;
+       backup.PoliciesJsonEntries=keepJson.Concat(backup.PoliciesJsonEntries.Skip(backup.PoliciesJsonEntries.IndexOf(entry))).ToList();
+       SaveMachineBackup(store,backup);
+      }
+      return Failure("Browser policy disappeared during rollback: "+entry.Path);
+     }
      string curSha=Sha256Hex(curBytes);
-     if(entry.PendingSha256==curSha)return Failure("Pending browser file requires review (run Re-check / Retry rollback after confirming no other AGDNS instance is running): "+entry.Path);
+     if(entry.PendingSha256==curSha){
+      if(backupChanged){
+       backup.RegistryEntries=keepReg;
+       backup.PoliciesJsonEntries=keepJson.Concat(backup.PoliciesJsonEntries.Skip(backup.PoliciesJsonEntries.IndexOf(entry))).ToList();
+       SaveMachineBackup(store,backup);
+      }
+      return Failure("Pending browser file requires review (run Re-check / Retry rollback after confirming no other AGDNS instance is running): "+entry.Path);
+     }
      if(string.Equals(curSha,entry.PostimageSha256,StringComparison.OrdinalIgnoreCase)){
       if(entry.FileExistedBefore){
        store.WriteFileBytesAtomic(entry.Path,OriginalPoliciesBytes(entry),protectMachineAcl:false);
@@ -1344,20 +1383,30 @@ namespace AGDNS {
        }
        if(!string.IsNullOrEmpty(entry.BrowserId))rolledBackIds.Add(entry.BrowserId);
       }
+      backupChanged=true;
      }else{
       drifted.Add(entry.Path);
+      keepJson.Add(entry);
      }
     }else{
+     backupChanged=true;
      if(!string.IsNullOrEmpty(entry.BrowserId))rolledBackIds.Add(entry.BrowserId);
     }
    }
 
+   var keptIds=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+   foreach(var e in keepReg)if(!string.IsNullOrEmpty(e.BrowserId))keptIds.Add(e.BrowserId);
+   foreach(var e in keepJson)if(!string.IsNullOrEmpty(e.BrowserId))keptIds.Add(e.BrowserId);
+   int browsersBefore=backup.AppliedBrowsers.Count;
+   if(string.IsNullOrEmpty(onlyBrowserId))
+    backup.AppliedBrowsers.RemoveAll(a=>!keptIds.Contains(a.BrowserId));
+   else
+    backup.AppliedBrowsers.RemoveAll(a=>string.Equals(a.BrowserId,onlyBrowserId,StringComparison.OrdinalIgnoreCase)&&!keptIds.Contains(a.BrowserId));
+   if(backup.AppliedBrowsers.Count!=browsersBefore)backupChanged=true;
    backup.RegistryEntries=keepReg;
    backup.PoliciesJsonEntries=keepJson;
-   if(string.IsNullOrEmpty(onlyBrowserId))backup.AppliedBrowsers.Clear();
-   else backup.AppliedBrowsers.RemoveAll(a=>string.Equals(a.BrowserId,onlyBrowserId,StringComparison.OrdinalIgnoreCase));
 
-   SaveMachineBackup(store,backup);
+   if(backupChanged)SaveMachineBackup(store,backup);
    return new BrowserInjectResult{
     Ok=true,
     Code="BROWSER_INJECT_ROLLED_BACK",
@@ -1422,8 +1471,8 @@ namespace AGDNS {
    if(existing!=null&&(existing.Pending||prevMode!=existing.AppliedMode))
     return Failure("Opera DNS mode changed or previous write unconfirmed; review backup","BROWSER_POLICY_FOREIGN_CONFLICT");
    if(prevMode=="off")return new BrowserInjectResult{
-    Ok=true,Code="BROWSER_INJECT_APPLIED",Detail="Opera DNS already off",
-    AppliedBrowserIds=existing==null?Array.Empty<string>():new[]{b.Id}
+    Ok=true,Code="BROWSER_INJECT_NO_CHANGES",Detail="Opera DNS already off",
+    AppliedBrowserIds=Array.Empty<string>()
    };
    dohObj["mode"]="off";
 
@@ -1478,6 +1527,8 @@ namespace AGDNS {
    var drifted=new List<string>();
    var keep=new List<OperaLocalStateBackupEntry>();
    bool pendingPostimageDetected=false;
+   bool incomplete=false;
+   bool backupChanged=false;
 
    foreach(var entry in ub.OperaEntries){
     if(!string.IsNullOrEmpty(onlyBrowserId)&&!string.Equals(entry.BrowserId,onlyBrowserId,StringComparison.OrdinalIgnoreCase)){
@@ -1489,34 +1540,35 @@ namespace AGDNS {
      continue;
     }
     if(!store.FileExists(entry.LocalStatePath)){
-     rolledBack.Add(entry.BrowserId);continue;
+     rolledBack.Add(entry.BrowserId);backupChanged=true;continue;
     }
     byte[] curBytes;
     try{
      store.VerifyNoReparse(entry.LocalStatePath,allowMissingTail:false);
      curBytes=store.ReadFileBytes(entry.LocalStatePath,MaxFileBytes);
     }catch{
-     keep.Add(entry);continue;
+     keep.Add(entry);incomplete=true;continue;
     }
-    if(curBytes==null){keep.Add(entry);continue;}
+    if(curBytes==null){keep.Add(entry);incomplete=true;continue;}
     if(entry.Pending){
      string curSha=Sha256Hex(curBytes);
      if(curSha!=entry.PreimageSha256){
       if(!string.IsNullOrEmpty(entry.PostimageSha256)&&string.Equals(curSha,entry.PostimageSha256,StringComparison.OrdinalIgnoreCase))
        pendingPostimageDetected=true;
-      keep.Add(entry);
-     }
+      keep.Add(entry);incomplete=true;
+     }else backupChanged=true;
      continue;
     }
     JsonObject root;
     try{root=JsonNode.Parse(DecodeUtf8StripBom(curBytes)) as JsonObject;}
-    catch{keep.Add(entry);continue;}
-    if(root==null){keep.Add(entry);continue;}
+    catch{keep.Add(entry);incomplete=true;continue;}
+    if(root==null){keep.Add(entry);incomplete=true;continue;}
     if(root["dns_over_https"] is JsonObject dohObj&&dohObj.TryGetPropertyValue("mode",out var modeNode)&&modeNode?.GetValueKind()==JsonValueKind.String){
      string curMode=modeNode.GetValue<string>();
      if(!string.Equals(curMode,entry.AppliedMode,StringComparison.Ordinal)){
-      // User changed dns_over_https.mode manually after inject -> preserve their setting!
+      // User changed dns_over_https.mode manually after inject -> preserve their setting and keep the journal entry.
       drifted.Add(entry.LocalStatePath+":dns_over_https.mode");
+      keep.Add(entry);
       continue;
      }
      if(entry.HadModeProperty&&entry.PreviousMode!=null)dohObj["mode"]=entry.PreviousMode;
@@ -1524,18 +1576,19 @@ namespace AGDNS {
      if(!entry.HadDohSection&&dohObj.Count==0)root.Remove("dns_over_https");
      byte[] outBytes=Utf8NoBom.GetBytes(root.ToJsonString());
      try{
-      if(!FileStillMatches(store,entry.LocalStatePath,Sha256Hex(curBytes))){keep.Add(entry);continue;}
+      if(!FileStillMatches(store,entry.LocalStatePath,Sha256Hex(curBytes))){keep.Add(entry);incomplete=true;continue;}
       if(store.IsProcessRunning(entry.ExePath,"opera")){keep.Add(entry);closeRequired.Add(entry.BrowserId);continue;}
       store.WriteFileBytesAtomic(entry.LocalStatePath,outBytes,protectMachineAcl:false);
-      if(!FileStillMatches(store,entry.LocalStatePath,Sha256Hex(outBytes))){keep.Add(entry);continue;}
+      if(!FileStillMatches(store,entry.LocalStatePath,Sha256Hex(outBytes))){keep.Add(entry);incomplete=true;continue;}
      }
-     catch{keep.Add(entry);continue;}
-    }else{drifted.Add(entry.LocalStatePath+":dns_over_https.mode");continue;}
+     catch{keep.Add(entry);incomplete=true;continue;}
+    }else{drifted.Add(entry.LocalStatePath+":dns_over_https.mode");keep.Add(entry);continue;}
     rolledBack.Add(entry.BrowserId);
+    backupChanged=true;
    }
 
    ub.OperaEntries=keep;
-   SaveUserBackup(store,ub);
+   if(backupChanged)SaveUserBackup(store,ub);
    if(closeRequired.Count>0){
     return new BrowserInjectResult{
      Ok=false,
@@ -1547,11 +1600,10 @@ namespace AGDNS {
      DriftedKeysRetained=drifted.ToArray()
     };
    }
-   if(keep.Any(e=>string.IsNullOrEmpty(onlyBrowserId)||string.Equals(e.BrowserId,onlyBrowserId,StringComparison.OrdinalIgnoreCase))){
-    if(pendingPostimageDetected)
-     return Failure("Pending Opera write detected; inspect Local State / browser-user-backup.json before retrying");
+   if(pendingPostimageDetected)
+    return Failure("Pending Opera write detected; inspect Local State / browser-user-backup.json before retrying");
+   if(incomplete)
     return Failure("Opera Local State unreadable, locked or pending; backup retained for retry");
-   }
    return new BrowserInjectResult{
     Ok=true,
     Code="BROWSER_INJECT_ROLLED_BACK",
@@ -1608,13 +1660,16 @@ namespace AGDNS {
     string detail=r.TryGetProperty("Detail",out var d)&&d.ValueKind==JsonValueKind.String?d.GetString():(r.TryGetProperty("Code",out var rc)&&rc.ValueKind==JsonValueKind.String?rc.GetString():null);
     bool reqRestart=r.TryGetProperty("RequiresRestart",out var rr)&&rr.ValueKind==JsonValueKind.True;
     string[] Arr(string prop)=>r.TryGetProperty(prop,out var a)&&a.ValueKind==JsonValueKind.Array?a.EnumerateArray().Where(x=>x.ValueKind==JsonValueKind.String).Select(x=>x.GetString()).ToArray():Array.Empty<string>();
+    bool okCode=code==fallbackCode||(fallbackCode=="BROWSER_INJECT_APPLIED"&&(code=="BROWSER_INJECT_RESTART_REQUIRED"||code=="BROWSER_INJECT_NO_CHANGES"));
     return new BrowserInjectResult{
-     Ok=exitCode==0&&(code==fallbackCode||(fallbackCode=="BROWSER_INJECT_APPLIED"&&code=="BROWSER_INJECT_RESTART_REQUIRED")),
+     Ok=exitCode==0&&okCode,
      Code=string.IsNullOrEmpty(code)?"ENGINE_ERROR":code,
      Detail=detail,
      RequiresRestart=reqRestart||code=="BROWSER_INJECT_RESTART_REQUIRED",
      AppliedBrowserIds=Arr("AppliedBrowserIds"),
      RestartRequiredBrowserIds=Arr("RestartRequiredBrowserIds"),
+     CloseRequiredBrowserIds=Arr("CloseRequiredBrowserIds"),
+     ForeignConflictBrowserIds=Arr("ForeignConflictBrowserIds"),
      RolledBackBrowserIds=Arr("RolledBackBrowserIds"),
      DriftedKeysRetained=Arr("DriftedKeysRetained")
     };
@@ -1689,8 +1744,11 @@ namespace AGDNS {
      restartIds.AddRange(mr.RestartRequiredBrowserIds);
     }else{
      firstErrCode??=mr.Code;
+     if(mr.AppliedBrowserIds!=null&&mr.AppliedBrowserIds.Length>0)applied.AddRange(mr.AppliedBrowserIds);
+     if(mr.RestartRequiredBrowserIds!=null&&mr.RestartRequiredBrowserIds.Length>0)restartIds.AddRange(mr.RestartRequiredBrowserIds);
      if(!string.IsNullOrEmpty(mr.Detail))details.Add(mr.Detail);
-     conflictIds.AddRange(mr.ForeignConflictBrowserIds);
+     if(mr.ForeignConflictBrowserIds!=null)conflictIds.AddRange(mr.ForeignConflictBrowserIds);
+     if(mr.CloseRequiredBrowserIds!=null)closeIds.AddRange(mr.CloseRequiredBrowserIds);
     }
    }
 
@@ -1706,17 +1764,23 @@ namespace AGDNS {
      conflictIds.AddRange(r.ForeignConflictBrowserIds);
     }
    }
+   var appliedDistinct=applied.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
    bool ok=firstErrCode==null;
+   bool partial=!ok&&appliedDistinct.Length>0;
    string finalCode=ok
-    ?(restartIds.Count>0?"BROWSER_INJECT_RESTART_REQUIRED":"BROWSER_INJECT_APPLIED")
+    ?(appliedDistinct.Length==0?"BROWSER_INJECT_NO_CHANGES":(restartIds.Count>0?"BROWSER_INJECT_RESTART_REQUIRED":"BROWSER_INJECT_APPLIED"))
     :(firstErrCode??"ENGINE_ERROR");
+   string remainingList=string.Join(", ",selected.Select(b=>b.Id).Where(id=>!appliedDistinct.Contains(id,StringComparer.OrdinalIgnoreCase)).Distinct(StringComparer.OrdinalIgnoreCase));
+   string finalDetail=partial
+    ?("Partial: applied "+string.Join(", ",appliedDistinct)+"; not applied "+(remainingList.Length>0?remainingList:"none")+(details.Count>0?"; "+string.Join("; ",details):""))
+    :(details.Count>0?string.Join("; ",details):(ok?(appliedDistinct.Length>0?"Applied: "+string.Join(", ",appliedDistinct):"Selected DNS settings already match; no values written"):finalCode));
    return new BrowserInjectResult{
     Ok=ok,
     Code=finalCode,
-    Detail=details.Count>0?string.Join("; ",details):(ok?(applied.Count>0?"Applied: "+string.Join(", ",applied):"Selected DNS settings already match; no values claimed"):finalCode),
+    Detail=finalDetail,
     RequiresRestart=restartIds.Count>0,
     RequiresClose=closeIds.Count>0,
-    AppliedBrowserIds=applied.Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
+    AppliedBrowserIds=appliedDistinct,
     RestartRequiredBrowserIds=restartIds.Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
     CloseRequiredBrowserIds=closeIds.Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
     ForeignConflictBrowserIds=conflictIds.Distinct(StringComparer.OrdinalIgnoreCase).ToArray()

@@ -8,6 +8,11 @@ using System.Text.RegularExpressions;
 
 namespace AGDNS {
  public static class PatcherCli {
+#if TESTS
+  internal const bool TestBuild=true;
+#else
+  internal const bool TestBuild=false;
+#endif
   static readonly Regex OpIdRegex = new Regex("^[a-f0-9]{32}$", RegexOptions.Compiled);
 
   static readonly HashSet<string> Commands = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
@@ -23,7 +28,9 @@ namespace AGDNS {
   public static bool IsCommand(string[] args) =>
    args != null && args.Any(a => a.StartsWith("--patcher-", StringComparison.OrdinalIgnoreCase));
 
-  public static void Validate(string[] args) {
+  public static void Validate(string[] args)=>ValidateCore(args,TestBuild);
+
+  internal static void ValidateCore(string[] args,bool testBuild) {
    if (args == null || args.Length == 0 || !Commands.Contains(args[0])) {
     throw new ArgumentException("Unknown or misplaced patcher CLI command.");
    }
@@ -97,34 +104,39 @@ namespace AGDNS {
       hasCallerProfile = true;
       break;
      case "--expected-hash":
+      if (cmd != "--patcher-apply" && cmd != "--patcher-elevated-apply" && cmd != "--patcher-restore" && cmd != "--patcher-elevated-restore") {
+       throw new ArgumentException("--expected-hash is only supported on patcher mutation commands.");
+      }
       if (!Regex.IsMatch(val, "^[a-fA-F0-9]{64}$")) throw new ArgumentException("Invalid SHA-256 hash.");
       break;
      case "--patcher-vault":
      case "--patcher-pending-root":
      case "--patcher-rules":
-      if (string.IsNullOrWhiteSpace(val) || val.StartsWith(@"\\", StringComparison.Ordinal) || val.StartsWith("//", StringComparison.Ordinal)) throw new ArgumentException("Invalid or network path value for " + flag);
-#if !TESTS
-      if (cmd == "--patcher-elevated-apply" || cmd == "--patcher-elevated-restore") {
-       throw new ArgumentException("TEST_STAND_NOT_IN_RELEASE: " + flag + " is not permitted on elevated worker in release builds.");
+      if (string.IsNullOrWhiteSpace(val) || !Path.IsPathFullyQualified(val) || val.StartsWith(@"\\", StringComparison.Ordinal) || val.StartsWith("//", StringComparison.Ordinal)) throw new ArgumentException("Invalid or non-local path value for " + flag);
+      if (!testBuild && (cmd == "--patcher-apply" || cmd == "--patcher-restore" || cmd == "--patcher-elevated-apply" || cmd == "--patcher-elevated-restore")) {
+       throw new ArgumentException("TEST_STAND_NOT_IN_RELEASE: " + flag + " is not permitted on patcher mutation commands in release builds.");
       }
-#endif
       break;
      case "--patcher-test-root":
-#if !TESTS
-      if (cmd != "--patcher-scan" && cmd != "--patcher-status" && cmd != "--patcher-dry-run") {
+      if (!testBuild && cmd != "--patcher-scan" && cmd != "--patcher-status" && cmd != "--patcher-dry-run") {
        throw new ArgumentException("TEST_STAND_NOT_IN_RELEASE: --patcher-test-root mutation requires test build.");
       }
-#endif
       if (cmd == "--patcher-elevated-apply" || cmd == "--patcher-elevated-restore") {
        throw new ArgumentException("Elevated worker cannot use --patcher-test-root.");
       }
       if (!Path.IsPathFullyQualified(val) || val.StartsWith(@"\\", StringComparison.Ordinal) || val.StartsWith("//", StringComparison.Ordinal)) throw new ArgumentException("--patcher-test-root must be a local absolute path.");
       break;
      case "--operation-id":
+      if (cmd != "--patcher-elevated-apply" && cmd != "--patcher-elevated-restore") {
+       throw new ArgumentException("--operation-id is only supported on elevated patcher worker commands.");
+      }
       if (!OpIdRegex.IsMatch(val)) throw new ArgumentException("Invalid --operation-id.");
       hasOpId = true;
       break;
      case "--not-after-ms":
+      if (cmd != "--patcher-elevated-apply" && cmd != "--patcher-elevated-restore") {
+       throw new ArgumentException("--not-after-ms is only supported on elevated patcher worker commands.");
+      }
       if (!long.TryParse(val, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out _)) {
        throw new ArgumentException("Invalid --not-after-ms.");
       }
@@ -170,7 +182,9 @@ namespace AGDNS {
    }
   }
 
-  public static bool TryHandle(string[] args, out int exitCode) {
+  public static bool TryHandle(string[] args, out int exitCode)=>TryHandleCore(args,TestBuild,out exitCode);
+
+  internal static bool TryHandleCore(string[] args,bool testBuild,out int exitCode) {
    exitCode = 0;
    if (!IsCommand(args)) return false;
 
@@ -178,7 +192,7 @@ namespace AGDNS {
     if (args.Any(a => string.Equals(a, "--en", StringComparison.OrdinalIgnoreCase))) {
      L.En = true;
     }
-    Validate(args);
+    ValidateCore(args,testBuild);
     string cmd = args[0].ToLowerInvariant();
     string testRoot = GetOption(args, "--patcher-test-root");
     string vaultRoot = GetOption(args, "--patcher-vault");
@@ -192,9 +206,15 @@ namespace AGDNS {
 
     PatchRuleCatalog catalog = PatchRuleCatalog.BuiltIn;
     if (!string.IsNullOrWhiteSpace(rulesFile)) {
-     PatcherNativeIo.VerifyNoReparseInPath(rulesFile, allowMissingTail: false);
-     if (new FileInfo(rulesFile).Length > 512 * 1024) throw new FormatException("Patcher rules file exceeds 512 KiB.");
-     catalog = PatchRuleCatalog.FromJson(File.ReadAllText(rulesFile));
+     const int MaxRulesBytes = 512 * 1024;
+     byte[] ruleBytes;
+     try {
+      ruleBytes = PatcherNativeIo.ReadAllBytesSafe(rulesFile, out _, maxBytes: MaxRulesBytes);
+     } catch (PatcherException ex) when (ex.Message.Contains("safety limit", StringComparison.Ordinal)) {
+      throw new FormatException("Patcher rules file exceeds 512 KiB.", ex);
+     }
+     if (ruleBytes.Length > MaxRulesBytes) throw new FormatException("Patcher rules file exceeds 512 KiB.");
+     catalog = PatchRuleCatalog.FromJson(new System.Text.UTF8Encoding(false, true).GetString(ruleBytes));
     }
 
     bool includeHost = string.IsNullOrWhiteSpace(testRoot);
@@ -300,6 +320,8 @@ namespace AGDNS {
 
     exitCode = 1;
     return true;
+   } catch (OutOfMemoryException) {
+    throw;
    } catch (Exception ex) {
     Console.Error.WriteLine("PATCHER_ERROR: " + ex.Message);
     exitCode = ex.Message.Contains("TEST_STAND_NOT_IN_RELEASE", StringComparison.Ordinal) ? 3 : 1;
@@ -382,6 +404,8 @@ namespace AGDNS {
     result = action == "patcher-apply"
      ? PatchExecutor.Apply(targetId, ruleId, expectedHash, options)
      : PatchExecutor.Restore(targetId, options);
+   } catch (OutOfMemoryException) {
+    throw;
    } catch (Exception ex) {
     result = PatchExecutor.Fail(
      targetId,

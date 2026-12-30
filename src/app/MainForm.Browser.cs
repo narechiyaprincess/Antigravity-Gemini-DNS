@@ -133,6 +133,7 @@ namespace AGDNS {
   bool BrowserUnconfirmed=>isActive&&activeBridgeScope.HasFlag(BridgeScope.Google)&&!BrowserConfirmed;
   string browserInjectFeedback;
   bool browserInjectFeedbackError;
+  bool browserInjectFeedbackNeutral;
   readonly IBrowserUiServices browserUi;
   const int BrowserRowH=26,BrowserMaxShown=12;
 
@@ -149,7 +150,7 @@ namespace AGDNS {
    browserTitle=MakeLabel(L.T("Какой браузер для Gemini и Google?"),Theme.Text,Theme.F(9.4f,true),new Rectangle(18,TitleY,iw,20));browserTitle.UseMnemonic=false;browserPanel.Controls.Add(browserTitle);
    verdictLine=new VerdictLine{Bounds=new Rectangle(18,TitleY+22,iw,30)};browserPanel.Controls.Add(verdictLine);
    browserList=new BrowserList{Bounds=new Rectangle(18,TitleY+56,iw,BrowserRowH*2)};browserPanel.Controls.Add(browserList);
-   browserList.SelectedChanged+=(_,__)=>{browserInjectFeedback=null;browserInjectFeedbackError=false;browserWork=EvaluateBrowserAsync();};
+   browserList.SelectedChanged+=(_,__)=>{browserInjectFeedback=null;browserInjectFeedbackError=false;browserInjectFeedbackNeutral=false;browserWork=EvaluateBrowserAsync();};
    BtnAsync(browserPanel,browserInject,L.T("Автонастройка"),new Rectangle(18,TitleY+120,iw,26),Theme.Accent,()=>ApplyBrowserInjectAsync(allDetected:false));
    BtnAsync(browserPanel,browserInjectAll,L.T("Все браузеры"),new Rectangle(18,TitleY+120,iw,26),Theme.Raised,()=>ApplyBrowserInjectAsync(allDetected:true));
    BtnAsync(browserPanel,browserRollback,L.T("Откатить политику"),new Rectangle(18,TitleY+124,iw,26),Theme.Raised,RollbackBrowserInjectAsync);
@@ -158,7 +159,7 @@ namespace AGDNS {
    browserPanel.Controls.Add(browserNote);
    int by=PageBottom-20-BottomH-8,gap=8,wRe=152;
    browserRecheck.Icon=IconKind.Refresh;
-   Btn(browserPanel,browserRecheck,L.T("Проверить снова"),new Rectangle(18,by,wRe,BottomH),Theme.Raised,()=>{browserInjectFeedback=null;browserInjectFeedbackError=false;browserWork=LoadBrowsersAsync();});
+   Btn(browserPanel,browserRecheck,L.T("Проверить снова"),new Rectangle(18,by,wRe,BottomH),Theme.Raised,()=>{browserInjectFeedback=null;browserInjectFeedbackError=false;browserInjectFeedbackNeutral=false;browserWork=LoadBrowsersAsync();});
    Btn(browserPanel,browserContinue,L.T("Продолжить"),new Rectangle(18+wRe+gap,by,iw-wRe-gap,BottomH),Theme.Accent,()=>{if(browserList.SelectedIndex>=0)CloseBrowserPanel(true);});
    browserInject.Font=browserInjectAll.Font=browserRollback.Font=browserOpen.Font=Theme.F(8.5f,true);browserRecheck.Font=browserContinue.Font=Theme.F(8.8f,true);
    browserInject.Visible=browserInjectAll.Visible=browserRollback.Visible=browserOpen.Visible=false;
@@ -343,8 +344,8 @@ namespace AGDNS {
     SetNoteTone(true);
     browserNote.Text=BrowserText("Внимание: включён встроенный VPN браузера ("+vpnName+"). Он полностью обходит DNS-мост — отключите его в настройках браузера.","Warning: built-in browser VPN ("+vpnName+") is active. It bypasses the DNS bridge completely — disable it in browser settings.");
    }else if(!string.IsNullOrEmpty(browserInjectFeedback)){
-    bool warnTone=browserInjectFeedbackError||browserPendingRestart;
-    browserNote.ForeColor=warnTone?Theme.Amber:Theme.Green;
+    bool warnTone=browserInjectFeedbackError||(browserPendingRestart&&!browserInjectFeedbackNeutral);
+    browserNote.ForeColor=warnTone?Theme.Amber:(browserInjectFeedbackNeutral?Theme.Muted:Theme.Green);
     browserNote.BackColor=Color.Transparent;
     SetNoteTone(warnTone);
     browserNote.Text=browserInjectFeedback;
@@ -378,7 +379,7 @@ namespace AGDNS {
   }
   void ShowBrowserPanel(bool forScope){
    if(detailsPanel!=null)detailsPanel.Visible=false;
-   browserForScope=forScope;browserWarned=forScope&&needsRestore&&isActive;browserBypasses=false;browserInjectFeedback=null;browserInjectFeedbackError=false;
+   browserForScope=forScope;browserWarned=forScope&&needsRestore&&isActive;browserBypasses=false;browserInjectFeedback=null;browserInjectFeedbackError=false;browserInjectFeedbackNeutral=false;
    UpdateBrowserNote();
    browserOpen.SetFill(Theme.Soft);browserContinue.SetFill(Theme.Accent);
    browserContinue.Text=forScope?L.T("Продолжить"):L.T("Готово");
@@ -543,42 +544,90 @@ namespace AGDNS {
    var targets=allDetected?browsers.Where(BrowserPolicyInjector.CanInject).Select(b=>b.Id).ToArray()
     :(browserInfo!=null&&BrowserPolicyInjector.CanInject(browserInfo)?new[]{browserInfo.Id}:Array.Empty<string>());
    if(targets.Length==0)return;
-   browserInjectBusy=true;browserInjectFeedback=null;browserInjectFeedbackError=false;UpdateBrowserButtons();
+   await ApplyBrowserInjectTargetsAsync(targets);
+  }
+  async Task ApplyBrowserInjectTargetsAsync(string[] targets){
+   if(browserInjectBusy||IsDisposed)return;
+   if(targets==null||targets.Length==0)return;
+   browserInjectBusy=true;browserInjectFeedback=null;browserInjectFeedbackError=false;browserInjectFeedbackNeutral=false;UpdateBrowserButtons();
    try{
     var res=await browserUi.InjectAsync(targets,quicCompat:false,firefoxDirect:false,lifeCts.Token);
     if(IsDisposed)return;
     string code=res?.Code??"ENGINE_ERROR";
     LogEvent(L.T("Настройка браузера: ")+CodeTable.Lookup(code).Title,"BrowserInject("+string.Join(",",targets)+"): "+code+" "+(res?.Detail??""),res?.Ok==true?"OK":"ERR");
-    if(res!=null&&res.Ok){
-     browserInjectFeedbackError=false;
-     if(res.RequiresRestart){
-      browserPendingRestart=true;
-      browserInjectFeedback=BrowserText("Политика записана. Перезапустите браузер и проверьте DNS.","Policy saved. Restart the browser and check DNS.");
-     }else{
-      browserInjectFeedback=BrowserText("Политика записана. Проверьте DNS браузера. При необходимости перезапустите его.","Policy saved. Check browser DNS and restart the browser if needed.");
-     }
-    }else if(code=="BROWSER_INJECT_CLOSE_REQUIRED"){
-     browserInjectFeedbackError=true;
-     string closeNames=res?.CloseRequiredBrowserIds!=null&&res.CloseRequiredBrowserIds.Length>0
-      ?string.Join(", ",res.CloseRequiredBrowserIds.Select(BrowserCatalog.NameOf))
-      :"Opera";
-     browserInjectFeedback=BrowserText("Закройте "+closeNames+" и нажмите «Автонастройка» снова, либо отключите DoH в opera://settings/?search=dns.","Close "+closeNames+" and click Auto-configure again, or disable DoH in opera://settings/?search=dns.");
-    }else if(code=="BROWSER_POLICY_FOREIGN_CONFLICT"){
-     browserInjectFeedbackError=true;
-     browserInjectFeedback=BrowserText("Обнаружена чужая корпоративная политика браузера — AGDNS не перезаписывает её.","Foreign browser enterprise policy detected — AGDNS left it untouched.");
-    }else if(code=="UAC_CANCELLED"){
-     browserInjectFeedbackError=true;
-     browserInjectFeedback=L.T("Запрос Windows отклонён, изменений нет.");
-    }else{
-     browserInjectFeedbackError=true;
-     browserInjectFeedback=CodeTable.Lookup(code).Text;
-    }
+    var feedback=FormatBrowserInjectFeedback(res,targets,L.En);
+    browserInjectFeedback=feedback.Text;
+    browserInjectFeedbackError=feedback.Error;
+    browserInjectFeedbackNeutral=feedback.Neutral;
+    if(res?.Ok==true&&!res.IsNoChangeSuccess&&res.RequiresRestart)browserPendingRestart=true;
    }catch(OperationCanceledException){}
-   catch(Exception ex){if(!IsDisposed){Log("BrowserInject error: "+ex.Message);browserInjectFeedbackError=true;browserInjectFeedback=ex.Message;}}
+   catch(Exception ex){if(!IsDisposed){Log("BrowserInject error: "+ex.Message);browserInjectFeedbackError=true;browserInjectFeedbackNeutral=false;browserInjectFeedback=ex.Message;}}
    finally{
     browserInjectBusy=false;
     if(!IsDisposed){UpdateBrowserButtons();await EvaluateBrowserAsync();}
    }
+  }
+  internal static (string Text,bool Error,bool Neutral) FormatBrowserInjectFeedback(BrowserInjectResult res,string[] requestedTargets,bool english) {
+   string T(string ru,string en)=>english?en:ru;
+   string[] Clean(string[] ids)=>(ids??Array.Empty<string>()).Where(id=>!string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+   var requested=Clean(requestedTargets);
+   var applied=Clean(res?.AppliedBrowserIds);
+   string Names(string[] ids)=>string.Join(", ",ids.Select(BrowserCatalog.NameOf));
+   string requestedNames=requested.Length>0?Names(requested):T("выбранные браузеры","the selected browsers");
+   if(res!=null&&res.Ok&&applied.Length==0){
+    string text=T($"Изменений не потребовалось: {requestedNames} уже используют нужные настройки DNS. Проверьте DNS в браузере; перезапустите его, если настройки ещё не применились.",
+                  $"No changes were needed: {requestedNames} already use the required DNS settings. Check DNS in the browser; restart it if the settings have not taken effect yet.");
+    return (text,false,true);
+   }
+   if(res!=null&&!res.Ok&&applied.Length>0){
+    var remaining=requested.Where(id=>!applied.Contains(id,StringComparer.OrdinalIgnoreCase)).ToArray();
+    var closeIds=Clean(res.CloseRequiredBrowserIds);
+    string remainingNames=remaining.Length>0?Names(remaining):(closeIds.Length>0?Names(closeIds):T("оставшиеся браузеры","the remaining browsers"));
+    string code=res.Code??"";
+    string action;
+    if(code=="BROWSER_INJECT_CLOSE_REQUIRED")
+     action=T($"Закройте {remainingNames} и повторите «Автонастройку». Уже изменённые браузеры можно вернуть кнопкой «Откатить политику».",
+              $"Close {remainingNames} and click Auto-configure again. Use Roll back policy to revert the browsers already changed.");
+    else if(code=="BROWSER_POLICY_FOREIGN_CONFLICT")
+     action=T($"Устраните конфликт политики для {remainingNames} и повторите. Уже изменённые браузеры можно вернуть кнопкой «Откатить политику».",
+              $"Resolve the policy conflict for {remainingNames} and retry. Use Roll back policy to revert the browsers already changed.");
+    else if(code=="UAC_CANCELLED")
+     action=T($"Повторите и подтвердите запрос Windows для {remainingNames}. Уже изменённые браузеры можно вернуть кнопкой «Откатить политику».",
+              $"Retry and confirm the Windows prompt for {remainingNames}. Use Roll back policy to revert the browsers already changed.");
+    else
+     action=T($"Устраните ошибку для {remainingNames} и повторите «Автонастройку»; уже изменённые браузеры можно вернуть кнопкой «Откатить политику».",
+              $"Resolve the error for {remainingNames} and click Auto-configure again; use Roll back policy to revert the browsers already changed.");
+    string text=T($"Настроено частично. Изменено: {Names(applied)}. Осталось настроить: {remainingNames}. ",
+                  $"Partially configured. Changed: {Names(applied)}. Still to configure: {remainingNames}. ")+action;
+    return (text,true,false);
+   }
+   if(res!=null&&res.Ok){
+    var restart=Clean(res.RestartRequiredBrowserIds);
+    string appliedNames=Names(applied);
+    string restartNames=restart.Length>0?Names(restart):appliedNames;
+    string text=res.RequiresRestart
+     ?T($"Политика записана для: {appliedNames}. Перезапустите: {restartNames}. После перезапуска проверьте DNS в браузере.",
+        $"Policy written for: {appliedNames}. Restart: {restartNames}. Check DNS in the browser after restart.")
+     :T($"Политика записана для: {appliedNames}. Проверьте DNS в браузере; при необходимости перезапустите его и обновите вкладку (Ctrl+F5).",
+        $"Policy written for: {appliedNames}. Check DNS in the browser; restart it if needed and refresh the tab (Ctrl+F5).");
+    return (text,false,false);
+   }
+   string failCode=res?.Code??"ENGINE_ERROR";
+   if(failCode=="BROWSER_INJECT_CLOSE_REQUIRED"){
+    var close=Clean(res?.CloseRequiredBrowserIds);
+    string closeNames=close.Length>0?Names(close):requestedNames;
+    return (T($"Закройте {closeNames} и нажмите «Автонастройку» снова, либо отключите DoH в opera://settings/?search=dns. Подтверждённых изменений нет.",
+             $"Close {closeNames} and click Auto-configure again, or disable DoH in opera://settings/?search=dns. No confirmed changes were made."),true,false);
+   }
+   if(failCode=="BROWSER_POLICY_FOREIGN_CONFLICT")
+    return (T($"Обнаружена чужая корпоративная политика браузера для {requestedNames} — AGDNS не перезаписывает её и не вносит подтверждённых изменений. Устраните конфликт политики и повторите.",
+             $"Foreign browser enterprise policy detected for {requestedNames} — AGDNS left it untouched and made no confirmed changes. Resolve the policy conflict and retry."),true,false);
+   if(failCode=="UAC_CANCELLED")
+    return (T($"Запрос Windows отклонён, изменений нет. Повторите «Автонастройку» для {requestedNames} и подтвердите запрос.",
+             $"The Windows prompt was declined; nothing changed. Click Auto-configure for {requestedNames} again and confirm the prompt."),true,false);
+   var info=CodeTable.Lookup(failCode);
+   return (T($"Не удалось настроить {requestedNames}. {info.Text} {info.Action} Подтверждённых изменений нет.",
+             $"Could not configure {requestedNames}. {info.Text} {info.Action} No confirmed changes were made."),true,false);
   }
 
   internal static string BrowserRollbackScopeId(string selectedId,System.Collections.Generic.IEnumerable<string> appliedIds)=>!string.IsNullOrEmpty(selectedId)&&appliedIds!=null&&appliedIds.Contains(selectedId,StringComparer.OrdinalIgnoreCase)?selectedId:null;
@@ -611,7 +660,7 @@ namespace AGDNS {
   }
   async Task RollbackBrowserInjectAsync(){
    if(browserInjectBusy||IsDisposed)return;
-   browserInjectBusy=true;browserInjectFeedback=null;browserInjectFeedbackError=false;UpdateBrowserButtons();
+   browserInjectBusy=true;browserInjectFeedback=null;browserInjectFeedbackError=false;browserInjectFeedbackNeutral=false;UpdateBrowserButtons();
    try{
     string onlyId=BrowserRollbackScopeId(browserInfo?.Id,browserInjectStatus.AppliedBrowserIds);
     var res=await browserUi.RollbackAsync(onlyId,lifeCts.Token);
@@ -620,9 +669,10 @@ namespace AGDNS {
     LogEvent(L.T("Откат браузера: ")+CodeTable.Lookup(code).Title,"BrowserRollback: "+code+" "+(res?.Detail??""),res?.Ok==true?"OK":"ERR");
     browserPendingRestart=false;
     browserInjectFeedbackError=res?.Ok!=true;
+    browserInjectFeedbackNeutral=false;
     browserInjectFeedback=FormatBrowserRollbackFeedback(res,onlyId,browserInfo?.Name,L.En);
    }catch(OperationCanceledException){}
-   catch(Exception ex){if(!IsDisposed){Log("BrowserRollback error: "+ex.Message);browserInjectFeedbackError=true;browserInjectFeedback=ex.Message;}}
+   catch(Exception ex){if(!IsDisposed){Log("BrowserRollback error: "+ex.Message);browserInjectFeedbackError=true;browserInjectFeedbackNeutral=false;browserInjectFeedback=ex.Message;}}
    finally{
     browserInjectBusy=false;
     if(!IsDisposed){UpdateBrowserButtons();await EvaluateBrowserAsync();}

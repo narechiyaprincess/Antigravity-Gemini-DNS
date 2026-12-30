@@ -10,6 +10,7 @@ using System.Windows.Forms;
 namespace AGDNS {
  public sealed partial class MainForm {
   FakeBrowserUiServices BrowserTestServices=>browserUi as FakeBrowserUiServices??throw new InvalidOperationException("Browser test services require a smoke form");
+  internal FakeBrowserUiServices BrowserTestServicesForTest=>BrowserTestServices;
   [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
   internal IBrowserEnv BrowserEnv{get=>BrowserTestServices.BrowserEnvironment;set=>BrowserTestServices.BrowserEnvironment=value;}
   [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -92,6 +93,12 @@ namespace AGDNS {
   internal void SelectBrowserForTest(string id){int i=browserList.Items.FindIndex(x=>x.Id==id);if(i>=0)browserList.ClickForTest(i);}
   internal void BrowserContinueForTest(){if(browserList.SelectedIndex>=0)CloseBrowserPanel(true);}
   internal void BrowserCancelForTest()=>CloseBrowserPanel(false);   // the same as Esc
+  internal Task BrowserInjectTargetsForTestAsync(string[] targets)=>ApplyBrowserInjectTargetsAsync(targets);
+  internal string BrowserInjectFeedbackForTest=>browserInjectFeedback;
+  internal bool BrowserInjectFeedbackErrorForTest=>browserInjectFeedbackError;
+  internal bool BrowserInjectFeedbackNeutralForTest=>browserInjectFeedbackNeutral;
+  internal Color BrowserInjectFeedbackColorForTest=>browserNote.ForeColor;
+  internal string BrowserInjectNoteTextForTest=>browserNote.Text;
   internal void OpenBrowserSettingsForTest()=>OpenBrowserSettings();
   internal void ShowBrowserPanelForTest(bool forScope)=>ShowBrowserPanel(forScope);
   internal void ClickBrowserRowForTest()=>browserRow.ClickForTest();

@@ -118,7 +118,7 @@ namespace AGDNS {
    return inner is "VPN_DNS_BLOCKED" or "NRPT_NOT_EFFECTIVE" or "HOSTS_CONFLICT" or "NRPT_GPO_CONFLICT" or "NRPT_CONFLICT"?inner:null;
   }
   static bool IsGenericRecoveryCode(string code)=>code is "" or "ENGINE_TIMEOUT" or "ELEVATION_TIMEOUT" or "DISABLE_CHILD_UNCONFIRMED" or "RESTORE_UNCONFIRMED" or "ASSISTED_OPERATION_UNCONFIRMED" or "CHILD_COMPLETION_UNCONFIRMED" or "RECOVERY_REQUIRED";
-  static bool IsNonFailureStatusCode(string code)=>code is "" or "NOT_CONFIGURED" or "ROLLED_BACK" or "ROLLED_BACK_SHARED_DOH_RETAINED" or "DNS_CONFIGURED_APPLICATION_NOT_TESTED" or "HEALTH_OK" or "CONFLICT_RESOLVED" or "CONFLICT_ROLLBACK_DONE" or "BROWSER_INJECT_APPLIED" or "BROWSER_INJECT_ROLLED_BACK";
+  static bool IsNonFailureStatusCode(string code)=>code is "" or "NOT_CONFIGURED" or "ROLLED_BACK" or "ROLLED_BACK_SHARED_DOH_RETAINED" or "DNS_CONFIGURED_APPLICATION_NOT_TESTED" or "HEALTH_OK" or "CONFLICT_RESOLVED" or "CONFLICT_ROLLBACK_DONE" or "BROWSER_INJECT_APPLIED" or "BROWSER_INJECT_NO_CHANGES" or "BROWSER_INJECT_ROLLED_BACK";
 
   internal static (string DisplayCode,string ReasonCode,string Detail) ExtractRecoveryFailure(string action,AssistedResult outcome) {
    string outcomeToken=CodeTable.TokenOf(outcome?.Code);

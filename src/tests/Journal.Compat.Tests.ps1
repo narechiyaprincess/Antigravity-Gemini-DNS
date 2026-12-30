@@ -1,4 +1,4 @@
-﻿param([Parameter(Mandatory=$true)][string]$ScratchPath,[ValidateSet('Main','Produce','Consume')][string]$Mode='Main',[string]$AppPath='',[string]$LegacyPath='',[string]$SnapshotFile='')
+﻿param([Parameter(Mandatory=$true)][string]$ScratchPath,[ValidateSet('Main','Produce','Consume','Cleanup')][string]$Mode='Main',[string]$AppPath='',[string]$LegacyPath='',[string]$SnapshotFile='')
 # JC-1: every journal the current engine leaves on disk, at every commit and every crash checkpoint, must be readable AND restorable
 # by the released 1.1.0 engine (fixtures\release-1.1.0). Produce runs the current src\app\Engine.ps1, Consume runs the 1.1.0 copy,
 # each in its own Windows PowerShell process, both with the in-memory cmdlet mocks of Engine.Tests.ps1 (no Windows state is touched).
@@ -111,6 +111,97 @@ if($Mode -eq 'Consume'){
  return
 }
 
+if($Mode -eq 'Cleanup'){
+ . (Get-MockHarness $AppPath) -ScratchPath $ScratchPath
+ $script:H57Pass=0;$script:H57Fail=0
+ function Check-H57([bool]$Cond,[string]$Label){
+  if($Cond){$script:H57Pass++;Write-Output ('PASS H57: '+$Label)}else{$script:H57Fail++;Write-Output ('FAIL H57: '+$Label)}
+ }
+ function New-H57Rule([string]$Name,[string]$Owner,[string]$Namespace,[string]$Server,[string]$NameEncoding='Disable'){
+  return [pscustomobject]@{Name=$Name;Namespace=@($Namespace);NameServers=@($Server);DisplayName=('AgDns '+$Owner);Comment=('AgDns:'+$Owner);DirectAccessEnabled=$false;DirectAccessDnsServers=@();DirectAccessProxyName='';DirectAccessProxyType='';DirectAccessQueryIPsecEncryption='';DirectAccessQueryIPsecRequired=$false;DnsSecEnabled=$false;DnsSecQueryIPsecEncryption='';DnsSecQueryIPsecRequired=$false;DnsSecValidationRequired=$false;IPsecCARestriction='';NameEncoding=$NameEncoding}
+ }
+ function New-H57Journal($Owner,$Phase,$Rules,$Server){
+  return [pscustomobject]@{Schema=2;LeaseVersion=1;LeaseManaged=$false;Leases=@();Owner=$Owner;Phase=$Phase;Protocol='DoH';Template=$script:Template;Servers=@($Server);Targets=@('daily-cloudcode-pa.googleapis.com');Rules=@($Rules);Doh=@()}
+ }
+ $owner='0123456789abcdef0123456789abcdef'
+ $other='fedcba9876543210fedcba9876543210'
+ $name='{11111111-1111-1111-1111-111111111111}'
+ $otherName='{22222222-2222-2222-2222-222222222222}'
+ $server='192.0.2.99'
+ $ns='daily-cloudcode-pa.googleapis.com'
+ $expected=New-H57Rule $name $owner $ns $server
+ $intent=[pscustomobject]@{Namespace=$ns;Name=$name;Fingerprint=(Rule-Fingerprint $expected)}
+ $restored=New-H57Journal $owner 'Restored' @($intent) $server
+
+ # Absent journal: no fingerprint authority, exact-looking rule retained; restore no-op.
+ Reset-Mocks
+ $script:FakeRules=@((New-H57Rule $name $owner $ns $server))
+ $rAbsent1=@(Remove-StaleAgdnsRules $script:FakeRules $null)
+ $rAbsent2=@(Remove-StaleAgdnsRules $script:FakeRules $null)
+ $rsAbsent=Restore-State $null
+ Check-H57 ($rAbsent1.Count -eq 0 -and $rAbsent2.Count -eq 0 -and $rsAbsent.Code -eq 'ROLLED_BACK' -and $script:Writes -eq 0 -and @($script:FakeRules).Count -eq 1) 'Absent journal retains exact-looking owned rule on first/repeated cleanup and restore, zero writes'
+
+ # Restored journal: marker-only match (same owner markers, no matching journal intent name) retained.
+ Reset-Mocks
+ $markerOnly=New-H57Rule $name $owner $ns $server
+ $markerIntent=[pscustomobject]@{Namespace=$ns;Name=$otherName;Fingerprint=(Rule-Fingerprint $markerOnly)}
+ $markerJournal=New-H57Journal $owner 'Restored' @($markerIntent) $server
+ $script:FakeRules=@($markerOnly)
+ $rMarker1=@(Remove-StaleAgdnsRules $script:FakeRules $markerJournal)
+ $rMarker2=@(Remove-StaleAgdnsRules $script:FakeRules $markerJournal)
+ Check-H57 ($rMarker1.Count -eq 0 -and $rMarker2.Count -eq 0 -and $script:Writes -eq 0 -and @($script:FakeRules).Count -eq 1) 'Restored journal retains marker-only rule without matching intent on first/repeated cleanup'
+
+ # Restored journal: signature-valid but fingerprint drifted (NameEncoding changed) retained.
+ Reset-Mocks
+ $drifted=New-H57Rule $name $owner $ns $server ''
+ $script:FakeRules=@($drifted)
+ $rDrift1=@(Remove-StaleAgdnsRules $script:FakeRules $restored)
+ $rDrift2=@(Remove-StaleAgdnsRules $script:FakeRules $restored)
+ Check-H57 ((Test-IsAgDnsRuleSignature $drifted) -and $rDrift1.Count -eq 0 -and $rDrift2.Count -eq 0 -and $script:Writes -eq 0 -and @($script:FakeRules).Count -eq 1) 'Restored journal retains signature-valid rule with changed fingerprint on first/repeated cleanup'
+
+ # Restored journal: correct shape/name but wrong ownership markers retained.
+ Reset-Mocks
+ $wrongOwner=New-H57Rule $name $other $ns $server
+ $script:FakeRules=@($wrongOwner)
+ $rWrong1=@(Remove-StaleAgdnsRules $script:FakeRules $restored)
+ $rWrong2=@(Remove-StaleAgdnsRules $script:FakeRules $restored)
+ Check-H57 ((Test-IsAgDnsRuleSignature $wrongOwner) -and $rWrong1.Count -eq 0 -and $rWrong2.Count -eq 0 -and $script:Writes -eq 0 -and @($script:FakeRules).Count -eq 1) 'Restored journal retains rule owned by another owner on first/repeated cleanup'
+
+ # Restored journal: stale candidate matches journal, but live rule fingerprint changed after scan -> retained.
+ Reset-Mocks
+ $script:FakeRules=@((New-H57Rule $name $owner $ns $server ''))
+ $rLive1=@(Remove-StaleAgdnsRules @($expected) $restored)
+ $rLive2=@(Remove-StaleAgdnsRules @($expected) $restored)
+ Check-H57 ($rLive1.Count -eq 0 -and $rLive2.Count -eq 0 -and $script:Writes -eq 0 -and @($script:FakeRules).Count -eq 1) 'Live fingerprint revalidation retains rule changed after stale snapshot on first/repeated cleanup'
+
+ # Restored journal: exact ownership+fingerprint removed once; repeat with same stale list is a no-op.
+ Reset-Mocks
+ $script:FakeRules=@((New-H57Rule $name $owner $ns $server))
+ $rExact1=@(Remove-StaleAgdnsRules $script:FakeRules $restored)
+ $writesAfterExact=$script:Writes
+ $rExact2=@(Remove-StaleAgdnsRules @($expected) $restored)
+ Check-H57 ($rExact1.Count -eq 1 -and $rExact1[0] -eq $name -and @($script:FakeRules).Count -eq 0 -and $writesAfterExact -eq 1 -and $rExact2.Count -eq 0 -and $script:Writes -eq 1 -and @($script:CacheFlushRuleCounts).Count -eq 1) 'Restored journal exact rule removes once; repeat stale list is no-op with no write/cache flush'
+
+ # Mixed list: exact confirmed removed, drifted and foreign retained; repeat safe; Restored restore no-op.
+ Reset-Mocks
+ $exactMixed=New-H57Rule $otherName $owner $ns $server
+ $mixedIntent=[pscustomobject]@{Namespace=$ns;Name=$otherName;Fingerprint=(Rule-Fingerprint $exactMixed)}
+ $mixedJournal=New-H57Journal $owner 'Restored' @($mixedIntent) $server
+ $foreign=[pscustomobject]@{Name='{44444444-4444-4444-4444-444444444444}';Namespace=@($ns);NameServers=@('203.0.113.9');DisplayName='Corp';Comment='Corp'}
+ $script:FakeRules=@($drifted,$exactMixed,$foreign)
+ $mixedList=@($drifted,$exactMixed,$foreign)
+ $rMixed1=@(Remove-StaleAgdnsRules $mixedList $mixedJournal)
+ $rMixed2=@(Remove-StaleAgdnsRules $mixedList $mixedJournal)
+ $rsRestored1=Restore-State $restored
+ $rsRestored2=Restore-State $restored
+ $namesLeft=@($script:FakeRules | ForEach-Object {[string]$_.Name})
+ Check-H57 ($rMixed1.Count -eq 1 -and $rMixed1[0] -eq $otherName -and $rMixed2.Count -eq 0 -and $script:Writes -eq 1 -and $namesLeft.Count -eq 2 -and ($namesLeft -contains $name) -and ($namesLeft -contains '{44444444-4444-4444-4444-444444444444}') -and $rsRestored1.Code -eq 'ROLLED_BACK' -and $rsRestored2.Code -eq 'ROLLED_BACK' -and @($script:FakeRules).Count -eq 2) 'Mixed stale list removes only confirmed exact rule, repeat/restore are safe no-ops and retain doubtful/foreign data'
+
+ Write-Output ('CLEANUP_BOUNDARIES_PASS '+$script:H57Pass)
+ if($script:H57Fail -ne 0){exit 1}
+ return
+}
+
 # Main: Produce with the current engine, Consume with 1.1.0, one process each.
 . (Join-Path $here '..\tools\BoundedProcess.ps1')
 $scratchFull=[IO.Path]::GetFullPath($ScratchPath)
@@ -133,10 +224,15 @@ try{
  $p=Step 'Produce' 'produce';$p.Text
  if($p.Exit -ne 0 -or $p.Text -notmatch 'PRODUCED (\d+)'){'FAIL producer did not finish';exit 1}
  $c=Step 'Consume' 'consume';$c.Text
+ $b=Step 'Cleanup' 'cleanup';$b.Text
 }finally{
  [Environment]::SetEnvironmentVariable('AGDNS_ENGINE_TRIPWIRE',$savedJcTripwire,'Process')
 }
 $m=[regex]::Match($c.Text,'CONSUMED (\d+) FAILS (\d+)')
 $passed=@([regex]::Matches($c.Text,'(?m)^PASS ')).Count
 if($c.Exit -ne 0 -or !$m.Success -or [int]$m.Groups[2].Value -ne 0 -or [int]$m.Groups[1].Value -lt 1){'FAIL JC-1';exit 1}
+$bMatch=[regex]::Match($b.Text,'CLEANUP_BOUNDARIES_PASS (\d+)')
+$bFails=@([regex]::Matches($b.Text,'(?m)^FAIL ')).Count
+if($b.Exit -ne 0 -or !$bMatch.Success -or $bFails -ne 0 -or [int]$bMatch.Groups[1].Value -lt 1){'FAIL H57 cleanup boundaries';exit 1}
+$passed+=[int]$bMatch.Groups[1].Value
 'JOURNAL_COMPAT_PASS '+$passed

@@ -1032,16 +1032,77 @@ namespace AGDNS {
   readonly List<string> items=new List<string>();
   int selected=-1,hover=-1,scrollPx;
   public event EventHandler SelectedIndexChanged;
-  public DarkListBox(){AccessibleRole=AccessibleRole.List;Cursor=Cursors.Hand;Font=Theme.FontBody();}
+  public DarkListBox(){AccessibleRole=AccessibleRole.List;TabStop=true;Cursor=Cursors.Hand;Font=Theme.FontBody();}
   [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public int ItemHeight{get;set;}=30;
   [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public string EmptyText{get;set;}="";
-  [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public int SelectedIndex{get=>selected;set{if(value<-1||value>=items.Count)value=-1;if(selected!=value){selected=value;EnsureVisible(selected);Invalidate();SelectedIndexChanged?.Invoke(this,EventArgs.Empty);}}}
-  public void SetItems(System.Collections.Generic.IEnumerable<string> values){items.Clear();if(values!=null)items.AddRange(values);if(selected>=items.Count)selected=items.Count-1;hover=-1;ClampScroll();EnsureVisible(selected);Invalidate();}
+  [Browsable(false),DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]public int SelectedIndex{
+   get=>selected;
+   set{
+    if(value<-1||value>=items.Count)value=-1;
+    if(selected!=value){
+     selected=value;
+     EnsureVisible(selected);
+     Invalidate();
+     SelectedIndexChanged?.Invoke(this,EventArgs.Empty);
+     if(selected==value){
+      if(selected>=0){
+       AccessibilityNotifyClients(AccessibleEvents.Selection,selected);
+       if(Focused)AccessibilityNotifyClients(AccessibleEvents.Focus,selected);
+      }else AccessibilityNotifyClients(AccessibleEvents.SelectionRemove,-1);
+      AccessibilityNotifyClients(AccessibleEvents.ValueChange,-1);
+     }
+    }
+   }
+  }
+  public void SetItems(System.Collections.Generic.IEnumerable<string> values){
+   items.Clear();if(values!=null)items.AddRange(values);
+   if(selected>=items.Count)selected=items.Count-1;
+   hover=-1;ClampScroll();EnsureVisible(selected);Invalidate();
+   AccessibilityNotifyClients(AccessibleEvents.Reorder,-1);
+   AccessibilityNotifyClients(AccessibleEvents.ValueChange,-1);
+  }
   public string SelectedItem=>selected>=0&&selected<items.Count?items[selected]:null;
   int RowHeightPx=>Math.Max(1,(int)Math.Round(ItemHeight*K));
   int PadPx=>(int)Math.Round(4*K);
   int ViewportH=>Math.Max(1,Height-2*PadPx);
   int MaxScrollPx=>Math.Max(0,items.Count*RowHeightPx-ViewportH);
+  bool IsItemVisible(int index){
+   if(index<0||index>=items.Count)return false;
+   int pad=PadPx,rowH=RowHeightPx,y=pad+index*rowH-scrollPx;
+   return y+rowH>pad&&y<Height-pad;
+  }
+  Rectangle ItemBoundsClient(int index){
+   if(index<0||index>=items.Count)return Rectangle.Empty;
+   int pad=PadPx,rowH=RowHeightPx,sbW=MaxScrollPx>0?(int)Math.Round(7*K):0;
+   return new Rectangle(pad,pad+index*rowH-scrollPx,Math.Max(1,Width-2*pad-sbW),rowH);
+  }
+  protected override AccessibleObject CreateAccessibilityInstance()=>new ListAccessible(this);
+  sealed class ListAccessible:ControlAccessibleObject{
+   readonly DarkListBox owner;public ListAccessible(DarkListBox o):base(o){owner=o;}
+   public override AccessibleRole Role=>AccessibleRole.List;
+   public override string Value{get=>owner.SelectedItem??(owner.items.Count==0?owner.EmptyText:"");set{}}
+   public override int GetChildCount()=>owner.items.Count;
+   public override AccessibleObject GetChild(int index)=>index>=0&&index<owner.items.Count?new ItemAccessible(owner,index):null;
+   public override AccessibleObject GetSelected()=>owner.selected>=0&&owner.selected<owner.items.Count?GetChild(owner.selected):null;
+   public override AccessibleObject GetFocused()=>owner.Focused?GetSelected():null;
+  }
+  sealed class ItemAccessible:AccessibleObject{
+   readonly DarkListBox owner;readonly int index;public ItemAccessible(DarkListBox o,int i){owner=o;index=i;}
+   public override string Name{get=>index>=0&&index<owner.items.Count?owner.items[index]:"";set{}}
+   public override AccessibleRole Role=>AccessibleRole.ListItem;
+   public override AccessibleObject Parent=>owner.AccessibilityObject;
+   public override AccessibleStates State=>AccessibleStates.Selectable|AccessibleStates.Focusable|(owner.Enabled?AccessibleStates.None:AccessibleStates.Unavailable)|(owner.selected==index?AccessibleStates.Selected|(owner.Focused?AccessibleStates.Focused:AccessibleStates.None):AccessibleStates.None)|(owner.IsItemVisible(index)?AccessibleStates.None:AccessibleStates.Offscreen);
+   public override Rectangle Bounds=>owner.IsHandleCreated?owner.RectangleToScreen(owner.ItemBoundsClient(index)):Rectangle.Empty;
+   public override string DefaultAction=>L.En?"Select":"Выбрать";
+   public override void Select(AccessibleSelection flags){
+    if(!owner.Enabled||index<0||index>=owner.items.Count)return;
+    if((flags&AccessibleSelection.TakeFocus)!=0||(flags&AccessibleSelection.TakeSelection)!=0)owner.Focus();
+    if((flags&AccessibleSelection.RemoveSelection)!=0&&owner.selected==index)owner.SelectedIndex=-1;
+    else if((flags&AccessibleSelection.TakeSelection)!=0||(flags&AccessibleSelection.AddSelection)!=0||flags==AccessibleSelection.None)owner.SelectedIndex=index;
+   }
+   public override void DoDefaultAction()=>Select(AccessibleSelection.TakeSelection);
+  }
+  protected override void OnGotFocus(EventArgs e){base.OnGotFocus(e);if(selected>=0&&selected<items.Count)AccessibilityNotifyClients(AccessibleEvents.Focus,selected);}
   void ClampScroll(){scrollPx=Math.Clamp(scrollPx,0,MaxScrollPx);}
   void EnsureVisible(int idx){
    if(idx<0||idx>=items.Count)return;
@@ -1067,10 +1128,10 @@ namespace AGDNS {
   }
   protected override void OnMouseMove(MouseEventArgs e){base.OnMouseMove(e);int next=IndexAt(e.Y);if(hover!=next){hover=next;Invalidate();}}
   protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);if(hover!=-1){hover=-1;Invalidate();}}
-  protected override void OnMouseDown(MouseEventArgs e){base.OnMouseDown(e);Focus();if(e.Button==MouseButtons.Left){int idx=IndexAt(e.Y);if(idx>=0)SelectedIndex=idx;}}
-  protected override bool IsInputKey(Keys k)=>k==Keys.Up||k==Keys.Down||k==Keys.Home||k==Keys.End||k==Keys.PageUp||k==Keys.PageDown||base.IsInputKey(k);
+  protected override void OnMouseDown(MouseEventArgs e){base.OnMouseDown(e);if(!Enabled)return;Focus();if(e.Button==MouseButtons.Left){int idx=IndexAt(e.Y);if(idx>=0)SelectedIndex=idx;}}
+  protected override bool IsInputKey(Keys k)=>k==Keys.Up||k==Keys.Down||k==Keys.Home||k==Keys.End||k==Keys.PageUp||k==Keys.PageDown||k==Keys.Space||base.IsInputKey(k);
   protected override void OnKeyDown(KeyEventArgs e){
-   if(items.Count==0){base.OnKeyDown(e);return;}
+   if(!Enabled||items.Count==0){base.OnKeyDown(e);return;}
    int pageStep=Math.Max(1,ViewportH/RowHeightPx);
    if(e.KeyCode==Keys.Down){SelectedIndex=Math.Min(items.Count-1,selected+1);e.Handled=true;}
    else if(e.KeyCode==Keys.Up){SelectedIndex=Math.Max(0,selected<=0?0:selected-1);e.Handled=true;}
@@ -1078,6 +1139,7 @@ namespace AGDNS {
    else if(e.KeyCode==Keys.PageUp){SelectedIndex=Math.Max(0,selected-pageStep);e.Handled=true;}
    else if(e.KeyCode==Keys.Home){SelectedIndex=0;e.Handled=true;}
    else if(e.KeyCode==Keys.End){SelectedIndex=items.Count-1;e.Handled=true;}
+   else if(e.KeyCode==Keys.Space){if(selected<0)SelectedIndex=0;e.Handled=true;e.SuppressKeyPress=true;}
    base.OnKeyDown(e);
   }
   protected override void OnPaint(PaintEventArgs e){

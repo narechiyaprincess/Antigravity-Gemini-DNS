@@ -137,6 +137,8 @@ namespace AGDNS {
    bigLogo.Bounds=new Rectangle((W-LogoS)/2,LogoY,LogoS,LogoS);bigLogo.Visible=true;bigLogo.Badge=LogoBadge.Off;pg.Controls.Add(bigLogo);
    statusLabel.Bounds=new Rectangle(24,StatusY,W-48,26);statusLabel.Font=Theme.FontStatus();statusLabel.ForeColor=Theme.Text;statusLabel.BackColor=Color.Transparent;statusLabel.TextAlign=ContentAlignment.MiddleCenter;statusLabel.UseMnemonic=false;Title(()=>L.T("Проверяю мост…"));pg.Controls.Add(statusLabel);
    subLabel.Bounds=new Rectangle(24,96,W-48,20);subLabel.Font=Theme.FontSupport();subLabel.ForeColor=Theme.Muted;subLabel.BackColor=Color.Transparent;subLabel.TextAlign=ContentAlignment.TopCenter;subLabel.UseMnemonic=false;subLabel.AutoEllipsis=false;subLabel.DotSource=ProfileLineDot;
+   subLabel.TabStop=true;
+   subLabel.KeyDown+=(_,ke)=>{if((ke.KeyCode==Keys.Enter||ke.KeyCode==Keys.Space)&&DetailsWorthShowing(false)){ke.SuppressKeyPress=true;OpenBridgeDetails();}};
    subLabel.Click+=(_,__)=>{if(DetailsWorthShowing(false))OpenBridgeDetails();};
    pg.Controls.Add(subLabel);
    bridge.OrbitToggle=false;bridge.Icon=IconKind.Power;fixBtn.Icon=IconKind.Wrench;altBtn.Icon=IconKind.Refresh;checkDnsBtn.Visible=false;switchProfileBtn.Visible=false;
@@ -173,7 +175,7 @@ namespace AGDNS {
    Btn(detailsPanel,detailsClose,L.T("Закрыть"),new Rectangle(pw-18-92,12,92,28),Theme.Raised,()=>{detailsPanel.Visible=false;LeaveOverlayFocus();});
    detailsBody=new RoundPanel{Fill=Theme.Field,Border=Theme.Divider,Radius=Theme.RadiusCtrl,Bounds=new Rectangle(18,48,pw-36,PageBottom-20-48-56)};
    detailsPanel.Controls.Add(detailsBody);
-   detailsBox=new TextBox{Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.None,WordWrap=true,BorderStyle=BorderStyle.None,BackColor=Theme.Field,ForeColor=Theme.LogText,Font=Theme.FontSupport(),TabStop=false};
+   detailsBox=new TextBox{Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.None,WordWrap=true,BorderStyle=BorderStyle.None,BackColor=Theme.Field,ForeColor=Theme.LogText,Font=Theme.FontSupport(),TabStop=true};
    detailsBox.HandleCreated+=(_,__)=>{SendMessage(detailsBox.Handle,0x00D3,(IntPtr)3,(IntPtr)((6<<16)|6));};
    detailsScroll=DarkVScrollBar.Attach(detailsBox);
    detailsScroll.VisibleChanged+=(_,__)=>LayoutDetailsBox();

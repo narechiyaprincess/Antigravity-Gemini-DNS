@@ -21,7 +21,9 @@ namespace AGDNS {
   // old settings, autostart, native set_mode) may install the extension, register the native
   // host, or enable proxy control; receipt-verified removal of earlier installs stays available.
   public const string DeferredCode = "BETA_EXTENSION_DEFERRED_1_2_5";
+#if TESTS
   public static readonly bool ExtensionDeferred = true;
+#endif
   public const int MaxNativeFrameBytes = 1024;
   static readonly HashSet<string> AllowedNativeFields = new HashSet<string>(StringComparer.Ordinal) { "type", "mode", "verifyHost" };
 
@@ -64,24 +66,97 @@ namespace AGDNS {
    return true;
   }
 
-  public static string GenerateOfflineSetupGuideHtml(string browserName, string extensionsUrl, string extensionDir) {
-   string Enc(string s) => System.Net.WebUtility.HtmlEncode(s ?? "");
-   return "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">" +
-          "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">" +
-          "<title>AGDNS Beta Extension Setup</title>" +
-          "<style>body{background:#0f1115;color:#e8ecf2;font-family:'AGDNS Sans','Segoe UI',sans-serif;padding:32px;max-width:680px;margin:auto;line-height:1.5}" +
-          "code{background:#1b2029;padding:3px 7px;border-radius:6px;user-select:all;display:inline-block;margin-top:4px}" +
-          ".card{background:#161a22;border:1px solid #262c38;border-radius:12px;padding:18px;margin-top:16px}</style></head><body>" +
-          "<h1>AGDNS Beta Browser Extension (" + Enc(browserName) + ")</h1>" +
-          "<div class=\"card\"><p>The browser extension experiment is <strong>deferred in AGDNS 1.2.5</strong>: " +
-          "no installable extension is generated and no PAC/proxy control is enabled. " +
-          "Browser Inject in the main window is a separate feature and is unaffected.</p>" +
-          "<p>To remove files from an earlier beta install, open AGDNS Beta Center and use " +
-          "<strong>Remove files</strong> / <strong>Unlink extension</strong> there; AGDNS deletes only files " +
-          "matching its verified receipt and leaves edited or foreign files untouched.</p>" +
-          "<p>Internal page for reference only: <code>" + Enc(extensionsUrl) + "</code>; previous folder: <code>" + Enc(extensionDir) + "</code></p></div>" +
-          "<p>This offline guide uses no scripts and does not alter browser policies.</p></body></html>";
+  public static string GenerateOfflineSetupGuideHtml(string language = "ru", string browserName = null) {
+   bool en;
+   if (string.IsNullOrWhiteSpace(language)) en = L.En;
+   else if (language.Trim().StartsWith("ru", StringComparison.OrdinalIgnoreCase)) en = false;
+   else en = true;
+   string Enc(string s) => WebUtility.HtmlEncode(s ?? "");
+   string browser = string.IsNullOrWhiteSpace(browserName)
+    ? (en ? "Chrome, Edge, or Yandex Browser" : "Chrome, Edge или Яндекс Браузер")
+    : browserName.Trim();
+   string lang = en ? "en" : "ru";
+   string title = en ? "Removing an earlier AGDNS extension" : "Снятие прежнего расширения AGDNS";
+   string css =
+    ":root{color-scheme:dark}" +
+    "*{box-sizing:border-box}" +
+    "html,body{margin:0;padding:0;max-width:100%}" +
+    "body{background:#0f1115;color:#e8ecf2;font-family:'Segoe UI',Tahoma,Arial,sans-serif;line-height:1.55;font-size:16px}" +
+    "main{width:100%;max-width:760px;margin:0 auto;padding:24px 16px 36px}" +
+    "h1{font-size:clamp(1.4rem,5vw,1.9rem);line-height:1.2;margin:0 0 12px}" +
+    "h2{font-size:1.1rem;line-height:1.3;margin:0 0 8px;color:#fff}" +
+    "p,li{overflow-wrap:anywhere;word-break:break-word}" +
+    ".lead{color:#c7ced8;margin:0 0 14px}" +
+    ".card{background:#161a22;border:1px solid #262c38;border-radius:12px;padding:16px;margin-top:14px;min-width:0}" +
+    "ol,ul{margin:8px 0;padding-left:1.35rem}" +
+    "li{margin:6px 0}" +
+    ".meta{color:#9aa4b2;font-size:.9rem;margin:14px 0 0}" +
+    "@media (max-width:420px){main{padding:16px 14px 30px}.card{padding:14px}body{font-size:15px}}";
+   string body = en
+    ? "<h1>Removing an earlier AGDNS extension</h1>" +
+      "<p class=\"lead\">This guide is only for users who previously enabled the experimental AGDNS browser extension. " +
+      "In AGDNS " + AppInfo.Version + " the extension, PAC, and Native Host experiment is disabled: no new files or bindings are created.</p>" +
+      "<section class=\"card\"><h2>How this differs from Browser Inject</h2>" +
+      "<p>Browser Inject is the separate browser setup in the main AGDNS window and follows its own rules. " +
+      "This page covers only removal of the earlier experimental extension. Do not change Browser Inject policies because of this guide.</p></section>" +
+      "<section class=\"card\"><h2>Removal steps</h2><ol>" +
+      "<li>Open the browser menu (three dots or three lines) and choose its extensions section: Extensions → Manage extensions. " +
+      "Menu names can vary slightly in Chrome, Edge, and Yandex Browser.</li>" +
+      "<li>Find the earlier experimental AGDNS extension. Turn it off, then remove it from the browser. " +
+      "If it is no longer listed, continue to the next step.</li>" +
+      "<li>Check the browser proxy settings. If the experiment left an AGDNS proxy or PAC script behind, restore system settings or direct connection. " +
+      "Do not delete foreign policies or parameters by hand.</li>" +
+      "<li>In AGDNS open Settings → Beta features → Settings and diagnostics → Earlier installs. " +
+      "Click Remove files and Unlink extension; these are separate actions. The first removes only files confirmed by the AGDNS receipt; " +
+      "edited and foreign files remain. The second removes only AGDNS Native Host bindings in HKCU; foreign entries remain.</li>" +
+      "<li>Verify manually: restart the browser, open ordinary websites, and make sure AGDNS is not listed among extensions " +
+      "and proxy or PAC settings no longer point to the old experiment. If needed, use Open folder in AGDNS to inspect retained files.</li>" +
+      "</ol></section>" +
+      "<section class=\"card\"><h2>Cancel and manual check</h2>" +
+      "<p>AGDNS asks for confirmation before removing files. Unlinking removes only AGDNS Native Host bindings in HKCU immediately (foreign entries are always kept). Repeating an action is safe: " +
+      "missing files and entries are skipped, and edited or foreign data is preserved. Removed files cannot be restored automatically; " +
+      "AGDNS " + AppInfo.Version + " does not recreate the extension. If the browser loses connectivity after removal, stop local services and turn off beta features in AGDNS, " +
+      "check the browser proxy settings, and restart the browser.</p></section>" +
+      "<p class=\"meta\">Browser: " + Enc(browser) + "</p>" +
+      "<p class=\"meta\">This file opens locally, contains no scripts, forms, or external resources, and changes nothing without your actions.</p>"
+    : "<h1>Снятие прежнего расширения AGDNS</h1>" +
+      "<p class=\"lead\">Эта инструкция нужна, только если вы раньше включали экспериментальное расширение AGDNS в браузере. " +
+      "В AGDNS " + AppInfo.Version + " эксперимент с расширением, PAC и Native Host отключён: новые файлы и привязки не создаются.</p>" +
+      "<section class=\"card\"><h2>Чем это не Browser Inject</h2>" +
+      "<p>Browser Inject — отдельная настройка браузеров в главном окне AGDNS, она работает по своим правилам. " +
+      "Эта страница описывает только снятие прежнего экспериментального расширения. Не меняйте политики Browser Inject из-за этой инструкции.</p></section>" +
+      "<section class=\"card\"><h2>Порядок снятия</h2><ol>" +
+      "<li>Откройте меню браузера (три точки или три полосы) и выберите раздел расширений: «Расширения» → «Управление расширениями». " +
+      "Названия пунктов могут немного отличаться в Chrome, Edge и Яндекс Браузере.</li>" +
+      "<li>Найдите прежнее экспериментальное расширение AGDNS. Отключите его, затем удалите из браузера. " +
+      "Если расширения уже нет в списке, переходите к следующему шагу.</li>" +
+      "<li>Проверьте настройки прокси браузера. Если после эксперимента остался прокси или PAC-скрипт AGDNS, верните системные настройки или прямое подключение. " +
+      "Не удаляйте чужие политики и параметры вручную.</li>" +
+      "<li>В AGDNS откройте «Настройки» → «Бета-функции» → «Настроить и проверить» → «Прежние установки». " +
+      "Нажмите «Удалить файлы» и «Отвязать расширение» — это разные действия. Первое удаляет только файлы, подтверждённые квитанцией AGDNS; " +
+      "изменённые и чужие файлы остаются. Второе убирает только привязку Native Host AGDNS в HKCU; чужие записи сохраняются.</li>" +
+      "<li>Проверьте результат вручную: перезапустите браузер, откройте обычные сайты и убедитесь, что в списке расширений нет AGDNS, " +
+      "а прокси или PAC больше не указывает на старый эксперимент. При необходимости откройте папку прежней установки кнопкой «Открыть папку» и осмотрите сохранённые файлы.</li>" +
+      "</ol></section>" +
+      "<section class=\"card\"><h2>Отмена и ручная проверка</h2>" +
+      "<p>Перед удалением файлов AGDNS запрашивает подтверждение — нажмите «Отмена», если не уверены. Отвязка сразу убирает только запись Native Host AGDNS в HKCU (чужие записи всегда сохраняются). Повторное действие безопасно: " +
+      "отсутствующие файлы и записи пропускаются, а изменённые или чужие данные сохраняются. Автоматически вернуть удалённое расширение нельзя: " +
+      "AGDNS " + AppInfo.Version + " не создаёт его заново. Если после снятия браузер потерял связь, отключите локальные службы и общую бету в AGDNS, " +
+      "проверьте настройки прокси браузера и перезапустите браузер.</p></section>" +
+      "<p class=\"meta\">Браузер: " + Enc(browser) + "</p>" +
+      "<p class=\"meta\">Файл открывается локально, не содержит скриптов, форм и внешних ресурсов и ничего не меняет без ваших действий.</p>";
+   return "<!doctype html><html lang=\"" + lang + "\"><head><meta charset=\"utf-8\">" +
+          "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">" +
+          "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\">" +
+          "<title>" + Enc(title) + "</title><style>" + css + "</style></head><body><main>" + body + "</main></body></html>";
   }
+
+#if TESTS
+  internal static string GenerateOfflineSetupGuideHtmlForFixture(string language, string browserName, string legacyFolderPath) {
+   _ = legacyFolderPath; // absolute user paths are intentionally never embedded in the guide
+   return GenerateOfflineSetupGuideHtml(language, browserName);
+  }
+#endif
 
   public sealed class NativeFrameResult {
    public bool Ok { get; init; }
@@ -142,16 +217,21 @@ namespace AGDNS {
    output.Flush();
   }
 
-  public static int RunNativeHostLoop(string[] args) {
+  public static int RunNativeHostLoop(string[] args) =>
+   RunNativeHostLoopOnStreams(Console.OpenStandardInput(), Console.OpenStandardOutput(), Console.Error, args);
+
+  internal static int RunNativeHostLoopOnStreams(Stream stdin, Stream stdout, string[] args) =>
+   RunNativeHostLoopOnStreams(stdin, stdout, TextWriter.Null, args);
+
+  static int RunNativeHostLoopOnStreams(Stream stdin, Stream stdout, TextWriter stderr, string[] args) {
    // Fail-closed: refuse deprecated firefox native flags or invalid origin prefix.
-   if (args.Any(a => a.Contains("firefox", StringComparison.OrdinalIgnoreCase))) return 2;
-   var origin = args.FirstOrDefault(a => a.StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase));
+   if (args != null && args.Any(a => a.Contains("firefox", StringComparison.OrdinalIgnoreCase))) return 2;
+   var origin = args?.FirstOrDefault(a => a.StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase));
    if (origin == null) {
-    Console.Error.WriteLine("NATIVE_ORIGIN_REQUIRED");
+    stderr.WriteLine("NATIVE_ORIGIN_REQUIRED");
     return 2;
    }
-   var stdin = Console.OpenStandardInput();
-   var stdout = Console.OpenStandardOutput();
+   if (stdin == null || stdout == null) return 2;
    while (true) {
     byte[] frame;
     try { frame = ReadLengthPrefixedFrame(stdin); } catch { return 1; }
@@ -191,85 +271,172 @@ namespace AGDNS {
 
   // A3: InstallExtensionFiles, RegisterNativeHostHkcu, GeneratePacScript, and MV3 asset builders were removed
   // because the active extension experiment is deferred in 1.2.5 (only receipt-verified removal & unlink remain).
+  static string ComputeFileSha256Hex(string path) {
+   using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, FileOptions.SequentialScan);
+   using var sha = SHA256.Create();
+   return Convert.ToHexString(sha.ComputeHash(fs));
+  }
+
   public static (bool Ok, string Message) RemoveExtensionFiles(string targetDir = null) {
-   string dir = Path.GetFullPath(targetDir ?? DefaultExtensionDir);
-   var retained = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+   var retained = new Dictionary<string, string>(StringComparer.Ordinal);
    try {
+    string dir = Path.GetFullPath(targetDir ?? DefaultExtensionDir);
     if (!Directory.Exists(dir)) return (true, "ALREADY_ABSENT");
     PatcherNativeIo.VerifyNoReparseInPath(dir, allowMissingTail: false);
     string receiptPath = Path.Combine(dir, "receipt.json");
-    if (File.Exists(receiptPath)) {
-     PatcherNativeIo.AssertLeafNotReparse(receiptPath, expectDirectory: false);
-     var receipt = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(receiptPath)) ?? new Dictionary<string, string>();
-     var allowedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
-      "manifest.json", "hosts.json", "worker.js", "popup.html", "popup.css", "popup.js", "notice.js",
-      "icon-16.png", "icon-48.png", "icon-128.png"
-     };
-     foreach (var kv in receipt) {
-      string name = kv.Key;
-      string expectedSha = kv.Value;
-      if (string.IsNullOrWhiteSpace(name) || !allowedNames.Contains(name) || name.Contains(Path.DirectorySeparatorChar) || name.Contains(Path.AltDirectorySeparatorChar) || name.Contains("..")) {
-       retained[name] = expectedSha;
-       continue;
-      }
-      string fp = Path.Combine(dir, name);
-      if (File.Exists(fp)) {
-       PatcherNativeIo.VerifyNoReparseInPath(fp, allowMissingTail: false);
-       string diskSha = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(fp)));
-       if (string.IsNullOrWhiteSpace(expectedSha) || !string.Equals(diskSha, expectedSha, StringComparison.OrdinalIgnoreCase)) {
-        // G11: preserve user-modified file instead of deleting it!
-        retained[name] = expectedSha;
-        continue;
-       }
-       File.Delete(fp);
-      }
+    if (!File.Exists(receiptPath)) return (false, "RECEIPT_MISSING");
+    PatcherNativeIo.AssertLeafNotReparse(receiptPath, expectDirectory: false);
+    const int MaxReceiptBytes = 64 * 1024;
+    byte[] receiptBytes;
+    using (var fs = new FileStream(receiptPath, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, FileOptions.SequentialScan)) {
+     PatcherNativeIo.AssertHandleNotReparse(fs.SafeFileHandle, receiptPath, expectDirectory: false);
+     using var ms = new MemoryStream();
+     var buf = new byte[4096];
+     int total = 0;
+     while (true) {
+      int n = fs.Read(buf, 0, Math.Min(buf.Length, MaxReceiptBytes + 1 - total));
+      if (n <= 0) break;
+      total += n;
+      if (total > MaxReceiptBytes) return (false, "RECEIPT_INVALID");
+      ms.Write(buf, 0, n);
      }
-     if (retained.Count > 0) {
-      File.WriteAllText(receiptPath, JsonSerializer.Serialize(retained, Program.JsonOptions), new UTF8Encoding(false));
-      return (false, "MODIFIED_FILES_RETAINED:" + string.Join(",", retained.Keys));
-     }
-     File.Delete(receiptPath);
+     receiptBytes = ms.ToArray();
     }
+    ReadOnlySpan<byte> receiptSpan = receiptBytes;
+    if (receiptSpan.Length >= 3 && receiptSpan[0] == 0xEF && receiptSpan[1] == 0xBB && receiptSpan[2] == 0xBF) {
+     receiptSpan = receiptSpan.Slice(3);
+    }
+    Dictionary<string, string> receipt;
+    try {
+     receipt = JsonSerializer.Deserialize<Dictionary<string, string>>(receiptSpan);
+    } catch (JsonException) {
+     return (false, "RECEIPT_INVALID");
+    }
+    if (receipt == null || receipt.Count == 0) return (false, "RECEIPT_INVALID");
+    var allowedNames = new HashSet<string>(StringComparer.Ordinal) {
+     "manifest.json", "hosts.json", "worker.js", "popup.html", "popup.css", "popup.js", "notice.js",
+     "icon-16.png", "icon-48.png", "icon-128.png"
+    };
+    foreach (var kv in receipt) {
+     string name = kv.Key;
+     string expectedSha = kv.Value;
+     if (string.IsNullOrWhiteSpace(name) || !allowedNames.Contains(name)) {
+      retained[name] = expectedSha;
+      continue;
+     }
+     string fp = Path.Combine(dir, name);
+     PatcherNativeIo.VerifyNoReparseInPath(fp, allowMissingTail: true);
+     if (Directory.Exists(fp)) {
+      retained[name] = expectedSha;
+      continue;
+     }
+     if (!File.Exists(fp)) continue;
+     string diskSha = ComputeFileSha256Hex(fp);
+     if (string.IsNullOrWhiteSpace(expectedSha) || !string.Equals(diskSha, expectedSha, StringComparison.OrdinalIgnoreCase)) {
+      // G11: preserve user-modified file instead of deleting it!
+      retained[name] = expectedSha;
+      continue;
+     }
+     File.Delete(fp);
+    }
+    if (retained.Count > 0) {
+     BetaAtomicFile.WriteUtf8Atomic(receiptPath, JsonSerializer.Serialize(retained, Program.JsonOptions), withBom: false);
+     return (false, "MODIFIED_FILES_RETAINED:" + string.Join(",", retained.Keys));
+    }
+    PatcherNativeIo.AssertLeafNotReparse(receiptPath, expectDirectory: false);
+    File.Delete(receiptPath);
     if (Directory.EnumerateFileSystemEntries(dir).Any() == false) Directory.Delete(dir, false);
     return (true, "OK");
-   } catch (Exception ex) { return (false, ex.Message); }
+   } catch (UnauthorizedAccessException) { return (false, "ACCESS_DENIED"); }
+   catch (PatcherException) { return (false, "UNSAFE_PATH"); }
+   catch (IOException) { return (false, "IO_ERROR"); }
+   catch (ArgumentException) { return (false, "INVALID_PATH"); }
+   catch (NotSupportedException) { return (false, "INVALID_PATH"); }
+   catch (OutOfMemoryException) { throw; }
+   catch (Exception) { return (false, "REMOVE_FAILED"); }
   }
 
-  public static void UnregisterNativeHostHkcu(string manifestPath = null, RegistryKey rootOverride = null) {
-   UnregisterNativeHostHkcuDetailed(manifestPath, rootOverride);
+  static bool TryNormalizeManifestPath(string raw, out string full) {
+   full = null;
+   if (string.IsNullOrEmpty(raw) || raw.IndexOf('%') >= 0) return false;
+   try { full = Path.GetFullPath(raw); return true; }
+   catch (ArgumentException) { return false; }
+   catch (NotSupportedException) { return false; }
+   catch (PathTooLongException) { return false; }
+   catch (System.Security.SecurityException) { return false; }
   }
 
-  public static (bool Ok, string Code, int Removed, int ForeignKept) UnregisterNativeHostHkcuDetailed(string manifestPath = null, RegistryKey rootOverride = null) {
-   string mp = Path.GetFullPath(manifestPath ?? DefaultNativeManifestPath);
+  internal enum NativeHostStoreOutcome { Absent, Removed, Foreign }
+
+  internal interface INativeHostStore {
+   NativeHostStoreOutcome TryRemoveOwnedDefault(string keyPath, string expectedManifestPath);
+  }
+
+  sealed class RealNativeHostStore : INativeHostStore {
+   readonly RegistryKey _root;
+   public RealNativeHostStore(RegistryKey root) { _root = root ?? Registry.CurrentUser; }
+   public NativeHostStoreOutcome TryRemoveOwnedDefault(string keyPath, string expectedManifestPath) {
+    // H48: inspect read-only first so a foreign entry under a read-only ACL returns Foreign instead of REGISTRY_ERROR.
+    string cur;
+    using (var rk = _root.OpenSubKey(keyPath, false)) {
+     if (rk == null) return NativeHostStoreOutcome.Absent;
+     cur = rk.GetValue("", null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string;
+    }
+    if (string.IsNullOrEmpty(cur)) return NativeHostStoreOutcome.Absent;
+    if (!TryNormalizeManifestPath(cur, out string curFull) ||
+        !string.Equals(curFull, expectedManifestPath, StringComparison.OrdinalIgnoreCase))
+     return NativeHostStoreOutcome.Foreign;
+    using var k = _root.OpenSubKey(keyPath, true);
+    if (k == null) return NativeHostStoreOutcome.Absent;
+    string curAgain = k.GetValue("", null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string;
+    if (string.IsNullOrEmpty(curAgain)) return NativeHostStoreOutcome.Absent;
+    if (!TryNormalizeManifestPath(curAgain, out string curAgainFull) ||
+        !string.Equals(curAgainFull, expectedManifestPath, StringComparison.OrdinalIgnoreCase))
+     return NativeHostStoreOutcome.Foreign;
+    k.DeleteValue("", false);
+    if (k.ValueCount == 0 && k.SubKeyCount == 0) {
+     k.Dispose();
+     _root.DeleteSubKey(keyPath, false);
+    }
+    return NativeHostStoreOutcome.Removed;
+   }
+  }
+
+#if TESTS
+  sealed class FakeNativeHostStore : INativeHostStore {
+   readonly Dictionary<string, string> _values;
+   public FakeNativeHostStore(Dictionary<string, string> values) {
+    _values = values ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+   }
+   public NativeHostStoreOutcome TryRemoveOwnedDefault(string keyPath, string expectedManifestPath) {
+    if (!_values.TryGetValue(keyPath, out string cur) || string.IsNullOrEmpty(cur)) return NativeHostStoreOutcome.Absent;
+    if (!TryNormalizeManifestPath(cur, out string curFull) ||
+        !string.Equals(curFull, expectedManifestPath, StringComparison.OrdinalIgnoreCase))
+     return NativeHostStoreOutcome.Foreign;
+    _values.Remove(keyPath);
+    return NativeHostStoreOutcome.Removed;
+   }
+  }
+#endif
+
+  static (bool Ok, string Code, int Removed, int ForeignKept) UnregisterNativeHostHkcuCore(string manifestPath, INativeHostStore store) {
+   string mp;
+   try { mp = Path.GetFullPath(manifestPath ?? DefaultNativeManifestPath); }
+   catch (ArgumentException) { return (false, "INVALID_MANIFEST_PATH", 0, 0); }
+   catch (NotSupportedException) { return (false, "INVALID_MANIFEST_PATH", 0, 0); }
    string[] keys = {
     @"Software\Google\Chrome\NativeMessagingHosts\" + NativeHostName,
-    @"Software\Microsoft\Edge\NativeMessagingHosts\" + NativeHostName
+    @"Software\Microsoft\Edge\NativeMessagingHosts\" + NativeHostName,
+    @"Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\" + NativeHostName,
+    @"Software\Yandex\YandexBrowser\NativeMessagingHosts\" + NativeHostName,
+    @"Software\Vivaldi\NativeMessagingHosts\" + NativeHostName
    };
-   var root = rootOverride ?? Registry.CurrentUser;
    int removed = 0, foreignKept = 0, errors = 0;
    foreach (var kPath in keys) {
     try {
-     using var k = root.OpenSubKey(kPath, true);
-     if (k == null) continue;
-     string cur = k.GetValue("", null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string;
-     if (string.IsNullOrEmpty(cur)) continue;
-     string curFull;
-     try {
-      if (cur.IndexOf('%') >= 0) { foreignKept++; continue; }
-      curFull = Path.GetFullPath(cur);
-     } catch (Exception ex) when (ex is ArgumentException || ex is NotSupportedException || ex is PathTooLongException) {
-      foreignKept++;
-      continue;
-     }
-     if (string.Equals(curFull, mp, StringComparison.OrdinalIgnoreCase)) {
-      k.DeleteValue("", false);
-      removed++;
-      if (k.ValueCount == 0 && k.SubKeyCount == 0) {
-       k.Dispose();
-       root.DeleteSubKey(kPath, false);
-      }
-     } else {
-      foreignKept++;
+     switch (store.TryRemoveOwnedDefault(kPath, mp)) {
+      case NativeHostStoreOutcome.Removed: removed++; break;
+      case NativeHostStoreOutcome.Foreign: foreignKept++; break;
      }
     } catch { errors++; }
    }
@@ -278,5 +445,15 @@ namespace AGDNS {
    if (foreignKept > 0) return (true, "REMOVED_WITH_FOREIGN_KEPT", removed, foreignKept);
    return (true, removed > 0 ? "REMOVED" : "ALREADY_ABSENT", removed, foreignKept);
   }
+
+  public static (bool Ok, string Code, int Removed, int ForeignKept) UnregisterNativeHostHkcuDetailed(string manifestPath = null, RegistryKey rootOverride = null) {
+   return UnregisterNativeHostHkcuCore(manifestPath, new RealNativeHostStore(rootOverride ?? Registry.CurrentUser));
+  }
+
+#if TESTS
+  internal static (bool Ok, string Code, int Removed, int ForeignKept) UnregisterNativeHostHkcuDetailedForTest(string manifestPath, Dictionary<string, string> registryValues) {
+   return UnregisterNativeHostHkcuCore(manifestPath, new FakeNativeHostStore(registryValues));
+  }
+#endif
  }
 }

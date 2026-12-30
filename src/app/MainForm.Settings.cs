@@ -446,7 +446,7 @@ namespace AGDNS {
      Log("Автозапуск выключен");
     }
     UpdateAutostartNote();
-   }catch(Exception ex){CompactDialog.Alert(this,Text,L.T("Автозапуск не изменён: ")+ex.Message,danger:true);autostartUpdating=true;tgAutostart.Checked=!want;autostartUpdating=false;}
+   }catch(Exception ex){CompactDialog.Alert(this,Text,L.T("Автозапуск не изменён: ")+BetaLogScrubber.Scrub(ex.Message),danger:true);autostartUpdating=true;tgAutostart.Checked=!want;autostartUpdating=false;}
   }
   void OnDeletePreviousCopy(){
    string path=settings.PreviousCopy;if(string.IsNullOrEmpty(path))return;

@@ -342,7 +342,7 @@ namespace AGDNS {
      string.IsNullOrWhiteSpace(scan.Message) ? L.T("Целевой файл изменился после патча (например, при обновлении приложения). Откат отклонён.") : scan.Message,
      scan.TargetPath, scan.ActiveRuleId, scan.CurrentSha256);
    }
-   bool canRepeatRestored = scan.HasVaultBackup && scan.State != PatchState.StaleAfterUpdate && scan.State != PatchState.ExternalPatch;
+   bool canRepeatRestored = scan.HasVaultBackup && scan.State == PatchState.Unpatched;
    if (!scan.CanRestore && !canRestoreExtras && !canRepeatRestored) {
     string failCode = (scan.State == PatchState.Unpatched || string.IsNullOrWhiteSpace(scan.ReasonCode))
      ? PatcherCodes.NoBackupAvailable
@@ -1304,13 +1304,20 @@ namespace AGDNS {
        }
       }
       if (anyExtraRestorable) {
-       PatchOperationResult primaryForSync = (result.ReasonCode == PatcherCodes.NoBackupAvailable && result.ResultingState == PatchState.Unpatched)
-        ? new PatchOperationResult(
-           true, targetId, PatchState.Unpatched, PatcherCodes.Restored,
-           L.T("Основная копия уже в исходном состоянии."),
-           discovered.Path, null, result.BeforeSha256, result.BeforeSha256, result.JournalGeneration,
-           false, Program.IsAdmin(), PatcherMessages.ServerLimitationNote)
-        : result;
+       PatchOperationResult primaryForSync =
+        (result.ReasonCode == PatcherCodes.NoBackupAvailable && result.ResultingState == PatchState.Unpatched)
+         ? new PatchOperationResult(
+            true, targetId, PatchState.Unpatched, PatcherCodes.Restored,
+            L.T("Основная копия уже в исходном состоянии."),
+            discovered.Path, null, result.BeforeSha256, result.BeforeSha256, result.JournalGeneration,
+            false, Program.IsAdmin(), PatcherMessages.ServerLimitationNote)
+         : (result.ReasonCode == PatcherCodes.StaleAfterUpdate && !primaryBoundInPlan)
+          ? new PatchOperationResult(
+             true, targetId, PatchState.StaleAfterUpdate, PatcherCodes.Restored,
+             L.T("Основная копия обновлена и не изменялась; восстановлены выбранные совместимые копии."),
+             discovered.Path, null, result.BeforeSha256, result.BeforeSha256, result.JournalGeneration,
+             false, Program.IsAdmin(), PatcherMessages.ServerLimitationNote)
+          : result;
        finalResult = SyncAdditionalCopiesRestore(targetId, discovered.AdditionalPaths, options, primaryForSync);
       }
      }
@@ -1353,6 +1360,12 @@ namespace AGDNS {
     }
     if (string.IsNullOrWhiteSpace(liveRestoreVersion) && targetId == PatchTargetId.CliAgy && iso.IncludeHostPaths) {
      liveRestoreVersion = PatchScanner.TryReadTwinCliManifestVersion(canonicalPath, currentBytes, currentSha: currentSha, callerUserProfileOverride: iso.CallerUserProfileOverride);
+    }
+    if (string.IsNullOrWhiteSpace(liveRestoreVersion) && targetId == PatchTargetId.CliAgy && entry == null && iso.IncludeHostPaths) {
+     var (rSig, _, _, _) = PatchScanner.InspectAuthenticodeEffective(canonicalPath);
+     if (rSig == PatchSignatureState.Valid) {
+      liveRestoreVersion = PatchScanner.TryReadSignedCliVersion(canonicalPath, rSig, currentBytes, currentSha);
+     }
     }
     if (string.IsNullOrWhiteSpace(liveRestoreVersion) && entry != null && !string.IsNullOrWhiteSpace(entry.Version) &&
         (string.Equals(currentSha, entry.OrigHash, StringComparison.OrdinalIgnoreCase) || string.Equals(currentSha, entry.PatchedHash, StringComparison.OrdinalIgnoreCase))) {
@@ -1455,7 +1468,7 @@ namespace AGDNS {
      return Fail(targetId, errState, ex.Code, ex.Message, canonicalPath, entry.RuleId, currentSha, snapshot.Generation);
     }
 
-    var eligibility = PatcherRestorePolicy.Evaluate(entry, canonicalPath, currentSha, hasVerifiedBackup, backupBytes, currentBytes, restoreRule);
+    var eligibility = PatcherRestorePolicy.Evaluate(entry, canonicalPath, currentSha, hasVerifiedBackup, backupBytes, currentBytes, restoreRule, liveRestoreVersion);
     if (eligibility == PatchRestoreEligibility.StaleExternalChange) {
      string backupPath = "";
      try { backupPath = journal.BackupPathFor(entry.OrigHash); } catch { }
@@ -1700,6 +1713,16 @@ namespace AGDNS {
         cRule = new PatchJournal(ev, enforceProtectedAcl: false).FindEntryReadOnly(cCanon)?.RuleId ?? "";
        } else {
         cRule = ruleId ?? "";
+        if (!string.Equals(copy.Version ?? "", preScan.Version ?? "", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(cRule)) {
+         var cScan = PatchScanner.ScanTarget(targetId, ToScanOptions(WithSiblingOverride(options, cCanon)));
+         if (cScan != null && !cScan.AvailableRules.IsDefaultOrEmpty) {
+          bool primaryCompat = !string.IsNullOrWhiteSpace(cRule) && cScan.AvailableRules.Any(sr => string.Equals(sr.RuleId, cRule, StringComparison.Ordinal) && sr.Compatible);
+          if (!primaryCompat) {
+           var bestRule = cScan.AvailableRules.FirstOrDefault(sr => sr.Compatible);
+           if (bestRule != null) cRule = bestRule.RuleId;
+          }
+         }
+        }
        }
        copies.Add(new PatchApprovedCopy(cCanon, cSha, copy.Version ?? "", cRule, false));
       } catch (Exception ex) {
@@ -1808,7 +1831,7 @@ namespace AGDNS {
      return Fail(targetId, preState, PatcherCodes.ElevationStartFailed, L.T("Не удалось запустить процесс с правами администратора."), null, ruleId, null);
     }
     using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-    cts.CancelAfter(ElevationDeadline);
+    cts.CancelAfter(ElevationDeadline + TimeSpan.FromSeconds(45));
     try {
      await proc.WaitForExitAsync(cts.Token);
     } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {

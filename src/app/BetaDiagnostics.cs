@@ -15,42 +15,84 @@ namespace AGDNS {
  // Read-only beta diagnostics: client glog analyzer, status ladder, target/updater inspector,
  // build-change watcher, network hygiene checks, log scrubber, and redacted report builder.
 
+ internal static class BetaAtomicFile {
+  public static void WriteUtf8Atomic(string path, string content, bool withBom = false) {
+   string full = Path.GetFullPath(path);
+   PatcherNativeIo.VerifyNoReparseInPath(full, allowMissingTail: true);
+   string dir = Path.GetDirectoryName(full);
+   if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+   byte[] bytes = new UTF8Encoding(withBom).GetBytes(content ?? "");
+   string tmp = full + "." + Environment.ProcessId + "." + Guid.NewGuid().ToString("N").Substring(0, 8) + ".tmp";
+   PatcherNativeIo.VerifyNoReparseInPath(tmp, allowMissingTail: true);
+   try {
+    using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough)) {
+     fs.Write(bytes, 0, bytes.Length);
+     fs.Flush(true);
+    }
+    if (File.Exists(full)) File.Replace(tmp, full, null, ignoreMetadataErrors: true);
+    else File.Move(tmp, full);
+   } finally {
+    try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+   }
+  }
+ }
+
  internal static class BetaLogScrubber {
-  static readonly Regex CredsRx = new Regex(@"[^\s/]+:[^\s/@]+@", RegexOptions.Compiled);
+  static readonly Regex UriRx = new Regex(@"(?i)\b(?:https?|tls|wss?|socks5h?|socks4a?|ftp|ssh|file)://[^\s""'<>]+", RegexOptions.Compiled);
+  static readonly Regex CredsRx = new Regex(@"[^\s/:]+:[^\s/]*@", RegexOptions.Compiled);
   static readonly Regex BearerRx = new Regex(@"((?:Proxy-)?Authorization\s*:\s*(?:Bearer|Basic)\s+)[^\s""',;]+", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-  static readonly Regex SecretParamRx = new Regex(@"\b(api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|key)\s*[:=]\s*([^\s""'&,;]{4,})", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-  static readonly Regex PasswordParamRx = new Regex(@"\b(password|pass|secret|pwd)\s*[:=]\s*([^\s""'&,;]+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+  static readonly Regex SecretParamRx = new Regex(@"\b([A-Za-z0-9_.-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|secret|password|passwd|pwd|hwid|machine[_-]?guid|machineguid|guid|serial(?:[_-]?number)?|device[_-]?id|uuid|foreign[_-]?log|log[_-]?marker|marker)[A-Za-z0-9_.-]*)\s*[""']?\s*[:=]\s*(""[^""]*""|'[^']*'|[^\s""'&,;]+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
   static readonly Regex VerifyUrlRx = new Regex(@"https://([a-z0-9.-]*google\.com)(?:/[^\s""']*)?", RegexOptions.IgnoreCase | RegexOptions.Compiled);
   static readonly Regex ExitIpRx = new Regex(@"(exit|egress|assigned|route)\s*[:=]\s*(\d{1,3}(?:\.\d{1,3}){3})", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+  static readonly Regex UserProfileRx = new Regex(@"(?i)\b[A-Za-z]:[\\/]Users[\\/][^\\/\r\n""'<>|]+(?:[\\/][^\s""'<>|,;]*)*", RegexOptions.Compiled);
+  static readonly Regex HwidTokenRx = new Regex(@"(?i)\b(?:HWID[-_][A-Za-z0-9._-]{4,}|\{?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}?)\b", RegexOptions.Compiled);
+  static readonly Regex LongHexRx = new Regex(@"(?i)\b[0-9a-f]{32,64}\b", RegexOptions.Compiled);
+
+  static string MaskUri(Match m) {
+   string raw = m.Value;
+   int sep = raw.IndexOf("://", StringComparison.Ordinal);
+   if (sep < 0) return raw;
+   int start = sep + 3, end = start;
+   while (end < raw.Length && raw[end] != '/' && raw[end] != '?' && raw[end] != '#') end++;
+   string authority = raw.Substring(start, end - start);
+   int at = authority.LastIndexOf('@');
+   if (at >= 0) authority = "***:***@" + authority.Substring(at + 1);
+   return raw.Substring(0, start) + authority + (end < raw.Length ? "/<redacted>" : "");
+  }
 
   public static string Scrub(string input, string extraSecretDisplay = null) {
    if (string.IsNullOrEmpty(input)) return "";
    string s = input;
    if (!string.IsNullOrWhiteSpace(extraSecretDisplay)) s = s.Replace(extraSecretDisplay, "<proxy>", StringComparison.OrdinalIgnoreCase);
+   s = UriRx.Replace(s, MaskUri);
    s = CredsRx.Replace(s, "***:***@");
    s = BearerRx.Replace(s, "$1<redacted>");
    s = SecretParamRx.Replace(s, "$1=<redacted>");
-   s = PasswordParamRx.Replace(s, "$1=<redacted>");
    s = VerifyUrlRx.Replace(s, m => "https://" + m.Groups[1].Value + "/<redacted>");
    s = ExitIpRx.Replace(s, m => m.Groups[1].Value + "=<ip-redacted>");
    s = MaskKnownRoot(s, Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "%LOCALAPPDATA%");
    s = MaskKnownRoot(s, Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "%APPDATA%");
    s = MaskKnownRoot(s, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "%USERPROFILE%");
+   s = UserProfileRx.Replace(s, "%USERPROFILE%");
    s = MaskIdentifier(s, Environment.UserName, "<user>");
    s = MaskIdentifier(s, Environment.MachineName, "<machine>");
+   s = HwidTokenRx.Replace(s, "<hwid-redacted>");
+   s = LongHexRx.Replace(s, "<id-redacted>");
    s = MaskIpAddresses(s);
    return s;
   }
 
-  static readonly Regex Ipv6CandidateRx = new Regex(@"[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]+", RegexOptions.Compiled);
+  static readonly Regex Ipv6CandidateRx = new Regex(@"[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]+(?:%[A-Za-z0-9._-]+)?", RegexOptions.Compiled);
   static readonly Regex Ipv4Rx = new Regex(@"\b(?:\d{1,3}\.){3}\d{1,3}\b", RegexOptions.Compiled);
 
-  // F25 (G12): mask every non-loopback address in the final text (both families), whatever preceded it.
+  // F25 (G12): mask every non-loopback address in the final text (both families, including IPv6 zone IDs), whatever preceded it.
   static string MaskIpAddresses(string text) {
    string MaskV6(Match m) {
     string cand = m.Value.Trim('.', ':');
-    if (cand.Length == 0 || !cand.Contains(':')) return m.Value;
-    if (IPAddress.TryParse(cand, out var ip) && ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 && !IPAddress.IsLoopback(ip))
+    int pct = cand.IndexOf('%');
+    string parsePart = pct >= 0 ? cand.Substring(0, pct) : cand;
+    if (parsePart.Length == 0 || !parsePart.Contains(':')) return m.Value;
+    if (IPAddress.TryParse(parsePart, out var ip) && ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 && !IPAddress.IsLoopback(ip))
      return "<ip-redacted>";
     return m.Value;
    }
@@ -69,30 +111,56 @@ namespace AGDNS {
   }
  }
 
+ internal sealed class BetaLogEvent {
+  public string Key { get; set; }
+  public string Session { get; set; }
+  public string Source { get; set; }
+  public string Kind { get; set; }
+  public DateTime Utc { get; set; }
+  public string Host { get; set; }
+ }
+
  internal sealed class BetaLogSummary {
+  public List<BetaLogEvent> Events { get; set; } = new List<BetaLogEvent>();
+  public long ParseSequence { get; set; }
   public DateTime? LastAnswerUtc { get; set; }
   public int Answers12h { get; set; }
   public string LastAnsweredHost { get; set; }
+  public long LastAnswerSeq { get; set; }
   public DateTime? LastRegionRefusalUtc { get; set; }
   public int RegionRefusals10m { get; set; }
   public string LastRefusalHost { get; set; }
+  public long LastRegionRefusalSeq { get; set; }
   public DateTime? LastAccountDenialUtc { get; set; }
+  public long LastAccountDenialSeq { get; set; }
+  public DateTime? LastHttp403Utc { get; set; }
+  public long LastHttp403Seq { get; set; }
   public DateTime? LastCapacity503Utc { get; set; }
   public string Capacity503Model { get; set; }
+  public long LastCapacity503Seq { get; set; }
   public DateTime? LastQuota429Utc { get; set; }
   public string Quota429Model { get; set; }
+  public long LastQuota429Seq { get; set; }
   public DateTime? LastMessageTooLargeUtc { get; set; }
   public string MessageTooLargeDetail { get; set; }
+  public long LastMessageTooLargeSeq { get; set; }
   public DateTime? LastSafetyBlockUtc { get; set; }
+  public long LastSafetyBlockSeq { get; set; }
   public DateTime? LastRpc404Utc { get; set; }
+  public long LastRpc404Seq { get; set; }
   public int Internal500Count12h { get; set; }
   public int Auth401Count10m { get; set; }
   public DateTime? LastStreamDropUtc { get; set; }
+  public long LastStreamDropSeq { get; set; }
   public DateTime? LastStreamStartUtc { get; set; }
+  public long LastStreamStartSeq { get; set; }
   public DateTime? LastVerificationUtc { get; set; }
   public string VerificationHost { get; set; }
+  public long LastVerificationSeq { get; set; }
   public DateTime? LastWfp10013Utc { get; set; }
+  public long LastWfp10013Seq { get; set; }
   public DateTime? LastPort8047ConflictUtc { get; set; }
+  public long LastPort8047ConflictSeq { get; set; }
   public string[] FilesScanned { get; set; } = Array.Empty<string>();
  }
 
@@ -104,11 +172,29 @@ namespace AGDNS {
   static readonly Regex VerifyUrlExtractRx = new Regex(@"(?:validation_url|validationUrl|ValidationURL)[""'\\:=\s]+(https://[^\s""'\\,}]*)", RegexOptions.Compiled);
   static readonly Regex HostUrlRx = new Regex(@"https://([a-z0-9.-]+(?:\.googleapis\.com|\.google\.com))", RegexOptions.IgnoreCase | RegexOptions.Compiled);
   static readonly Regex CompletionFailureTokenRx = new Regex(
-   @"(?<![A-Za-z0-9_])(?:400|401|403|404|429|500|502|503|504|error|failed|unsupported_location|responseid|eof|cancell?ed|timeout|permission_denied|resource_exhausted|unavailable|internal|unauthenticated)(?![A-Za-z0-9_])",
+   @"(?<![A-Za-z0-9_])(?:400|401|403|404|429|500|502|503|504|error|failed|retry|retrying|unsupported_location|eof|cancell?ed|timeout|permission_denied|resource_exhausted|unavailable|internal|unauthenticated|not\s+completed|completed\s*[=:]\s*false|status\s*=\s*(?:err|error|fail|failed))(?![A-Za-z0-9_])",
    RegexOptions.IgnoreCase | RegexOptions.Compiled);
+  static readonly Regex Port8047Rx = new Regex(@"127\.0\.0\.1:8047(?!\d)", RegexOptions.Compiled);
+  static readonly Regex Num400Rx = new Regex(@"\b400\b", RegexOptions.Compiled);
+  static readonly Regex Num401Rx = new Regex(@"\b401\b", RegexOptions.Compiled);
+  static readonly Regex Num404Rx = new Regex(@"\b404\b", RegexOptions.Compiled);
+  static readonly Regex Num429Rx = new Regex(@"\b429\b", RegexOptions.Compiled);
+  static readonly Regex Num500Rx = new Regex(@"\b500\b", RegexOptions.Compiled);
+  static readonly Regex Num503Rx = new Regex(@"\b503\b", RegexOptions.Compiled);
+  static readonly Regex Num10013Rx = new Regex(@"\b10013\b", RegexOptions.Compiled);
+  static readonly Regex HttpStatusRx = new Regex(
+   @"(?i)(?:\bHTTP(?:/[0-9.]+)?\s+([1-5][0-9]{2})\b|\bstatus(?:\s+code)?\s*[:=]?\s*([1-5][0-9]{2})\b|\bcode\s*[:=]\s*([1-5][0-9]{2})\b)",
+   RegexOptions.Compiled);
+  static readonly Regex EofTokenRx = new Regex(@"(?i)\bEOF\b", RegexOptions.Compiled);
   static readonly string[] SafetyMarkers = {
    "SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "RECITATION", "CONTENT_FILTER", "content policy", "blocked by safety", "SPII"
   };
+  static bool HasHttpStatus(string line, string code) {
+   foreach (Match m in HttpStatusRx.Matches(line ?? ""))
+    for (int g = 1; g < m.Groups.Count; g++)
+     if (m.Groups[g].Success && m.Groups[g].Value == code) return true;
+   return false;
+  }
 
   public static string[] DiscoverClientLogs() {
    var files = new List<string>();
@@ -150,10 +236,12 @@ namespace AGDNS {
     if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) continue;
     try {
      using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-     long start = Math.Max(0, fs.Length - tailBytes);
+     int maxTail = Math.Clamp(tailBytes, 1, 4 * 1024 * 1024);
+     long start = Math.Max(0, fs.Length - maxTail);
      fs.Seek(start, SeekOrigin.Begin);
-     var bytes = new byte[(int)(fs.Length - start)];
-     int read = fs.ReadAtLeast(bytes, bytes.Length, throwOnEndOfStream: false);
+     int toRead = (int)Math.Min(maxTail, Math.Max(0L, fs.Length - start));
+     var bytes = new byte[toRead];
+     int read = toRead > 0 ? fs.ReadAtLeast(bytes, bytes.Length, throwOnEndOfStream: false) : 0;
      int offset = 0;
      if (start == 0 && read >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF) {
       offset = 3;
@@ -163,26 +251,48 @@ namespace AGDNS {
       offset = firstNl + 1;
      }
      string text = Encoding.UTF8.GetString(bytes, offset, Math.Max(0, read - offset));
-     ParseTextInto(sum, text, nowUtc, hasPriorStamp: false);
+     string fullPath = path;
+     try { fullPath = Path.GetFullPath(path); } catch { }
+     string session = "";
+     try { session = Path.GetDirectoryName(fullPath) ?? ""; } catch { }
+     ParseTextInto(sum, text, nowUtc, hasPriorStamp: false, source: fullPath, session: session);
      scanned.Add(BetaLogScrubber.Scrub(path));
-    } catch { }
+    } catch (OutOfMemoryException) { break; }
+      catch { }
    }
    sum.FilesScanned = scanned.ToArray();
    return sum;
   }
 
-  public static void ParseTextInto(BetaLogSummary sum, string text, DateTime nowUtc, bool hasPriorStamp = true) {
+  static string HashEventLine(string line) {
+   ulong h = 14695981039346656037UL;
+   foreach (char c in line ?? "") { h ^= c; h *= 1099511628211UL; }
+   return h.ToString("x16");
+  }
+
+  static void AddLogEvent(BetaLogSummary sum, string kind, DateTime utc, string host, string line, string source, string session) {
+   if (sum == null) return;
+   string src = string.IsNullOrEmpty(source) ? "inline" : source;
+   string ses = session ?? "";
+   string key = ses + "|" + src + "|" + kind + "|" + utc.Ticks.ToString() + "|" + (host ?? "") + "|" + HashEventLine(line);
+   sum.Events.Add(new BetaLogEvent { Key = key, Session = ses, Source = src, Kind = kind, Utc = utc, Host = host });
+  }
+
+  public static void ParseTextInto(BetaLogSummary sum, string text, DateTime nowUtc, bool hasPriorStamp = true, string source = null, string session = null) {
    if (sum == null || string.IsNullOrEmpty(text)) return;
    if (text[0] == '\uFEFF') text = text.Substring(1);
+   if (sum.Events == null) sum.Events = new List<BetaLogEvent>();
    var lines = text.Split('\n');
    string lastHost = null;
    DateTime lastStamp = nowUtc;
    bool stampKnown = hasPriorStamp;
    bool pendingLocationError = false;
+   bool generationSeen = false;
+   long NextSeq() => ++sum.ParseSequence;
    for (int i = 0; i < lines.Length; i++) {
     string line = lines[i].TrimEnd('\r');
     if (line.Length == 0) continue;
-    if (TryParseGlogTimestamp(line, nowUtc, out var ts)) { lastStamp = ts; stampKnown = true; pendingLocationError = false; }
+    if (TryParseGlogTimestamp(line, nowUtc, out var ts)) { lastStamp = ts; stampKnown = true; pendingLocationError = false; lastHost = null; generationSeen = false; }
     var hm = HostUrlRx.Match(line);
     if (hm.Success) lastHost = hm.Groups[1].Value.ToLowerInvariant();
     if (!stampKnown) continue;
@@ -191,40 +301,48 @@ namespace AGDNS {
     if (pendingLocationError && line.Contains("UNSUPPORTED_LOCATION", StringComparison.OrdinalIgnoreCase)) {
      pendingLocationError = false;
      if (in10m) sum.RegionRefusals10m++;
-     if (!sum.LastRegionRefusalUtc.HasValue || lastStamp >= sum.LastRegionRefusalUtc.Value) { sum.LastRegionRefusalUtc = lastStamp; sum.LastRefusalHost = lastHost; }
+     if (!sum.LastRegionRefusalUtc.HasValue || lastStamp >= sum.LastRegionRefusalUtc.Value) { sum.LastRegionRefusalUtc = lastStamp; sum.LastRefusalHost = lastHost; sum.LastRegionRefusalSeq = NextSeq(); }
+     AddLogEvent(sum, "refusal", lastStamp, lastHost, line, source, session);
      continue;
     }
     if (line.Contains("\"error\"", StringComparison.OrdinalIgnoreCase) && line.Contains("{", StringComparison.Ordinal)) pendingLocationError = true;
     bool generation = line.Contains("streamGenerateContent", StringComparison.OrdinalIgnoreCase);
-    if (generation && line.Contains("ResponseID", StringComparison.OrdinalIgnoreCase)) {
-     // The client logs the response ID before reading the stream. Even a failed retry gets one.
-     if (!sum.LastStreamStartUtc.HasValue || lastStamp >= sum.LastStreamStartUtc.Value) sum.LastStreamStartUtc = lastStamp;
+    if (generation) generationSeen = true;
+    bool headers200 = generation && (line.Contains("ResponseID", StringComparison.OrdinalIgnoreCase) || HasHttpStatus(line, "200") ||
+     line.Contains(":status: 200", StringComparison.OrdinalIgnoreCase) || line.Contains("status code 200", StringComparison.OrdinalIgnoreCase));
+    if (headers200) {
+     // A response ID or HTTP 200 headers mean the stream started, never that the model finished.
+     if (!sum.LastStreamStartUtc.HasValue || lastStamp >= sum.LastStreamStartUtc.Value) { sum.LastStreamStartUtc = lastStamp; sum.LastStreamStartSeq = NextSeq(); }
     }
+    bool safetyHit = SafetyMarkers.Any(m => line.Contains(m, StringComparison.OrdinalIgnoreCase));
     bool completedGeneration =
      (generation || line.Contains("GenerateContent", StringComparison.OrdinalIgnoreCase)) &&
      (line.Contains("completed", StringComparison.OrdinalIgnoreCase) ||
       line.Contains("stream finished", StringComparison.OrdinalIgnoreCase) ||
       line.Contains("status=OK", StringComparison.OrdinalIgnoreCase)) &&
-     !CompletionFailureTokenRx.IsMatch(line);
+     !CompletionFailureTokenRx.IsMatch(line) && !safetyHit;
     if (completedGeneration) {
      if (in12h) sum.Answers12h++;
      if (!sum.LastAnswerUtc.HasValue || lastStamp >= sum.LastAnswerUtc.Value) {
       sum.LastAnswerUtc = lastStamp;
       sum.LastAnsweredHost = lastHost;
+      sum.LastAnswerSeq = NextSeq();
      }
+     AddLogEvent(sum, "answer", lastStamp, lastHost, line, source, session);
      continue;
     }
     if (line.Contains("UNSUPPORTED_LOCATION", StringComparison.OrdinalIgnoreCase) ||
         line.Contains("User location is not supported", StringComparison.OrdinalIgnoreCase) ||
         line.Contains("aicode_fallback", StringComparison.OrdinalIgnoreCase) && line.Contains("ineligib", StringComparison.OrdinalIgnoreCase)) {
      if (in10m) sum.RegionRefusals10m++;
-     if (!sum.LastRegionRefusalUtc.HasValue || lastStamp >= sum.LastRegionRefusalUtc.Value) { sum.LastRegionRefusalUtc = lastStamp; sum.LastRefusalHost = lastHost; }
+     if (!sum.LastRegionRefusalUtc.HasValue || lastStamp >= sum.LastRegionRefusalUtc.Value) { sum.LastRegionRefusalUtc = lastStamp; sum.LastRefusalHost = lastHost; sum.LastRegionRefusalSeq = NextSeq(); }
+     AddLogEvent(sum, "refusal", lastStamp, lastHost, line, source, session);
      continue;
     }
     if (line.Contains("account is not eligible", StringComparison.OrdinalIgnoreCase) ||
         line.Contains("no paid tier", StringComparison.OrdinalIgnoreCase) ||
         line.Contains("not available in your location", StringComparison.OrdinalIgnoreCase)) {
-     if (!sum.LastAccountDenialUtc.HasValue || lastStamp >= sum.LastAccountDenialUtc.Value) sum.LastAccountDenialUtc = lastStamp;
+     if (!sum.LastAccountDenialUtc.HasValue || lastStamp >= sum.LastAccountDenialUtc.Value) { sum.LastAccountDenialUtc = lastStamp; sum.LastAccountDenialSeq = NextSeq(); }
      continue;
     }
     if (line.Contains("VALIDATION_REQUIRED", StringComparison.Ordinal)) {
@@ -232,62 +350,75 @@ namespace AGDNS {
      if (vHost != null && (!sum.LastVerificationUtc.HasValue || lastStamp >= sum.LastVerificationUtc.Value)) {
       sum.LastVerificationUtc = lastStamp;
       sum.VerificationHost = vHost;
+      sum.LastVerificationSeq = NextSeq();
      }
      continue;
     }
-    if (line.Contains("401", StringComparison.Ordinal) && line.Contains("UNAUTHENTICATED", StringComparison.OrdinalIgnoreCase)) {
+    if (Num401Rx.IsMatch(line) && line.Contains("UNAUTHENTICATED", StringComparison.OrdinalIgnoreCase)) {
      if (in10m) sum.Auth401Count10m++;
      continue;
     }
-    if (line.Contains("503", StringComparison.Ordinal) && (line.Contains("capacity", StringComparison.OrdinalIgnoreCase) || line.Contains("high traffic", StringComparison.OrdinalIgnoreCase) || line.Contains("overloaded", StringComparison.OrdinalIgnoreCase))) {
+    if (!line.Contains("proxyconnect", StringComparison.OrdinalIgnoreCase) && (HasHttpStatus(line, "403") || line.Contains("PERMISSION_DENIED", StringComparison.OrdinalIgnoreCase))) {
+     if (!sum.LastHttp403Utc.HasValue || lastStamp >= sum.LastHttp403Utc.Value) { sum.LastHttp403Utc = lastStamp; sum.LastHttp403Seq = NextSeq(); }
+     continue;
+    }
+    if (Num503Rx.IsMatch(line) && (line.Contains("capacity", StringComparison.OrdinalIgnoreCase) || line.Contains("high traffic", StringComparison.OrdinalIgnoreCase) || line.Contains("overloaded", StringComparison.OrdinalIgnoreCase))) {
      if (!sum.LastCapacity503Utc.HasValue || lastStamp >= sum.LastCapacity503Utc.Value) {
       sum.LastCapacity503Utc = lastStamp;
+      sum.LastCapacity503Seq = NextSeq();
       var mm = ModelRx.Match(line);
       if (mm.Success) sum.Capacity503Model = mm.Groups[1].Value;
      }
      continue;
     }
-    if (line.Contains("429", StringComparison.Ordinal) && (line.Contains("quota", StringComparison.OrdinalIgnoreCase) || line.Contains("RESOURCE_EXHAUSTED", StringComparison.OrdinalIgnoreCase))) {
+    if (line.Contains("RESOURCE_EXHAUSTED", StringComparison.OrdinalIgnoreCase) ||
+        Num429Rx.IsMatch(line) && (line.Contains("quota", StringComparison.OrdinalIgnoreCase) || HasHttpStatus(line, "429") || line.Contains("too many requests", StringComparison.OrdinalIgnoreCase))) {
      if (!sum.LastQuota429Utc.HasValue || lastStamp >= sum.LastQuota429Utc.Value) {
       sum.LastQuota429Utc = lastStamp;
+      sum.LastQuota429Seq = NextSeq();
       var mm = ModelRx.Match(line);
       if (mm.Success) sum.Quota429Model = mm.Groups[1].Value;
      }
      continue;
     }
-    if (line.Contains("400", StringComparison.Ordinal) && line.Contains("exceeds", StringComparison.OrdinalIgnoreCase) && line.Contains("MB", StringComparison.OrdinalIgnoreCase)) {
+    if (Num400Rx.IsMatch(line) && line.Contains("exceeds", StringComparison.OrdinalIgnoreCase) && line.Contains("MB", StringComparison.OrdinalIgnoreCase)) {
      if (!sum.LastMessageTooLargeUtc.HasValue || lastStamp >= sum.LastMessageTooLargeUtc.Value) {
       sum.LastMessageTooLargeUtc = lastStamp;
+      sum.LastMessageTooLargeSeq = NextSeq();
       var sm = SizeRx.Match(line);
       sum.MessageTooLargeDetail = sm.Success ? sm.Groups[1].Value + " B / " + sm.Groups[2].Value + " MB" : "payload exceeds limit";
      }
      continue;
     }
-    if (SafetyMarkers.Any(m => line.Contains(m, StringComparison.OrdinalIgnoreCase))) {
-     if (!sum.LastSafetyBlockUtc.HasValue || lastStamp >= sum.LastSafetyBlockUtc.Value) sum.LastSafetyBlockUtc = lastStamp;
+    if (safetyHit) {
+     if (!sum.LastSafetyBlockUtc.HasValue || lastStamp >= sum.LastSafetyBlockUtc.Value) { sum.LastSafetyBlockUtc = lastStamp; sum.LastSafetyBlockSeq = NextSeq(); }
      continue;
     }
-    if (line.Contains("404", StringComparison.Ordinal) && line.Contains("NOT_FOUND", StringComparison.OrdinalIgnoreCase) && !line.Contains("proxy", StringComparison.OrdinalIgnoreCase)) {
-     if (!sum.LastRpc404Utc.HasValue || lastStamp >= sum.LastRpc404Utc.Value) sum.LastRpc404Utc = lastStamp;
+    if (!line.Contains("proxy", StringComparison.OrdinalIgnoreCase) &&
+        ((Num404Rx.IsMatch(line) && line.Contains("NOT_FOUND", StringComparison.OrdinalIgnoreCase)) || HasHttpStatus(line, "404"))) {
+     if (!sum.LastRpc404Utc.HasValue || lastStamp >= sum.LastRpc404Utc.Value) { sum.LastRpc404Utc = lastStamp; sum.LastRpc404Seq = NextSeq(); }
      continue;
     }
-    if (line.Contains("500", StringComparison.Ordinal) && line.Contains("INTERNAL", StringComparison.OrdinalIgnoreCase) && in12h) {
+    if (Num500Rx.IsMatch(line) && line.Contains("INTERNAL", StringComparison.OrdinalIgnoreCase) && in12h) {
      sum.Internal500Count12h++;
      continue;
     }
-    if ((line.Contains("unexpected EOF", StringComparison.OrdinalIgnoreCase) || line.Contains("closed network connection", StringComparison.OrdinalIgnoreCase) ||
-         generation && line.Contains("request failed", StringComparison.OrdinalIgnoreCase) && line.Contains(": EOF", StringComparison.OrdinalIgnoreCase)) &&
-        !line.Contains("summary", StringComparison.OrdinalIgnoreCase)) {
-     if (!sum.LastStreamDropUtc.HasValue || lastStamp >= sum.LastStreamDropUtc.Value) sum.LastStreamDropUtc = lastStamp;
+    bool eofFailure = line.Contains("unexpected EOF", StringComparison.OrdinalIgnoreCase) ||
+     line.Contains("closed network connection", StringComparison.OrdinalIgnoreCase) ||
+     EofTokenRx.IsMatch(line) && (line.Contains("failed", StringComparison.OrdinalIgnoreCase) || line.Contains("error", StringComparison.OrdinalIgnoreCase) ||
+      line.Contains("stream", StringComparison.OrdinalIgnoreCase) || generation || generationSeen);
+    if (eofFailure && !line.Contains("summary", StringComparison.OrdinalIgnoreCase)) {
+     if (!sum.LastStreamDropUtc.HasValue || lastStamp >= sum.LastStreamDropUtc.Value) { sum.LastStreamDropUtc = lastStamp; sum.LastStreamDropSeq = NextSeq(); }
+     AddLogEvent(sum, "stream_drop", lastStamp, lastHost, line, source, session);
      continue;
     }
     if (!line.Contains("proxyconnect", StringComparison.OrdinalIgnoreCase) &&
-        (line.Contains("10013", StringComparison.Ordinal) || line.Contains("WSAEACCES", StringComparison.OrdinalIgnoreCase) || line.Contains("forbidden by its access permissions", StringComparison.OrdinalIgnoreCase))) {
-     if (!sum.LastWfp10013Utc.HasValue || lastStamp >= sum.LastWfp10013Utc.Value) sum.LastWfp10013Utc = lastStamp;
+        (Num10013Rx.IsMatch(line) || line.Contains("WSAEACCES", StringComparison.OrdinalIgnoreCase) || line.Contains("forbidden by its access permissions", StringComparison.OrdinalIgnoreCase))) {
+     if (!sum.LastWfp10013Utc.HasValue || lastStamp >= sum.LastWfp10013Utc.Value) { sum.LastWfp10013Utc = lastStamp; sum.LastWfp10013Seq = NextSeq(); }
      continue;
     }
-    if (!line.Contains("proxyconnect", StringComparison.OrdinalIgnoreCase) && line.Contains("127.0.0.1:8047", StringComparison.Ordinal)) {
-     if (!sum.LastPort8047ConflictUtc.HasValue || lastStamp >= sum.LastPort8047ConflictUtc.Value) sum.LastPort8047ConflictUtc = lastStamp;
+    if (!line.Contains("proxyconnect", StringComparison.OrdinalIgnoreCase) && Port8047Rx.IsMatch(line)) {
+     if (!sum.LastPort8047ConflictUtc.HasValue || lastStamp >= sum.LastPort8047ConflictUtc.Value) { sum.LastPort8047ConflictUtc = lastStamp; sum.LastPort8047ConflictSeq = NextSeq(); }
     }
    }
   }
@@ -341,7 +472,7 @@ namespace AGDNS {
   public bool ProxyWanted { get; set; }
   public bool ServiceHealthy { get; set; } = true;
   public bool WslBackendDetected { get; set; }
-  public bool InternetReachableByUi { get; set; } = true;
+  public bool? InternetReachableByUi { get; set; }
   public BetaLogSummary Logs { get; set; }
   public BetaGateSnapshot Gate { get; set; }
  }
@@ -352,40 +483,51 @@ namespace AGDNS {
    x ??= new BetaStatusInput();
    var logs = x.Logs ?? new BetaLogSummary();
    var now = x.NowUtc;
-   var lastAns = logs.LastAnswerUtc ?? DateTime.MinValue;
-   bool RecentUnanswered(DateTime? ev, TimeSpan win) => ev.HasValue && now - ev.Value <= win && ev.Value > lastAns;
+   bool gateFresh = x.Gate != null && !BetaGateSnapshot.IsStale(x.Gate, now);
+   long lastAnsSeq = logs.LastAnswerSeq;
+   bool AfterAnswer(DateTime? ev, long evSeq) {
+    if (!ev.HasValue) return false;
+    if (!logs.LastAnswerUtc.HasValue) return true;
+    if (ev.Value != logs.LastAnswerUtc.Value) return ev.Value > logs.LastAnswerUtc.Value;
+    if (evSeq != 0 || lastAnsSeq != 0) return evSeq > lastAnsSeq;
+    return false;
+   }
+   bool RecentUnanswered(DateTime? ev, TimeSpan win, long evSeq = 0) => ev.HasValue && now - ev.Value <= win && AfterAnswer(ev, evSeq);
 
    if (!x.InstallsFound && !x.BetaEnabled) return new BetaStatusVerdict(BetaStatusTone.Off, "NO_INSTALLS", "No client installs found", "Add a manual installation folder in Beta Center.", "add_install");
-   if (RecentUnanswered(logs.LastVerificationUtc, TimeSpan.FromMinutes(30))) return new BetaStatusVerdict(BetaStatusTone.Action, "VALIDATION_REQUIRED", "Account verification required", "Google requested verification on " + (logs.VerificationHost ?? "google.com") + ".", "verify_account");
-   if (RecentUnanswered(logs.LastAccountDenialUtc, TimeSpan.FromMinutes(20))) return new BetaStatusVerdict(BetaStatusTone.Action, "ACCOUNT_INELIGIBLE", "Account or plan restriction", "The server declined this account/plan independently of DNS routing.", "check_account");
+   if (RecentUnanswered(logs.LastVerificationUtc, TimeSpan.FromMinutes(30), logs.LastVerificationSeq)) return new BetaStatusVerdict(BetaStatusTone.Action, "VALIDATION_REQUIRED", "Account verification required", "Google requested verification on " + (logs.VerificationHost ?? "google.com") + ".", "verify_account");
+   if (RecentUnanswered(logs.LastAccountDenialUtc, TimeSpan.FromMinutes(20), logs.LastAccountDenialSeq)) return new BetaStatusVerdict(BetaStatusTone.Action, "ACCOUNT_INELIGIBLE", "Account or plan restriction", "The server declined this account/plan independently of DNS routing.", "check_account");
+   if (RecentUnanswered(logs.LastHttp403Utc, TimeSpan.FromMinutes(10), logs.LastHttp403Seq)) return new BetaStatusVerdict(BetaStatusTone.Action, "HTTP_403_FORBIDDEN", "Access denied (403)", "The server rejected the request (HTTP 403). Check account access and sign in again.", "check_account");
    if (logs.Auth401Count10m >= 2 && (!logs.LastAnswerUtc.HasValue || now - logs.LastAnswerUtc.Value > TimeSpan.FromMinutes(10)))
     return new BetaStatusVerdict(BetaStatusTone.Action, "AUTH_401_REPEATED", "Sign-in expired (401)", "Repeated UNAUTHENTICATED responses; sign in again in the client.", "none");
-   if (RecentUnanswered(logs.LastCapacity503Utc, TimeSpan.FromMinutes(10))) return new BetaStatusVerdict(BetaStatusTone.Action, "SERVER_503_CAPACITY", "Upstream capacity limit (503)", "Model temporarily overloaded" + (string.IsNullOrEmpty(logs.Capacity503Model) ? "." : ": " + logs.Capacity503Model), "none");
-   if (RecentUnanswered(logs.LastQuota429Utc, TimeSpan.FromMinutes(10))) return new BetaStatusVerdict(BetaStatusTone.Action, "SERVER_429_QUOTA", "Quota exhausted (429)", "Rate or quota limit reached" + (string.IsNullOrEmpty(logs.Quota429Model) ? "." : ": " + logs.Quota429Model), "none");
-   if (RecentUnanswered(logs.LastMessageTooLargeUtc, TimeSpan.FromMinutes(10))) return new BetaStatusVerdict(BetaStatusTone.Action, "MESSAGE_TOO_LARGE", "Payload too large (400)", logs.MessageTooLargeDetail ?? "Message exceeds server limit.", "none");
-   if (RecentUnanswered(logs.LastSafetyBlockUtc, TimeSpan.FromMinutes(10))) return new BetaStatusVerdict(BetaStatusTone.Action, "SAFETY_BLOCK", "Content safety filter", "Request was blocked by upstream content policy.", "none");
-   if (RecentUnanswered(logs.LastRpc404Utc, TimeSpan.FromMinutes(10))) return new BetaStatusVerdict(BetaStatusTone.Action, "RPC_404", "Upstream RPC not found (404)", "Transient model/endpoint 404 (distinct from proxy errors).", "none");
-   if (RecentUnanswered(logs.LastPort8047ConflictUtc, TimeSpan.FromMinutes(20))) return new BetaStatusVerdict(BetaStatusTone.Action, "PORT_8047_CONFLICT", "Competing local gateway (8047)", "Another local tool is listening or targeted on 127.0.0.1:8047.", "none");
+   if (RecentUnanswered(logs.LastCapacity503Utc, TimeSpan.FromMinutes(10), logs.LastCapacity503Seq)) return new BetaStatusVerdict(BetaStatusTone.Action, "SERVER_503_CAPACITY", "Upstream capacity limit (503)", "Model temporarily overloaded" + (string.IsNullOrEmpty(logs.Capacity503Model) ? "." : ": " + logs.Capacity503Model), "none");
+   if (RecentUnanswered(logs.LastQuota429Utc, TimeSpan.FromMinutes(10), logs.LastQuota429Seq)) return new BetaStatusVerdict(BetaStatusTone.Action, "SERVER_429_QUOTA", "Quota exhausted (429)", "Rate or quota limit reached" + (string.IsNullOrEmpty(logs.Quota429Model) ? "." : ": " + logs.Quota429Model), "none");
+   if (RecentUnanswered(logs.LastMessageTooLargeUtc, TimeSpan.FromMinutes(10), logs.LastMessageTooLargeSeq)) return new BetaStatusVerdict(BetaStatusTone.Action, "MESSAGE_TOO_LARGE", "Payload too large (400)", logs.MessageTooLargeDetail ?? "Message exceeds server limit.", "none");
+   if (RecentUnanswered(logs.LastSafetyBlockUtc, TimeSpan.FromMinutes(10), logs.LastSafetyBlockSeq)) return new BetaStatusVerdict(BetaStatusTone.Action, "SAFETY_BLOCK", "Content safety filter", "Request was blocked by upstream content policy.", "none");
+   if (RecentUnanswered(logs.LastRpc404Utc, TimeSpan.FromMinutes(10), logs.LastRpc404Seq)) return new BetaStatusVerdict(BetaStatusTone.Action, "RPC_404", "Upstream RPC not found (404)", "Transient model/endpoint 404 (distinct from proxy errors).", "none");
+   if (RecentUnanswered(logs.LastPort8047ConflictUtc, TimeSpan.FromMinutes(20), logs.LastPort8047ConflictSeq)) return new BetaStatusVerdict(BetaStatusTone.Action, "PORT_8047_CONFLICT", "Competing local gateway (8047)", "Another local tool is listening or targeted on 127.0.0.1:8047.", "none");
    if (!x.BetaEnabled) return new BetaStatusVerdict(BetaStatusTone.Off, "BETA_OFF", "Beta features disabled", "Enable Beta features to activate diagnostics or local relay.", "enable_beta");
    if (x.ProxyWanted && !x.ServiceHealthy) return new BetaStatusVerdict(BetaStatusTone.Action, "SERVICE_UNHEALTHY", "Local relay needs attention", "Restart the local Beta relay in Beta Center.", "repair");
-   if (x.Gate?.Blockers?.Length > 0) {
+   if (gateFresh && x.Gate.Blockers?.Length > 0) {
     var b = x.Gate.Blockers[0];
     return new BetaStatusVerdict(BetaStatusTone.Action, "BIND_" + b.Cause.ToString().ToUpperInvariant(), $"Port {b.Port} ({b.Protocol}) blocked", b.Hint + (string.IsNullOrEmpty(b.Owner) ? "" : " [" + b.Owner + "]"), "repair");
    }
-   if (x.Gate != null && BetaGateSnapshot.IsCutOff(x.Gate, now)) {
-    return x.InternetReachableByUi
+   if (gateFresh && BetaGateSnapshot.IsCutOff(x.Gate, now)) {
+    if (x.InternetReachableByUi == false)
+     return new BetaStatusVerdict(BetaStatusTone.Off, "NO_INTERNET", "No internet connection", "Both UI and relay cannot reach the internet.", "none");
+    return x.InternetReachableByUi == true
      ? new BetaStatusVerdict(BetaStatusTone.Action, "RELAY_CUT_OFF", "Local relay blocked from internet", "UI reaches the internet, but the relay has no replies for 4+ minutes.", "repair")
-     : new BetaStatusVerdict(BetaStatusTone.Off, "NO_INTERNET", "No internet connection", "Both UI and relay cannot reach the internet.", "none");
+     : new BetaStatusVerdict(BetaStatusTone.Action, "RELAY_CUT_OFF", "Local relay traffic failures", "Local relay recorded request failures for 4+ minutes (UI internet check not measured).", "repair");
    }
    if (x.WslBackendDetected) return new BetaStatusVerdict(BetaStatusTone.Action, "WSL_BACKEND", "Client uses WSL backend", "Antigravity is configured with a WSL backend; Windows loopback rules may not apply inside WSL.", "check_wsl");
-   if (RecentUnanswered(logs.LastWfp10013Utc, TimeSpan.FromMinutes(15))) return new BetaStatusVerdict(BetaStatusTone.Action, "DIRECT_WFP_10013", "Direct socket blocked (10013)", "Firewall/WFP denied direct dial tcp (WSAEACCES).", "check_firewall");
-   if (RecentUnanswered(logs.LastStreamDropUtc, TimeSpan.FromMinutes(10))) return new BetaStatusVerdict(BetaStatusTone.Action, "STREAM_DROPPED", "Generation stream dropped", "The connection ended early (EOF). Restart Antigravity after switching DNS. If this repeats, check the VPN or proxy route.", "none");
-   if (logs.LastRegionRefusalUtc.HasValue && logs.LastRegionRefusalUtc.Value > lastAns) {
+   if (RecentUnanswered(logs.LastWfp10013Utc, TimeSpan.FromMinutes(15), logs.LastWfp10013Seq)) return new BetaStatusVerdict(BetaStatusTone.Action, "DIRECT_WFP_10013", "Direct socket blocked (10013)", "Firewall/WFP denied direct dial tcp (WSAEACCES).", "check_firewall");
+   if (RecentUnanswered(logs.LastStreamDropUtc, TimeSpan.FromMinutes(10), logs.LastStreamDropSeq)) return new BetaStatusVerdict(BetaStatusTone.Action, "STREAM_DROPPED", "Generation stream dropped", "The connection ended early (EOF). Restart Antigravity after switching DNS. If this repeats, check the VPN or proxy route.", "none");
+   if (AfterAnswer(logs.LastRegionRefusalUtc, logs.LastRegionRefusalSeq)) {
     if (now - logs.LastRegionRefusalUtc.Value > TimeSpan.FromMinutes(10)) return new BetaStatusVerdict(BetaStatusTone.Wait, "REFUSAL_STALE", "Needs fresh check", "Last region refusal is older than 10 minutes.", "none");
     if (logs.RegionRefusals10m >= 12) return new BetaStatusVerdict(BetaStatusTone.Action, "REFUSAL_LOOP", "Repeated region refusals", "12+ refusals in the last 10 minutes; switch DNS profile or check routing.", "switch_profile");
     return new BetaStatusVerdict(BetaStatusTone.Fixing, "REFUSAL_ACTIVE", "Active region refusal", "Last refusal on " + (logs.LastRefusalHost ?? "gate host") + ".", "none");
    }
-   if (RecentUnanswered(logs.LastStreamStartUtc, TimeSpan.FromMinutes(10)))
+   if (RecentUnanswered(logs.LastStreamStartUtc, TimeSpan.FromMinutes(10), logs.LastStreamStartSeq))
     return new BetaStatusVerdict(BetaStatusTone.Wait, "STREAM_STARTED", "Generation started", "Response headers received. Completion is unconfirmed.", "none");
    if (logs.LastAnswerUtc.HasValue && now - logs.LastAnswerUtc.Value <= TimeSpan.FromHours(12))
     return new BetaStatusVerdict(BetaStatusTone.Ok, "MODEL_ANSWERED", "Model answered", "Verified stream response at " + logs.LastAnswerUtc.Value.ToLocalTime().ToString("HH:mm:ss") + ".", "none");
@@ -403,6 +545,7 @@ namespace AGDNS {
     "NO_INSTALLS" => "Клиенты не найдены",
     "VALIDATION_REQUIRED" => "Нужно подтверждение аккаунта",
     "ACCOUNT_INELIGIBLE" => "Ограничение аккаунта или плана",
+    "HTTP_403_FORBIDDEN" => "Доступ запрещён (403)",
     "AUTH_401_REPEATED" => "Сессия истекла (401)",
     "SERVER_503_CAPACITY" => "Перегрузка сервера модели (503)",
     "SERVER_429_QUOTA" => "Исчерпана квота (429)",
@@ -434,6 +577,7 @@ namespace AGDNS {
     "NO_INSTALLS" => "Добавьте папку установки вручную в Центре бета-функций.",
     "VALIDATION_REQUIRED" => "Google запросил проверку аккаунта. Откройте клиент и подтвердите вход.",
     "ACCOUNT_INELIGIBLE" => "Сервер отклонил аккаунт или тариф независимо от маршрута DNS.",
+    "HTTP_403_FORBIDDEN" => "Сервер отклонил запрос (HTTP 403). Проверьте доступ аккаунта и войдите снова.",
     "AUTH_401_REPEATED" => "Повторяющиеся ответы UNAUTHENTICATED — войдите в аккаунт заново в клиенте.",
     "SERVER_503_CAPACITY" => "Сервер модели временно перегружен. Повторите запрос чуть позже.",
     "SERVER_429_QUOTA" => "Достигнут лимит запросов или квоты для текущей модели.",
@@ -451,7 +595,7 @@ namespace AGDNS {
     "REFUSAL_ACTIVE" => "Зафиксирован недавний отказ региона в журнале клиента.",
     "READY_UNPROVEN" => "Отправьте сообщение в клиенте для проверки полного ответа модели.",
     "RELAY_STARTING" => "Нет свежих данных от локального релея или идёт запуск.",
-    "RELAY_CUT_OFF" => "Интерфейс видит сеть, но у релея зафиксированы сбои запросов.",
+    "RELAY_CUT_OFF" => "У локального релея зафиксированы сбои запросов за последние 4+ минуты.",
     "STREAM_STARTED" => "Заголовок ответа получен. Завершение потока пока не подтверждено.",
     "MODEL_ANSWERED" => "Подтверждённый ответ потока получен в журнале клиента.",
     "NO_INTERNET" => "Нет доступа к интернету.",
@@ -496,7 +640,7 @@ namespace AGDNS {
     var fi = new FileInfo(path);
     string linkTarget = null;
     try { linkTarget = fi.LinkTarget; } catch { }
-    var buf = new byte[Math.Min(4096, (int)Math.Max(0, fi.Length))];
+    var buf = new byte[(int)Math.Min(4096L, Math.Max(0L, fi.Length))];
     using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
      if (buf.Length > 0) fs.ReadAtLeast(buf, buf.Length, throwOnEndOfStream: false);
     }
@@ -565,48 +709,189 @@ namespace AGDNS {
    return null;
   }
 
-  public static string ResolveManualInstallRoot(string input) {
-   if (string.IsNullOrWhiteSpace(input)) return null;
+  static bool LooksLikeInstallRoot(string dir, out bool accessDenied) {
+   accessDenied = false;
+   if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) return false;
+   try {
+    if (Directory.Exists(Path.Combine(dir, "resources", "bin")) ||
+        Directory.Exists(Path.Combine(dir, "resources", "app")) ||
+        Directory.Exists(Path.Combine(dir, "resources", "app.asar.unpacked")) ||
+        File.Exists(Path.Combine(dir, "resources", "app.asar")) ||
+        File.Exists(Path.Combine(dir, "out", "main.js")) ||
+        File.Exists(Path.Combine(dir, "bin", "agy.exe")) ||
+        File.Exists(Path.Combine(dir, "agy.exe")) ||
+        File.Exists(Path.Combine(dir, "agy", "bin", "agy.exe")) ||
+        File.Exists(Path.Combine(dir, "agy", "agy.exe")) ||
+        File.Exists(Path.Combine(dir, ".gemini", "bin", "agy.exe")) ||
+        File.Exists(Path.Combine(dir, ".antigravity", "bin", "agy.exe")) ||
+        File.Exists(Path.Combine(dir, ".local", "bin", "agy.exe"))) return true;
+    foreach (string f in Directory.EnumerateFiles(dir, "language_server*.exe")) {
+     if (PatchScanner.AllowedLanguageServerExeRegex.IsMatch(Path.GetFileName(f))) return true;
+    }
+    foreach (string appDir in Directory.EnumerateDirectories(dir, "app-*")) {
+     if (LooksLikeInstallRoot(appDir, out bool subDenied)) return true;
+     if (subDenied) accessDenied = true;
+    }
+   } catch (UnauthorizedAccessException) { accessDenied = true; }
+   catch (System.Security.SecurityException) { accessDenied = true; }
+   catch { }
+   return false;
+  }
+
+  public static string ResolveManualInstallRoot(string input) => ResolveManualInstallRoot(input, out _);
+
+  public static string ResolveManualInstallRoot(string input, out string errorCode) {
+   errorCode = null;
+   if (string.IsNullOrWhiteSpace(input)) { errorCode = "EMPTY"; return null; }
    string cur = input.Trim().Trim('"', '\'');
-   try { cur = Path.GetFullPath(cur); } catch { return null; }
+   if (cur.Length == 0) { errorCode = "EMPTY"; return null; }
+   try { cur = Path.GetFullPath(cur); } catch { errorCode = "INVALID_PATH"; return null; }
    string win = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
-   if (!string.IsNullOrEmpty(win) && cur.StartsWith(win, StringComparison.OrdinalIgnoreCase)) return null;
-   if (File.Exists(cur)) cur = Path.GetDirectoryName(cur);
+   if (!string.IsNullOrEmpty(win)) {
+    string winRoot = win.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+    if (string.Equals(cur.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), winRoot, StringComparison.OrdinalIgnoreCase) ||
+        cur.StartsWith(winRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+        cur.StartsWith(winRoot + Path.AltDirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) {
+     errorCode = "SYSTEM_DIR";
+     return null;
+    }
+   }
+   bool isFile = false;
+   try {
+    var attrs = File.GetAttributes(cur);
+    isFile = (attrs & FileAttributes.Directory) == 0;
+   } catch (UnauthorizedAccessException) { errorCode = "ACCESS_DENIED"; return null; }
+   catch (System.Security.SecurityException) { errorCode = "ACCESS_DENIED"; return null; }
+   catch (FileNotFoundException) { errorCode = "NOT_FOUND"; return null; }
+   catch (DirectoryNotFoundException) { errorCode = "NOT_FOUND"; return null; }
+   catch (PathTooLongException) { errorCode = "INVALID_PATH"; return null; }
+   catch {
+    if (!File.Exists(cur) && !Directory.Exists(cur)) { errorCode = "NOT_FOUND"; return null; }
+    isFile = File.Exists(cur) && !Directory.Exists(cur);
+   }
+   if (isFile) cur = Path.GetDirectoryName(cur);
+   bool sawDenied = false;
    for (int depth = 0; depth < 4 && !string.IsNullOrEmpty(cur); depth++) {
-    if (Directory.Exists(Path.Combine(cur, "resources", "bin")) ||
-        Directory.Exists(Path.Combine(cur, "resources", "app")) ||
-        File.Exists(Path.Combine(cur, "resources", "app.asar")) ||
-        File.Exists(Path.Combine(cur, "agy.exe"))) return cur;
+    if (LooksLikeInstallRoot(cur, out bool denied)) {
+     try { PatcherNativeIo.VerifyNoReparseInPath(cur, allowMissingTail: false); } catch { errorCode = "UNSAFE_PATH"; return null; }
+     return cur;
+    }
+    if (denied) sawDenied = true;
     cur = Path.GetDirectoryName(cur);
    }
+   errorCode = sawDenied ? "ACCESS_DENIED" : "NOT_INSTALL_ROOT";
    return null;
   }
 
-  public static string[] DiscoverStandardInstalls(IEnumerable<string> manualRoots = null) {
-   var candidates = new List<string>();
+  static string[] BuildStandardInstallRoots() {
    string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
    string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
    string pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
    string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-   foreach (var root in new[] {
-    !string.IsNullOrEmpty(local) ? Path.Combine(local, "Programs", "Antigravity") : null,
-    !string.IsNullOrEmpty(local) ? Path.Combine(local, "Programs", "Antigravity IDE") : null,
-    !string.IsNullOrEmpty(pf) ? Path.Combine(pf, "Antigravity") : null,
-    !string.IsNullOrEmpty(pf86) ? Path.Combine(pf86, "Antigravity") : null,
-    !string.IsNullOrEmpty(local) ? Path.Combine(local, "agy") : null,
-    !string.IsNullOrEmpty(local) ? Path.Combine(local, "agy", "bin") : null,
-    !string.IsNullOrEmpty(profile) ? Path.Combine(profile, ".gemini", "bin") : null
-   }) {
-    if (!string.IsNullOrEmpty(root)) candidates.Add(root);
+   var roots = new List<string>();
+   void Add(string root) { if (!string.IsNullOrWhiteSpace(root)) roots.Add(root); }
+   if (!string.IsNullOrEmpty(local)) {
+    Add(Path.Combine(local, "Programs", "Antigravity"));
+    Add(Path.Combine(local, "Antigravity"));
+    Add(Path.Combine(local, "Programs", "Antigravity IDE"));
+    Add(Path.Combine(local, "Antigravity IDE"));
+    Add(Path.Combine(local, "Programs", "AntigravityIDE"));
+    Add(Path.Combine(local, "AntigravityIDE"));
+    Add(Path.Combine(local, "Programs", "agy"));
+    Add(Path.Combine(local, "agy"));
+    Add(Path.Combine(local, "agy", "bin"));
    }
-   if (manualRoots != null) candidates.AddRange(manualRoots);
-   var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-   foreach (var dir in candidates.Where(d => !string.IsNullOrWhiteSpace(d) && Directory.Exists(d))) {
-    foreach (var rel in new[] { Path.Combine("resources", "bin", "language_server.exe"), Path.Combine("resources", "app", "out", "main.js"), "agy.exe" }) {
-     string full = Path.Combine(dir, rel);
-     if (File.Exists(full)) files.Add(Path.GetFullPath(full));
+   if (!string.IsNullOrEmpty(pf)) {
+    Add(Path.Combine(pf, "Antigravity"));
+    Add(Path.Combine(pf, "Antigravity IDE"));
+    Add(Path.Combine(pf, "AntigravityIDE"));
+    Add(Path.Combine(pf, "agy"));
+   }
+   if (!string.IsNullOrEmpty(pf86)) {
+    Add(Path.Combine(pf86, "Antigravity"));
+    Add(Path.Combine(pf86, "Antigravity IDE"));
+    Add(Path.Combine(pf86, "AntigravityIDE"));
+    Add(Path.Combine(pf86, "agy"));
+   }
+   if (!string.IsNullOrEmpty(profile)) {
+    Add(Path.Combine(profile, ".gemini"));
+    Add(Path.Combine(profile, ".gemini", "bin"));
+    Add(Path.Combine(profile, ".antigravity"));
+    Add(Path.Combine(profile, ".local"));
+   }
+   return roots.ToArray();
+  }
+
+#if TESTS
+  internal static string[] StandardInstallRootsForTest;
+#endif
+
+  static string NormalizeDir(string path) {
+   if (string.IsNullOrWhiteSpace(path)) return null;
+   try {
+    string full = Path.GetFullPath(path.Trim().Trim('"', '\''));
+    string root = Path.GetPathRoot(full);
+    if (!string.Equals(full, root, StringComparison.OrdinalIgnoreCase)) full = full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+    return full;
+   } catch { return null; }
+  }
+
+  public static string[] DiscoverStandardInstalls(IEnumerable<string> manualRoots = null) {
+   var roots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+   IEnumerable<string> standardRoots = BuildStandardInstallRoots();
+#if TESTS
+   if (StandardInstallRootsForTest != null) standardRoots = StandardInstallRootsForTest;
+#endif
+   foreach (string raw in standardRoots ?? Array.Empty<string>()) {
+    string root = NormalizeDir(raw);
+    if (!string.IsNullOrEmpty(root)) roots.Add(root);
+   }
+   if (manualRoots != null) {
+    foreach (string raw in manualRoots) {
+     if (string.IsNullOrWhiteSpace(raw)) continue;
+     string resolved = ResolveManualInstallRoot(raw);
+     if (string.IsNullOrEmpty(resolved)) continue;
+     string root = NormalizeDir(resolved);
+     if (!string.IsNullOrEmpty(root)) roots.Add(root);
     }
    }
+   var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+   void AddFile(string full) {
+    if (string.IsNullOrWhiteSpace(full)) return;
+    try {
+     if (!File.Exists(full)) return;
+     string canon = Path.GetFullPath(full);
+     PatcherNativeIo.VerifyNoReparseInPath(canon, allowMissingTail: false);
+     files.Add(canon);
+    } catch { }
+   }
+   void ScanDir(string targetDir) {
+    PatcherNativeIo.VerifyNoReparseInPath(targetDir, allowMissingTail: false);
+    foreach (string rel in PatchScanner.StandardInstallArtifactRelPaths) AddFile(Path.Combine(targetDir, rel));
+    foreach (string relDir in PatchScanner.StandardLanguageServerRelDirs) {
+     string scanDir = string.IsNullOrEmpty(relDir) ? targetDir : Path.Combine(targetDir, relDir);
+     if (!Directory.Exists(scanDir)) continue;
+     try {
+      PatcherNativeIo.VerifyNoReparseInPath(scanDir, allowMissingTail: false);
+      foreach (string file in Directory.GetFiles(scanDir, "language_server*.exe")) {
+       if (PatchScanner.AllowedLanguageServerExeRegex.IsMatch(Path.GetFileName(file))) AddFile(file);
+      }
+     } catch { }
+    }
+   }
+   void ScanRoot(string dir) {
+    if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) return;
+    try {
+     string fullDir = Path.GetFullPath(dir);
+     ScanDir(fullDir);
+     try {
+      foreach (string appDir in Directory.GetDirectories(fullDir, "app-*")) {
+       try { ScanDir(appDir); } catch { }
+      }
+     } catch { }
+    } catch { }
+   }
+   foreach (string root in roots) ScanRoot(root);
    return files.OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToArray();
   }
 
@@ -627,10 +912,14 @@ namespace AGDNS {
  internal sealed class BetaBuildWatcher {
   readonly Dictionary<string, (long Size, DateTime Mtime, int Streak, bool Alerted, bool Baseline)> state = new Dictionary<string, (long, DateTime, int, bool, bool)>(StringComparer.OrdinalIgnoreCase);
 
+  public void Reset() => state.Clear();
+
   public string[] Poll(IEnumerable<string> paths) {
    var alerts = new List<string>();
+   var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
    foreach (var path in paths ?? Array.Empty<string>()) {
     if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) continue;
+    seen.Add(path);
     try {
      var fi = new FileInfo(path);
      long size = fi.Length;
@@ -659,8 +948,15 @@ namespace AGDNS {
      }
     } catch { }
    }
+   if (state.Count > seen.Count) {
+    foreach (string stale in state.Keys.Where(k => !seen.Contains(k)).ToArray())
+     state.Remove(stale);
+   }
    return alerts.ToArray();
   }
+#if TESTS
+  internal int TrackedCountForTest => state.Count;
+#endif
  }
 
  // Read-only system proxy/WPAD, UAC EnableLUA, IPv4 precedence, legacy browser policy, hosts encoding & AG_LS_PROXY hygiene.
@@ -716,6 +1012,31 @@ namespace AGDNS {
    }
    lock (wpadLock) wpadCache = (DateTime.UtcNow.AddSeconds(30), summary);
    return summary;
+  }
+
+  internal static string LocalizeSystemProxySummary(string summary, bool english) {
+   if (string.IsNullOrWhiteSpace(summary)) return summary;
+   if (string.Equals(summary, "Direct (no system proxy)", StringComparison.Ordinal)) return english ? "direct" : "напрямую";
+   if (english) return summary;
+   if (string.Equals(summary, "WinHTTP query unavailable", StringComparison.Ordinal)) return "запрос WinHTTP недоступен";
+   var parts = summary.Split(new[] { "; " }, StringSplitOptions.None);
+   bool changed = false;
+   for (int i = 0; i < parts.Length; i++) {
+    string p = parts[i];
+    if (string.Equals(p, "WPAD AutoDetect", StringComparison.Ordinal)) {
+     parts[i] = "автоопределение WPAD";
+     changed = true;
+    } else if (p.StartsWith("PAC=", StringComparison.Ordinal)) {
+     string val = p.Substring(4);
+     if (string.Equals(val, "<invalid-pac-url>", StringComparison.Ordinal)) val = "<недопустимый URL>";
+     parts[i] = "сценарий PAC: " + val;
+     changed = true;
+    } else if (p.StartsWith("Proxy=", StringComparison.Ordinal)) {
+     parts[i] = "сервер: " + p.Substring(6);
+     changed = true;
+    }
+   }
+   return changed ? string.Join("; ", parts) : summary;
   }
 
   public static bool? ReadEnableLua() {
@@ -863,24 +1184,49 @@ namespace AGDNS {
   public string[] BusyUpdaters { get; init; }
   public string[] EditorExtensions { get; init; }
   public string[] LegacyBrowserPolicies { get; init; }
+  public string LastLogWriteError { get; init; }
  }
 
  internal static class BetaReportBuilder {
+  static readonly Regex SafeExceptionNameRx = new Regex(@"^[A-Za-z][A-Za-z0-9_]{0,63}Exception$", RegexOptions.Compiled);
+
+  public static string FormatLogWriteError(string rawCode, bool english) {
+   if (string.IsNullOrWhiteSpace(rawCode)) return "";
+   string code = BetaLogScrubber.Scrub(rawCode.Replace("\r", " ").Replace("\n", " ")).Trim();
+   if (code.Length == 0) return "";
+   return code switch {
+    "UnauthorizedAccessException" => english ? "access denied (UnauthorizedAccessException)" : "нет доступа к файлу",
+    "DirectoryNotFoundException" => english ? "folder not found (DirectoryNotFoundException)" : "папка не найдена",
+    "PathTooLongException" => english ? "path too long (PathTooLongException)" : "слишком длинный путь",
+    "IOException" => english ? "disk I/O error (IOException)" : "ошибка записи на диск",
+    "OutOfMemoryException" => english ? "out of memory (OutOfMemoryException)" : "недостаточно памяти",
+    "SecurityException" => english ? "blocked by security policy (SecurityException)" : "заблокировано политикой безопасности",
+    _ => english
+     ? (SafeExceptionNameRx.IsMatch(code) ? $"write failed ({code})" : "write failed")
+     : "ошибка записи на диск"
+   };
+  }
+
   public static string BuildRedactedReport(AppSettings settings, BetaServiceController svc = null, BetaReportSnapshot snapshot = null) {
+   static string Clean(string value) => BetaLogScrubber.Scrub((value ?? "").Replace("\r", " ").Replace("\n", " "));
    var now = DateTime.UtcNow;
    bool masterOn = settings?.BetaFeaturesEnabled == true;
    var logs = snapshot?.Logs ?? (masterOn && settings.BetaClientLogDiagnostics
     ? BetaLogAnalyzer.ScanFiles(BetaLogAnalyzer.DiscoverClientLogs(), now)
     : new BetaLogSummary());
-   var gate = snapshot?.Gate ?? svc?.BuildSnapshot();
+   var gate = snapshot?.Gate ?? svc?.BuildSnapshot() ?? BetaGateSnapshot.TryRead();
+   bool gateFresh = gate != null && !BetaGateSnapshot.IsStale(gate, now);
    bool wsl = snapshot?.WslBackendDetected ?? BetaTargetInspector.DetectWslBackend();
+   bool svcHealthy = svc != null
+    ? !(settings?.BetaLocalProxy == true && !svc.ProxyRunning)
+    : !(settings?.BetaLocalProxy == true && gateFresh && gate.ProxyPort <= 0);
    var verdict = BetaStatusEngine.Evaluate(new BetaStatusInput {
     NowUtc = now,
     BetaEnabled = masterOn,
     ProxyWanted = settings?.BetaLocalProxy == true,
-    ServiceHealthy = !(settings?.BetaLocalProxy == true && svc != null && !svc.ProxyRunning),
+    ServiceHealthy = svcHealthy,
     WslBackendDetected = wsl,
-    InternetReachableByUi = true,
+    InternetReachableByUi = null,
     Logs = logs,
     Gate = gate
    });
@@ -888,39 +1234,57 @@ namespace AGDNS {
    sb.AppendLine("AGDNS Beta Diagnostic Report (redacted — zero HWID / credentials)");
    sb.AppendLine($"Version: {AppInfo.Version}");
    sb.AppendLine($"Generated (UTC): {now:yyyy-MM-dd HH:mm:ss}Z");
-   sb.AppendLine($"Status: [{verdict.Tone}] {verdict.Code} — {verdict.Title} ({BetaLogScrubber.Scrub(verdict.Detail)})");
+   sb.AppendLine($"Status: [{verdict.Tone}] {verdict.Code} — {Clean(verdict.Title)} ({Clean(verdict.Detail)})");
    sb.AppendLine($"BetaEnabled: {settings?.BetaFeaturesEnabled} | AutoReserve: {settings?.BetaAutoReserve} | HideExp: {settings?.BetaHideExperimentalProfiles}");
-   sb.AppendLine($"LocalProxy: {svc?.ProxyRunning == true} (port {svc?.ProxyPort ?? 0}) | DnsRelay: {svc?.DnsRelayRunning == true} (port {svc?.DnsRelayPort ?? 0}) | LoopbackDoor: {svc?.LoopbackDoorRunning == true}");
+   if (svc != null) {
+    sb.AppendLine($"LocalProxy: {svc.ProxyRunning} (port {svc.ProxyPort}) | DnsRelay: {svc.DnsRelayRunning} (port {svc.DnsRelayPort}) | LoopbackDoor: {svc.LoopbackDoorRunning}");
+   } else if (gateFresh) {
+    sb.AppendLine($"LocalProxy: {gate.ProxyPort > 0} (port {gate.ProxyPort}) | DnsRelay: {gate.DnsRelayPort > 0} (port {gate.DnsRelayPort}) | LoopbackDoor: {gate.LoopbackDoorActive}");
+   } else {
+    sb.AppendLine("LocalProxy: unknown (port unknown) | DnsRelay: unknown (port unknown) | LoopbackDoor: unknown");
+   }
    string sysProxy = snapshot?.SystemProxySummary ?? BetaNetworkHygiene.ReadSystemProxySummary();
    bool globalV6 = snapshot?.GlobalIpv6 ?? BetaNetworkHygiene.HasGlobalIpv6Address();
    bool? lua = snapshot?.EnableLua ?? BetaNetworkHygiene.ReadEnableLua();
-   sb.AppendLine($"SystemProxy/WPAD: {sysProxy}");
+   sb.AppendLine($"SystemProxy/WPAD: {Clean(sysProxy)}");
    sb.AppendLine($"GlobalIPv6: {globalV6} | EnableLUA: {lua}");
    var eg = snapshot?.Egress ?? BetaPortDiagnostics.MeasureWindowsEgress();
-   sb.AppendLine($"Egress: ifIndex={eg.BestIfIndex} | VPN={eg.VpnActive}" + (eg.ActiveTunnelProducts.Length > 0 ? " (" + string.Join(", ", eg.ActiveTunnelProducts) + ")" : ""));
+   sb.AppendLine($"Egress: ifIndex={eg.BestIfIndex} | VPN={eg.VpnActive}" + (eg.ActiveTunnelProducts.Length > 0 ? " (" + string.Join(", ", eg.ActiveTunnelProducts.Select(Clean)) + ")" : ""));
    string agLs = snapshot?.AgLsProxy ?? BetaNetworkHygiene.CheckAgLsProxyEnv(null);
    bool foreignHttps = snapshot?.ForeignHttpsProxy ?? BetaNetworkHygiene.HasForeignHttpsProxy(null);
-   sb.AppendLine($"AG_LS_PROXY: {agLs} | ForeignHTTPS_PROXY: {foreignHttps}");
+   sb.AppendLine($"AG_LS_PROXY: {Clean(agLs)} | ForeignHTTPS_PROXY: {foreignHttps}");
    string up = BetaUpstreamProxy.Unprotect(settings?.BetaUpstreamProxyProtected);
-   sb.AppendLine("UpstreamProxy: " + (BetaUpstreamProxy.TryParse(up, out var parsedUp, out _) ? parsedUp.DisplayMasked() : "none"));
+   sb.AppendLine("UpstreamProxy: " + Clean(BetaUpstreamProxy.TryParse(up, out var parsedUp, out _) ? parsedUp.DisplayMasked() : "none"));
    var busyUpd = snapshot?.BusyUpdaters ?? BetaTargetInspector.DetectBusyUpdaters();
-   sb.AppendLine("BusyUpdaters: " + (busyUpd.Length == 0 ? "none" : string.Join(", ", busyUpd)));
+   sb.AppendLine("BusyUpdaters: " + (busyUpd.Length == 0 ? "none" : string.Join(", ", busyUpd.Select(Clean))));
    var exts = snapshot?.EditorExtensions ?? BetaTargetInspector.DiscoverEditorExtensions();
-   sb.AppendLine("EditorExtensions: " + (exts.Length == 0 ? "none" : string.Join(", ", exts)));
+   sb.AppendLine("EditorExtensions: " + (exts.Length == 0 ? "none" : string.Join(", ", exts.Select(Clean))));
    var legacyPol = snapshot?.LegacyBrowserPolicies ?? BetaNetworkHygiene.AuditLegacyBrowserPolicies();
-   sb.AppendLine("LegacyBrowserPolicies: " + (legacyPol.Length == 0 ? "none" : string.Join(", ", legacyPol)));
-   sb.AppendLine($"Logs: answers12h={logs.Answers12h}, refusals10m={logs.RegionRefusals10m}, auth401={logs.Auth401Count10m}, internal500={logs.Internal500Count12h}, verifyHost={logs.VerificationHost ?? "none"}");
+   sb.AppendLine("LegacyBrowserPolicies: " + (legacyPol.Length == 0 ? "none" : string.Join(", ", legacyPol.Select(Clean))));
+   sb.AppendLine($"Logs: answers12h={logs.Answers12h}, refusals10m={logs.RegionRefusals10m}, auth401={logs.Auth401Count10m}, internal500={logs.Internal500Count12h}, verifyHost={Clean(logs.VerificationHost ?? "none")}");
+   string logWriteErr = snapshot?.LastLogWriteError ?? svc?.Log?.LastWriteError;
+   if (!string.IsNullOrWhiteSpace(logWriteErr))
+    sb.AppendLine("BetaLogWriteError: " + Clean(FormatLogWriteError(logWriteErr, english: true)));
    if (gate?.Routes?.Length > 0) {
     sb.AppendLine("Routes:");
     foreach (var r in gate.Routes)
-     sb.AppendLine($"  - {r.Label} tier={r.Tier} usable={r.Usable} lat={r.LatencyMs?.ToString("0") ?? "-"}ms ok={r.AnswerCount} ref={r.RefusalCount} open={r.OpenTunnels} benchMin={r.BenchRemainingMinutes}");
+     sb.AppendLine($"  - {Clean(r.Label)} tier={r.Tier} usable={r.Usable} lat={r.LatencyMs?.ToString("0") ?? "-"}ms ok={r.AnswerCount} ref={r.RefusalCount} open={r.OpenTunnels} benchMin={r.BenchRemainingMinutes} lastOk={r.LastOkUtc?.ToString("HH:mm:ss'Z'") ?? "-"} lastRef={r.LastRefusalUtc?.ToString("HH:mm:ss'Z'") ?? "-"}");
    }
    var tail = svc?.Log.Tail(60) ?? Array.Empty<string>();
    if (tail.Length > 0) {
     sb.AppendLine("RecentBetaLog:");
-    foreach (var line in tail) sb.AppendLine("  " + BetaLogScrubber.Scrub(line));
+    foreach (var line in tail) sb.AppendLine("  " + Clean(line));
    }
-   return sb.ToString();
+   // Final defense-in-depth pass over the finished text; preserve ONLY the Version header line so a literal IP matching the version string in logs still gets redacted.
+   const string versionHeaderToken = "Version: __AGDNS_VERSION_PLACEHOLDER__";
+   string versionHeader = "Version: " + AppInfo.Version;
+   string report = sb.ToString();
+   if (report.Contains(versionHeader, StringComparison.Ordinal)) {
+    int idx = report.IndexOf(versionHeader, StringComparison.Ordinal);
+    report = report.Substring(0, idx) + versionHeaderToken + report.Substring(idx + versionHeader.Length);
+   }
+   report = BetaLogScrubber.Scrub(report);
+   return report.Replace(versionHeaderToken, versionHeader);
   }
  }
 }

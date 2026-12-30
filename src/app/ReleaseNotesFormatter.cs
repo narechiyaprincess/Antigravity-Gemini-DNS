@@ -417,27 +417,38 @@ namespace AGDNS {
     }
   }
 
-  // Embedded factual offline changelog for AGDNS (1.2.5 and uniformly formatted previous 1.2.x releases, no GitHub access required).
+  // Embedded factual offline changelog for AGDNS (1.2.5.1 and uniformly formatted previous 1.2.x releases, no GitHub access required).
   internal static class AppChangelog {
-    public const string ReleaseDateRu = "25.12.2026";
-    public const string ReleaseDateEn = "2026-12-25";
+    // Observation date of catalog 2026.12.28.1, not a publish date.
+    public const string ReleaseDateRu = "28.12.2026";
+    public const string ReleaseDateEn = "2026-12-28";
 
     public static string ReleaseDate => L.En ? ReleaseDateEn : ReleaseDateRu;
 
     public static string CurrentSummary() {
       if (L.En) {
-        return "• Local beta features in Settings\n" +
-               "• Recovery after a partial patch\n" +
-               "• DNS rule cleanup via ownership journal";
+        return "• Local build; 5 primary + 7 reserve (12 active)\n" +
+               "• P31 ru.magicdns.ru in experimental reserve\n" +
+               "• Cleanup; LIMITED_EVIDENCE, catalog checks 2026-12-28";
       }
-      return "• Бета-функции в настройках\n" +
-             "• Восстановление после частичного патча\n" +
-             "• Автоочистка DNS-правил по журналу";
+      return "• Локально; 5 основных + 7 резервных (12 всего)\n" +
+             "• P31 ru.magicdns.ru в экспериментальном резерве\n" +
+             "• Очистка; LIMITED_EVIDENCE, замер каталога 28.12.2026";
     }
 
     public static IReadOnlyList<ReleaseNoteBlock> CurrentBlocks() {
       if (L.En) {
         return new[] {
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Heading, "Version 1.2.5.1 — 2026-12-28"),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "DNS Catalog 2026.12.28.1 & Local Build"),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Catalog 2026.12.28.1 lists 5 primary + 7 reserve profiles (5 non-experimental + 7 experimental, 12 active); official MagicDNS backup node ru.magicdns.ru (P31) is in the experimental reserve. All active profiles keep LIMITED_EVIDENCE; 2026-12-28 is the catalog observation date (point-in-time DNS/TLS/HTTP checks), not a publish date, and availability varies by network."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Completely removed excluded untrusted DNS entries and legacy references from the catalog, audit scripts, and active code paths; evaluated and declined dns.keyoneday.ru (TLS EOF on intermediary) and dns.gonestore.ru (NXDOMAIN) into pending. Reserve profile dns.malw.link (P1, TLS cert valid until 2027-01-08) stays unchanged pending owner decision."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Hotfix Hardening & Evidence Boundaries"),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "UI scope unchanged: 5 tabs (Beta features inside Settings) and stable AGDNS updates only. Local build only; not published and no publish date is assigned."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Patcher and local beta hardening: H14 stop-notice retention even on save error, PatcherJournal hardening (reparse checks, protected *.agdns.prev backups, bounded reads, ReceiptSession.Finish), version-mismatch twin handling, signed CLI version probe, per-copy approved plan rules, Release mutation gating, fail-closed upstream checks, log cleanup and compact tail rotation, bypass/URL validation, report scrubbing, and unsaved-edit prompts."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Localization, profiles, CLI and updates: fixed duplicate key in Lang.cs (1405 pairs / 140 codes), added RU localization for the system connection summary in the UI, tightened --beta-native-host argument validation, updated CustomProfilesForm (dirty prompts, status layout, collision preservation and quarantine) and DarkListBox accessibility, refined Browser Inject no-change reporting and rollback records, 4-part HTTP 304 cache handling, and deferred extension wording."),
+          new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Verification status: H51 UI DPI captures passed (10/10 full + 4/4 targeted RU/EN at 96/192 DPI). Pending verification: isolated non-admin --self-test, FAST/STANDARD and engine PowerShell suites, full review of all captured screenshots, and live UAC/network/patching acceptance wait for a disposable profile, CI, or owner stand."),
+
           new ReleaseNoteBlock(ReleaseNoteBlockKind.Heading, "Version 1.2.5 — 2026-12-25"),
           new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Local Beta Center in Settings"),
           new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Choose tools in Settings → Beta features (grouped into Safe and Advanced). Open Settings and diagnostics to adjust a connection, remove earlier experimental browser files, or save a report. AGDNS updates stay stable."),
@@ -528,6 +539,16 @@ namespace AGDNS {
         };
       }
       return new[] {
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Heading, "Версия 1.2.5.1 — 28.12.2026"),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Каталог DNS 2026.12.28.1 и локальная сборка"),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Каталог 2026.12.28.1 содержит 5 основных + 7 резервных профилей (5 неэкспериментальных + 7 экспериментальных, всего 12 активных); официальный резервный узел MagicDNS ru.magicdns.ru (P31) добавлен в экспериментальный резерв. У всех активных профилей сохранён уровень LIMITED_EVIDENCE; 28.12.2026 — дата наблюдения каталога (разовые проверки DNS/TLS/HTTP), а не дата публикации, доступность зависит от сети."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Полностью удалены исключённые ненадёжные записи DNS и устаревшие упоминания из каталога, скриптов аудита и рабочего кода; кандидаты dns.keyoneday.ru (TLS EOF на сервере-посреднике) и dns.gonestore.ru (NXDOMAIN) отклонены и зафиксированы в pending. Резервный профиль dns.malw.link (P1, сертификат TLS до 08.01.2027) оставлен без изменений на решение владельца."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Исправления hotfix и границы проверки"),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Состав интерфейса не менялся: 5 вкладок («Бета-функции» внутри «Настроек») и только стабильные обновления AGDNS. Локальная сборка; не опубликована, дата публикации не назначена."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Укрепление патчера и локальных бета-служб: H14 (удержание уведомления об остановке даже при сбое сохранения), укрепление PatcherJournal (проверки reparse-точек, защита *.agdns.prev, ограниченные чтения, ReceiptSession.Finish), проверка несовпадения версий копий, чтение версии подписанного CLI, правила плана по каждой копии, запрет мутаций в Release, fail-closed проверка upstream, очистка и ротация компактного журнала, валидация URL и обхода, очистка отчётов от путей и предупреждения о несохранённых правках."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Локализация, профили, CLI и обновления: устранён дубль ключа в Lang.cs (1405 пар / 140 кодов), добавлена RU-локализация сводки системного подключения в интерфейсе, ужесточена проверка аргументов --beta-native-host, доработаны CustomProfilesForm (запрос о несохранённых правках, отступ строки статуса, сохранение коллизий и карантин) и доступность DarkListBox, уточнены статус без изменений и сохранение отката в Browser Inject, учёт 4-компонентной версии при HTTP 304 и формулировки отложенного расширения."),
+        new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Статус проверки: снимки DPI H51 пройдены (10/10 полный + 4/4 целевой RU/EN на 96/192 DPI). Ожидают проверки: изолированные неадминистративные --self-test, FAST/STANDARD и PowerShell-тесты движка, полный ручной просмотр всех скриншотов и живая приёмка UAC/сети/патчинга — ждут одноразового профиля, CI или стенда владельца."),
+
         new ReleaseNoteBlock(ReleaseNoteBlockKind.Heading, "Версия 1.2.5 — 25.12.2026"),
         new ReleaseNoteBlock(ReleaseNoteBlockKind.SubHeading, "Локальный бета-центр в Настройках"),
         new ReleaseNoteBlock(ReleaseNoteBlockKind.Bullet, "Выберите нужные функции в «Настройках» → «Бета-функции» (разделы «Безопасные» и «Для опытных»). Кнопка «Настроить и проверить» открывает параметры подключения, удаление прежних экспериментальных файлов браузера и отчёт. AGDNS получает только стабильные обновления."),

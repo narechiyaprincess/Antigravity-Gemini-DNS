@@ -7,7 +7,6 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
-using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -27,6 +26,8 @@ namespace AGDNS {
    public Color DotColor { get => dotColor; set { if (dotColor != value) { dotColor = value; Invalidate(); } } }
    public StatusDot() {
     SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.SupportsTransparentBackColor, true);
+    SetStyle(ControlStyles.Selectable, false);
+    TabStop = false;
     BackColor = Color.Transparent;
    }
    protected override void OnPaint(PaintEventArgs e) {
@@ -48,7 +49,7 @@ namespace AGDNS {
 
   sealed class RouteRowUi {
    public Panel Host;
-   public Label Name, State, Latency, Counters;
+   public Label Name, State, Latency, Counters, Times;
   }
 
   sealed class ManualPathRowUi {
@@ -83,6 +84,7 @@ namespace AGDNS {
   readonly Label lblHygiene = new Label();
   readonly Label lblEgressResult = new Label();
   readonly Label lblTargets = new Label();
+  readonly Label lblManualValidation = new Label();
   readonly Panel manualListPanel = new Panel();
   readonly List<ManualPathRowUi> manualRows = new List<ManualPathRowUi>();
   readonly Label lblReportStatus = new Label();
@@ -115,13 +117,18 @@ namespace AGDNS {
   bool svcHooked;
   string lastLoadedMaskedUpstream;
   string lastSyncError;
+  bool lastSyncFailedAfterSave;
   bool stoppedUnsavedNotice;
   bool cachedHasUpstream;
+  bool storedUpstreamUnreadable;
+  Func<string, string> protectUpstream = BetaUpstreamProxy.Protect;
   bool cachedWslDetected;
   BetaGateSnapshot cachedGateSnapshot;
   string cachedHygieneText = "";
   string cachedTargetsText = "";
   string cachedReportText = "";
+  int cachedReportGen = -1;
+  bool reportReady;
   bool cachedHygieneLoaded;
   string manualPathsKey = "";
 
@@ -136,8 +143,145 @@ namespace AGDNS {
   bool syncing;
 
   public bool Changed { get; private set; }
+  internal bool StoppedUnsaved => stoppedUnsavedNotice;
 
   static string BetaText(string ru, string en) => L.En ? en : ru;
+
+  static string ErrorCodePart(string raw) {
+   string code = (raw ?? "").Trim().ToUpperInvariant();
+   int colon = code.IndexOf(':');
+   return colon >= 0 ? code.Substring(0, colon) : code;
+  }
+
+  static string ProxyInputErrorText(string error) {
+   switch (ErrorCodePart(error)) {
+    case "EMPTY_PROXY": return BetaText("Прокси: введите адрес прокси.", "Proxy: enter a proxy address.");
+    case "UNSUPPORTED_SCHEME": return BetaText("Прокси: используйте схему http:// или https://.", "Proxy: use the http:// or https:// scheme.");
+    case "BAD_PROXY_CREDS": return BetaText("Прокси: проверьте логин и пароль — недопустимое кодирование.", "Proxy: check the username and password encoding.");
+    case "BAD_PROXY_HOSTPORT": return BetaText("Прокси: укажите хост и порт, например http://host:8080.", "Proxy: enter host and port, for example http://host:8080.");
+    case "BAD_PROXY_PORT": return BetaText("Прокси: укажите порт от 1 до 65535.", "Proxy: enter a port from 1 to 65535.");
+    case "MISSING_PROXY_PORT": return BetaText("Прокси: добавьте порт после хоста, например :8080.", "Proxy: add a port after the host, for example :8080.");
+    case "BAD_PROXY_HOST": return BetaText("Прокси: проверьте хост — без пробелов и управляющих символов.", "Proxy: check the host — no spaces or control characters.");
+    default: return BetaText("Прокси: проверьте адрес, логин, пароль и порт.", "Proxy: check the address, username, password and port.");
+   }
+  }
+
+  static string BypassErrorsText(string[] errors) {
+   var parts = new List<string>();
+   foreach (string raw in errors ?? Array.Empty<string>()) {
+    string msg;
+    switch (ErrorCodePart(raw)) {
+     case "BAD_IPV6":
+     case "BAD_IPV6_TAIL":
+      msg = BetaText("проверьте IPv6-адрес и используйте [адрес]:порт", "check the IPv6 address and use [address]:port"); break;
+     case "BAD_PORT":
+      msg = BetaText("порт должен быть от 1 до 65535", "port must be from 1 to 65535"); break;
+     case "BAD_CIDR":
+     case "BAD_PREFIX":
+      msg = BetaText("проверьте CIDR, например 203.0.113.0/24", "check the CIDR, for example 203.0.113.0/24"); break;
+     case "LOOPBACK_FORBIDDEN":
+      msg = BetaText("адрес loopback нельзя обходить — уберите 127.0.0.1 или ::1", "loopback cannot be bypassed — remove 127.0.0.1 or ::1"); break;
+     case "BAD_DOMAIN":
+      msg = BetaText("проверьте домен, например example.com или .example.com", "check the domain, for example example.com or .example.com"); break;
+     case "EMPTY_RULE":
+      msg = BetaText("пустое правило — удалите лишний разделитель", "empty rule — remove the extra separator"); break;
+     default:
+      msg = BetaText("проверьте запись — IP, CIDR, домен или домен:порт", "check the entry — IP, CIDR, domain or domain:port"); break;
+    }
+    if (!parts.Contains(msg)) parts.Add(msg);
+    if (parts.Count >= 2) break;
+   }
+   if (parts.Count == 0) parts.Add(BetaText("проверьте запись — IP, CIDR, домен или домен:порт", "check the entry — IP, CIDR, domain or domain:port"));
+   return BetaText("Исключения: ", "Bypass: ") + string.Join("; ", parts);
+  }
+
+  static string BypassTargetErrorText(string parseErr) {
+   switch (parseErr) {
+    case "BAD_PORT": return BetaText("Проверяемое правило: порт должен быть от 1 до 65535.", "Test target: port must be between 1 and 65535.");
+    case "BAD_IPV6": return BetaText("Проверяемое правило: некорректный адрес IPv6 — используйте [адрес]:порт.", "Test target: invalid IPv6 address — use [address]:port.");
+    case "BAD_HOST": return BetaText("Проверяемое правило: введите корректный IP или домен[:порт].", "Test target: enter a valid IP or domain[:port].");
+    default: return BetaText("Проверяемое правило: введите корректный IP или домен[:порт].", "Test target: enter a valid IP or domain[:port].");
+   }
+  }
+
+  static string DnsPoolErrorsText(string[] errors) {
+   var parts = new List<string>();
+   foreach (string raw in errors ?? Array.Empty<string>()) {
+    string code = ErrorCodePart(raw);
+    string msg;
+    if (code == "MAX_8_CUSTOM_ENTRIES") msg = BetaText("можно указать не больше 8 своих серверов — удалите лишние", "at most 8 custom servers are allowed — remove extras");
+    else if (code == "NON_PUBLIC_IP") msg = BetaText("IP-адрес должен быть публичным — замените частный, loopback или служебный", "the IP address must be public — replace private, loopback or reserved addresses");
+    else if (code == "INVALID_PORT") msg = BetaText("порт должен быть от 1 до 65535", "port must be from 1 to 65535");
+    else if (code == "AMBIGUOUS_DOH_HOST") msg = BetaText("на одном хосте укажите один DoH-адрес — удалите лишний путь или порт", "use one DoH endpoint per host — remove the extra path or port");
+    else if (code == "INVALID_CUSTOM_DNS") msg = BetaText("проверьте запись — укажите публичный IPv4, https:// DoH или tls:// DoT", "check the entry — use a public IPv4, https:// DoH or tls:// DoT");
+    else msg = BetaText("проверьте запись сервера", "check the server entry");
+    if (!parts.Contains(msg)) parts.Add(msg);
+    if (parts.Count >= 3) break;
+   }
+   if (parts.Count == 0) parts.Add(BetaText("проверьте запись сервера", "check the server entry"));
+   return BetaText("DNS-серверы: ", "DNS servers: ") + string.Join("; ", parts);
+  }
+
+  static string DnsUnknownCodesText(bool inOrder, bool inDisabled) {
+   string whereRu = inOrder && inDisabled ? "в полях «Приоритеты» и «Заблокированные»" : inOrder ? "в поле «Приоритеты»" : "в поле «Заблокированные»";
+   string whereEn = inOrder && inDisabled ? "in Preferred and Disabled" : inOrder ? "in Preferred" : "in Disabled";
+   return BetaText("DNS-серверы: неизвестный код " + whereRu + ". Исправьте код или удалите его.",
+    "DNS servers: unknown ID " + whereEn + ". Fix or remove the ID.");
+  }
+
+  Point ControlViewportPoint(Control c) {
+   if (c == null) return Point.Empty;
+   try {
+    if (body.IsHandleCreated && c.IsHandleCreated) return body.PointToClient(c.PointToScreen(Point.Empty));
+   } catch { }
+   int y = 0;
+   for (Control cur = c; cur != null && cur != body; cur = cur.Parent) y += cur.Top;
+   return new Point(0, y + body.AutoScrollPosition.Y);
+  }
+
+  void EnsureErrorFieldVisible(Control field, Control focus, params Control[] related) {
+   if (field == null || field.IsDisposed || !field.Visible) return;
+   ReflowCards();
+   Point fp = ControlViewportPoint(field);
+   int fieldTop = fp.Y, fieldBottom = fp.Y + field.Height;
+   int top = fieldTop, bottom = fieldBottom;
+   int relTop = int.MaxValue, relBottom = int.MinValue;
+   if (related != null) {
+    foreach (Control c in related) {
+     if (c == null || c.IsDisposed || !c.Visible) continue;
+     Point p = ControlViewportPoint(c);
+     int cTop = p.Y, cBot = p.Y + c.Height;
+     top = Math.Min(top, cTop);
+     bottom = Math.Max(bottom, cBot);
+     if (c != field) { relTop = Math.Min(relTop, cTop); relBottom = Math.Max(relBottom, cBot); }
+    }
+   }
+   int viewH = body.ClientSize.Height;
+   int margin = Math.Max(4, (int)Math.Round(8 * Theme.ScaleOf(this)));
+   int usable = Math.Max(1, viewH - 2 * margin);
+   bool focusOffscreen = false;
+   if (bottom - top > usable) {
+    if (relTop < int.MaxValue && relBottom - relTop <= usable) {
+     bottom = relBottom;
+     top = Math.Max(top, relBottom - usable);
+     focusOffscreen = fieldTop < top || fieldBottom > bottom;
+    } else {
+     top = fieldTop;
+     bottom = fieldBottom;
+    }
+   }
+   int currentOffset = -body.AutoScrollPosition.Y;
+   int newOffset = currentOffset;
+   if (top < margin) newOffset = currentOffset - (margin - top);
+   else if (bottom > viewH - margin) newOffset = currentOffset + (bottom - (viewH - margin));
+   int maxOffset = Math.Max(0, body.DisplayRectangle.Height - body.ClientSize.Height);
+   newOffset = Math.Clamp(newOffset, 0, maxOffset);
+   if (focus != null && !focus.IsDisposed && focus.Visible && focus.CanFocus && !focusOffscreen) focus.Focus();
+   if (newOffset != currentOffset) {
+    body.AutoScrollPosition = new Point(0, newOffset);
+    body.PerformLayout();
+   }
+  }
 
   static string LoopbackRangeLabel() {
    int count = BetaServiceController.DefaultLoopbackHosts().Count;
@@ -179,7 +323,7 @@ namespace AGDNS {
    };
    Controls.Add(headerLabel);
 
-   footerPanel = new Panel { Dock = DockStyle.Bottom, Height = 50, Padding = new Padding(14, 8, 14, 10), BackColor = Theme.Bg, TabIndex = 0 };
+   footerPanel = new Panel { Dock = DockStyle.Bottom, Height = 50, Padding = new Padding(14, 8, 14, 10), BackColor = Theme.Bg, TabIndex = 1 };
    footerPanel.Paint += (_, e) => { using var pen = new Pen(Theme.Divider); e.Graphics.DrawLine(pen, 0, 0, footerPanel.Width, 0); };
    var footerGrid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, BackColor = Theme.Bg, Margin = Padding.Empty, TabIndex = 0 };
    footerGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 28f));
@@ -207,7 +351,7 @@ namespace AGDNS {
    body.Dock = DockStyle.Fill;
    body.BackColor = Theme.Bg;
    body.AutoScroll = true;
-   body.TabIndex = 1;
+   body.TabIndex = 0;
    body.HandleCreated += (_, __) => { try { SetWindowTheme(body.Handle, "DarkMode_Explorer", null); } catch { } };
    body.ClientSizeChanged += (_, __) => { if (!layingOut) ReflowCards(); };
    Controls.Add(body);
@@ -241,6 +385,36 @@ namespace AGDNS {
    base.OnDpiChanged(e);
    LayoutContents();
    FitToWorkArea();
+  }
+
+  string cleanUpstream = "", cleanBypass = "", cleanDnsPool = "", cleanDnsOrder = "", cleanDnsDisabled = "";
+  void CaptureCleanDrafts() {
+   cleanUpstream = txtUpstream.Box.Text ?? "";
+   cleanBypass = txtBypass.Box.Text ?? "";
+   cleanDnsPool = txtDnsPool.Box.Text ?? "";
+   cleanDnsOrder = txtDnsOrder.Box.Text ?? "";
+   cleanDnsDisabled = txtDnsDisabled.Box.Text ?? "";
+  }
+  bool HasUnsavedDrafts() =>
+   !string.Equals(txtUpstream.Box.Text ?? "", cleanUpstream, StringComparison.Ordinal) ||
+   !string.Equals(txtBypass.Box.Text ?? "", cleanBypass, StringComparison.Ordinal) ||
+   !string.Equals(txtDnsPool.Box.Text ?? "", cleanDnsPool, StringComparison.Ordinal) ||
+   !string.Equals(txtDnsOrder.Box.Text ?? "", cleanDnsOrder, StringComparison.Ordinal) ||
+   !string.Equals(txtDnsDisabled.Box.Text ?? "", cleanDnsDisabled, StringComparison.Ordinal);
+
+  protected override void OnFormClosing(FormClosingEventArgs e) {
+   if (e.CloseReason == CloseReason.UserClosing && Visible && HasUnsavedDrafts()) {
+    bool discard;
+#if TESTS
+    if (ConfirmDiscardForTest != null) discard = ConfirmDiscardForTest();
+    else
+#endif
+    discard = CompactDialog.Confirm(this, Text,
+     BetaText("Есть несохранённые изменения. Закрыть без сохранения?", "You have unsaved changes. Close without saving?"),
+     BetaText("Отбросить", "Discard"), BetaText("Вернуться", "Stay"), danger: true, defaultNo: true);
+    if (!discard) { e.Cancel = true; return; }
+   }
+   base.OnFormClosing(e);
   }
 
   protected override void Dispose(bool disposing) {
@@ -321,9 +495,9 @@ namespace AGDNS {
   }
 
   PillButton MakeBtn(string text, Color fill, Action click) {
-   var b = new PillButton { Text = text, Height = 30, Font = Theme.FontSupport(true), AccessibleName = text, TabIndex = tabSeq++ };
+   var b = new PillButton { Text = text, Height = 30, Font = Theme.FontSupport(true), AccessibleName = text, TabStop = true, TabIndex = tabSeq++ };
    b.SetFill(fill);
-   b.Click += (_, __) => { try { click(); } catch (Exception ex) { CompactDialog.Alert(this, Text, ex.Message, danger: true); } };
+   b.Click += (_, __) => { try { click(); } catch (Exception ex) { CompactDialog.Alert(this, Text, BetaLogScrubber.Scrub(ex.Message), danger: true); } };
    return b;
   }
 
@@ -335,7 +509,7 @@ namespace AGDNS {
    var frame = new RoundPanel { Fill = Theme.Card, Border = Theme.Divider, Radius = Theme.SurfaceRadius, TabIndex = cards.Count };
    var sec = new CardSection { Frame = frame, Card = new Panel { BackColor = Theme.Card, TabIndex = 1 } };
    if (icon != IconKind.None) {
-    var header = sec.Header = new LinkRow { Icon = icon, Text = title, Subtitle = hint, TabIndex = 0, AccessibleRole = AccessibleRole.PushButton };
+    var header = sec.Header = new LinkRow { Icon = icon, Text = title, Subtitle = hint, TabStop = true, TabIndex = 0, AccessibleRole = AccessibleRole.PushButton };
     header.Click += (_, __) => ToggleSection(sec);
     frame.Controls.Add(header);
     sec.Card.Visible = false;
@@ -376,7 +550,7 @@ namespace AGDNS {
   void PushToggle(CardSection sec, ToggleRow row, string title, string sub, bool value, Action<bool> onChange, bool divider = true) {
    row.Text = title; row.Subtitle = sub; row.SubtitleColor = Theme.Muted; row.Font = Theme.FontBody();
    row.ShowIconTile = false; row.Divider = divider; row.Checked = value;
-   row.AccessibleName = title; row.TabIndex = tabSeq++;
+   row.AccessibleName = title; row.TabStop = true; row.TabIndex = tabSeq++;
    row.CheckedChanged += (_, __) => {
     if (syncing) return;
     bool next = row.Checked;
@@ -386,6 +560,13 @@ namespace AGDNS {
      onChange(prev);
      syncing = true;
      try { row.Checked = prev; } finally { syncing = false; }
+     string detail = lastSyncError ?? "";
+     lastSyncError = (next
+      ? BetaText("Не удалось сохранить включение: функция осталась выключенной, служба не запускалась. ",
+         "Could not save the change: the feature stays off and no service was started. ")
+      : BetaText("Не удалось сохранить отключение: функция осталась включённой, служба продолжает работать. ",
+         "Could not save the change: the feature stays on and the service keeps running. ")) + detail;
+     lastSyncFailedAfterSave = false;
      RefreshStatusAndFastViews();
      ReflowCards();
     }
@@ -404,6 +585,7 @@ namespace AGDNS {
   void PushField(CardSection sec, string caption, DarkTextField field, string placeholder, int topGap = 6) {
    var lbl = new Label { Text = caption, ForeColor = Theme.Muted, Font = Theme.FontMeta(), UseMnemonic = false, BackColor = Color.Transparent };
    field.Placeholder = placeholder; field.Box.Font = Theme.FontSupport();
+   field.TabStop = false; field.Box.TabStop = true;
    field.AccessibleName = caption; field.Box.AccessibleName = caption; field.TabIndex = tabSeq++;
    sec.Card.Controls.Add(lbl);
    sec.Card.Controls.Add(field);
@@ -431,7 +613,7 @@ namespace AGDNS {
   }
 
   void PushButtonRow(CardSection sec, PillButton[] buttons, float[] weights = null, int topGap = 8, int height = 30) {
-   var row = new TableLayoutPanel { ColumnCount = buttons.Length, RowCount = 1, BackColor = Color.Transparent, Margin = Padding.Empty };
+   var row = new TableLayoutPanel { ColumnCount = buttons.Length, RowCount = 1, BackColor = Color.Transparent, Margin = Padding.Empty, TabIndex = tabSeq++ };
    row.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
    for (int i = 0; i < buttons.Length; i++) {
     float wt = weights != null && i < weights.Length ? weights[i] : 100f / buttons.Length;
@@ -497,7 +679,7 @@ namespace AGDNS {
 
    // Inline bypass checker (reuses BetaBypassMatcher directly)
    var bypassLabel = new Label { Text = BetaText("Проверить адрес по списку исключений", "Test bypass rule (IP or domain[:port])"), ForeColor = Theme.Muted, Font = Theme.FontMeta(), UseMnemonic = false, BackColor = Color.Transparent };
-   txtBypassTest.Placeholder = "example.com:443"; txtBypassTest.Box.Font = Theme.FontSupport(); txtBypassTest.AccessibleName = bypassLabel.Text; txtBypassTest.Box.AccessibleName = bypassLabel.Text; txtBypassTest.TabIndex = tabSeq++;
+   txtBypassTest.Placeholder = "example.com:443"; txtBypassTest.Box.Font = Theme.FontSupport(); txtBypassTest.AccessibleName = bypassLabel.Text; txtBypassTest.Box.AccessibleName = bypassLabel.Text; txtBypassTest.TabStop = false; txtBypassTest.Box.TabStop = true; txtBypassTest.TabIndex = tabSeq++;
    btnCheckBypass = MakeBtn(BetaText("Проверить", "Test"), Theme.Raised, CheckBypassRule);
    cProxy.Card.Controls.Add(bypassLabel);
    cProxy.Card.Controls.Add(txtBypassTest);
@@ -535,18 +717,22 @@ namespace AGDNS {
     }
     lblRoutesEmpty.Visible = false;
     routesPanel.Visible = true;
-    int rh = S(28), ry = 0;
-    int cName = (int)(w * 0.25f), cState = (int)(w * 0.25f), cLat = (int)(w * 0.14f);
+    int topH = S(26), ry = 0;
+    int cName = (int)(w * 0.23f), cState = (int)(w * 0.22f), cLat = (int)(w * 0.13f);
     int cCnt = Math.Max(40, w - cName - cState - cLat);
     foreach (var rr in routeRows) {
      rr.Name.Font = Theme.CachedPaintFont(8f, k, true);
-     rr.State.Font = rr.Latency.Font = Theme.CachedPaintFont(8f, k);
-     rr.Counters.Font = Theme.CachedPaintFont(8f, k);
+     rr.State.Font = rr.Latency.Font = rr.Counters.Font = rr.Times.Font = Theme.CachedPaintFont(8f, k);
+     bool showTimes = !string.IsNullOrEmpty(rr.Times.Text);
+     int timeH = showTimes ? MeasureWrappedHeight(rr.Times.Text, rr.Times.Font, Math.Max(40, w - S(12))) + S(2) : 0;
+     int rh = topH + (showTimes ? timeH + S(2) : 0);
      rr.Host.Bounds = new Rectangle(0, ry, w, rh);
-     rr.Name.Bounds = new Rectangle(0, 0, cName, rh);
-     rr.State.Bounds = new Rectangle(cName, 0, cState, rh);
-     rr.Latency.Bounds = new Rectangle(cName + cState, 0, cLat, rh);
-     rr.Counters.Bounds = new Rectangle(cName + cState + cLat, 0, cCnt, rh);
+     rr.Name.Bounds = new Rectangle(0, 0, cName, topH);
+     rr.State.Bounds = new Rectangle(cName, 0, cState, topH);
+     rr.Latency.Bounds = new Rectangle(cName + cState, 0, cLat, topH);
+     rr.Counters.Bounds = new Rectangle(cName + cState + cLat, 0, cCnt, topH);
+     rr.Times.Visible = showTimes;
+     if (showTimes) rr.Times.Bounds = new Rectangle(S(6), topH - S(2), Math.Max(40, w - S(12)), timeH);
      ry += rh + S(2);
     }
     routesPanel.Bounds = new Rectangle(x, bodyY, w, Math.Max(1, ry - S(2)));
@@ -572,10 +758,10 @@ namespace AGDNS {
    lblDnsValidation.Font = Theme.FontMeta(); lblDnsValidation.ForeColor = Theme.Muted;
    PushWrappedLabel(cDns, lblDnsValidation, topGap: 6);
 
-   // 4. Earlier installs cleanup (extension generation and PAC are deferred/removed in 1.2.5)
+   // 4. Earlier installs cleanup (extension generation and PAC are deferred/removed in 1.2.5.1)
    var cExt = CreateCard(IconKind.Folder, L.T("Прежние установки"), L.T("Удаление файлов и отвязка"));
    lblExtNote.Font = Theme.FontMeta(); lblExtNote.ForeColor = Theme.Muted;
-   lblExtNote.Text = L.T("Файлы прежней установки и привязка расширения к браузеру. Новое расширение и PAC в 1.2.5 отключены.");
+   lblExtNote.Text = BetaText("Файлы прежней установки и привязка браузера. Новое расширение и PAC в 1.2.5.1 отключены.", "Earlier installation files and browser binding. New extension and PAC are disabled in 1.2.5.1.");
    PushWrappedLabel(cExt, lblExtNote, topGap: 2, hideWhenEmpty: false);
    btnRemoveExt = MakeBtn(BetaText("Удалить файлы", "Remove files"), Theme.Raised, RemoveExtensionFilesUi);
    btnUnregNm = MakeBtn(BetaText("Отвязать расширение", "Unlink extension"), Theme.Raised, UnregisterNativeHostUi);
@@ -596,8 +782,11 @@ namespace AGDNS {
    btnBrowseInstall = MakeBtn(BetaText("Обзор…", "Browse…"), Theme.Raised, BrowseManualInstall);
    btnClearInstalls = MakeBtn(BetaText("Сбросить пути", "Clear paths"), Theme.Raised, ClearManualInstalls);
    PushButtonRow(cDiag, new[] { btnAddInstall, btnBrowseInstall, btnClearInstalls }, new[] { 34f, 32f, 34f }, height: 32);
+   lblManualValidation.Font = Theme.FontMeta(); lblManualValidation.ForeColor = Theme.Muted;
+   PushWrappedLabel(cDiag, lblManualValidation, topGap: 4);
 
    manualListPanel.BackColor = Color.Transparent;
+   manualListPanel.TabIndex = tabSeq++;
    cDiag.Card.Controls.Add(manualListPanel);
    PushItem(cDiag, (x, y, w, k, S) => {
     if (manualRows.Count == 0) { manualListPanel.Visible = false; return 0; }
@@ -617,7 +806,7 @@ namespace AGDNS {
 
    lblStatusCode.Font = Theme.FontMeta(); lblStatusCode.ForeColor = Theme.Amber;
    PushWrappedLabel(cDiag, lblStatusCode, topGap: 8);
-   diagSummaryFrame = new RoundPanel { Fill = Theme.Field, Border = Theme.Divider, Radius = Theme.RadiusMd };
+   diagSummaryFrame = new RoundPanel { Fill = Theme.Field, Border = Theme.Divider, Radius = Theme.RadiusMd, TabIndex = tabSeq++ };
    lblHygiene.Font = Theme.FontMeta(); lblHygiene.ForeColor = Theme.Muted; lblHygiene.UseMnemonic = false; lblHygiene.BackColor = Color.Transparent;
    lblTargets.Font = Theme.FontMeta(); lblTargets.ForeColor = Theme.Text; lblTargets.UseMnemonic = false; lblTargets.BackColor = Color.Transparent;
    Label lblClientSummary = string.IsNullOrWhiteSpace(clientSummary) ? null : new Label { Text = clientSummary, Font = Theme.FontMeta(), ForeColor = Theme.TextSub, UseMnemonic = false, BackColor = Color.Transparent };
@@ -652,7 +841,7 @@ namespace AGDNS {
 
    // 6. Redacted Diagnostic Report
    var cRep = CreateCard(IconKind.Copy, BetaText("Отчёт для поддержки", "Support report"), BetaText("Проверить, скопировать или сохранить", "Review, copy or save"));
-   reportFrame = new RoundPanel { Fill = Theme.Field, Border = Theme.Divider, Radius = Theme.RadiusMd };
+   reportFrame = new RoundPanel { Fill = Theme.Field, Border = Theme.Divider, Radius = Theme.RadiusMd, TabIndex = tabSeq++ };
    txtReport.Dock = DockStyle.None; txtReport.Multiline = true; txtReport.ReadOnly = true;
    txtReport.ScrollBars = ScrollBars.None; txtReport.BackColor = Theme.Field; txtReport.ForeColor = Theme.LogText;
    txtReport.BorderStyle = BorderStyle.None; txtReport.WordWrap = true; txtReport.Font = Theme.FontMono(8.5f);
@@ -674,8 +863,11 @@ namespace AGDNS {
    });
    btnCopyRep = MakeBtn(BetaText("Копировать отчёт", "Copy report"), Theme.Accent, CopyReportUi);
    btnSaveRep = MakeBtn(BetaText("Сохранить…", "Save…"), Theme.Raised, SaveReportUi);
+   btnCopyRep.Enabled = false;
+   btnSaveRep.Enabled = false;
    PushButtonRow(cRep, new[] { btnCopyRep, btnSaveRep }, height: 32);
    lblReportStatus.Font = Theme.FontMeta(); lblReportStatus.ForeColor = Theme.Muted;
+   lblReportStatus.Text = BetaText("Отчёт ещё не собран.", "Report is not built yet.");
    PushWrappedLabel(cRep, lblReportStatus, topGap: 4);
   }
 
@@ -709,9 +901,10 @@ namespace AGDNS {
      var lState = new Label { Font = Theme.FontMeta(), TextAlign = ContentAlignment.MiddleLeft, UseMnemonic = false };
      var lLat = new Label { ForeColor = Theme.TextSub, Font = Theme.FontMeta(), TextAlign = ContentAlignment.MiddleRight, UseMnemonic = false };
      var lCnt = new Label { ForeColor = Theme.Muted, Font = Theme.FontMeta(), TextAlign = ContentAlignment.MiddleRight, Padding = new Padding(0, 0, 6, 0), UseMnemonic = false };
-     host.Controls.AddRange(new Control[] { lName, lState, lLat, lCnt });
+     var lTimes = new Label { ForeColor = Theme.MutedDim, Font = Theme.FontMeta(), TextAlign = ContentAlignment.MiddleLeft, UseMnemonic = false, Visible = false };
+     host.Controls.AddRange(new Control[] { lName, lState, lLat, lCnt, lTimes });
      routesPanel.Controls.Add(host);
-     routeRows.Add(new RouteRowUi { Host = host, Name = lName, State = lState, Latency = lLat, Counters = lCnt });
+     routeRows.Add(new RouteRowUi { Host = host, Name = lName, State = lState, Latency = lLat, Counters = lCnt, Times = lTimes });
     }
     static void SetLabel(Label lbl, string text, Color color) {
      if (!string.Equals(lbl.Text, text, StringComparison.Ordinal)) lbl.Text = text;
@@ -734,11 +927,18 @@ namespace AGDNS {
        _ => (BetaText("Ожидание", "Waiting"), Theme.Muted)
       };
      string lat = r.LatencyMs.HasValue ? $"{r.LatencyMs.Value:0} " + BetaText("мс", "ms") : "—";
-     string cnt = BetaText($"отв {r.AnswerCount} · отк {r.RefusalCount} · тун {r.OpenTunnels}", $"ok {r.AnswerCount} · ref {r.RefusalCount} · open {r.OpenTunnels}");
+     string cnt = BetaText($"ок {r.AnswerCount} · отказ {r.RefusalCount} · открыто {r.OpenTunnels}", $"ok {r.AnswerCount} · ref {r.RefusalCount} · open {r.OpenTunnels}");
+     bool showTimes = r.LastOkUtc.HasValue || r.LastRefusalUtc.HasValue || r.AnswerCount > 0 || r.RefusalCount > 0;
+     string okT = r.LastOkUtc.HasValue ? r.LastOkUtc.Value.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture) : "—";
+     string refT = r.LastRefusalUtc.HasValue ? r.LastRefusalUtc.Value.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture) : "—";
+     string times = showTimes
+      ? BetaText($"Посл. ок {okT} · посл. отказ {refT}", $"Last ok {okT} · last ref {refT}")
+      : "";
      SetLabel(rr.Name, name, r.Usable ? Theme.Text : Theme.MutedDim);
      SetLabel(rr.State, stateTxt, stateColor);
      SetLabel(rr.Latency, lat, Theme.TextSub);
      SetLabel(rr.Counters, cnt, Theme.Muted);
+     SetLabel(rr.Times, times, r.LastRefusalUtc.HasValue && (!r.LastOkUtc.HasValue || r.LastRefusalUtc.Value > r.LastOkUtc.Value) ? Theme.Amber : Theme.MutedDim);
     }
    } finally {
     if (structuralChange) routesPanel.ResumeLayout(true);
@@ -757,12 +957,13 @@ namespace AGDNS {
      mr.Host.Dispose();
     }
     manualRows.Clear();
+    int rmIdx = 0;
     foreach (string path in list.ToArray()) {
      string captured = path;
      string scrubbed = BetaLogScrubber.Scrub(path);
-     var host = new Panel { BackColor = Theme.Field };
+     var host = new Panel { BackColor = Theme.Field, TabIndex = rmIdx };
      var lbl = new Label { Text = scrubbed, ForeColor = Theme.TextSub, Font = Theme.FontMeta(), TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true, Padding = new Padding(6, 0, 2, 0), UseMnemonic = false };
-     var rm = new PillButton { Text = "×", Font = Theme.FontSupport(true), AccessibleName = BetaText("Удалить путь: ", "Remove path: ") + scrubbed };
+     var rm = new PillButton { Text = "×", Font = Theme.FontSupport(true), TabStop = true, TabIndex = 0, AccessibleName = BetaText("Удалить путь: ", "Remove path: ") + scrubbed };
      rm.SetFill(Theme.Raised);
      rm.Click += (_, __) => {
       var prev = settings.BetaManualInstalls.ToList();
@@ -770,14 +971,18 @@ namespace AGDNS {
       if (SaveAndSync() == SaveSyncResult.SaveFailed) {
        settings.BetaManualInstalls.Clear();
        settings.BetaManualInstalls.AddRange(prev);
+       lblManualValidation.ForeColor = Theme.Red;
+       lblManualValidation.Text = BetaText("Не удалось удалить путь — список восстановлен.", "Could not remove path — list restored.");
        RefreshStatusAndFastViews();
        ReflowCards();
+       EnsureErrorFieldVisible(lblManualValidation, txtManualPath.Box, lblManualValidation);
       }
      };
      host.Controls.Add(lbl);
      host.Controls.Add(rm);
      manualListPanel.Controls.Add(host);
      manualRows.Add(new ManualPathRowUi { Host = host, PathLabel = lbl, RemoveBtn = rm });
+     rmIdx++;
     }
    } finally {
     manualListPanel.ResumeLayout(true);
@@ -820,17 +1025,20 @@ namespace AGDNS {
     txtDnsPool.Box.Text = settings.BetaCustomDnsPool ?? "";
     txtDnsOrder.Box.Text = settings.BetaDnsProviderOrder ?? "";
     txtDnsDisabled.Box.Text = settings.BetaDisabledDnsProviders ?? "";
+    storedUpstreamUnreadable = upstreamDecryptFailed;
     if (upstreamDecryptFailed) {
      lblProxyValidation.ForeColor = Theme.Amber;
      lblProxyValidation.Text = BetaText(
       "Не удалось прочитать адрес прокси. Введите его заново или удалите.",
       "Could not read the saved proxy. Enter it again or clear it.");
     }
+    CaptureCleanDrafts();
    } finally { syncing = false; }
   }
 
   SaveSyncResult SaveAndSync() {
    lastSyncError = null;
+   lastSyncFailedAfterSave = false;
    bool saved;
    try {
     saved = settings.Save();
@@ -850,13 +1058,22 @@ namespace AGDNS {
    Changed = true;
    bool syncFailed = false;
    try {
+#if TESTS
+    if (SyncOverrideForTest != null) SyncOverrideForTest(settings);
+    else
+#endif
     svc?.Sync(settings);
    } catch (Exception ex) {
     // F19: saved-but-not-synced is a distinct outcome; callers must not treat it as success.
     syncFailed = true;
+    lastSyncFailedAfterSave = true;
     lastSyncError = BetaText("Ошибка синхронизации служб: ", "Service sync failed: ") + BetaLogScrubber.Scrub(ex.Message);
    }
    onSettingsChanged?.Invoke();
+#if TESTS
+   if (SuppressBackgroundProbeForTest) { RefreshStatusAndFastViews(); ReflowCards(); }
+   else
+#endif
    RefreshAll(forceBackgroundProbe: true);
    return syncFailed ? SaveSyncResult.SavedSyncFailed : SaveSyncResult.SavedAndSynced;
   }
@@ -900,36 +1117,51 @@ namespace AGDNS {
 
   void SaveProxyAndBypass() {
    var notes = new List<string>();
-   string nextProtected = settings.BetaUpstreamProxyProtected;
+   string prevProt = settings.BetaUpstreamProxyProtected;
+   string nextProtected = prevProt;
    string maskedDisplay = lastLoadedMaskedUpstream;
    string rawUp = txtUpstream.Box.Text.Trim();
    bool nextHasUpstream = cachedHasUpstream;
+   bool preserveOnly = false;
    if (rawUp.Length == 0) {
-    nextProtected = "";
-    maskedDisplay = "";
-    nextHasUpstream = false;
-    notes.Add(BetaText("Адрес прокси удалён", "Proxy cleared"));
+    if (!string.IsNullOrEmpty(prevProt)) {
+     // H01: an empty box does not mean clear when a saved secret exists (for example an
+     // unreadable DPAPI blob). Only the explicit "Clear" action removes stored credentials.
+     preserveOnly = true;
+     notes.Add(BetaText("Сохранённый прокси не изменён", "Saved proxy unchanged"));
+    } else {
+     nextProtected = "";
+     maskedDisplay = "";
+     nextHasUpstream = false;
+    }
    } else if (string.Equals(rawUp, lastLoadedMaskedUpstream, StringComparison.Ordinal) && !string.IsNullOrEmpty(lastLoadedMaskedUpstream)) {
+    preserveOnly = true;
     notes.Add(BetaText("Адрес прокси не изменился", "Proxy unchanged"));
    } else if (rawUp.Contains("***:***@", StringComparison.Ordinal)) {
     lblProxyValidation.ForeColor = Theme.Amber;
     lblProxyValidation.Text = BetaText(
-     "Чтобы изменить прокси с паролем, введите адрес и логин/пароль полностью.",
-     "Enter the full proxy address, including the username and password.");
+     "Прокси: чтобы изменить адрес с паролем, введите логин и пароль полностью.",
+     "Proxy: to change a password-protected address, enter the full username and password.");
     ReflowCards();
+    EnsureErrorFieldVisible(txtUpstream, txtUpstream.Box, lblProxyValidation);
     return;
    } else {
     if (!BetaUpstreamProxy.TryParse(rawUp, out var up, out string err)) {
      lblProxyValidation.ForeColor = Theme.Red;
-     lblProxyValidation.Text = BetaText("Прокси: ", "Proxy: ") + err;
+     lblProxyValidation.Text = ProxyInputErrorText(err);
      ReflowCards();
+     EnsureErrorFieldVisible(txtUpstream, txtUpstream.Box, lblProxyValidation);
      return;
     }
-    string protectedVal = BetaUpstreamProxy.Protect(rawUp);
+    string protectedVal = null;
+    try {
+     protectedVal = protectUpstream(rawUp);
+    } catch { protectedVal = null; }
     if (string.IsNullOrEmpty(protectedVal)) {
      lblProxyValidation.ForeColor = Theme.Red;
-     lblProxyValidation.Text = BetaText("Не удалось защитить пароль. Настройки не изменены.", "Could not protect the password. Settings are unchanged.");
+     lblProxyValidation.Text = BetaText("Прокси: не удалось защитить пароль. Настройки не изменены — проверьте ввод и повторите.", "Proxy: could not protect the password. Settings unchanged — check the input and try again.");
      ReflowCards();
+     EnsureErrorFieldVisible(txtUpstream, txtUpstream.Box, lblProxyValidation);
      return;
     }
     nextProtected = protectedVal;
@@ -941,11 +1173,11 @@ namespace AGDNS {
    BetaBypassMatcher.Parse(rawBy, out var errs);
    if (errs.Length > 0) {
     lblProxyValidation.ForeColor = Theme.Red;
-    lblProxyValidation.Text = BetaText("Ошибки исключений: ", "Bypass errors: ") + string.Join(", ", errs.Take(3));
+    lblProxyValidation.Text = BypassErrorsText(errs);
     ReflowCards();
+    EnsureErrorFieldVisible(txtBypass, txtBypass.Box, lblProxyValidation);
     return;
    }
-   string prevProt = settings.BetaUpstreamProxyProtected;
    string prevBy = settings.BetaDirectBypassRules;
    settings.BetaUpstreamProxyProtected = nextProtected;
    settings.BetaDirectBypassRules = rawBy;
@@ -956,12 +1188,26 @@ namespace AGDNS {
     lblProxyValidation.ForeColor = Theme.Red;
     lblProxyValidation.Text = BetaText("Не удалось сохранить настройки шлюза.", "Failed to save gateway settings.");
     ReflowCards();
+    EnsureErrorFieldVisible(lblProxyValidation, btnSaveProxy, txtUpstream, lblProxyValidation);
     return;
    }
+   bool secretReplaced = !string.Equals(nextProtected, prevProt, StringComparison.Ordinal);
+   if (secretReplaced) storedUpstreamUnreadable = false;
    cachedHasUpstream = nextHasUpstream;
    lastLoadedMaskedUpstream = maskedDisplay;
-   txtUpstream.Box.Text = maskedDisplay;
+   if (!preserveOnly || !storedUpstreamUnreadable) txtUpstream.Box.Text = maskedDisplay;
+   cleanUpstream = txtUpstream.Box.Text ?? "";
+   cleanBypass = txtBypass.Box.Text ?? "";
    notes.Add(BetaText("исключения сохранены", "bypass OK"));
+   bool unreadableWarn = storedUpstreamUnreadable && !secretReplaced;
+   if (preserveOnly && string.IsNullOrEmpty(prevProt)) {
+    // no stored secret and no new input: nothing to preserve, only bypass was edited
+   } else if (unreadableWarn) {
+    notes.Add(BetaText("сохранённый прокси по-прежнему не прочитан — введите новый адрес или нажмите «Убрать»",
+     "saved proxy is still unreadable — enter a new address or use Clear"));
+   } else if (preserveOnly && !string.IsNullOrEmpty(prevProt)) {
+    notes.Add(BetaText("для удаления нажмите «Убрать внешний прокси»", "use Clear external proxy to remove it"));
+   }
    if (saveRes == SaveSyncResult.SavedSyncFailed) {
     lblProxyValidation.ForeColor = Theme.Amber;
     lblProxyValidation.Text = string.Join(" · ", notes) + " · " + BetaText("сохранено, но служба не обновилась", "saved, service sync failed");
@@ -969,8 +1215,8 @@ namespace AGDNS {
     ReflowCards();
     return;
    }
-   bool bindWarn = settings.BetaLocalProxy && svc != null && (!svc.ProxyRunning || svc.LastBlocker?.Slot == "proxy");
-   lblProxyValidation.ForeColor = bindWarn ? Theme.Amber : Theme.Green;
+   bool bindWarn = settings.BetaLocalProxy && svc != null && (!svc.ProxyRunning || svc.CurrentBlockers.Any(b => b.Slot == "proxy"));
+   lblProxyValidation.ForeColor = (bindWarn || unreadableWarn || preserveOnly) ? Theme.Amber : Theme.Green;
    lblProxyValidation.Text = string.Join(" · ", notes) + (bindWarn ? " · " + BetaText("порт занят/не запущен", "port busy/stopped") : "");
    RefreshStatusAndFastViews();
    ReflowCards();
@@ -982,22 +1228,30 @@ namespace AGDNS {
    string prevMasked = lastLoadedMaskedUpstream;
    string prevText = txtUpstream.Box.Text;
    bool prevHasUpstream = cachedHasUpstream;
+   bool prevUnreadable = storedUpstreamUnreadable;
    settings.BetaUpstreamProxyProtected = "";
    lastLoadedMaskedUpstream = "";
    cachedHasUpstream = false;
+   storedUpstreamUnreadable = false;
    txtUpstream.Box.Text = "";
    var saveRes = SaveAndSync();
    if (saveRes == SaveSyncResult.SaveFailed) {
     settings.BetaUpstreamProxyProtected = prevProtected;
     lastLoadedMaskedUpstream = prevMasked;
     cachedHasUpstream = prevHasUpstream;
+    storedUpstreamUnreadable = prevUnreadable;
     txtUpstream.Box.Text = prevText;
     lblProxyValidation.ForeColor = Theme.Red;
     lblProxyValidation.Text = BetaText("Не удалось удалить адрес прокси — настройки не изменены.", "Could not clear the proxy — settings unchanged.");
+    RefreshStatusAndFastViews();
+    ReflowCards();
+    EnsureErrorFieldVisible(lblProxyValidation, btnClearProxy, lblProxyValidation);
+    return;
    } else if (saveRes == SaveSyncResult.SavedSyncFailed) {
     lblProxyValidation.ForeColor = Theme.Amber;
     lblProxyValidation.Text = BetaText("Адрес прокси удалён, но служба не обновилась.", "Proxy cleared, but service sync failed.");
    } else {
+    cleanUpstream = txtUpstream.Box.Text ?? "";
     lblProxyValidation.ForeColor = Theme.Muted;
     lblProxyValidation.Text = BetaText("Адрес прокси удалён.", "Proxy cleared.");
    }
@@ -1013,50 +1267,19 @@ namespace AGDNS {
     ReflowCards();
     return;
    }
-   string host = target;
-   int port = 443;
-   if (target[0] == '[') {
-    int close = target.IndexOf(']');
-    if (close <= 1) {
-     lblBypassResult.ForeColor = Theme.Amber;
-     lblBypassResult.Text = BetaText("Некорректный адрес IPv6.", "Invalid IPv6 address.");
-     ReflowCards();
-     return;
-    }
-    host = target.Substring(1, close - 1);
-    if (!IPAddress.TryParse(host, out var v6) || v6.AddressFamily != AddressFamily.InterNetworkV6) {
-     lblBypassResult.ForeColor = Theme.Amber;
-     lblBypassResult.Text = BetaText("Некорректный адрес IPv6.", "Invalid IPv6 address.");
-     ReflowCards();
-     return;
-    }
-    if (close + 1 < target.Length) {
-     if (target[close + 1] != ':' || !int.TryParse(target.Substring(close + 2), NumberStyles.None, CultureInfo.InvariantCulture, out int p) || p < 1 || p > 65535) {
-      lblBypassResult.ForeColor = Theme.Amber;
-      lblBypassResult.Text = BetaText("Порт должен быть от 1 до 65535.", "Port must be between 1 and 65535.");
-      ReflowCards();
-      return;
-     }
-     port = p;
-    }
-   } else {
-    int colon = target.LastIndexOf(':');
-    if (colon > 0 && target.IndexOf(':') == colon) {
-     if (!int.TryParse(target.Substring(colon + 1), NumberStyles.None, CultureInfo.InvariantCulture, out int p) || p < 1 || p > 65535) {
-      lblBypassResult.ForeColor = Theme.Amber;
-      lblBypassResult.Text = BetaText("Порт должен быть от 1 до 65535.", "Port must be between 1 and 65535.");
-      ReflowCards();
-      return;
-     }
-     host = target.Substring(0, colon);
-     port = p;
-    }
+   if (!BetaBypassMatcher.TryParseHostPort(target, out string host, out int port, out string parseErr)) {
+    lblBypassResult.ForeColor = Theme.Amber;
+    lblBypassResult.Text = BypassTargetErrorText(parseErr);
+    ReflowCards();
+    EnsureErrorFieldVisible(txtBypassTest, txtBypassTest.Box, lblBypassResult);
+    return;
    }
    var matcher = BetaBypassMatcher.Parse(txtBypass.Box.Text, out var errs);
    if (errs.Length > 0) {
     lblBypassResult.ForeColor = Theme.Amber;
-    lblBypassResult.Text = BetaText("Сначала исправьте ошибки в исключениях: ", "Fix bypass errors first: ") + string.Join(", ", errs.Take(2));
+    lblBypassResult.Text = BypassErrorsText(errs);
     ReflowCards();
+    EnsureErrorFieldVisible(txtBypass, txtBypass.Box, lblBypassResult);
     return;
    }
    bool matched = matcher.Matches(host, port);
@@ -1075,9 +1298,33 @@ namespace AGDNS {
    var custom = BetaResolverPool.ParseCustomEntries(rawPool, out var errs);
    if (errs.Length > 0) {
     lblDnsValidation.ForeColor = Theme.Red;
-    lblDnsValidation.Text = BetaText("Проверьте адреса серверов: ", "Pool errors (not saved): ") + string.Join(", ", errs.Take(3));
+    lblDnsValidation.Text = DnsPoolErrorsText(errs);
     ReflowCards();
+    EnsureErrorFieldVisible(txtDnsPool, txtDnsPool.Box, lblDnsValidation);
     return;
+   }
+   if (custom.Any(e => e.Kind == BetaResolverKind.Udp)) {
+    string udpWarning = BetaText(
+     "Пользовательский UDP-сервер передаёт DNS-запросы открытым текстом, без шифрования. Продолжить сохранение?",
+     "A custom UDP server sends DNS queries in plaintext, without encryption. Continue saving?");
+    lblDnsValidation.ForeColor = Theme.Amber;
+    lblDnsValidation.Text = udpWarning;
+    ReflowCards();
+    bool confirmed;
+#if TESTS
+    if (UdpWarningConfirmForTest != null) confirmed = UdpWarningConfirmForTest();
+    else
+#endif
+    confirmed = CompactDialog.Confirm(this, Text, udpWarning, BetaText("Сохранить", "Save"), BetaText("Отмена", "Cancel"), danger: false, defaultNo: true);
+    if (!confirmed) {
+     lblDnsValidation.ForeColor = Theme.Amber;
+     lblDnsValidation.Text = BetaText(
+      "Не сохранено: пользовательский UDP передаёт DNS-запросы открытым текстом, без шифрования.",
+      "Not saved: custom UDP sends DNS queries in plaintext, without encryption.");
+     ReflowCards();
+     EnsureErrorFieldVisible(txtDnsPool, txtDnsPool.Box, lblDnsValidation);
+     return;
+    }
    }
    // Check unknown ID/slot tokens so typos in order or deny-list are surfaced immediately.
    var previewAll = BuildAllPoolCandidates(rawPool);
@@ -1087,8 +1334,9 @@ namespace AGDNS {
    var preUnknowns = unkOrder.Concat(unkDis).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
    if (preUnknowns.Length > 0) {
     lblDnsValidation.ForeColor = Theme.Red;
-    lblDnsValidation.Text = BetaText("Неизвестные коды (не сохранено): ", "Unknown IDs (not saved): ") + string.Join(", ", preUnknowns.Take(4));
+    lblDnsValidation.Text = DnsUnknownCodesText(unkOrder.Length > 0, unkDis.Length > 0);
     ReflowCards();
+    EnsureErrorFieldVisible(unkOrder.Length > 0 ? txtDnsOrder : txtDnsDisabled, (unkOrder.Length > 0 ? txtDnsOrder : txtDnsDisabled).Box, lblDnsValidation);
     return;
    }
    string prevPool = settings.BetaCustomDnsPool;
@@ -1105,9 +1353,13 @@ namespace AGDNS {
     lblDnsValidation.ForeColor = Theme.Red;
     lblDnsValidation.Text = BetaText("Не удалось сохранить серверы.", "Failed to save DNS pool settings.");
     ReflowCards();
+    EnsureErrorFieldVisible(lblDnsValidation, btnSaveDns, txtDnsPool, lblDnsValidation);
     return;
    }
    svc?.ResolverPool.InvalidateAll();
+   cleanDnsPool = txtDnsPool.Box.Text ?? "";
+   cleanDnsOrder = txtDnsOrder.Box.Text ?? "";
+   cleanDnsDisabled = txtDnsDisabled.Box.Text ?? "";
    if (saveRes == SaveSyncResult.SavedSyncFailed) {
     lblDnsValidation.ForeColor = Theme.Amber;
     lblDnsValidation.Text = BetaText("Серверы сохранены, но служба не обновилась.", "Pool saved, but service sync failed.");
@@ -1134,7 +1386,7 @@ namespace AGDNS {
     Process.Start(new ProcessStartInfo { FileName = "explorer.exe", Arguments = "\"" + dir + "\"", UseShellExecute = true });
    } catch (Exception ex) {
     lblExtStatus.ForeColor = Theme.Red;
-    lblExtStatus.Text = ex.Message;
+    lblExtStatus.Text = BetaLogScrubber.Scrub(ex.Message);
     ReflowCards();
    }
   }
@@ -1142,25 +1394,33 @@ namespace AGDNS {
   void RemoveExtensionFilesUi() {
    if (!Directory.Exists(BetaBrowserExtension.DefaultExtensionDir)) {
     lblExtStatus.ForeColor = Theme.Muted;
-    lblExtStatus.Text = BetaText("Файлы расширения отсутствуют.", "Extension files are already absent.");
+    lblExtStatus.Text = BetaText("Файлы прежней установки отсутствуют.", "Earlier installation files are already absent.");
     ReflowCards();
     return;
    }
    if (!CompactDialog.Confirm(this, Text,
-    BetaText("Удалить файлы MV3-расширения, созданные AGDNS?\n\nФайлы, изменённые вами вручную, останутся на диске.",
-             "Remove AGDNS-generated MV3 extension files?\n\nFiles you edited manually will be preserved."),
+    BetaText("Удалить файлы прежней установки, созданные AGDNS?\n\nФайлы, изменённые вами вручную, останутся на диске.",
+             "Remove earlier AGDNS installation files?\n\nFiles you edited manually will be preserved."),
     BetaText("Удалить", "Remove"), BetaText("Отмена", "Cancel"), danger: true, defaultNo: true)) return;
    var res = BetaBrowserExtension.RemoveExtensionFiles();
    if (res.Ok) {
     lblExtStatus.ForeColor = Theme.Green;
     lblExtStatus.Text = res.Message == "ALREADY_ABSENT"
-     ? BetaText("Файлы расширения отсутствуют.", "Extension files are already absent.")
-     : BetaText("Файлы AGDNS удалены.", "AGDNS extension files removed.");
+     ? BetaText("Файлы прежней установки отсутствуют.", "Earlier installation files are already absent.")
+     : BetaText("Файлы AGDNS удалены.", "AGDNS files removed.");
    } else {
     lblExtStatus.ForeColor = Theme.Amber;
-    lblExtStatus.Text = res.Message.StartsWith("MODIFIED_FILES_RETAINED:", StringComparison.Ordinal)
-     ? BetaText("Изменённые файлы сохранены: ", "Modified files preserved: ") + res.Message.Substring("MODIFIED_FILES_RETAINED:".Length)
-     : res.Message;
+    if (res.Message.StartsWith("MODIFIED_FILES_RETAINED:", StringComparison.Ordinal))
+     lblExtStatus.Text = BetaText("Изменённые файлы сохранены: ", "Modified files preserved: ") + res.Message.Substring("MODIFIED_FILES_RETAINED:".Length);
+    else lblExtStatus.Text = res.Message switch {
+     "RECEIPT_MISSING" => BetaText("Квитанция прежней установки не найдена. Файлы не изменены.", "No earlier-install receipt found. Files were not changed."),
+     "RECEIPT_INVALID" => BetaText("Квитанция повреждена. Файлы не изменены.", "The receipt is invalid. Files were not changed."),
+     "ACCESS_DENIED" => BetaText("Не удалось удалить файлы: нет доступа. Закройте браузер и повторите.", "Could not remove files: access denied. Close the browser and try again."),
+     "IO_ERROR" => BetaText("Не удалось удалить файлы. Закройте браузер и повторите.", "Could not remove files. Close the browser and try again."),
+     "UNSAFE_PATH" => BetaText("Путь содержит ссылку или перенаправление; удаление отменено.", "The path contains a link or redirection; removal cancelled."),
+     "INVALID_PATH" => BetaText("Недопустимый путь папки прежней установки.", "The earlier-install folder path is invalid."),
+     _ => BetaText("Не удалось удалить файлы прежней установки.", "Could not remove earlier-install files.")
+    };
    }
    ReflowCards();
   }
@@ -1169,10 +1429,10 @@ namespace AGDNS {
    var r = BetaBrowserExtension.UnregisterNativeHostHkcuDetailed();
    lblExtStatus.ForeColor = r.Ok ? Theme.Muted : Theme.Amber;
    lblExtStatus.Text = r.Code switch {
-    "REMOVED" => BetaText($"Native Host удалён из HKCU (веток: {r.Removed}).", $"Native Host removed from HKCU ({r.Removed} key(s))."),
-    "ALREADY_ABSENT" => BetaText("Запись Native Host в HKCU отсутствует.", "No AGDNS Native Host entry found in HKCU."),
+    "REMOVED" => BetaText($"Привязка браузера удалена (веток: {r.Removed}).", $"Browser binding removed ({r.Removed} key(s))."),
+    "ALREADY_ABSENT" => BetaText("Привязка браузера от AGDNS отсутствует.", "No AGDNS browser binding found."),
     "REMOVED_WITH_FOREIGN_KEPT" => BetaText($"Удалено веток: {r.Removed}; чужая запись сохранена ({r.ForeignKept}).", $"Removed {r.Removed}; foreign entry kept ({r.ForeignKept})."),
-    "FOREIGN_KEPT" => BetaText("Обнаружена чужая запись Native Host — ничего не удалено.", "Foreign Native Host entry detected — nothing removed."),
+    "FOREIGN_KEPT" => BetaText("Обнаружена чужая привязка браузера — ничего не удалено.", "Foreign browser binding detected — nothing removed."),
     _ => BetaText("Не удалось обновить реестр HKCU.", "Could not update HKCU registry.")
    };
    ReflowCards();
@@ -1182,9 +1442,8 @@ namespace AGDNS {
    using var dlg = new SaveFileDialog { Filter = "HTML (*.html)|*.html", FileName = "agdns-beta-extension-guide.html" };
    if (dlg.ShowDialog(this) != DialogResult.OK) return;
    try {
-    PatcherNativeIo.VerifyNoReparseInPath(dlg.FileName, allowMissingTail: true);
-    string html = BetaBrowserExtension.GenerateOfflineSetupGuideHtml("Chrome / Edge / Yandex", "chrome://extensions/", BetaBrowserExtension.DefaultExtensionDir);
-    File.WriteAllText(dlg.FileName, html, new UTF8Encoding(false));
+    string html = BetaBrowserExtension.GenerateOfflineSetupGuideHtml(L.En ? "en" : "ru");
+    BetaAtomicFile.WriteUtf8Atomic(dlg.FileName, html, withBom: false);
     lblExtStatus.ForeColor = Theme.Green;
     lblExtStatus.Text = BetaText("Инструкция сохранена: ", "Guide saved: ") + Path.GetFileName(dlg.FileName);
    } catch (Exception ex) {
@@ -1194,22 +1453,53 @@ namespace AGDNS {
    ReflowCards();
   }
 
+  static string ManualInstallErrorText(string errorCode) => errorCode switch {
+   "EMPTY" => BetaText("Папка установки: введите путь или нажмите «Обзор…».", "Install folder: enter a path or click Browse…"),
+   "INVALID_PATH" => BetaText("Папка установки: недопустимый путь — проверьте символы и формат.", "Install folder: invalid path — check characters and format."),
+   "SYSTEM_DIR" => BetaText("Папка установки: системная папка Windows запрещена.", "Install folder: Windows system folder is not allowed."),
+   "NOT_FOUND" => BetaText("Папка установки: путь не найден на диске. Проверьте путь или выберите папку через «Обзор…».", "Install folder: path was not found. Check the path or pick a folder with Browse…"),
+   "ACCESS_DENIED" => BetaText("Папка установки: нет доступа к папке. Проверьте права и повторите.", "Install folder: access denied. Check permissions and try again."),
+   "UNSAFE_PATH" => BetaText("Папка установки: путь содержит ссылку или перенаправление — выберите обычную папку.", "Install folder: path contains a link or reparse point — choose a regular folder."),
+   _ => BetaText("Папка установки: здесь не найдены файлы Antigravity, IDE или CLI. Укажите корневую папку установки.", "Install folder: no Antigravity, IDE, or CLI files were found here. Pick the install root folder.")
+  };
+
   void AddManualInstall() {
-   string resolved = BetaTargetInspector.ResolveManualInstallRoot(txtManualPath.Box.Text);
+   string raw = txtManualPath.Box.Text;
+   string resolved = BetaTargetInspector.ResolveManualInstallRoot(raw, out string errCode);
    if (resolved == null) {
-    CompactDialog.Alert(this, Text, BetaText("Путь не похож на папку установки Antigravity или запрещён (системная папка).", "Path does not look like an Antigravity install folder or is restricted."), danger: true);
+    lblManualValidation.ForeColor = errCode == "EMPTY" ? Theme.Amber : Theme.Red;
+    lblManualValidation.Text = ManualInstallErrorText(errCode);
+    ReflowCards();
+    EnsureErrorFieldVisible(txtManualPath, txtManualPath.Box, lblManualValidation);
     return;
    }
-   string prevText = txtManualPath.Box.Text;
-   bool added = !settings.BetaManualInstalls.Contains(resolved, StringComparer.OrdinalIgnoreCase);
-   if (added) settings.BetaManualInstalls.Add(resolved);
-   txtManualPath.Box.Text = "";
-   if (SaveAndSync() == SaveSyncResult.SaveFailed) {
-    if (added) settings.BetaManualInstalls.RemoveAll(p => string.Equals(p, resolved, StringComparison.OrdinalIgnoreCase));
-    txtManualPath.Box.Text = prevText;
+   string rootPath = Path.GetPathRoot(resolved);
+   if (!string.Equals(resolved, rootPath, StringComparison.OrdinalIgnoreCase)) resolved = resolved.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+   if (settings.BetaManualInstalls.Contains(resolved, StringComparer.OrdinalIgnoreCase)) {
+    lblManualValidation.ForeColor = Theme.Amber;
+    lblManualValidation.Text = BetaText("Папка установки: этот путь уже добавлен в список.", "Install folder: this path is already in the list.");
+    ReflowCards();
+    EnsureErrorFieldVisible(txtManualPath, txtManualPath.Box, lblManualValidation);
+    return;
+   }
+   settings.BetaManualInstalls.Add(resolved);
+   var saveRes = SaveAndSync();
+   if (saveRes == SaveSyncResult.SaveFailed) {
+    settings.BetaManualInstalls.RemoveAll(p => string.Equals(p, resolved, StringComparison.OrdinalIgnoreCase));
+    lblManualValidation.ForeColor = Theme.Red;
+    lblManualValidation.Text = BetaText("Папка установки: не удалось сохранить список — предыдущие пути сохранены.", "Install folder: could not save the list — existing paths were kept.");
     RefreshStatusAndFastViews();
     ReflowCards();
+    EnsureErrorFieldVisible(txtManualPath, txtManualPath.Box, lblManualValidation);
+    return;
    }
+   txtManualPath.Box.Text = "";
+   lblManualValidation.ForeColor = saveRes == SaveSyncResult.SavedSyncFailed ? Theme.Amber : Theme.Green;
+   lblManualValidation.Text = saveRes == SaveSyncResult.SavedSyncFailed
+    ? BetaText("Папка добавлена, но служба не обновилась.", "Folder added, but service sync failed.")
+    : BetaText("Папка добавлена.", "Folder added.");
+   RefreshStatusAndFastViews();
+   ReflowCards();
   }
 
   void BrowseManualInstall() {
@@ -1232,6 +1522,14 @@ namespace AGDNS {
    settings.BetaManualInstalls.Clear();
    if (SaveAndSync() == SaveSyncResult.SaveFailed) {
     settings.BetaManualInstalls.AddRange(prev);
+    lblManualValidation.ForeColor = Theme.Red;
+    lblManualValidation.Text = BetaText("Не удалось очистить список — предыдущие пути сохранены.", "Could not clear the list — existing paths were kept.");
+    RefreshStatusAndFastViews();
+    ReflowCards();
+    EnsureErrorFieldVisible(lblManualValidation, txtManualPath.Box, lblManualValidation);
+   } else {
+    lblManualValidation.ForeColor = Theme.Muted;
+    lblManualValidation.Text = BetaText("Список ручных путей очищен. Файлы на диске не удалены.", "Manual path list cleared. Files on disk were not deleted.");
     RefreshStatusAndFastViews();
     ReflowCards();
    }
@@ -1265,9 +1563,45 @@ namespace AGDNS {
    }
   }
 
+  bool TryGetCurrentReportText(out string reportText) {
+   reportText = null;
+   if (disposedResources || IsDisposed || !reportReady || cachedReportGen != Volatile.Read(ref refreshGen)) return false;
+   if (string.IsNullOrEmpty(cachedReportText)) return false;
+   reportText = NormalizeReportText(cachedReportText);
+   return reportText.Length > 0;
+  }
+
+  void MarkReportRefreshing() {
+   reportReady = false;
+   cachedReportGen = -1;
+   cachedReportText = "";
+   txtReport.Text = "";
+   reportScroll?.SyncFromTarget();
+   if (btnCopyRep != null) btnCopyRep.Enabled = false;
+   if (btnSaveRep != null) btnSaveRep.Enabled = false;
+   lblReportStatus.ForeColor = Theme.Muted;
+   lblReportStatus.Text = BetaText("Собираю отчёт…", "Building report…");
+  }
+
+  void RefreshReportPresentation() {
+   bool current = reportReady && cachedReportGen == Volatile.Read(ref refreshGen) && !disposedResources && !IsDisposed && !string.IsNullOrEmpty(cachedReportText);
+   string view = current ? NormalizeReportText(cachedReportText) : "";
+   if (!string.Equals(txtReport.Text, view, StringComparison.Ordinal)) {
+    txtReport.Text = view;
+    reportScroll?.SyncFromTarget();
+   }
+   if (btnCopyRep != null) btnCopyRep.Enabled = view.Length > 0;
+   if (btnSaveRep != null) btnSaveRep.Enabled = view.Length > 0;
+   if (current && (lblReportStatus.ForeColor == Theme.Muted || string.IsNullOrEmpty(lblReportStatus.Text) ||
+       lblReportStatus.Text == BetaText("Собираю отчёт…", "Building report…") || lblReportStatus.Text == BetaText("Отчёт ещё не собран.", "Report is not built yet."))) {
+    lblReportStatus.ForeColor = Theme.Muted;
+    lblReportStatus.Text = BetaText("Отчёт готов.", "Report ready.");
+   }
+  }
+
   void CopyReportUi() {
-   if (string.IsNullOrEmpty(txtReport.Text)) return;
-   bool ok = MainForm.TryCopyText(txtReport.Text);
+   if (!TryGetCurrentReportText(out string reportText)) return;
+   bool ok = MainForm.TryCopyText(reportText);
    lblReportStatus.ForeColor = ok ? Theme.Green : Theme.Amber;
    lblReportStatus.Text = ok
     ? BetaText("Отчёт скопирован в буфер обмена.", "Report copied to clipboard.")
@@ -1275,14 +1609,22 @@ namespace AGDNS {
    ReflowCards();
   }
 
-  void SaveReportUi() {
+  string PickReportSavePath() {
+#if TESTS
+   if (ReportSavePathPickerForTest != null) return ReportSavePathPickerForTest();
+#endif
    using var dlg = new SaveFileDialog { Filter = "Text (*.txt)|*.txt", FileName = "agdns-beta-report.txt" };
-   if (dlg.ShowDialog(this) != DialogResult.OK) return;
+   return dlg.ShowDialog(this) == DialogResult.OK ? dlg.FileName : null;
+  }
+
+  void SaveReportUi() {
+   if (!TryGetCurrentReportText(out string reportText)) return;
+   string fileName = PickReportSavePath();
+   if (string.IsNullOrWhiteSpace(fileName)) return;
    try {
-    PatcherNativeIo.VerifyNoReparseInPath(dlg.FileName, allowMissingTail: true);
-    File.WriteAllText(dlg.FileName, txtReport.Text, new UTF8Encoding(true));
+    BetaAtomicFile.WriteUtf8Atomic(fileName, reportText, withBom: true);
     lblReportStatus.ForeColor = Theme.Green;
-    lblReportStatus.Text = BetaText("Отчёт сохранён: ", "Report saved: ") + Path.GetFileName(dlg.FileName);
+    lblReportStatus.Text = BetaText("Отчёт сохранён: ", "Report saved: ") + Path.GetFileName(fileName);
    } catch (Exception ex) {
     lblReportStatus.ForeColor = Theme.Red;
     lblReportStatus.Text = BetaLogScrubber.Scrub(ex.Message);
@@ -1312,9 +1654,11 @@ namespace AGDNS {
      "Локальные службы остановлены сейчас. Сохранённые настройки не изменились и применятся при следующем запуске.",
      "Local services are stopped now. Saved settings did not change and will apply on the next start.");
    } else if (!string.IsNullOrEmpty(lastSyncError)) {
-    statusDot.DotColor = Theme.Red;
-    lblStatusBanner.ForeColor = Theme.Red;
-    lblStatusBanner.Text = BetaText("Ошибка сохранения или запуска", "Save or start error");
+    statusDot.DotColor = lastSyncFailedAfterSave ? Theme.Amber : Theme.Red;
+    lblStatusBanner.ForeColor = lastSyncFailedAfterSave ? Theme.Amber : Theme.Red;
+    lblStatusBanner.Text = lastSyncFailedAfterSave
+     ? BetaText("Настройки сохранены, но служба не обновилась", "Settings saved, but the service did not update")
+     : BetaText("Настройки не сохранены", "Settings not saved");
     lblStatusDetail.Text = lastSyncError;
    } else {
     Color tone = v.Tone switch { BetaStatusTone.Ok => Theme.Green, BetaStatusTone.Action => Theme.Red, BetaStatusTone.Fixing => Theme.Amber, _ => Theme.Muted };
@@ -1342,17 +1686,38 @@ namespace AGDNS {
    if (doorOn) active.Add(BetaText("Порт 443", "Port 443"));
    lblStatusServices.Text = string.Join("  ·  ", active);
 
-   var blocker = svc?.LastBlocker;
-   lblStatusBlocker.Text = blocker != null ? BetaPortDiagnostics.LocalizeHint(blocker) : "";
+   var currentBlockers = svc?.CurrentBlockers ?? Array.Empty<BetaPortBlocker>();
+   var proxyBlocker = currentBlockers.FirstOrDefault(b => b.Slot == "proxy");
+   var dnsBlocker = currentBlockers.FirstOrDefault(b => b.Slot == "dns");
+   var doorBlocker = currentBlockers.FirstOrDefault(b => b.Slot == "door");
+   lblStatusBlocker.Text = string.Join("\n", currentBlockers.Select(BetaPortDiagnostics.LocalizeHint).Where(s => !string.IsNullOrWhiteSpace(s)));
 
-   lblProxyDirectNote.Text = !cachedHasUpstream
-    ? L.T("Внешний прокси не задан — трафик идёт напрямую")
-    : "";
+   if (storedUpstreamUnreadable && (settings.BetaLocalProxy || gwOn)) {
+    lblProxyDirectNote.Text = L.T("Укажите прокси заново или удалите адрес");
+   } else if (gwOn && !cachedHasUpstream) {
+    lblProxyDirectNote.Text = L.T("Без внешнего прокси подключение прямое");
+   } else {
+    lblProxyDirectNote.Text = "";
+   }
+
+   if (doorOn) {
+    tgDoor.Subtitle = BetaText($"{LoopbackRangeLabel()} → прокси :{svc.ProxyPort}", $"{LoopbackRangeLabel()} → proxy :{svc.ProxyPort}");
+    tgDoor.SubtitleColor = Theme.Green;
+   } else if (settings.BetaLoopbackDoor && !gwOn) {
+    tgDoor.Subtitle = BetaText("Ожидает включения прокси", "Waiting for proxy to start");
+    tgDoor.SubtitleColor = Theme.Amber;
+   } else if (settings.BetaLoopbackDoor && doorBlocker != null) {
+    tgDoor.Subtitle = BetaText("Порт 443 занят или недоступен", "Port 443 busy or blocked");
+    tgDoor.SubtitleColor = Theme.Amber;
+   } else {
+    tgDoor.Subtitle = BetaText($"{LoopbackRangeLabel()} → прокси", $"{LoopbackRangeLabel()} → proxy");
+    tgDoor.SubtitleColor = Theme.Muted;
+   }
 
    if (gwOn) {
     tgProxy.Subtitle = $"127.0.0.1:{svc.ProxyPort} · " + BetaText("активен", "active");
     tgProxy.SubtitleColor = Theme.Green;
-   } else if (settings.BetaLocalProxy && blocker?.Slot == "proxy") {
+   } else if (settings.BetaLocalProxy && proxyBlocker != null) {
     tgProxy.Subtitle = BetaText("Порт занят или недоступен", "Port busy or blocked");
     tgProxy.SubtitleColor = Theme.Amber;
    } else {
@@ -1363,7 +1728,7 @@ namespace AGDNS {
    if (dnsOn) {
     tgDnsRelay.Subtitle = $"127.0.0.53:{svc.DnsRelayPort} · " + BetaText("активен", "active");
     tgDnsRelay.SubtitleColor = Theme.Green;
-   } else if (settings.BetaLocalDnsRelay && blocker?.Slot == "dns") {
+   } else if (settings.BetaLocalDnsRelay && dnsBlocker != null) {
     tgDnsRelay.Subtitle = BetaText("Порт занят или недоступен", "Port busy or blocked");
     tgDnsRelay.SubtitleColor = Theme.Amber;
    } else {
@@ -1371,7 +1736,6 @@ namespace AGDNS {
     tgDnsRelay.SubtitleColor = Theme.Muted;
    }
 
-   var dnsBlocker = blocker?.Slot == "dns" ? blocker : null;
    lblDnsBlocker.Text = dnsBlocker != null ? BetaPortDiagnostics.LocalizeHint(dnsBlocker) : "";
    var activePool = BetaResolverPool.BuildPoolFromCatalog(settings);
    int customActive = activePool.Count(e => e.Id.StartsWith("custom-", StringComparison.OrdinalIgnoreCase));
@@ -1382,7 +1746,8 @@ namespace AGDNS {
     string ep = e.Endpoint ?? "";
     if (e.Kind == BetaResolverKind.Doh && Uri.TryCreate(ep, UriKind.Absolute, out var uri)) ep = uri.Host;
     string proto = e.Kind == BetaResolverKind.Udp ? "UDP" : e.Kind == BetaResolverKind.Dot ? "DoT" : "DoH";
-    return ep + " (" + proto + ")";
+    string code = !string.IsNullOrWhiteSpace(e.Slot) ? e.Slot : e.Id;
+    return (!string.IsNullOrWhiteSpace(code) ? code + ": " : "") + ep + " (" + proto + ")";
    }
    bool anyPlainUdp = activePool.Any(e => e.Kind == BetaResolverKind.Udp);
    lblDnsPoolSummary.Text = activePool.Length == 0
@@ -1396,17 +1761,29 @@ namespace AGDNS {
    RebuildRouteRows(gate?.Routes);
    RebuildManualRowsIfNeeded();
 
+   string logWriteErr = svc?.Log?.LastWriteError;
+   string logErrText = BetaReportBuilder.FormatLogWriteError(logWriteErr, L.En);
+   if (!string.IsNullOrEmpty(logErrText)) {
+    tgCompactLog.Subtitle = BetaText("Ошибка записи журнала: ", "Log write error: ") + logErrText;
+    tgCompactLog.SubtitleColor = Theme.Amber;
+   } else {
+    tgCompactLog.Subtitle = BetaText("Без повторов в течение 30 секунд, до 64 КБ", "Skip repeats for 30 seconds, up to 64 KB");
+    tgCompactLog.SubtitleColor = Theme.Muted;
+   }
+   string logErrLine = !string.IsNullOrEmpty(logErrText)
+    ? BetaText("Журнал AGDNS (в памяти): ", "AGDNS log (in memory only): ") + logErrText
+    : "";
+
    if (!cachedHygieneLoaded) {
     lblHygiene.Text = BetaText("Собираю сведения о системе…", "Reading system status…");
-    lblTargets.Text = "";
+    lblTargets.Text = logErrLine;
    } else {
     lblHygiene.Text = cachedHygieneText;
-    lblTargets.Text = cachedTargetsText;
-    if (!string.IsNullOrEmpty(cachedReportText)) {
-     txtReport.Text = NormalizeReportText(cachedReportText);
-     reportScroll?.SyncFromTarget();
-    }
+    lblTargets.Text = string.IsNullOrEmpty(logErrLine)
+     ? cachedTargetsText
+     : (string.IsNullOrEmpty(cachedTargetsText) ? logErrLine : cachedTargetsText + "\n" + logErrLine);
    }
+   RefreshReportPresentation();
   }
 
   static string NormalizeReportText(string s) =>
@@ -1430,21 +1807,75 @@ namespace AGDNS {
   }
 
   void RefreshAll(bool forceBackgroundProbe) {
+#if TESTS
+   if (SuppressBackgroundProbeForTest && forceBackgroundProbe) {
+    RefreshStatusAndFastViews();
+    ReflowCards();
+    return;
+   }
+#endif
+   if (forceBackgroundProbe) {
+    Interlocked.Increment(ref refreshGen);
+    MarkReportRefreshing();
+   }
    RefreshStatusAndFastViews();
    ReflowCards();
    if (!forceBackgroundProbe) return;
-   int gen = Interlocked.Increment(ref refreshGen);
+   int gen = Volatile.Read(ref refreshGen);
    bool scanLogs = settings.BetaFeaturesEnabled && settings.BetaClientLogDiagnostics;
    var alertsSnapshot = svc?.LastBuildAlerts?.ToArray() ?? Array.Empty<string>();
    int manualCount = settings.BetaManualInstalls?.Count ?? 0;
    bool enSnapshot = L.En;
    _ = Task.Run(() => {
     string T(string ru, string en) => enSnapshot ? en : ru;
+#if TESTS
+    if (ReportProducerForTest != null) {
+     try {
+      string testReport = ReportProducerForTest(gen).GetAwaiter().GetResult();
+      if (disposedResources || IsDisposed || gen != Volatile.Read(ref refreshGen) || !IsHandleCreated) return;
+      try {
+       BeginInvoke(new Action(() => {
+        if (disposedResources || IsDisposed || gen != Volatile.Read(ref refreshGen)) return;
+        cachedReportText = testReport ?? "";
+        cachedReportGen = gen;
+        reportReady = cachedReportText.Length > 0;
+        cachedHygieneLoaded = true;
+        cachedHygieneText = "";
+        cachedTargetsText = "";
+        lblReportStatus.ForeColor = Theme.Muted;
+        lblReportStatus.Text = BetaText("Отчёт готов.", "Report ready.");
+        RefreshStatusAndFastViews();
+        ReflowCards();
+       }));
+      } catch { }
+     } catch (Exception ex) {
+      if (disposedResources || IsDisposed || gen != Volatile.Read(ref refreshGen) || !IsHandleCreated) return;
+      string testErr = BetaLogScrubber.Scrub(ex.Message);
+      try {
+       BeginInvoke(new Action(() => {
+        if (disposedResources || IsDisposed || gen != Volatile.Read(ref refreshGen)) return;
+        cachedReportText = "";
+        cachedReportGen = -1;
+        reportReady = false;
+        cachedHygieneLoaded = true;
+        cachedHygieneText = "";
+        cachedTargetsText = "";
+        lblReportStatus.ForeColor = Theme.Red;
+        lblReportStatus.Text = BetaText("Не удалось обновить отчёт. Повторите попытку", "Report refresh failed. Try again")
+         + (testErr.Length > 0 ? " · " + testErr : "");
+        RefreshStatusAndFastViews();
+        ReflowCards();
+       }));
+      } catch { }
+     }
+     return;
+    }
+#endif
     try {
      bool wsl = BetaTargetInspector.DetectWslBackend();
      var gate = svc?.BuildSnapshot();
      string rawSysProxy = BetaNetworkHygiene.ReadSystemProxySummary();
-     string sysProxy = rawSysProxy == "Direct (no system proxy)" ? T("напрямую", "direct") : rawSysProxy;
+     string sysProxy = BetaNetworkHygiene.LocalizeSystemProxySummary(rawSysProxy, enSnapshot);
      bool ipv6 = BetaNetworkHygiene.HasGlobalIpv6Address();
      bool? lua = BetaNetworkHygiene.ReadEnableLua();
      string luaStr = lua == true ? T("вкл.", "on") : lua == false ? T("выкл.", "off") : "—";
@@ -1457,13 +1888,13 @@ namespace AGDNS {
      var exts = BetaTargetInspector.DiscoverEditorExtensions();
      var logsObj = scanLogs ? BetaLogAnalyzer.ScanFiles(BetaLogAnalyzer.DiscoverClientLogs(), DateTime.UtcNow) : new BetaLogSummary();
      int logsSnapshot = scanLogs ? (logsObj.FilesScanned?.Length ?? 0) : -1;
-     string hyg = $"WinHTTP: {sysProxy} · IPv6: {(ipv6 ? T("глобальный", "global") : T("нет", "none"))} · UAC: {luaStr}\n" +
-                  $"AG_LS_PROXY: {agLs} · {T("Устаревшие политики браузеров", "Legacy browser policies")}: {legacyPol.Length}";
+     string hyg = $"{T("Системный прокси", "System proxy")}: {sysProxy} · IPv6: {(ipv6 ? T("глобальный", "global") : T("нет", "none"))} · UAC: {luaStr}\n" +
+                  $"{T("Прокси клиента (AG_LS_PROXY)", "Client proxy (AG_LS_PROXY)")}: {agLs} · {T("Старые политики браузеров", "Legacy browser policies")}: {legacyPol.Length}";
      string logLine = logsSnapshot >= 0
       ? T($"Проверено журналов: {logsSnapshot}", $"Client log files scanned: {logsSnapshot}")
       : T("Поиск ошибок выключен", "Log analyzer disabled");
      string alertsText = alertsSnapshot.Length > 0
-      ? "\n" + T("Обновились приложения: ", "Updated builds: ") + string.Join(", ", alertsSnapshot)
+      ? "\n" + T("Изменились файлы: ", "Changed files: ") + string.Join(", ", alertsSnapshot)
       : "";
      string tgts = $"{logLine}\n" +
                    $"{T("Обновляются сейчас", "Busy updaters")}: {(busyUpd.Length == 0 ? T("нет", "none") : string.Join(", ", busyUpd))}\n" +
@@ -1481,7 +1912,8 @@ namespace AGDNS {
       ForeignHttpsProxy = foreignHttps,
       BusyUpdaters = busyUpd,
       EditorExtensions = exts,
-      LegacyBrowserPolicies = legacyPol
+      LegacyBrowserPolicies = legacyPol,
+      LastLogWriteError = svc?.Log?.LastWriteError
      };
      string report = BetaReportBuilder.BuildRedactedReport(settings, svc, reportSnap);
      if (disposedResources || IsDisposed || gen != Volatile.Read(ref refreshGen) || !IsHandleCreated) return;
@@ -1493,7 +1925,11 @@ namespace AGDNS {
        cachedHygieneText = hyg;
        cachedTargetsText = tgts;
        cachedReportText = report;
+       cachedReportGen = gen;
+       reportReady = true;
        cachedHygieneLoaded = true;
+       lblReportStatus.ForeColor = Theme.Muted;
+       lblReportStatus.Text = BetaText("Отчёт готов.", "Report ready.");
        RefreshStatusAndFastViews();
        ReflowCards();
       }));
@@ -1507,9 +1943,15 @@ namespace AGDNS {
        cachedHygieneText = T("Не удалось собрать сведения о системе: ", "Could not read system status: ") + errMsg;
        cachedTargetsText = "";
        cachedReportText = "";
+       cachedReportGen = -1;
+       reportReady = false;
        cachedHygieneLoaded = true;
        lblHygiene.Text = cachedHygieneText;
        lblTargets.Text = "";
+       lblReportStatus.ForeColor = Theme.Red;
+       lblReportStatus.Text = BetaText("Не удалось обновить отчёт. Повторите попытку", "Report refresh failed. Try again")
+        + (errMsg.Length > 0 ? " · " + errMsg : "");
+       RefreshStatusAndFastViews();
        ReflowCards();
       }));
      } catch { }
@@ -1573,6 +2015,87 @@ namespace AGDNS {
   }
 
 #if TESTS
+  internal bool SuppressBackgroundProbeForTest;
+  internal Action<AppSettings> SyncOverrideForTest;
+  internal ToggleRow ToggleForTest(string key) => key switch {
+   "proxy" => tgProxy, "door" => tgDoor, "strict" => tgStrictSys, "dns" => tgDnsRelay,
+   "rotate" => tgDnsRotate, "logs" => tgLogs, "watcher" => tgWatcher, "compact" => tgCompactLog,
+   _ => throw new ArgumentOutOfRangeException(nameof(key))
+  };
+  internal string SyncBannerTitleForTest => lblStatusBanner.Text;
+  internal string SyncBannerDetailForTest => lblStatusDetail.Text;
+  internal string StatusBlockerTextForTest => lblStatusBlocker.Text;
+  internal string BypassCheckResultForTest => lblBypassResult.Text;
+  internal void CheckBypassForTest(string target) { txtBypassTest.Box.Text = target ?? ""; CheckBypassRule(); }
+  internal Func<bool> UdpWarningConfirmForTest;
+  internal string DnsValidationTextForTest => lblDnsValidation.Text;
+  internal string DnsPoolSummaryTextForTest => lblDnsPoolSummary.Text;
+  internal void SaveDnsPoolForTest(string pool, string order = "", string disabled = "") {
+   txtDnsPool.Box.Text = pool ?? "";
+   txtDnsOrder.Box.Text = order ?? "";
+   txtDnsDisabled.Box.Text = disabled ?? "";
+   SaveDnsPool();
+  }
+  internal bool LastSyncFailedAfterSaveForTest => lastSyncFailedAfterSave;
+  internal Func<int, Task<string>> ReportProducerForTest;
+  internal Func<string> ReportSavePathPickerForTest;
+  internal bool ReportReadyForTest => reportReady && cachedReportGen == Volatile.Read(ref refreshGen);
+  internal int ReportGenerationForTest => Volatile.Read(ref refreshGen);
+  internal string ReportViewForTest => txtReport.Text;
+  internal string ReportStatusForTest => lblReportStatus.Text;
+  internal bool ReportButtonsEnabledForTest => btnCopyRep.Enabled && btnSaveRep.Enabled;
+  internal Func<bool> ConfirmDiscardForTest;
+  internal string ManualValidationTextForTest => lblManualValidation.Text;
+  internal string ManualPathFieldForTest => txtManualPath.Box.Text;
+  internal void AddManualInstallForTest(string path) { txtManualPath.Box.Text = path ?? ""; AddManualInstall(); }
+  internal string LogWriteErrorTargetsTextForTest => lblTargets.Text;
+  internal string CompactLogSubtitleForTest => tgCompactLog.Subtitle;
+  internal string[] RouteRowsTextForTest => routeRows.Select(r => $"{r.Name.Text}|{r.State.Text}|{r.Latency.Text}|{r.Counters.Text}|{r.Times.Text}").ToArray();
+  internal void SetSampleRoutesForTest(BetaRouteRow[] routes) { RebuildRouteRows(routes); ReflowCards(); }
+  internal void RefreshForTest() => RefreshAll(forceBackgroundProbe: true);
+  internal void CopyReportForTest() => CopyReportUi();
+  internal void SaveReportForTest() => SaveReportUi();
+  internal void ToggleSectionForTest(int index) {
+   if (index < 0 || index >= cards.Count) return;
+   ToggleSection(cards[index]);
+  }
+  internal bool SectionExpandedForTest(int index) => index >= 0 && index < cards.Count && cards[index].Header != null && cards[index].Header.Expanded;
+  internal Rectangle ControlBoundsInBodyForTest(Control c) {
+   if (c == null) return Rectangle.Empty;
+   Point p = ControlViewportPoint(c);
+   return new Rectangle(p.X, p.Y, c.Width, c.Height);
+  }
+  internal Rectangle BodyClientRectangleForTest => body.ClientRectangle;
+  internal Rectangle FooterBoundsForTest => footerPanel.Bounds;
+  internal Control DnsPoolBoxForTest => txtDnsPool.Box;
+  internal Control DnsValidationLabelForTest => lblDnsValidation;
+  internal Control ActiveControlForTest => ActiveControl;
+  internal void SetDraftFieldsForTest(string upstream, string bypass, string bypassTest, string dnsPool, string dnsOrder, string dnsDisabled, string manualPath) {
+   txtUpstream.Box.Text = upstream ?? "";
+   txtBypass.Box.Text = bypass ?? "";
+   txtBypassTest.Box.Text = bypassTest ?? "";
+   txtDnsPool.Box.Text = dnsPool ?? "";
+   txtDnsOrder.Box.Text = dnsOrder ?? "";
+   txtDnsDisabled.Box.Text = dnsDisabled ?? "";
+   txtManualPath.Box.Text = manualPath ?? "";
+  }
+  internal string UpstreamFieldForTest => txtUpstream.Box.Text;
+  internal string BypassFieldForTest => txtBypass.Box.Text;
+  internal string DnsPoolFieldForTest => txtDnsPool.Box.Text;
+  internal string DnsOrderFieldForTest => txtDnsOrder.Box.Text;
+  internal string DnsDisabledFieldForTest => txtDnsDisabled.Box.Text;
+  internal string ProxyValidationForTest => lblProxyValidation.Text;
+  internal string ProxyDirectNoteTextForTest => lblProxyDirectNote.Text;
+  internal bool StoredProxyUnreadableForTest => storedUpstreamUnreadable;
+  internal void StopAllBetaServicesForTest() => StopAllBetaServices();
+  internal void SaveProxyAndBypassForTest(string upstream, string bypass, Func<string, string> protectOverride = null) {
+   txtUpstream.Box.Text = upstream ?? "";
+   txtBypass.Box.Text = bypass ?? "";
+   var prev = protectUpstream;
+   if (protectOverride != null) protectUpstream = protectOverride;
+   try { SaveProxyAndBypass(); } finally { protectUpstream = prev; }
+  }
+  internal void ClearUpstreamForTest() => ClearUpstream();
   internal Rectangle ChromeBarBoundsForTest => Controls.OfType<Panel>().FirstOrDefault(p => p != footerPanel && p != body)?.Bounds ?? Rectangle.Empty;
   internal Rectangle HeaderLabelBoundsForTest => headerLabel?.Bounds ?? Rectangle.Empty;
   internal bool HasHorizontalScrollForTest => body.HorizontalScroll.Visible || body.AutoScrollMinSize.Width > 0;
@@ -1621,11 +2144,15 @@ namespace AGDNS {
    Application.DoEvents();
   }
   internal void LoadSampleRoutesForCapture() {
-   Interlocked.Increment(ref refreshGen); // Keep the live background probe out of synthetic captures.
-   cachedHygieneText = "WinHTTP: " + BetaText("напрямую", "direct") + " · IPv6: " + BetaText("нет", "none") + " · UAC: " + BetaText("вкл.", "on") + "\nAG_LS_PROXY: " + BetaText("не задана", "not set") + " · " + BetaText("Устаревшие политики браузеров", "Legacy browser policies") + ": 0";
+   int sampleGen = Interlocked.Increment(ref refreshGen); // Keep the live background probe out of synthetic captures.
+   cachedHygieneText = BetaText("Системный прокси", "System proxy") + ": " + BetaText("напрямую", "direct") + " · IPv6: " + BetaText("нет", "none") + " · UAC: " + BetaText("вкл.", "on") + "\nAG_LS_PROXY: " + BetaText("не задана", "not set") + " · " + BetaText("Старые политики браузеров", "Legacy browser policies") + ": 0";
    cachedTargetsText = BetaText("Проверено журналов: 2\nОбновляются сейчас: нет\nРасширения редакторов: нет\nДобавлено папок: 0", "Client log files scanned: 2\nBusy updaters: none\nEditor extensions: none\nManual folders: 0");
    cachedReportText = NormalizeReportText("AGDNS Beta Diagnostic Report (redacted)\nVersion: " + AppInfo.Version + "\nStatus: [Wait] READY_UNPROVEN");
+   cachedReportGen = sampleGen;
+   reportReady = true;
    cachedHygieneLoaded = true;
+   lblReportStatus.ForeColor = Theme.Muted;
+   lblReportStatus.Text = BetaText("Отчёт готов.", "Report ready.");
    RefreshStatusAndFastViews();
    RebuildRouteRows(new[] {
     new BetaRouteRow { Kind = BetaRouteKind.Own, Usable = false, Tier = 2 },
@@ -1633,6 +2160,238 @@ namespace AGDNS {
     new BetaRouteRow { Kind = BetaRouteKind.Fallback, Usable = true, Tier = 3, LatencyMs = 118, AnswerCount = 0, RefusalCount = 2, OpenTunnels = 0, BenchRemainingMinutes = 10 }
    });
    ReflowCards();
+  }
+  internal void CaptureBetaStatesForTest(Action<string> saveShot) {
+   void Shot(string name) { ReflowCards(); Application.DoEvents(); saveShot(name); }
+   void ScrollToShow(Control target, Control topContext = null) {
+    ReflowCards();
+    EnsureErrorFieldVisible(topContext ?? target, null, target);
+    Application.DoEvents();
+   }
+   void OpenOnly(int index) {
+    if (index < 1 || index >= cards.Count) return;
+    if (!cards[index].Header.Expanded) ToggleSection(cards[index]);
+    body.AutoScrollPosition = Point.Empty;
+    Application.DoEvents();
+   }
+   void ResetStatus() {
+    stoppedUnsavedNotice = false;
+    lastSyncError = null;
+    lastSyncFailedAfterSave = false;
+    storedUpstreamUnreadable = false;
+    cachedHasUpstream = false;
+    syncing = true;
+    try { tgProxy.Checked = false; tgDoor.Checked = false; } finally { syncing = false; }
+    lblStatusBlocker.Text = "";
+    lblStatusServices.Text = "";
+    lblStatusCode.Text = "";
+    lblProxyValidation.Text = "";
+    lblProxyDirectNote.Text = "";
+    lblDnsValidation.Text = "";
+    lblDnsBlocker.Text = "";
+    lblExtStatus.Text = "";
+    tgProxy.Subtitle = L.T("Адрес 127.0.0.1:53129");
+    tgProxy.SubtitleColor = Theme.Muted;
+    tgDoor.Subtitle = BetaText($"{LoopbackRangeLabel()} → прокси", $"{LoopbackRangeLabel()} → proxy");
+    tgDoor.SubtitleColor = Theme.Muted;
+    tgCompactLog.Subtitle = BetaText("Без повторов в течение 30 секунд, до 64 КБ", "Skip repeats for 30 seconds, up to 64 KB");
+    tgCompactLog.SubtitleColor = Theme.Muted;
+    RefreshStatusAndFastViews();
+   }
+
+   for (int sec = 2; sec < cards.Count; sec++) {
+    CaptureSectionBottomForTest(sec, i => saveShot("section_" + i + "_bottom"));
+   }
+
+   // Proxy states (section 1)
+   OpenOnly(1);
+   ResetStatus();
+   syncing = true;
+   try { txtUpstream.Box.Text = ""; } finally { syncing = false; }
+   Shot("proxy_off");
+
+   ResetStatus();
+   syncing = true;
+   try { tgProxy.Checked = true; tgDoor.Checked = false; txtUpstream.Box.Text = ""; } finally { syncing = false; }
+   statusDot.DotColor = Theme.Green;
+   lblStatusBanner.ForeColor = Theme.Green;
+   lblStatusBanner.Text = BetaText("Бета-функции включены", "Beta features are on");
+   lblStatusServices.Text = BetaText("Прокси 127.0.0.1:53129", "Proxy 127.0.0.1:53129");
+   tgProxy.Subtitle = "127.0.0.1:53129 · " + BetaText("активен", "active");
+   tgProxy.SubtitleColor = Theme.Green;
+   lblProxyDirectNote.Text = L.T("Без внешнего прокси подключение прямое");
+   ScrollToShow(btnSaveProxy, tgProxy);
+   Shot("proxy_direct");
+
+   ResetStatus();
+   cachedHasUpstream = true;
+   syncing = true;
+   try { txtUpstream.Box.Text = "http://***@proxy.example:8080"; } finally { syncing = false; }
+   lblProxyDirectNote.Text = "";
+   lblProxyValidation.ForeColor = Theme.Green;
+   lblProxyValidation.Text = BetaText("Прокси сохранён (учётные данные скрыты).", "Proxy saved (credentials masked).");
+   ScrollToShow(lblProxyValidation, txtUpstream);
+   Shot("proxy_mask");
+
+   ResetStatus();
+   storedUpstreamUnreadable = true;
+   syncing = true;
+   try { tgProxy.Checked = true; txtUpstream.Box.Text = ""; } finally { syncing = false; }
+   RefreshStatusAndFastViews();
+   statusDot.DotColor = Theme.Amber;
+   lblStatusBanner.ForeColor = Theme.Amber;
+   lblStatusBanner.Text = BetaText("Требуется настройка прокси", "Proxy setup required");
+   tgProxy.Subtitle = BetaText("Сохранённый прокси нечитаем", "Saved proxy unreadable");
+   tgProxy.SubtitleColor = Theme.Amber;
+   lblProxyDirectNote.Text = L.T("Укажите прокси заново или удалите адрес");
+   lblProxyValidation.ForeColor = Theme.Amber;
+   lblProxyValidation.Text = BetaText("Сохранённый адрес прокси нечитаем. Укажите его заново или удалите.", "Stored proxy address cannot be read. Re-enter or clear it.");
+   ScrollToShow(lblProxyValidation, txtUpstream);
+   Shot("proxy_unreadable");
+
+   ResetStatus();
+   syncing = true;
+   try { tgProxy.Checked = true; tgDoor.Checked = true; txtUpstream.Box.Text = ""; } finally { syncing = false; }
+   lblStatusServices.Text = BetaText("Прокси 127.0.0.1:53139  ·  Порт 443", "Proxy 127.0.0.1:53139  ·  Port 443");
+   tgProxy.Subtitle = "127.0.0.1:53139 · " + BetaText("активен", "active");
+   tgProxy.SubtitleColor = Theme.Green;
+   tgDoor.Subtitle = BetaText($"{LoopbackRangeLabel()} → прокси :53139", $"{LoopbackRangeLabel()} → proxy :53139");
+   tgDoor.SubtitleColor = Theme.Green;
+   lblProxyDirectNote.Text = L.T("Без внешнего прокси подключение прямое");
+   ScrollToShow(btnSaveProxy, tgProxy);
+   Shot("proxy_alt_port");
+
+   ResetStatus();
+   syncing = true;
+   try { tgProxy.Checked = true; tgDoor.Checked = true; } finally { syncing = false; }
+   statusDot.DotColor = Theme.Amber;
+   lblStatusBanner.ForeColor = Theme.Amber;
+   lblStatusBanner.Text = BetaText("Порт занят", "Port conflict");
+   lblStatusCode.Text = BetaText("Код диагностики: ", "Diagnostic code: ") + "BIND_CONFLICT";
+   lblStatusBlocker.Text = "BIND_CONFLICT: " + BetaText("127.0.0.1:53129 занят другим процессом.", "127.0.0.1:53129 is already in use by another process.");
+   tgProxy.Subtitle = BetaText("Порт занят или недоступен", "Port busy or blocked");
+   tgProxy.SubtitleColor = Theme.Amber;
+   tgDoor.Subtitle = BetaText("Ожидает включения прокси", "Waiting for proxy to start");
+   tgDoor.SubtitleColor = Theme.Amber;
+   Shot("proxy_conflict");
+
+   // Non-modal H47 dirty-draft indicator
+   ResetStatus();
+   txtUpstream.Box.Text = "http://127.0.0.1:8080";
+   lblProxyValidation.ForeColor = Theme.Amber;
+   lblProxyValidation.Text = BetaText("Есть несохранённые изменения (закрытие запросит подтверждение).", "Unsaved draft changes (closing will prompt before discarding).");
+   ScrollToShow(lblProxyValidation, txtUpstream);
+   Shot("dirty_draft");
+
+   // DNS states (section 2)
+   OpenOnly(2);
+   ResetStatus();
+   string origPool = settings.BetaCustomDnsPool, origOrd = settings.BetaDnsProviderOrder, origDis = settings.BetaDisabledDnsProviders;
+   try {
+    settings.BetaCustomDnsPool = "";
+    settings.BetaDnsProviderOrder = "";
+    settings.BetaDisabledDnsProviders = string.Join(",", ProfileCatalog.BuiltIn.Profiles.Select(p => p.Slot));
+    RefreshStatusAndFastViews();
+    Shot("dns_empty");
+
+    string eightUrls = string.Join(" ", Enumerable.Range(1, 8).Select(i => $"https://dns{i}.example/dns-query"));
+    settings.BetaDisabledDnsProviders = "";
+    SaveDnsPoolForTest(eightUrls);
+    Shot("dns_8_custom");
+
+    string nineUrls = string.Join(" ", Enumerable.Range(1, 9).Select(i => $"https://dns{i}.example/dns-query"));
+    SaveDnsPoolForTest(nineUrls);
+    Shot("dns_9th_refused");
+
+    string longBadUrl = "http://very-long-invalid-resolver-subdomain-" + new string('a', 140) + ".example/dns-query?token=redacted";
+    SaveDnsPoolForTest(longBadUrl);
+    Shot("dns_long_url");
+   } finally {
+    settings.BetaCustomDnsPool = origPool;
+    settings.BetaDnsProviderOrder = origOrd;
+    settings.BetaDisabledDnsProviders = origDis;
+   }
+
+   // Earlier installs states (section 3)
+   OpenOnly(3);
+   ResetStatus();
+   lblExtStatus.ForeColor = Theme.Muted;
+   lblExtStatus.Text = BetaText("Файлы прежней установки отсутствуют.", "Earlier installation files are already absent.");
+   Shot("ext_empty");
+
+   lblExtStatus.ForeColor = Theme.Green;
+   lblExtStatus.Text = BetaText("Найдены файлы прежней установки (владелец: AGDNS). Можно удалить безопасно.", "Earlier installation files found (owned by AGDNS). Safe to remove.");
+   Shot("ext_owned");
+
+   lblExtStatus.ForeColor = Theme.Amber;
+   lblExtStatus.Text = BetaText("Изменённые файлы сохранены: 2", "Modified files preserved: 2");
+   Shot("ext_modified");
+
+   lblExtStatus.ForeColor = Theme.Amber;
+   lblExtStatus.Text = BetaText("Обнаружена чужая привязка браузера; запись сохранена без изменений.", "Foreign browser binding detected; entry retained unchanged.");
+   Shot("ext_foreign");
+
+   // Diagnostics states (section 4)
+   OpenOnly(4);
+   ResetStatus();
+   cachedHygieneLoaded = true;
+   syncing = true;
+   try { tgLogs.Checked = false; tgCompactLog.Checked = true; } finally { syncing = false; }
+   settings.BetaClientLogDiagnostics = false;
+   cachedTargetsText = BetaText("Поиск ошибок выключен\nОбновляются сейчас: нет\nРасширения редакторов: нет\nДобавлено папок: 0", "Log analyzer disabled\nBusy updaters: none\nEditor extensions: none\nManual folders: 0");
+   RefreshStatusAndFastViews();
+   Shot("diag_off");
+
+   syncing = true;
+   try { tgLogs.Checked = true; } finally { syncing = false; }
+   settings.BetaClientLogDiagnostics = true;
+   cachedTargetsText = BetaText("Проверено журналов: 0\nОбновляются сейчас: нет\nРасширения редакторов: нет\nДобавлено папок: 0", "Client log files scanned: 0\nBusy updaters: none\nEditor extensions: none\nManual folders: 0");
+   RefreshStatusAndFastViews();
+   Shot("diag_no_logs");
+
+   string errFmt = BetaReportBuilder.FormatLogWriteError("IOException", L.En);
+   tgCompactLog.Subtitle = BetaText("Ошибка записи журнала: ", "Log write error: ") + errFmt;
+   tgCompactLog.SubtitleColor = Theme.Amber;
+   lblTargets.Text = cachedTargetsText + "\n" + BetaText("Журнал AGDNS (в памяти): ", "AGDNS log (in memory only): ") + errFmt;
+   ScrollToShow(lblTargets, tgCompactLog);
+   Shot("diag_write_error");
+
+   tgCompactLog.Subtitle = BetaText("Без повторов в течение 30 секунд, до 64 КБ", "Skip repeats for 30 seconds, up to 64 KB");
+   tgCompactLog.SubtitleColor = Theme.Muted;
+   lblTargets.Text = cachedTargetsText + "\n" + BetaText("Изменились файлы: agy.exe, language_server.exe", "Changed files: agy.exe, language_server.exe");
+   ScrollToShow(lblTargets, tgCompactLog);
+   Shot("diag_build_changed");
+
+   // Support states (section 5)
+   OpenOnly(5);
+   ResetStatus();
+   txtReport.Text = "";
+   btnCopyRep.Enabled = false;
+   btnSaveRep.Enabled = false;
+   lblReportStatus.ForeColor = Theme.Muted;
+   lblReportStatus.Text = BetaText("Отчёт ещё не собран.", "Report is not built yet.");
+   ScrollToShow(lblReportStatus, reportFrame);
+   Shot("support_empty");
+
+   lblReportStatus.ForeColor = Theme.Muted;
+   lblReportStatus.Text = BetaText("Собираю отчёт…", "Building report…");
+   ScrollToShow(lblReportStatus, reportFrame);
+   Shot("support_waiting");
+
+   lblReportStatus.ForeColor = Theme.Red;
+   lblReportStatus.Text = BetaText("Не удалось обновить отчёт. Повторите попытку", "Report refresh failed. Try again") + " · IOException";
+   ScrollToShow(lblReportStatus, reportFrame);
+   Shot("support_error");
+
+   txtReport.Text = NormalizeReportText("AGDNS Beta Diagnostic Report (redacted)\nVersion: " + AppInfo.Version + "\nStatus: [Wait] READY_UNPROVEN\nBetaLogWriteError: none");
+   btnCopyRep.Enabled = true;
+   btnSaveRep.Enabled = true;
+   lblReportStatus.ForeColor = Theme.Muted;
+   lblReportStatus.Text = BetaText("Отчёт готов.", "Report ready.");
+   ScrollToShow(lblReportStatus, reportFrame);
+   Shot("support_ready");
+   CaptureCleanDrafts();
+   ResetStatus();
   }
 #endif
  }

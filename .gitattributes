@@ -1,21 +1,113 @@
-* text=auto
+# Match the 1.2.5.1 build inputs on clean checkouts regardless of core.autocrlf.
+# Scripts and catalog data are embedded verbatim. Keep binary assets byte-exact.
 /.gitattributes text eol=lf
+/.github/workflows/build.yml text eol=lf
 /.gitignore text eol=lf
-/LICENSE text eol=lf
-*.md text eol=lf
-*.json text eol=lf
-*.yml text eol=lf
-*.yaml text eol=lf
-*.cs text eol=lf
-*.csproj text eol=lf
-*.py text eol=lf
-# Preserve existing UTF-8 BOMs for Windows PowerShell 5.1.
-*.ps1 text eol=crlf
-*.psm1 text eol=crlf
-*.psd1 text eol=crlf
-*.png binary
-*.ico binary
+/CHANGELOG.md text eol=lf
+/docs/ARCHITECTURE.md text eol=lf
+/docs/BUILD_FOOTPRINT_AUDIT.md text eol=lf
+/docs/BUILD_REGRESSION_REPORT.md text eol=lf
+/docs/COMPATIBILITY-IDENTIFIERS.md text eol=lf
+/docs/EN/README.md text eol=lf
+/docs/INDEX.md text eol=lf
+/docs/NETWORK_COMPATIBILITY_FIELD_TEST.md text eol=lf
+/docs/TESTING.md text eol=lf
+/docs/TEST_STAND.md text eol=lf
+/docs/v1.2.5.1/* text eol=lf
+/docs/v1.2.5/DECISIONS.md text eol=lf
+/global.json text eol=lf
+/src/** text=auto eol=lf
+/tools/** text=auto eol=lf
+/src/**/*.ttf -text
+/src/**/*.png -text
+/src/**/*.ico -text
 
-# Preserve the approved source export byte-for-byte, including embedded resources.
-/src/** -text whitespace=cr-at-eol
-/tools/** -text whitespace=cr-at-eol
+# Preserve existing Windows line endings.
+/PROGRESS.md text eol=crlf
+/README.en.md text eol=crlf
+/README.md text eol=crlf
+/src/OWNERSHIP.md text eol=crlf
+/src/app/AppSettings.cs text eol=crlf
+/src/app/AssistedCoordinator.cs text eol=crlf
+/src/app/AssistedNative.cs text eol=crlf
+/src/app/Benchmark.cs text eol=crlf
+/src/app/ConfigFile.cs text eol=crlf
+/src/app/ConnectionTrust.cs text eol=crlf
+/src/app/Doctor.cs text eol=crlf
+/src/app/EmergencyRestore.ps1 text eol=crlf
+/src/app/Engine.ps1 text eol=crlf
+/src/app/EngineChannel.cs text eol=crlf
+/src/app/Lang.cs text eol=crlf
+/src/app/MainForm.Assisted.cs text eol=crlf
+/src/app/MainForm.Benchmark.cs text eol=crlf
+/src/app/MainForm.Chrome.cs text eol=crlf
+/src/app/MainForm.Diagnostics.cs text eol=crlf
+/src/app/MainForm.Health.cs text eol=crlf
+/src/app/MainForm.Lifetime.cs text eol=crlf
+/src/app/MainForm.Logs.cs text eol=crlf
+/src/app/MainForm.Main.cs text eol=crlf
+/src/app/MainForm.Service.cs text eol=crlf
+/src/app/MainForm.Settings.cs text eol=crlf
+/src/app/MainForm.State.cs text eol=crlf
+/src/app/MainForm.cs text eol=crlf
+/src/app/Messages.cs text eol=crlf
+/src/app/Network.cs text eol=crlf
+/src/app/NetworkLifetime.cs text eol=crlf
+/src/app/NetworkWorker.cs text eol=crlf
+/src/app/OfflineTests.Assisted.cs text eol=crlf
+/src/app/OfflineTests.CloseoutRecovery.cs text eol=crlf
+/src/app/OfflineTests.CloseoutUi.cs text eol=crlf
+/src/app/OfflineTests.CompactDesign.cs text eol=crlf
+/src/app/OfflineTests.Contracts.cs text eol=crlf
+/src/app/OfflineTests.DiagnosticsRecovery.cs text eol=crlf
+/src/app/OfflineTests.Doctor.cs text eol=crlf
+/src/app/OfflineTests.Foundation.cs text eol=crlf
+/src/app/OfflineTests.Release.cs text eol=crlf
+/src/app/OfflineTests.S11.cs text eol=crlf
+/src/app/OfflineTests.UiV4.cs text eol=crlf
+/src/app/OfflineTests.WireBounds.cs text eol=crlf
+/src/app/OfflineTests.cs text eol=crlf
+/src/app/PerfLog.cs text eol=crlf
+/src/app/PolicyContracts.cs text eol=crlf
+/src/app/Program.cs text eol=crlf
+/src/app/Recovery.cs text eol=crlf
+/src/app/ReportPreviewForm.cs text eol=crlf
+/src/app/SupportReport.cs text eol=crlf
+/src/app/UiKit.Benchmark.cs text eol=crlf
+/src/app/UiKit.ServicePicker.cs text eol=crlf
+/src/app/UiKit.Telemetry.cs text eol=crlf
+/src/app/UiSurfaceCheck.cs text eol=crlf
+/src/tests/Engine.S01.Tests.ps1 text eol=crlf
+/src/tests/Engine.S02.Tests.ps1 text eol=crlf
+/src/tests/Journal.Compat.Tests.ps1 text eol=crlf
+/src/tests/Ownership.Doc.Tests.ps1 text eol=crlf
+/src/tests/Tooling.Tests.ps1 text eol=crlf
+/src/tests/Ui/BrowserList.Tests.cs text eol=crlf
+/src/tests/Ui/MainForm.Browser.Tests.cs text eol=crlf
+/src/tests/Ui/MainForm.Seams.Tests.cs text eol=crlf
+/src/tests/Ui/MainForm.Service.Seams.Tests.cs text eol=crlf
+/src/tests/Ui/UiSeamNames.Tests.cs text eol=crlf
+/src/tests/fixtures/release-1.1.0/Engine.ps1 text eol=crlf
+/src/tests/run_engine_ps_tests.ps1 text eol=crlf
+/src/tests/run_offline_e2e_tests.ps1 text eol=crlf
+/src/tests/t11_google_lang.ps1 text eol=crlf
+/src/tests/t13_ui_v4.ps1 text eol=crlf
+/src/tests/t1_feature_coverage.ps1 text eol=crlf
+/src/tests/t5_release_1_3.ps1 text eol=crlf
+/src/tests/t6_release_1_4.ps1 text eol=crlf
+/src/tests/t8_release_1_6.ps1 text eol=crlf
+/src/tests/t9_gemini.ps1 text eol=crlf
+/src/tools/SafeGateEnvironment.ps1 text eol=crlf
+/src/tools/package-release.ps1 text eol=crlf
+/src/tools/verify.ps1 text eol=crlf
+
+# Legacy files with mixed endings. Preserve raw bytes until a deliberate conversion.
+/src/app/Engine.Tests.ps1 -text !eol whitespace=cr-at-eol
+/src/app/OfflineTests.Address.cs -text !eol whitespace=cr-at-eol
+/src/app/OfflineTests.Stage01Ui.cs -text !eol whitespace=cr-at-eol
+/src/app/Package.ps1 -text !eol whitespace=cr-at-eol
+/src/tests/Ui/Benchmark.Seams.Tests.cs -text !eol whitespace=cr-at-eol
+/src/tests/Ui/MainForm.Assisted.Seams.Tests.cs -text !eol whitespace=cr-at-eol
+/src/tests/Ui/MainForm.Diagnostics.Seams.Tests.cs -text !eol whitespace=cr-at-eol
+/src/tests/Ui/MainForm.Preview.Tests.cs -text !eol whitespace=cr-at-eol
+/tools/Write-SourceManifest.ps1 -text !eol whitespace=cr-at-eol

@@ -102,8 +102,12 @@ namespace AGDNS {
   void BuildProfiles(){
    profiles.Clear();
    bool hideExperimental=settings!=null&&settings.BetaFeaturesEnabled&&settings.BetaHideExperimentalProfiles;
+   string selectedProfileId=settings==null?null:(ProfileCatalog.BuiltIn.Find(settings.Profile)?.Id??settings.Profile);
+   bool keepActiveBridge=!string.IsNullOrWhiteSpace(activeTemplate)&&(isActive||needsRestore);
    foreach(var p in ProfileCatalog.BuiltIn.Profiles){
-    if(hideExperimental&&p.Experimental&&!string.Equals(p.Id,settings.Profile,StringComparison.OrdinalIgnoreCase))continue;
+    if(hideExperimental&&p.Experimental&&
+       !string.Equals(p.Id,selectedProfileId,StringComparison.OrdinalIgnoreCase)&&
+       !(keepActiveBridge&&DohTemplatePolicy.AreEqual(p.Template,activeTemplate)))continue;
     profiles.Add(new ProfileItem{Name=p.Id,Label=p.Label+(p.Experimental?L.T("  ·  эксп."):p.Reserve?L.T("  ·  резерв"):""),Slot=p.Slot,Servers=p.Servers,Template=p.Template,Experimental=p.Experimental,Reserve=p.Reserve});
    }
    List<CustomProfileEntry> customs=null;
@@ -220,8 +224,8 @@ namespace AGDNS {
    scopeSel.SelectionChanged+=(_,__)=>OnScopeSelected();
    langSel.SelectedIndexChanged+=(_,__)=>OnLanguageSelected();
    tgBetaFeatures.CheckedChanged+=(_,__)=>OnBetaFeatureToggled();
-   tgBetaAutoReserve.CheckedChanged+=(_,__)=>{if(betaTogglesUpdating)return;settings.BetaAutoReserve=tgBetaAutoReserve.Checked;SaveSettings();};
-   tgBetaHideExperimental.CheckedChanged+=(_,__)=>{if(betaTogglesUpdating)return;settings.BetaHideExperimentalProfiles=tgBetaHideExperimental.Checked;SaveSettings();RebuildProfilesPreservingSelection();};
+   tgBetaAutoReserve.CheckedChanged+=(_,__)=>HandleQuickBetaToggle(tgBetaAutoReserve,v=>settings.BetaAutoReserve=v);
+   tgBetaHideExperimental.CheckedChanged+=(_,__)=>HandleQuickBetaToggle(tgBetaHideExperimental,v=>settings.BetaHideExperimentalProfiles=v,affectsProfiles:true);
    WireBetaQuickToggleEvents();
    benchTimer.Tick+=(_,__)=>UpdateBenchStatus();
    bench.RowClicked+=r=>InspectBenchRow(r);   // inspecting a benchmark row never mutates settings or active DNS

@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -30,13 +29,6 @@ namespace AGDNS {
      return false;
     }
     return benchedUntilUtc.HasValue;
-   }
-  }
-
-  public TimeSpan RemainingBench(DateTime nowUtc) {
-   lock (gate) {
-    if (!benchedUntilUtc.HasValue || nowUtc >= benchedUntilUtc.Value) return TimeSpan.Zero;
-    return benchedUntilUtc.Value - nowUtc;
    }
   }
 
@@ -504,39 +496,55 @@ namespace AGDNS {
    return m;
   }
 
-  public static bool TryParseHostPort(string raw, out string host, out int port) {
-   host = null; port = 443;
+  public static bool TryParseHostPort(string raw, out string host, out int port) =>
+   TryParseHostPort(raw, out host, out port, out _);
+
+  public static bool TryParseHostPort(string raw, out string host, out int port, out string error) {
+   host = null; port = 443; error = null;
    string target = (raw ?? "").Trim();
-   if (target.Length == 0) return false;
+   if (target.Length == 0) { error = "EMPTY"; return false; }
+   bool ValidHostName(string candidate) {
+    string clean = (candidate ?? "").Trim().TrimEnd('.');
+    if (clean.Length == 0) return false;
+    if (IPAddress.TryParse(clean, out var ip)) return ip.AddressFamily == AddressFamily.InterNetwork || ip.AddressFamily == AddressFamily.InterNetworkV6;
+    return IsValidHost(clean.ToLowerInvariant());
+   }
    if (target.StartsWith("[")) {
     int close = target.IndexOf(']');
-    if (close <= 1) return false;
+    if (close <= 1) { error = "BAD_IPV6"; return false; }
+    string inside = target.Substring(1, close - 1).Trim();
+    if (!IPAddress.TryParse(inside, out var v6) || v6.AddressFamily != AddressFamily.InterNetworkV6) { error = "BAD_IPV6"; return false; }
     string tail = target.Substring(close + 1);
     if (tail.Length > 0) {
-     if (!tail.StartsWith(":") || !int.TryParse(tail.Substring(1), NumberStyles.None, CultureInfo.InvariantCulture, out int p) || p < 1 || p > 65535)
-      return false;
+     if (!tail.StartsWith(":") || !int.TryParse(tail.Substring(1), NumberStyles.None, CultureInfo.InvariantCulture, out int p) || p < 1 || p > 65535) {
+      error = tail.StartsWith(":") ? "BAD_PORT" : "BAD_HOST"; return false;
+     }
      port = p;
     }
-    host = target.Substring(1, close - 1).Trim();
-    return host.Length > 0;
+    host = inside;
+    return true;
    }
    int firstColon = target.IndexOf(':');
    int lastColon = target.LastIndexOf(':');
    if (firstColon >= 0 && firstColon != lastColon) {
-    if (!IPAddress.TryParse(target, out _)) return false;
+    if (!IPAddress.TryParse(target, out var bareV6) || bareV6.AddressFamily != AddressFamily.InterNetworkV6) { error = "BAD_HOST"; return false; }
     host = target;
     port = 443;
     return true;
    }
    if (lastColon > 0) {
-    if (!int.TryParse(target.Substring(lastColon + 1), NumberStyles.None, CultureInfo.InvariantCulture, out int p) || p < 1 || p > 65535)
-     return false;
-    host = target.Substring(0, lastColon).Trim();
+    if (!int.TryParse(target.Substring(lastColon + 1), NumberStyles.None, CultureInfo.InvariantCulture, out int p) || p < 1 || p > 65535) {
+     error = "BAD_PORT"; return false;
+    }
+    string h = target.Substring(0, lastColon).Trim();
+    if (!ValidHostName(h)) { error = "BAD_HOST"; return false; }
+    host = h;
     port = p;
-    return host.Length > 0;
+    return true;
    }
-   if (firstColon == 0) return false;
+   if (firstColon == 0 || !ValidHostName(target)) { error = "BAD_HOST"; return false; }
    host = target;
+   port = 443;
    return true;
   }
 
@@ -550,7 +558,9 @@ namespace AGDNS {
     if (close <= 1) { error = "BAD_IPV6:" + token; return false; }
     string tail = target.Substring(close + 1);
     if (tail.StartsWith(":")) {
-     if (!int.TryParse(tail.Substring(1), NumberStyles.None, CultureInfo.InvariantCulture, out int p) || p < 1 || p > 65535) { error = "BAD_PORT:" + token; return false; }
+     string ps = tail.Substring(1);
+     if (ps.Length > 1 && ps[0] == '0') { error = "BAD_PORT:" + token; return false; }
+     if (!int.TryParse(ps, NumberStyles.None, CultureInfo.InvariantCulture, out int p) || p < 1 || p > 65535) { error = "BAD_PORT:" + token; return false; }
      port = p;
     } else if (tail.Length > 0) { error = "BAD_IPV6_TAIL:" + token; return false; }
     target = target.Substring(1, close - 1);
@@ -558,6 +568,7 @@ namespace AGDNS {
     int lastColon = target.LastIndexOf(':');
     if (lastColon > 0 && target.IndexOf(':') == lastColon) {
      string ps = target.Substring(lastColon + 1);
+     if (ps.Length > 1 && ps[0] == '0') { error = "BAD_PORT:" + token; return false; }
      if (!int.TryParse(ps, NumberStyles.None, CultureInfo.InvariantCulture, out int p) || p < 1 || p > 65535) { error = "BAD_PORT:" + token; return false; }
      port = p;
      target = target.Substring(0, lastColon);
@@ -577,7 +588,7 @@ namespace AGDNS {
    }
    if (IPAddress.TryParse(target, out var ip)) {
     ip = BetaDnsWire.NormalizeIp(ip);
-    if (IPAddress.IsLoopback(ip)) { error = "LOOPBACK_FORBIDDEN:" + token; return false; }
+    if (IPAddress.IsLoopback(ip) || ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any)) { error = "LOOPBACK_FORBIDDEN:" + token; return false; }
     int bits = ip.AddressFamily == AddressFamily.InterNetwork ? 32 : 128;
     rule = new Rule { Network = ip, PrefixLen = bits, Port = port, Canonical = ip + (port.HasValue ? ":" + port : "") };
     return true;
@@ -586,7 +597,9 @@ namespace AGDNS {
    string dom = target.ToLowerInvariant();
    if (dom.StartsWith("*.")) { suffix = true; dom = dom.Substring(2); }
    else if (dom.StartsWith(".")) { suffix = true; dom = dom.Substring(1); }
+   if (dom.EndsWith("..", StringComparison.Ordinal)) { error = "BAD_DOMAIN:" + token; return false; }
    dom = dom.TrimEnd('.');
+   if (string.Equals(dom, "localhost", StringComparison.OrdinalIgnoreCase) || dom.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase)) { error = "LOOPBACK_FORBIDDEN:" + token; return false; }
    if (!IsValidHost(dom)) { error = "BAD_DOMAIN:" + token; return false; }
    rule = new Rule { Domain = dom, IsSuffix = suffix, Port = port, Canonical = (suffix ? "." : "") + dom + (port.HasValue ? ":" + port : "") };
    return true;
@@ -617,14 +630,16 @@ namespace AGDNS {
    string clean = hostOrIp.Trim().Trim('[', ']').TrimEnd('.').ToLowerInvariant();
    if (IPAddress.TryParse(clean, out var ip)) {
     ip = BetaDnsWire.NormalizeIp(ip);
-    if (IPAddress.IsLoopback(ip)) return false; // never bypass loopback blindly
+    if (IPAddress.IsLoopback(ip) || ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any)) return false; // never bypass loopback/unspecified blindly
     if (IsPrivateRfc1918OrLinkLocal(ip)) return true;
-    foreach (var r in rules) {
+    if (string.Equals(clean, "localhost", StringComparison.OrdinalIgnoreCase) || clean.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase)) return false;
+   foreach (var r in rules) {
      if (r.Network == null || (r.Port.HasValue && r.Port.Value != port)) continue;
      if (CidrContains(r.Network, r.PrefixLen, ip)) return true;
     }
     return false;
    }
+   if (string.Equals(clean, "localhost", StringComparison.OrdinalIgnoreCase) || clean.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase)) return false;
    foreach (var r in rules) {
     if (r.Domain == null || (r.Port.HasValue && r.Port.Value != port)) continue;
     if (r.IsSuffix) {

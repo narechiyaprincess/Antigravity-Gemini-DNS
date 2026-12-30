@@ -25,18 +25,18 @@ namespace AGDNS {
   // provider catalog (versioned data)
   static void RunCatalogTests() {
    var cat=ProfileCatalog.BuiltIn;
-   Check(cat.Schema==1&&!string.IsNullOrWhiteSpace(cat.Version)&&cat.Profiles.Length==11&&cat.Profiles.Count(p=>!p.Reserve)==5&&cat.Profiles.Count(p=>p.Reserve)==6,"catalog: embedded profiles.json loads with a version and 11 clean profiles (5 primary + 6 reserve)");
+   Check(cat.Schema==1&&!string.IsNullOrWhiteSpace(cat.Version)&&cat.Profiles.Length==12&&cat.Profiles.Count(p=>!p.Reserve)==5&&cat.Profiles.Count(p=>p.Reserve)==7,"catalog: embedded profiles.json loads with a version and 12 clean profiles (5 primary + 7 reserve)");
    Check(new[]{"free.pereval.top","dns.bezmezhau.com","sync.bezmezhau.com"}.All(id=>cat.Find(id)!=null&&!cat.Find(id).Reserve&&!cat.Find(id).Experimental),"catalog: 3 fast Tier A Smart DNS endpoints are present in primary pool");
    Check(new[]{"luma.dagami.ru","dns.magicdns.ru"}.All(id=>cat.Find(id)!=null&&!cat.Find(id).Reserve&&cat.Find(id).Experimental),"catalog: selected stable Tier B endpoints (luma.dagami.ru, dns.magicdns.ru) are present in primary pool as experimental");
-   Check(new[]{"dns.zapret.moe","dns.malw.link","pereval.portbuddy.tech","dns.dagami.ru","api.magicinfo.art-rpc","dns.magicdns.ru-8443"}.All(id=>cat.Find(id)!=null&&cat.Find(id).Reserve),"catalog: all 6 distinct reserve Smart DNS endpoints are present in reserve pool");
-   Check(new[]{"xbox-dns.ru","dns.comss.one","comss","P2","P3","dns.dns-ai.ru","dns-ai","P5","cf.dns-ai.ru","dns-ai-cf","P14","dns.wlrus.cfd","wlrus","P12","d.webshiftvpn.ru","webshift","P17","doh.dagami.ru","dagami-doh","P20","doh.dagami.ru-2053","dagami-2053","P15","5u35p8m9i7.cloudflare-gateway.com","malw-cf","P30","ad.dagami.ru","P18","api.magicinfo.art","P26","api.magicinfo.art-8443","P28","geohide.ru","eu.geohide.ru","dns.geohide.ru","us.geohide.ru","dns.commonnet.work","dns.astracat.ru","dns.astracat.network"}.All(n=>cat.Find(n)==null&&cat.FindRetired(n)!=null)&&!Program.KnownProfiles.ContainsKey("xbox-dns.ru")&&!Program.KnownProfiles.ContainsKey("dns.comss.one")&&!Program.KnownProfiles.ContainsKey("dns.dns-ai.ru")&&!Program.KnownProfiles.ContainsKey("cf.dns-ai.ru")&&!Program.KnownProfiles.ContainsKey("P5")&&!Program.KnownProfiles.ContainsKey("P14")&&!Program.KnownProfiles.ContainsKey("P15")&&!Program.KnownProfiles.ContainsKey("P17")&&!Program.KnownProfiles.ContainsKey("P20")&&!Program.KnownProfiles.ContainsKey("P30"),"catalog: retired/excluded/quarantined profiles (including DNS-AI P5/P14, CF Gateway P30, duplicate mirrors P18/P26/P28, WLRus P12, blocked WebShift P17, timed-out doh.dagami.ru P20/P15, and Tier C quarantine) resolve only in retired list, never in active built-ins");
+   Check(new[]{"dns.zapret.moe","dns.malw.link","pereval.portbuddy.tech","dns.dagami.ru","api.magicinfo.art-rpc","dns.magicdns.ru-8443","ru.magicdns.ru"}.All(id=>cat.Find(id)!=null&&cat.Find(id).Reserve),"catalog: all 7 distinct reserve Smart DNS endpoints are present in reserve pool");
+   Check(new[]{"xbox-dns.ru","dns.comss.one","comss","P2","P3","dns.wlrus.cfd","wlrus","P12","d.webshiftvpn.ru","webshift","P17","doh.dagami.ru","dagami-doh","P20","doh.dagami.ru-2053","dagami-2053","P15","5u35p8m9i7.cloudflare-gateway.com","malw-cf","P30","ad.dagami.ru","P18","api.magicinfo.art","P26","api.magicinfo.art-8443","P28","geohide.ru","eu.geohide.ru","dns.geohide.ru","us.geohide.ru","dns.commonnet.work","dns.astracat.ru","dns.astracat.network"}.All(n=>cat.Find(n)==null&&cat.FindRetired(n)!=null)&&new[]{"P5","P14"}.All(n=>cat.Find(n)==null&&cat.FindRetired(n)==null)&&!Program.KnownProfiles.ContainsKey("xbox-dns.ru")&&!Program.KnownProfiles.ContainsKey("dns.comss.one")&&!Program.KnownProfiles.ContainsKey("P5")&&!Program.KnownProfiles.ContainsKey("P14")&&!Program.KnownProfiles.ContainsKey("P15")&&!Program.KnownProfiles.ContainsKey("P17")&&!Program.KnownProfiles.ContainsKey("P20")&&!Program.KnownProfiles.ContainsKey("P30"),"catalog: retired/quarantined profiles resolve only in retired list while purged P5/P14 are completely absent");
    Check(cat.Default=="free.pereval.top"&&cat.Profiles.Where(p=>!p.Experimental).Select(p=>p.Id).SequenceEqual(new[]{"free.pereval.top","dns.bezmezhau.com","sync.bezmezhau.com","dns.malw.link","pereval.portbuddy.tech"}),"catalog: only Tier A endpoints are non-experimental while Tier B limited-reserve nodes remain experimental");
    Check(cat.Profiles.All(p=>Uri.TryCreate(p.Template,UriKind.Absolute,out var u)&&u.Scheme==Uri.UriSchemeHttps&&(u.AbsolutePath=="/dns-query"||u.AbsolutePath=="/rpc")&&u.Query.Length==0&&u.UserInfo.Length==0)&&cat.Profiles.Select(p=>p.Slot).Distinct().Count()==cat.Profiles.Length,"catalog: every DoH template is a plain https URL on /dns-query or /rpc and every slot is unique");
    Check(cat.Find("dns.bezmezhau.ru")==null&&cat.Pending.Any(p=>p.Id=="dns.bezmezhau.ru")&&cat.Pending.Any(p=>p.Id=="frd4wvnobp.cloudflare-gateway.com")&&cat.Pending.Any(p=>p.Id=="w.quic.best"),"catalog: legacy dns.bezmezhau.ru, direct-Google C07, and rejected w.quic.best stay in pending, never admitted");
    string liveJson=System.Text.Encoding.UTF8.GetString(ScriptStore.Embedded("profiles.json"));
    Reject(()=>{var j=System.Text.Json.Nodes.JsonNode.Parse(liveJson);j["retired"].AsArray().First(x=>(string)x["id"]=="xbox-dns.ru")["slot"]="P6";ProfileCatalog.Parse(j.ToJsonString());},"catalog: a retired slot that collides with a live profile is refused");
    Reject(()=>{var j=System.Text.Json.Nodes.JsonNode.Parse(liveJson);j["retired"].AsArray().First(x=>(string)x["id"]=="dns.comss.one")["aliases"]=new System.Text.Json.Nodes.JsonArray("zapret");ProfileCatalog.Parse(j.ToJsonString());},"catalog: a retired alias that collides with a live alias is refused");
-   foreach(var (saved,custom,expected,label) in new[]{("xbox-dns.ru","","free.pereval.top","retired id"),("dns.comss.one","","free.pereval.top","retired comss id"),("dns.dns-ai.ru","","free.pereval.top","retired dns-ai id"),("cf.dns-ai.ru","","free.pereval.top","retired dns-ai-cf id"),("P5","","free.pereval.top","retired dns-ai slot"),("P14","","free.pereval.top","retired dns-ai-cf slot"),("P3","","free.pereval.top","retired slot"),("comss","","free.pereval.top","retired alias"),("doh.dagami.ru","","free.pereval.top","retired doh.dagami.ru id"),("pereval-legacy","","pereval-legacy","live reserve alias"),("dns.bezmezhau.com","","dns.bezmezhau.com","live id"),("P6","","P6","live slot"),("","","free.pereval.top","empty name"),(AppSettings.CustomProfileId,"https://xbox-dns.ru/dns-query",AppSettings.CustomProfileId,"own profile on a retired host")}) {
+   foreach(var (saved,custom,expected,label) in new[]{("xbox-dns.ru","","free.pereval.top","retired id"),("dns.comss.one","","free.pereval.top","retired comss id"),("removed.legacy.invalid","","free.pereval.top","removed legacy id"),("P5","","free.pereval.top","purged slot P5"),("P14","","free.pereval.top","purged slot P14"),("P3","","free.pereval.top","retired slot"),("comss","","free.pereval.top","retired alias"),("doh.dagami.ru","","free.pereval.top","retired doh.dagami.ru id"),("pereval-legacy","","pereval-legacy","live reserve alias"),("ru.magicdns.ru","","ru.magicdns.ru","live ru reserve id"),("dns.bezmezhau.com","","dns.bezmezhau.com","live id"),("P6","","P6","live slot"),("","","free.pereval.top","empty name"),(AppSettings.CustomProfileId,"https://xbox-dns.ru/dns-query",AppSettings.CustomProfileId,"own profile on a retired host")}) {
     var st=new AppSettings{NoSave=true,ProfileIdentityVersion=1,Profile=saved,CustomName=custom.Length>0?"mine":"",CustomTemplate=custom};st.NormalizeProfileIdentity();
     Check(st.Profile==expected&&st.CustomTemplate==custom,"settings migration: "+label+" '"+saved+"' -> "+expected+", own profile fields untouched");
    }
@@ -1825,6 +1825,46 @@ namespace AGDNS {
    Reject(()=>Program.ParseNetworkArgs(new[]{"--network","--profile"}),"missing value for --profile");
    Reject(()=>Program.ParseNetworkArgs(new[]{"--network","--profile","NonexistentProfile"}),"unknown profile name");
 
+   // H09: --version and --codes-list are exclusive informational actions in both argument orders, optional --en preserved.
+   foreach (string info in new[] { "--version", "--codes-list" }) {
+    Program.ValidateCliArgs(new[] { info });
+    Program.ValidateCliArgs(new[] { info, "--en" });
+    Program.ValidateCliArgs(new[] { "--en", info });
+    Check(true, "H09: " + info + " standalone and with optional --en accepted");
+    foreach (string other in new[] { "--enable", "--restore", "--status", "--diagnose", "--export-report", "--network", "--doctor", "--browser-detect", "--preflight", "--google" }) {
+     Reject(()=>Program.ValidateCliArgs(new[] { info, other }), "H09: " + info + " + " + other + " rejected");
+     Reject(()=>Program.ValidateCliArgs(new[] { other, info }), "H09: " + other + " + " + info + " rejected");
+    }
+   }
+   Reject(()=>Program.ValidateCliArgs(new[]{"--version","--codes-list"}),"H09: --version + --codes-list rejected");
+   Reject(()=>Program.ValidateCliArgs(new[]{"--codes-list","--version"}),"H09: --codes-list + --version rejected");
+   Reject(()=>Program.ValidateCliArgs(new[]{"--VERSION","--ENABLE"}),"H09: mixed-case informational mix rejected");
+   Program.ValidateCliArgs(new[]{"--VERSION","--EN"});
+   Program.ValidateCliArgs(new[]{"--EN","--CODES-LIST"});
+   // H09: newly covered primaryActions mutual exclusivity (both orders + mixed case) and valid modifier combinations.
+   Reject(()=>Program.ValidateCliArgs(new[]{"--profiles-list","--enable"}),"H09: --profiles-list + --enable rejected");
+   Reject(()=>Program.ValidateCliArgs(new[]{"--enable","--profiles-list"}),"H09: --enable + --profiles-list rejected");
+   Reject(()=>Program.ValidateCliArgs(new[]{"--verify-scripts","--restore"}),"H09: --verify-scripts + --restore rejected");
+   Reject(()=>Program.ValidateCliArgs(new[]{"--restore","--verify-scripts"}),"H09: --restore + --verify-scripts rejected");
+   Reject(()=>Program.ValidateCliArgs(new[]{"--profiles-list","--verify-scripts"}),"H09: --profiles-list + --verify-scripts rejected");
+   Reject(()=>Program.ValidateCliArgs(new[]{"--verify-scripts","--profiles-list"}),"H09: --verify-scripts + --profiles-list rejected");
+   Reject(()=>Program.ValidateCliArgs(new[]{"--config-export","a.json","--enable"}),"H09: --config-export + --enable rejected");
+   Reject(()=>Program.ValidateCliArgs(new[]{"--enable","--config-export","a.json"}),"H09: --enable + --config-export rejected");
+   Reject(()=>Program.ValidateCliArgs(new[]{"--version","--profiles-list"}),"H09: --version + --profiles-list rejected");
+   Reject(()=>Program.ValidateCliArgs(new[]{"--profiles-list","--version"}),"H09: --profiles-list + --version rejected");
+   Reject(()=>Program.ValidateCliArgs(new[]{"--system-dns","example.com","A","--enable"}),"H09: --system-dns + --enable rejected");
+   Reject(()=>Program.ValidateCliArgs(new[]{"--enable","--system-dns","example.com","A"}),"H09: --enable + --system-dns rejected");
+   Reject(()=>Program.ValidateCliArgs(new[]{"--PROFILES-LIST","--ENABLE"}),"H09: mixed-case primaryActions mix rejected");
+   Reject(()=>Program.ValidateCliArgs(new[]{"--VERIFY-SCRIPTS","--RESTORE"}),"H09: mixed-case verify/restore mix rejected");
+   Program.ValidateCliArgs(new[]{"--profiles-list","--en"});
+   Program.ValidateCliArgs(new[]{"--profiles-list","--google"});
+   Program.ValidateCliArgs(new[]{"--gemini","--profiles-list"});
+   Program.ValidateCliArgs(new[]{"--route-context","--servers","1.1.1.1"});
+   Program.ValidateCliArgs(new[]{"--integration","--not-after-ms","1"});
+   Program.ValidateCliArgs(new[]{"--update-recover","r.json","--update-ready-ack","a","--update-op-id","b"});
+   Program.ValidateCliArgs(new[]{"--verify-scripts"});
+   Check(true,"H09: valid primaryAction + modifier combinations accepted");
+
    // Process Execution Timeout and Cancellation
    {
     var sw=Stopwatch.StartNew();
@@ -1914,7 +1954,7 @@ namespace AGDNS {
    RunAddressContracts();RunWireBoundsContracts();RunSignedCatalogContracts();RunAssistedContracts();RunScenarioContracts();RunReliabilityTests();RunCatalogTests();RunCatalogEvidenceCore();System.Threading.Tasks.Task.Run(RunBenchmarkCoverageCore).GetAwaiter().GetResult();RunContractTests();RunScriptStoreTests();RunInstallTests();RunBenchmarkTests();RunBenchmarkBudgetTests();RunBestChoiceTests();RunSwitchTests();RunConnectTests();RunResilientBootstrapTests();RunSavedAddressTests();RunRecoveryTests();RunReviewTests();RunHealthTests();RunLightHealthTests();RunReportTests();RunMessageTests();RunTextFitTests();RunGeminiTests();RunUxTests();RunFinalUiTests();RunScopeLangTests();RunBrowserTests();RunUiV3Tests();RunUiV4Tests();RunPortTests();RunDoctorTests();RunAutonomyTests();RunReleaseTests();RunConflictResolutionTests();RunPatcherTests();RunEngineChannelTests();
 
    RunCloseoutUiTests();
-   RunStage01TrustTests();RunStage01SystemTests();RunStage01BenchmarkTests();RunStage01UiTests();RunStage06Tests();RunStage07Tests();RunElevatedStartupTests();RunConsolidation122Tests();RunBrowserInjectTests();RunBeta242Tests();
+   RunStage01TrustTests();RunStage01SystemTests();RunStage01BenchmarkTests();RunStage01UiTests();RunStage06Tests();RunStage07Tests();RunElevatedStartupTests();RunLifetimeTests();RunConsolidation122Tests();RunBrowserInjectTests();RunBeta242Tests();
    Console.WriteLine("OFFLINE_WIRE_PASS "+passed);return 0;
   }catch(Exception e){Console.WriteLine(e.ToString());return 1;}}
   public static int RunConflictResolutionOnly() {

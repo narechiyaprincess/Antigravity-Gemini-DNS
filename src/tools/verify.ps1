@@ -117,7 +117,7 @@ try{
  $r4=RunP $standExe '--self-test' (Join-Path $log 'empty_selftest_stand.txt') 600
  $standOut=(Get-Content -LiteralPath (Join-Path $log 'empty_selftest_stand.txt') -Raw)
  $sm=[regex]::Match($standOut,'OFFLINE_WIRE_PASS (\d+)')
- if($r4 -ne 0 -or -not $sm.Success -or [int]$sm.Groups[1].Value -lt 2938){$emptyBad++}
+ if($r4 -ne 0 -or -not $sm.Success -or [int]$sm.Groups[1].Value -lt 3800){$emptyBad++}
  else{$env:AGDNS_SELFTEST_LOG=(Join-Path $log 'empty_selftest_stand.txt')}
  "EMPTYDIR version=$ver (csproj $csv) refusal=$r2 stand=$r4 checks=$(if($sm.Success){$sm.Groups[1].Value}else{'none'}) failures=$emptyBad"
 }finally{

@@ -1101,8 +1101,16 @@ function Remove-StaleAgdnsRules($StaleRules,$State=$null) {
   # Cleanup is journal-authoritative everywhere: comment/display markers alone never delete.
   # Absent journals have no fingerprint authority (retained); Restored journals confirm by full fingerprint.
   if(!(Test-JournalConfirmedAgdnsRule $r $State)){continue}
-  Remove-DnsClientNrptRule -Name $r.Name -Force -ErrorAction Stop | Out-Null
-  $removed+=[string]$r.Name
+  $ruleName=[string]$r.Name
+  if([string]::IsNullOrWhiteSpace($ruleName)){continue}
+  # Revalidate the live rule immediately before deleting it: a vanished, edited, ambiguous or
+  # differently-owned rule is retained, and repeating the same stale list is a safe no-op.
+  $live=@()
+  try{$live=@(Get-Rules | Where-Object {$_.Name -eq $ruleName})}catch{$live=@()}
+  if($live.Count -ne 1){continue}
+  if(!(Test-JournalConfirmedAgdnsRule $live[0] $State)){continue}
+  Remove-DnsClientNrptRule -Name $ruleName -Force -ErrorAction Stop | Out-Null
+  $removed+=$ruleName
  }
  if($removed.Count -gt 0){[void](Clear-DnsResolverCache)}
  return @($removed)

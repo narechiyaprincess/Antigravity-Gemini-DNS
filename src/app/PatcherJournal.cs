@@ -583,9 +583,10 @@ namespace AGDNS {
    }
   }
 
-  internal static byte[] ReadAllBytesSafe(string fullPath, out string sha256) {
+  internal static byte[] ReadAllBytesSafe(string fullPath, out string sha256, long maxBytes = 512L * 1024 * 1024) {
    string canonical = Path.GetFullPath(fullPath);
    VerifyNoReparseInPath(canonical, allowMissingTail: false);
+   long limit = (maxBytes > 0 && maxBytes <= 512L * 1024 * 1024) ? maxBytes : 512L * 1024 * 1024;
 
    var h = CreateFileW(canonical, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
    if (h.IsInvalid) {
@@ -611,17 +612,25 @@ namespace AGDNS {
    using (h) {
     AssertHandleNotReparse(h, canonical, expectDirectory: false);
     using var fs = new FileStream(h, FileAccess.Read, 65536, isAsync: false);
-    if (fs.Length > 512L * 1024 * 1024) {
-     throw new PatcherException(PatcherCodes.ReadFailed, "Target file exceeds 512 MiB safety limit: " + canonical);
+    if (fs.Length > limit) {
+     throw new PatcherException(PatcherCodes.ReadFailed, $"Target file exceeds {limit / (1024L * 1024L)} MiB safety limit: " + canonical);
     }
-    byte[] data = new byte[fs.Length];
+    byte[] data;
+    try {
+     data = new byte[fs.Length];
+    } catch (OutOfMemoryException ex) {
+     throw new PatcherException(PatcherCodes.ReadFailed, "Not enough memory to read file: " + canonical, ex);
+    }
     int offset = 0;
     while (offset < data.Length) {
      int read = fs.Read(data, offset, data.Length - offset);
      if (read <= 0) break;
      offset += read;
     }
-    if (offset != data.Length) Array.Resize(ref data, offset);
+    if (offset != data.Length) {
+     try { Array.Resize(ref data, offset); }
+     catch (OutOfMemoryException ex) { throw new PatcherException(PatcherCodes.ReadFailed, "Not enough memory to read file: " + canonical, ex); }
+    }
     sha256 = Sha256Hex(data);
     return data;
    }
@@ -859,6 +868,8 @@ namespace AGDNS {
    } catch { }
 
    // Best-effort sweep of stale orphaned temp files (>10 min old) from interrupted prior writes.
+   // *.agdns.prev files are intentionally NOT auto-swept because they may hold the sole copy of a
+   // displaced file for manual recovery after a post-replace mismatch or readback failure (F03).
    try {
     string prefix = "." + Path.GetFileName(canonical) + ".";
     DateTime cutoff = DateTime.UtcNow.AddMinutes(-10);
@@ -908,7 +919,7 @@ namespace AGDNS {
     bool replaceCompleted = false;
     string ReadPostReplaceSha(string path, out Exception lastError) {
      lastError = null;
-     for (int rb = 0; rb < 3; rb++) {
+     for (int rb = 0; rb < 4; rb++) {
       try {
 #if TESTS
        Exception injected = readbackFaultTestHook?.Invoke(path, rb);
@@ -923,8 +934,9 @@ namespace AGDNS {
        if (rex is PatcherException pe && pe.Code == PatcherCodes.SymlinkOrReparseRejected) {
         retryable = false;
        }
-       if (rb < 2 && retryable) {
-        System.Threading.Thread.Sleep(35 * (rb + 1));
+       if (rb < 3 && retryable) {
+        int delayMs = rb switch { 0 => 100, 1 => 250, _ => 500 };
+        System.Threading.Thread.Sleep(delayMs);
         continue;
        }
        break;
@@ -957,7 +969,12 @@ namespace AGDNS {
          File.SetAttributes(canonical, attrs & ~FileAttributes.ReadOnly);
         }
         if (retainPreviousOnMismatch) {
-         prevBackupPath = Path.Combine(dir, "." + Path.GetFileName(canonical) + "." + Guid.NewGuid().ToString("N") + ".agdns.prev");
+         string candidatePrev = Path.Combine(dir, "." + Path.GetFileName(canonical) + "." + Guid.NewGuid().ToString("N") + ".agdns.prev");
+         if (File.Exists(candidatePrev)) {
+          throw new PatcherException(PatcherCodes.ReadFailed, "Displaced backup path collision: " + candidatePrev);
+         }
+         VerifyNoReparseInPath(candidatePrev, allowMissingTail: true);
+         prevBackupPath = candidatePrev;
          keepPrevBackup = true;
         }
         File.Replace(tempPath, canonical, prevBackupPath, ignoreMetadataErrors: true);
@@ -1001,6 +1018,8 @@ namespace AGDNS {
         throw new PatcherException(PatcherCodes.TargetInUse, "Target file became locked before atomic replace: " + canonical, ex);
        }
        System.Threading.Thread.Sleep(40);
+      } catch (Exception ex) when (replaceCompleted || (prevBackupPath != null && File.Exists(prevBackupPath))) {
+       throw MarkPostReplace(new PatcherException(PatcherCodes.PostWriteVerifyFailed, "Replace outcome uncertain; previous file preserved at " + prevBackupPath, ex));
       }
      }
     } finally {
@@ -1008,11 +1027,15 @@ namespace AGDNS {
       try { File.SetAttributes(canonical, File.GetAttributes(canonical) | FileAttributes.ReadOnly); } catch { }
      }
      if (!keepPrevBackup && prevBackupPath != null && File.Exists(prevBackupPath)) {
-      try { File.Delete(prevBackupPath); } catch { }
+      try {
+       if ((File.GetAttributes(prevBackupPath) & FileAttributes.ReparsePoint) == 0) File.Delete(prevBackupPath);
+      } catch { }
      }
     }
    } finally {
-    try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+    try {
+     if (File.Exists(tempPath) && (File.GetAttributes(tempPath) & FileAttributes.ReparsePoint) == 0) File.Delete(tempPath);
+    } catch { }
    }
   }
  }
@@ -1267,6 +1290,24 @@ namespace AGDNS {
 
  // Shared restore authorization predicate used by Scanner, Executor, GUI, and CLI (G02).
  internal static class PatcherRestorePolicy {
+  internal static string NormalizeVersion(string version) =>
+   string.IsNullOrWhiteSpace(version) ? "" : version.Trim();
+
+  // A journal entry is bound to the exact build version it was recorded for. A non-empty live
+  // version that differs from a non-empty recorded version means the file belongs to a new build,
+  // even if its bytes still equal PatchedHash or look like a proven partial write.
+  public static bool IsVersionMismatch(PatchJournalEntry entry, string currentVersion) {
+   if (entry == null) return false;
+   string recorded = NormalizeVersion(entry.Version);
+   string live = NormalizeVersion(currentVersion);
+   if (recorded.Length == 0 || live.Length == 0) return false;
+   if (PatchRuleCatalog.TryParseNormalizedVersion(recorded, out var recVer) &&
+       PatchRuleCatalog.TryParseNormalizedVersion(live, out var liveVer)) {
+    return recVer != liveVer;
+   }
+   return !string.Equals(recorded, live, StringComparison.Ordinal);
+  }
+
   public static PatchRestoreEligibility Evaluate(
    PatchJournalEntry entry,
    string canonicalTargetPath,
@@ -1274,7 +1315,8 @@ namespace AGDNS {
    bool hasVerifiedBackup,
    byte[] origBytes = null,
    byte[] currentBytes = null,
-   PatchRule recordedRule = null
+   PatchRule recordedRule = null,
+   string currentVersion = null
   ) {
    if (entry == null || string.IsNullOrWhiteSpace(entry.OrigHash) || string.IsNullOrWhiteSpace(entry.TargetPath)) {
     return PatchRestoreEligibility.NoBackup;
@@ -1300,11 +1342,13 @@ namespace AGDNS {
    if (string.Equals(currentSha, entry.OrigHash, StringComparison.OrdinalIgnoreCase)) {
     return PatchRestoreEligibility.AlreadyOriginal;
    }
-   if (!string.IsNullOrWhiteSpace(entry.PatchedHash) &&
+   bool versionMismatch = IsVersionMismatch(entry, currentVersion);
+   if (!versionMismatch && !string.IsNullOrWhiteSpace(entry.PatchedHash) &&
        string.Equals(currentSha, entry.PatchedHash, StringComparison.OrdinalIgnoreCase)) {
     return PatchRestoreEligibility.RestorePatched;
    }
-   if ((entry.Phase == "Applying" || entry.Phase == "Restoring" || entry.Phase == "Failed") &&
+   if (!versionMismatch &&
+       (entry.Phase == "Applying" || entry.Phase == "Restoring" || entry.Phase == "Failed") &&
        IsProvenPartialWrite(recordedRule, origBytes, currentBytes)) {
     return PatchRestoreEligibility.RestoreProvenPartial;
    }
@@ -1484,10 +1528,13 @@ namespace AGDNS {
    } else {
     PatcherNativeIo.VerifyNoReparseInPath(VaultRoot, allowMissingTail: true);
     Directory.CreateDirectory(VaultRoot);
-    Directory.CreateDirectory(BackupsDirectory);
-    Directory.CreateDirectory(ReceiptsDirectory);
     PatcherNativeIo.VerifyNoReparseInPath(VaultRoot, allowMissingTail: false);
+    PatcherNativeIo.VerifyNoReparseInPath(BackupsDirectory, allowMissingTail: true);
+    Directory.CreateDirectory(BackupsDirectory);
     PatcherNativeIo.VerifyNoReparseInPath(BackupsDirectory, allowMissingTail: false);
+    PatcherNativeIo.VerifyNoReparseInPath(ReceiptsDirectory, allowMissingTail: true);
+    Directory.CreateDirectory(ReceiptsDirectory);
+    PatcherNativeIo.VerifyNoReparseInPath(ReceiptsDirectory, allowMissingTail: false);
    }
   }
 
@@ -1549,11 +1596,13 @@ namespace AGDNS {
    if (!File.Exists(JournalPath)) {
     return new PatchJournalSnapshot(new PatchJournalDocument(), "", 0);
    }
-   byte[] bytes = PatcherNativeIo.ReadAllBytesSafe(JournalPath, out string sha);
+   byte[] bytes = PatcherNativeIo.ReadAllBytesSafe(JournalPath, out string sha, maxBytes: 16L * 1024 * 1024);
    PatchJournalDocument doc;
    try {
     string text = new UTF8Encoding(false, true).GetString(bytes);
     doc = JsonSerializer.Deserialize<PatchJournalDocument>(text, PatcherJson.Options);
+   } catch (OutOfMemoryException ex) {
+    throw new PatcherException(PatcherCodes.ReadFailed, "Not enough memory to parse patcher journal.", ex);
    } catch (Exception ex) when (ex is JsonException || ex is DecoderFallbackException || ex is ArgumentException) {
     throw new PatcherException(PatcherCodes.VaultCasMismatch, "Patcher journal JSON is corrupted or unreadable.", ex);
    }
@@ -1697,7 +1746,32 @@ namespace AGDNS {
 
   static readonly Regex MarkerName = new Regex(@"^patcher-pending-([a-f0-9]{32})\.json$", RegexOptions.CultureInvariant);
   static readonly Regex IdRegex = new Regex("^[a-f0-9]{32}$", RegexOptions.Compiled);
+  const int MaxMarkerBytes = 64 * 1024;
+  const int MaxReceiptBytes = 1024 * 1024;
   internal static readonly TimeSpan StartGrace = TimeSpan.FromSeconds(30);
+
+  static string ReadBoundedUtf8Safe(string path, int maxBytes, FileShare share) {
+   PatcherNativeIo.VerifyNoReparseInPath(path, allowMissingTail: false);
+   using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, share);
+   PatcherNativeIo.AssertHandleNotReparse(fs.SafeFileHandle, path, expectDirectory: false);
+   if (fs.Length < 0 || fs.Length > maxBytes) {
+    throw new PatcherException(PatcherCodes.ReadFailed, "Patcher metadata file exceeds size limit: " + path);
+   }
+   byte[] buf;
+   try {
+    buf = new byte[(int)fs.Length];
+   } catch (OutOfMemoryException ex) {
+    throw new PatcherException(PatcherCodes.ReadFailed, "Not enough memory to read patcher metadata file: " + path, ex);
+   }
+   int off = 0;
+   while (off < buf.Length) {
+    int n = fs.Read(buf, off, buf.Length - off);
+    if (n <= 0) break;
+    off += n;
+   }
+   int start = off >= 3 && buf[0] == 0xEF && buf[1] == 0xBB && buf[2] == 0xBF ? 3 : 0;
+   return new UTF8Encoding(false, true).GetString(buf, start, off - start);
+  }
 
   public static string DefaultPendingRoot => Path.Combine(
    AppPaths.SafeLocalAppData(),
@@ -1752,14 +1826,14 @@ namespace AGDNS {
    var at = DateTimeOffset.UtcNow;
    try {
     PatcherNativeIo.VerifyNoReparseInPath(pRoot, allowMissingTail: false);
+    PatcherNativeIo.VerifyNoReparseInPath(rRoot, allowMissingTail: true);
     foreach (string marker in Directory.GetFiles(pRoot, "patcher-pending-*.json")) {
      var m = MarkerName.Match(Path.GetFileName(marker));
      if (!m.Success) continue;
      string id = m.Groups[1].Value;
      if (!string.IsNullOrEmpty(omitId) && string.Equals(id, omitId, StringComparison.Ordinal)) continue;
      try {
-      PatcherNativeIo.VerifyNoReparseInPath(marker, allowMissingTail: false);
-      using var doc = JsonDocument.Parse(File.ReadAllText(marker));
+      using var doc = JsonDocument.Parse(ReadBoundedUtf8Safe(marker, MaxMarkerBytes, FileShare.Read));
       var root = doc.RootElement;
       if (!root.TryGetProperty("TargetId", out var tidEl) || tidEl.ValueKind != JsonValueKind.String ||
           !string.Equals(tidEl.GetString(), targetId.ToString(), StringComparison.OrdinalIgnoreCase)) {
@@ -1770,8 +1844,7 @@ namespace AGDNS {
       if (!canClear && !string.IsNullOrWhiteSpace(action) && ValidAction(action)) {
        string receipt = ReceiptPath(rRoot, id);
        if (File.Exists(receipt)) {
-        PatcherNativeIo.VerifyNoReparseInPath(receipt, allowMissingTail: false);
-        using var rDoc = JsonDocument.Parse(File.ReadAllText(receipt));
+        using var rDoc = JsonDocument.Parse(ReadBoundedUtf8Safe(receipt, MaxReceiptBytes, FileShare.Read));
         canClear = IsTerminalReceipt(rDoc.RootElement, id, action);
        }
       }
@@ -1832,6 +1905,8 @@ namespace AGDNS {
     return LatchState.Unresolved;
    }
 
+   bool receiptRootChecked = false;
+   bool receiptRootUnsafe = false;
    foreach (string marker in markers) {
     var m = MarkerName.Match(Path.GetFileName(marker));
     if (!m.Success) continue;
@@ -1841,8 +1916,7 @@ namespace AGDNS {
     string markerTarget = null;
     bool priorBoot = false;
     try {
-     PatcherNativeIo.VerifyNoReparseInPath(marker, allowMissingTail: false);
-     using var doc = JsonDocument.Parse(File.ReadAllText(marker));
+     using var doc = JsonDocument.Parse(ReadBoundedUtf8Safe(marker, MaxMarkerBytes, FileShare.Read));
      var root = doc.RootElement;
      if (root.GetProperty("OperationId").GetString() != id) throw new JsonException("Marker id mismatch");
      action = root.GetProperty("Action").GetString();
@@ -1864,6 +1938,18 @@ namespace AGDNS {
 
     string receipt = ReceiptPath(rRoot, id);
     if (admittedReceipt?.OwnsReceipt(id, action, pRoot, receipt, markerTarget) == true) continue;
+    if (!receiptRootChecked) {
+     receiptRootChecked = true;
+     try {
+      PatcherNativeIo.VerifyNoReparseInPath(rRoot, allowMissingTail: true);
+     } catch {
+      receiptRootUnsafe = true;
+     }
+    }
+    if (receiptRootUnsafe) {
+     unresolved = true;
+     continue;
+    }
     if (!File.Exists(receipt)) {
      if (string.Equals(id, omitId, StringComparison.Ordinal)) continue;
      if (priorBoot) continue; // Read-only Inspect never deletes markers (G03).
@@ -1873,12 +1959,7 @@ namespace AGDNS {
     }
 
     try {
-     PatcherNativeIo.VerifyNoReparseInPath(receipt, allowMissingTail: false);
-     string text;
-     using (var fs = new FileStream(receipt, FileMode.Open, FileAccess.Read, FileShare.None))
-     using (var sr = new StreamReader(fs, Encoding.UTF8)) {
-      text = sr.ReadToEnd();
-     }
+     string text = ReadBoundedUtf8Safe(receipt, MaxReceiptBytes, FileShare.None);
      using var doc = JsonDocument.Parse(text);
      if (IsTerminalReceipt(doc.RootElement, id, action) || priorBoot) continue; // Read-only Inspect never deletes markers (G03).
      else unresolved = true;
@@ -1927,6 +2008,7 @@ namespace AGDNS {
     PatcherNativeIo.VerifyNoReparseInPath(receipt, allowMissingTail: true);
     var fs = new FileStream(receipt, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read, 4096, FileOptions.WriteThrough);
     try {
+     PatcherNativeIo.AssertHandleNotReparse(fs.SafeFileHandle, receipt, expectDirectory: false);
      string started = JsonSerializer.Serialize(new {
       OperationId = id,
       Status = "Started",
@@ -1962,13 +2044,47 @@ namespace AGDNS {
     };
     string text = JsonSerializer.Serialize(payload, PatcherJson.Options);
     byte[] bytes = new UTF8Encoding(false).GetBytes(text);
-    stream.SetLength(0);
-    stream.Seek(0, SeekOrigin.Begin);
-    stream.Write(bytes, 0, bytes.Length);
-    stream.Flush(true);
+    string targetPath = stream.Name;
+    string receiptDir = Path.GetDirectoryName(targetPath);
+    if (!string.IsNullOrEmpty(receiptDir)) {
+     PatcherNativeIo.VerifyNoReparseInPath(receiptDir, allowMissingTail: false);
+    }
+    string tmpPath = targetPath + "." + Guid.NewGuid().ToString("N").Substring(0, 8) + ".tmp";
+    PatcherNativeIo.VerifyNoReparseInPath(tmpPath, allowMissingTail: true);
+    bool replaced = false;
+    try {
+     using (var ts = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough)) {
+      PatcherNativeIo.AssertHandleNotReparse(ts.SafeFileHandle, tmpPath, expectDirectory: false);
+      ts.Write(bytes, 0, bytes.Length);
+      ts.Flush(true);
+     }
+     stream.Dispose();
+     stream = null;
+     PatcherNativeIo.VerifyNoReparseInPath(targetPath, allowMissingTail: false);
+     PatcherNativeIo.VerifyNoReparseInPath(tmpPath, allowMissingTail: false);
+     File.Replace(tmpPath, targetPath, null, ignoreMetadataErrors: true);
+     replaced = true;
+    } catch (PatcherException ex) when (ex.Code == PatcherCodes.SymlinkOrReparseRejected) {
+     throw;
+    } catch (OutOfMemoryException) {
+     throw;
+    } catch {
+     if (stream == null) throw;
+     stream.SetLength(0);
+     stream.Seek(0, SeekOrigin.Begin);
+     stream.Write(bytes, 0, bytes.Length);
+     stream.Flush(true);
+     stream.Dispose();
+     stream = null;
+     replaced = true;
+    } finally {
+     if (!replaced) {
+      try {
+       if (File.Exists(tmpPath) && (File.GetAttributes(tmpPath) & FileAttributes.ReparsePoint) == 0) File.Delete(tmpPath);
+      } catch { }
+     }
+    }
     finished = true;
-    stream.Dispose();
-    stream = null;
     Clear(id, pendingRoot);
     PatcherApprovedPlanStore.Delete(id, pendingRoot);
     return text;

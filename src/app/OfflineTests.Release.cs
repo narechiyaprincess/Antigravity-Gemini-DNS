@@ -232,6 +232,120 @@ namespace AGDNS {
      }finally{try{File.Delete(chanPath);}catch{}}
     }
 
+    // H54: four-component 1.2.5.1 ordering in online fixture responses and cache, no network
+    {
+     var h54Now=new DateTime(2026,12,28,12,0,0,DateTimeKind.Utc);
+     string h54Hex=new string('D',64);
+     Check(UpdateChecker.CompareVersions("1.2.5.1","v1.2.5")>0&&
+           UpdateChecker.CompareVersions("1.2.5.1","v1.2.5.1")==0&&
+           UpdateChecker.CompareVersions("1.2.5.1","v1.2.5.2")<0&&
+           UpdateChecker.CompareVersions("1.2.5.1","v1.2.5.10")<0&&
+           UpdateChecker.CompareVersions("1.2.5.1","v1.2.5.2-beta.1")>0&&
+           UpdateChecker.CompareVersions("1.2.5.1-beta.1","1.2.5.1")<0,
+      "H54: four-component 1.2.5.1 ordering is numeric across 1.2.5, 1.2.5.1, 1.2.5.2, 1.2.5.10 and prerelease");
+     string H54Json(string tag,bool pre){
+      string v=tag.StartsWith("v",StringComparison.OrdinalIgnoreCase)?tag.Substring(1):tag;
+      string asset="AGDNS-"+v+"-win-x64.zip";
+      return "{\"tag_name\":\""+tag+"\",\"draft\":false,\"prerelease\":"+(pre?"true":"false")+",\"html_url\":\"https://github.com/narechiyaprincess/AGDNS/releases/tag/"+tag+"\",\"assets\":[{\"name\":\""+asset+"\",\"size\":123456,\"digest\":\"sha256:"+h54Hex+"\",\"browser_download_url\":\"https://github.com/narechiyaprincess/AGDNS/releases/download/"+tag+"/"+asset+"\"},{\"name\":\"SHA256SUMS.txt\",\"size\":120,\"browser_download_url\":\"https://github.com/narechiyaprincess/AGDNS/releases/download/"+tag+"/SHA256SUMS.txt\"}]}";
+     }
+     var h54OnlineCases=new (string Tag,UpdateState Expected)[]{
+      ("v1.2.5",UpdateState.AheadOfRelease),
+      ("v1.2.5.1",UpdateState.UpToDate),
+      ("v1.2.5.2",UpdateState.UpdateAvailable),
+      ("v1.2.5.10",UpdateState.UpdateAvailable),
+      ("v1.2.5.2-beta.1",UpdateState.Error)
+     };
+     foreach(var h54Case in h54OnlineCases){
+      int h54Calls=0;
+      string h54Body=H54Json(h54Case.Tag,h54Case.Tag.Contains("-beta",StringComparison.OrdinalIgnoreCase));
+      using var h54Handler=new FakeUpdateHandler((req,_)=>{
+       h54Calls++;
+       if(!req.RequestUri.AbsoluteUri.Contains("/releases/latest",StringComparison.OrdinalIgnoreCase))
+        return System.Threading.Tasks.Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+       return System.Threading.Tasks.Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent(h54Body,System.Text.Encoding.UTF8,"application/json")});
+      });
+      var h54Res=UpdateChecker.CheckAsync("1.2.5.1",CancellationToken.None,h54Handler,null,null,null,UpdateChecker.ChannelStable).GetAwaiter().GetResult();
+      string h54Version=h54Case.Tag.Substring(1);
+      bool h54Ok=h54Calls==1&&h54Res.State==h54Case.Expected&&
+       (h54Case.Expected!=UpdateState.UpdateAvailable||(h54Res.LatestVersion==h54Version&&h54Res.AssetName=="AGDNS-"+h54Version+"-win-x64.zip"&&h54Res.CanSelfUpdate&&!h54Res.IsBeta))&&
+       (h54Case.Expected!=UpdateState.Error||(h54Res.ErrorCode=="NO_STABLE_RELEASE"&&!h54Res.CanSelfUpdate&&string.IsNullOrEmpty(h54Res.AssetName)));
+      Check(h54Ok,"H54 online fixture "+h54Case.Tag+" against 1.2.5.1 -> expected "+h54Case.Expected+" (got "+h54Res.State+"/"+(h54Res.ErrorCode??"")+", calls="+h54Calls+")");
+     }
+     AppSettings H54Cache(string version,bool pre,string settingsChannel,string cachedChannel,string repo){
+      string tag="v"+version;
+      string asset="AGDNS-"+version+"-win-x64.zip";
+      string baseUrl="https://github.com/narechiyaprincess/"+repo;
+      return new AppSettings{
+       Channel=settingsChannel,
+       LastUpdateCheckUtc=h54Now.ToString("o"),
+       LastUpdateLatestVersion=version,
+       LastUpdateIsPrerelease=pre,
+       LastUpdateChannel=cachedChannel,
+       LastUpdateReleaseUrl=baseUrl+"/releases/tag/"+tag,
+       LastUpdateAssetName=asset,
+       LastUpdateAssetUrl=baseUrl+"/releases/download/"+tag+"/"+asset,
+       LastUpdateAssetSize=123456,
+       LastUpdateAssetDigestSha256=h54Hex,
+       LastUpdateChecksumName="SHA256SUMS.txt",
+       LastUpdateChecksumUrl=baseUrl+"/releases/download/"+tag+"/SHA256SUMS.txt"
+      };
+     }
+     var h54CacheCases=new (string Version,bool Pre,UpdateState Expected)[]{
+      ("1.2.5",false,UpdateState.AheadOfRelease),
+      ("1.2.5.1",false,UpdateState.UpToDate),
+      ("1.2.5.2",false,UpdateState.UpdateAvailable),
+      ("1.2.5.10",false,UpdateState.UpdateAvailable),
+      ("1.2.5.2-beta.1",true,UpdateState.NotChecked)
+     };
+     foreach(var h54Case in h54CacheCases){
+      var h54Res=UpdateChecker.FromCache(H54Cache(h54Case.Version,h54Case.Pre,"stable","stable","AGDNS"),"1.2.5.1");
+      Check(h54Res.State==h54Case.Expected&&
+            (h54Case.Expected!=UpdateState.UpdateAvailable||(h54Res.CanSelfUpdate&&h54Res.AssetName=="AGDNS-"+h54Case.Version+"-win-x64.zip"))&&
+            (h54Case.Expected==UpdateState.UpdateAvailable||!h54Res.CanSelfUpdate),
+       "H54 cache 1.2.5.1 vs "+h54Case.Version+" -> expected "+h54Case.Expected+" (got "+h54Res.State+")");
+     }
+     var h54OldBeta=UpdateChecker.FromCache(H54Cache("1.2.5.10-beta.1",true,"stable","beta","AGDNS-beta"),"1.2.5.1");
+     var h54LegacyBeta=UpdateChecker.FromCache(H54Cache("1.2.5.10-beta.1",false,"stable","","AGDNS-beta"),"1.2.5.1");
+     var h54StableLookingBeta=UpdateChecker.FromCache(H54Cache("1.2.5.10",false,"stable","","AGDNS-beta"),"1.2.5.1");
+     var h54BetaChannelPre=UpdateChecker.FromCache(H54Cache("1.2.5.10-beta.1",true,"beta","beta","AGDNS-beta"),"1.2.5.1");
+     Check(h54OldBeta.State==UpdateState.NotChecked&&!h54OldBeta.CanSelfUpdate&&
+           h54LegacyBeta.State==UpdateState.NotChecked&&!h54LegacyBeta.CanSelfUpdate&&
+           h54StableLookingBeta.State==UpdateState.NotChecked&&!h54StableLookingBeta.CanSelfUpdate&&
+           h54BetaChannelPre.State==UpdateState.NotChecked&&!h54BetaChannelPre.CanSelfUpdate,
+      "H54: old beta/prerelease caches never offer an install from cache");
+     var h54Migrate=H54Cache("1.2.5.10-beta.1",true,"beta","beta","AGDNS-beta");
+     h54Migrate.NormalizeProfileIdentity();
+     Check(h54Migrate.Channel=="stable"&&h54Migrate.LastUpdateLatestVersion==""&&h54Migrate.LastUpdateChannel==""&&!h54Migrate.LastUpdateIsPrerelease,
+      "H54: legacy beta settings migration retires beta cache and resets to stable");
+     var h54EvalStable=UpdateChecker.EvaluateVersions("1.2.5.1","v1.2.5.2-beta.1","https://github.com/narechiyaprincess/AGDNS/releases/tag/v1.2.5.2-beta.1",h54Now,UpdateChecker.ChannelStable);
+     var h54EvalBeta=UpdateChecker.EvaluateVersions("1.2.5.1","v1.2.5.2-beta.1","https://github.com/narechiyaprincess/AGDNS-beta/releases/tag/v1.2.5.2-beta.1",h54Now,UpdateChecker.ChannelBeta);
+     Check(h54EvalStable.State==UpdateState.Error&&h54EvalStable.ErrorCode=="NO_STABLE_RELEASE"&&!h54EvalStable.CanSelfUpdate&&
+           h54EvalBeta.State==UpdateState.UpdateAvailable&&h54EvalBeta.IsPrerelease&&h54EvalBeta.Channel==UpdateChecker.ChannelBeta,
+      "H54: EvaluateVersions refuses prerelease on stable channel while preserving explicit beta evaluation");
+     var h54StaleBetaCache=new UpdateCheckResult{State=UpdateState.UpdateAvailable,CurrentVersion="1.2.5.1",LatestVersion="1.2.5.10-beta.1",Channel=UpdateChecker.ChannelBeta,IsPrerelease=true,ETag="\"old-beta\"",AssetName="AGDNS-1.2.5.10-beta.1-win-x64.zip",AssetUrl="https://github.com/narechiyaprincess/AGDNS-beta/releases/download/v1.2.5.10-beta.1/AGDNS-1.2.5.10-beta.1-win-x64.zip"};
+     int h54H304Calls=0;
+     using(var h54H304=new FakeUpdateHandler((_,_)=>{
+      h54H304Calls++;
+      var resp=new HttpResponseMessage(HttpStatusCode.NotModified);
+      resp.Headers.ETag=new System.Net.Http.Headers.EntityTagHeaderValue("\"old-beta\"");
+      return System.Threading.Tasks.Task.FromResult(resp);
+     })){
+      var h54RefreshBeta=UpdateChecker.CheckAsync("1.2.5.1",CancellationToken.None,h54H304,null,"\"old-beta\"",h54StaleBetaCache,UpdateChecker.ChannelStable).GetAwaiter().GetResult();
+      Check(h54RefreshBeta.State==UpdateState.Error&&h54RefreshBeta.ErrorCode=="HTTP_304"&&!h54RefreshBeta.CanSelfUpdate&&!h54RefreshBeta.IsBeta&&h54H304Calls==2,
+       "H54: stable 304 cannot reuse legacy beta cache");
+     }
+     var h54StableCache=new UpdateCheckResult{State=UpdateState.UpdateAvailable,CurrentVersion="1.2.5.1",LatestVersion="1.2.5.10",Channel=UpdateChecker.ChannelStable,ETag="\"stable-12510\"",CheckedUtc=h54Now.AddHours(-1)};
+     using(var h54H304Stable=new FakeUpdateHandler((_,_)=>{
+      var resp=new HttpResponseMessage(HttpStatusCode.NotModified);
+      resp.Headers.ETag=new System.Net.Http.Headers.EntityTagHeaderValue("\"stable-12510\"");
+      return System.Threading.Tasks.Task.FromResult(resp);
+     })){
+      var h54RefreshStable=UpdateChecker.CheckAsync("1.2.5.1",CancellationToken.None,h54H304Stable,null,"\"stable-12510\"",h54StableCache,UpdateChecker.ChannelStable).GetAwaiter().GetResult();
+      Check(h54RefreshStable.State==UpdateState.UpdateAvailable&&h54RefreshStable.LatestVersion=="1.2.5.10"&&h54RefreshStable.CheckedUtc.HasValue&&h54RefreshStable.CheckedUtc.Value>h54StableCache.CheckedUtc.Value,
+       "H54: stable 304 refresh keeps newer four-component version available");
+     }
+    }
+
     // OX-03 local-format resilience: redaction, future-schema downgrade safety, import cannot smuggle local identity.
     {
       var ctx = new RedactionContext { UserName = "ivan.petrov", MachineName = "DESKTOP-IVAN01", ProfileDir = @"C:\Users\ivan.petrov\AppData\Local\AGDNS" };

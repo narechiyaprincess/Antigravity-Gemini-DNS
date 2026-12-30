@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/latest"><img src="https://img.shields.io/badge/stable-v1.2.5-4D8EFF?style=for-the-badge&labelColor=0D1322" alt="Stable v1.2.5"></a>
+  <a href="https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/latest"><img src="https://img.shields.io/badge/stable-v1.2.5.1-4D8EFF?style=for-the-badge&labelColor=0D1322" alt="Stable v1.2.5.1"></a>
   <img src="https://img.shields.io/badge/Windows-10%20(1809%2B)%20%2F%2011%20x64-1E293B?style=for-the-badge&logo=windows&logoColor=60A5FA&labelColor=0D1322" alt="Windows 10/11 x64">
   <img src="https://img.shields.io/badge/.NET%2010-Portable%20EXE-34D399?style=for-the-badge&labelColor=0D1322" alt="Portable EXE">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-F58A42?style=for-the-badge&labelColor=0D1322" alt="MIT License"></a>
@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <a href="#что-нового-в-125">Новое в 1.2.5</a> ·
+  <a href="#что-нового-в-1251">Новое в 1.2.5.1</a> ·
   <a href="#поддерживаемые-сервисы-и-область-действия">Сервисы</a> ·
   <a href="#диагностика-браузеров-и-browser-inject">Browser Inject</a> ·
   <a href="#dnsdoh-профили">Профили</a> ·
@@ -36,6 +36,16 @@
 <p align="center"><sub>Нативный интерфейс AGDNS 1.2.5 со встроенным шрифтом <b>AGDNS Sans</b>: управление мостом и 5 сервисами, встроенный патчер клиентов (включая CLI agy 1.6.4+) и Настройки с локальным бета-центром.</sub></p>
 
 ---
+
+## Что нового в 1.2.5.1
+
+> **Выпуск 1.2.5.1 (30.12.2026).** Каталог DNS `2026.12.28.1` (5 основных + 7 резервных, наблюдения от 28.12.2026) и hotfix `H01`–`H60+`. [Заметки к 1.2.5.1](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/blob/main/docs/v1.2.5.1/RELEASE_NOTES_1.2.5.1.md).
+
+- Добавлен официальный резервный RU-релей **`ru.magicdns.ru`** (`170.168.16.84`, `P31`) в экспериментальный резерв (`8/8` HTTP/2 OK, `gemini/app` → HTTP 200, без `AAAA`/`HTTPS`).
+- Полностью удалены исключённые ненадёжные DNS-записи из встроенного каталога (исторические слоты `P5`/`P14` не переиспользуются); обновлены `retired` (`17`) и `pending` (`14`, добавлены отклонённые `dns.keyoneday.ru` и `dns.gonestore.ru`). У всех 12 активных профилей уровень `LIMITED_EVIDENCE`.
+- **Hotfix `H01`–`H60+`:** укрепление бета-центра и диагностики (`LastWriteError`, `LastOk`/`LastRefusal`, скраббинг отчётов, фокус `H46`), удержание предупреждения остановки при `SaveFailed` (`H14`), исправление дубля ключа в `Lang.cs`, усиление `PatcherJournal` (reparse/`*.agdns.prev`/ограниченные чтения), dirty-switch и 192 DPI `lblStatus` в `CustomProfilesForm`, доступность `DarkListBox` и общие пути `H40`.
+- **Внимание:** сертификат **`dns.malw.link` (`P1`)** истекает **`08.01.2027`** (профиль оставлен в резерве на решение владельца).
+- **Статус проверок:** для `1.2.5.1` нет статуса `VERIFIED`. Выполнены `Ownership.Doc.Tests.ps1` (`PASS 6`, `140` кодов), проверка `Lang.cs` (`1405` пар, `0` дублей), read-only CLI-пробы, свежий целевой `--ui-smoke 4/4` (`ru`/`en` × `96/192` DPI, дополняющий `10/10` `ui-final` H51) и Playwright H50 (`6/6`). `--self-test`, `FAST`, `STANDARD` и `run_engine_ps_tests.ps1` ожидают одноразовый изолированный non-admin профиль или CI (`WAIT`).
 
 ## Что нового в 1.2.5
 
@@ -133,26 +143,26 @@ flowchart TD
 ## DNS/DoH-профили
 
 <p align="center">
-  <img src="assets/screenshots/benchmark-ru.png" width="265" alt="Вкладка Замер: 5 основных и 6 резервных профилей DoH со шрифтом AGDNS Sans">
+  <img src="assets/screenshots/benchmark-ru.png" width="265" alt="Снимок вкладки Замер версии 1.2.5 (каталог 2026.12.24.1; в 1.2.5.1 — 5 основных и 7 резервных профилей DoH)">
   &nbsp;&nbsp;
-  <img src="assets/screenshots/settings-ru.png" width="265" alt="Вкладка Настройки: автозапуск, трей, анимации, выбор браузера, свои DNS-профили">
+  <img src="assets/screenshots/settings-ru.png" width="265" alt="Вкладка Настройки (версия 1.2.5): автозапуск, трей, анимации, выбор браузера, свои DNS-профили">
   &nbsp;&nbsp;
-  <img src="assets/screenshots/info-ru.png" width="265" alt="Вкладка Инфо: версия 1.2.5, офлайн-история изменений, проверка обновлений GitHub">
+  <img src="assets/screenshots/info-ru.png" width="265" alt="Вкладка Инфо (версия 1.2.5): офлайн-история изменений, проверка обновлений GitHub">
 </p>
-<p align="center"><sub>Замер DNS/DoH-профилей (5 основных + 6 резервных), Настройки со своими профилями и вкладка «Инфо» с офлайн-историей изменений.</sub></p>
+<p align="center"><sub>Снимки интерфейса версии 1.2.5 (в каталоге 1.2.5.1 / <code>2026.12.28.1</code> добавлен 7-й резервный профиль <code>ru.magicdns.ru</code>). Вкладки «Замер», «Настройки» со своими профилями и «Инфо» с офлайн-историей изменений.</sub></p>
 
-### Встроенный каталог (`2026.12.24.1`)
+### Встроенный каталог (`2026.12.28.1`)
 
 - **Основной пул (5)**
   - **3 стандартных (Tier A):** `free.pereval.top` *(по умолчанию)*, `dns.bezmezhau.com`, `sync.bezmezhau.com`;
   - **2 экспериментальных (Tier B):** `dns.magicdns.ru`, `luma.dagami.ru`.
-- **Резервный пул (6 профилей разного назначения, раскрывается отдельно):** `dns.zapret.moe`, `dns.malw.link` *(в резерве из-за таймаутов SNI-прокси, утечки `AAAA` и прямого ответа Google на `cloudcode-pa`)*, `pereval.portbuddy.tech` *(legacy-алиас Перевала)*, `dns.dagami.ru` *(отдельный RU-вход, обновлённый пин `91.218.247.249`)*, `api.magicinfo.art-rpc` *(альтернативный домен и путь `/rpc`)*, `dns.magicdns.ru-8443` *(порт `:8443`)*.
+- **Резервный пул (7 профилей разного назначения, раскрывается отдельно):** `dns.zapret.moe`, `dns.malw.link` *(в резерве из-за таймаутов SNI-прокси, утечки `AAAA` и прямого ответа Google на `aicode`/`cloudcode-pa`/`antigravity-pa`/`antigravity`)*, `pereval.portbuddy.tech` *(legacy-алиас Перевала)*, `dns.dagami.ru` *(отдельный RU-вход, `91.218.247.249`)*, `api.magicinfo.art-rpc` *(альтернативный домен и путь `/rpc`)*, `dns.magicdns.ru-8443` *(порт `:8443`)*, `ru.magicdns.ru` *(резервный RU-релей MagicDNS, `170.168.16.84`, слабее основных узлов)*.
 - **Замер** в интерфейсе получает 25–65 секунд в зависимости от числа профилей. `/sorry` и HTTP 429 влияют на рейтинг. Доступность зависит от сети.
 
 <details>
-<summary>Выведенные профили (retired, 19 записей) и пользовательские DoH-профили</summary>
+<summary>Выведенные профили (retired, 17 записей) и пользовательские DoH-профили</summary>
 
-- **Retired (`19` записей):** `xbox-dns.ru`, `dns.comss.one`, `dns.dns-ai.ru`, `cf.dns-ai.ru`, `dns.wlrus.cfd`, `d.webshiftvpn.ru`, `5u35p8m9i7.cloudflare-gateway.com` *(урезаемый tenant-шлюз Cloudflare с таймаутами прокси и утечками `AAAA`/`HTTPS`)*, `doh.dagami.ru` и `doh.dagami.ru-2053` *(повторяющиеся TLS EOF/таймауты на `31.76.52.235`)*, дублирующие клоны `ad.dagami.ru` / `api.magicinfo.art` / `api.magicinfo.art-8443`, узлы `geohide.ru` / `astracat` / `dns.commonnet.work`. Идентификаторы не переиспользуются; ранее подключённый мост на таком профиле остаётся видимым и корректно отключается.
+- **Retired (`17` записей):** `xbox-dns.ru`, `dns.comss.one`, `dns.wlrus.cfd`, `d.webshiftvpn.ru`, `5u35p8m9i7.cloudflare-gateway.com` *(урезаемый tenant-шлюз Cloudflare с таймаутами прокси и утечками `AAAA`/`HTTPS`)*, `doh.dagami.ru` и `doh.dagami.ru-2053` *(повторяющиеся TLS EOF/таймауты на `31.76.52.235`)*, дублирующие клоны `ad.dagami.ru` / `api.magicinfo.art` / `api.magicinfo.art-8443`, узлы `geohide.ru` / `astracat` / `dns.commonnet.work`. Идентификаторы не переиспользуются; ранее подключённый мост на таком профиле остаётся видимым и корректно отключается.
 - **Свои DNS/DoH-профили:** добавляются в **Настройки → Свои DNS-профили** или через CLI (`--custom-profile-list`, `--custom-profile-add`, `--custom-profile-remove`, `--custom-profile-test`, `--custom-profile-export`, `--custom-profile-import`, `--custom-profile-reset`). Хранятся локально в `%LOCALAPPDATA%\AntigravityDnsUnlocker\custom-profiles.json` (до 32 профилей, только `https://` с доменным именем и 0–4 публичных IPv4-пина).
 
 </details>
@@ -181,7 +191,7 @@ flowchart TD
   &nbsp;&nbsp;
   <img src="assets/screenshots/conflicts-ru.png" width="295" alt="Диалог устранения сетевых конфликтов с планом действий и резервным копированием">
 </p>
-<p align="center"><sub>10-слойная диагностика Doctor, оверлей обратимой автонастройки Browser Inject и диалог устранения сетевых конфликтов с предварительным бэкапом.</sub></p>
+<p align="center"><sub>Снимки версии 1.2.5: 10-слойная диагностика Doctor, оверлей обратимой автонастройки Browser Inject и диалог устранения сетевых конфликтов с предварительным бэкапом.</sub></p>
 
 - **Послойная диагностика L1–L5 и 10-слойный Doctor (`F6`):** разделяет DoH/DNS (**L1**), политику Windows (**L2**), TLS SNI (**L3**) и HTTP-ответы (**L4**, включая `/sorry` антибот, `HTTP 429` и рассогласование `IP A ≠ IP B`).
 - **Устранение конфликтов** показывает план и использует резервные копии. Откат `hosts` сохраняет смешанные строки, дубликаты, порядок, BOM и переводы строк; откат NRPT `PartialStrip` и DoH проверяет полный снимок и регистр пути/query.
@@ -212,17 +222,17 @@ flowchart TD
 
 > **Требования:** Windows 11 x64 или Windows 10 x64 (`1809+`), PowerShell 5.1, службы CIM/WMI и `Dnscache`. Среда **.NET 10 Windows Desktop уже встроена в EXE** — ничего доустанавливать не нужно.
 
-Скачайте [последний стабильный выпуск](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/latest). Для предыдущей версии подставьте фактическое имя файла.
+Скачайте [последний стабильный выпуск](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/latest). В команде ниже укажите имя скачанного ZIP. Состав каталога в опубликованной версии может отличаться.
 
 ### Первый запуск
 
 1. Скачайте portable ZIP и `SHA256SUMS.txt` одного выпуска. Сравните хеш ZIP со строкой этого архива. Хеш ZIP не подтверждает отдельный EXE.
    ```powershell
-   Get-FileHash .\AGDNS-1.2.5-win-x64.zip -Algorithm SHA256
+   Get-FileHash -LiteralPath (Read-Host 'ZIP file path') -Algorithm SHA256
    ```
 2. Если скачивали ZIP — обязательно распакуйте его в постоянную папку, доступную для записи (например, `D:\Tools\AGDNS\`).
 3. При несовпадении суммы или сомнениях в происхождении файла остановитесь до запуска.
-4. На вкладке **«Замер»** проверьте доступные DoH-профили (5 основных + 6 резервных, либо добавьте свой в **Настройках → Свои DNS-профили**).
+4. На вкладке **«Замер»** проверьте доступные DoH-профили (5 основных + 7 резервных, либо добавьте свой в **Настройках → Свои DNS-профили**).
 5. На вкладке **«Мост»** выберите провайдера и нужные сервисы (`Antigravity`, `Antigravity IDE`, `CLI (agy)`, `Gemini Desktop`, `Браузер`), нажмите **«Подключить мост»** и подтвердите UAC.
 6. Для браузеров проверьте область действия и результат после перезапуска. У независимого патчера есть предварительный анализ.
 
@@ -258,7 +268,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\app\Build.ps1
 .\src\.work\build\AGDNS.exe --verify-scripts | Out-Host
 ```
 
-Результат сборки записывается в `src\.work\build\AGDNS.exe`. Для `1.2.5` сборка детерминирована (`Deterministic=true`, `PathMap`) и использует `PublishTrimmed=true`, `TrimMode=full` (с сохранением корневой сборки приложения), `SatelliteResourceLanguages=en;ru`, сжатие single-file и селективный ReadyToRun (`PublishReadyToRun=true`, `PublishReadyToRunComposite=false` для горячих сборок запуска).
+Результат сборки записывается в `src\.work\build\AGDNS.exe`. Для `1.2.5.1` сборка детерминирована (`Deterministic=true`, `PathMap`) и использует `PublishTrimmed=true`, `TrimMode=full` (с сохранением корневой сборки приложения), `SatelliteResourceLanguages=en;ru`, сжатие single-file и селективный ReadyToRun (`PublishReadyToRun=true`, `PublishReadyToRunComposite=false` для горячих сборок запуска).
 
 ```powershell
 # Только в изолированном одноразовом профиле без прав администратора. См. TESTING.md.
@@ -282,6 +292,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\tools\test.ps1 -Mo
 
 | Версия | Дата | Ключевые изменения |
 | --- | --- | --- |
+| **1.2.5.1** | не опубл. | Каталог DNS `2026.12.28.1` (5 + 7, `P31` `ru.magicdns.ru`, `LIMITED_EVIDENCE`, наблюдения от 28.12.2026) и локальный hotfix `H01`–`H60+` (бета-центр, H14, `Lang.cs`, `PatcherJournal`, `CustomProfilesForm`, `DarkListBox`, H40, H51). Проверки в изолированном профиле в статусе `WAIT`. [Заметки](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/blob/main/docs/v1.2.5.1/RELEASE_NOTES_1.2.5.1.md). |
 | **1.2.5** | 2026-12-25 | Локальный бета-центр в Настройках, поддержка **CLI (`agy`) 1.6.4** (`rcx-nop1..nop8`), CAS-восстановление патчера, точечный откат `hosts`/NRPT/DoH и каталог `2026.12.24.1` (5 + 6). [Заметки](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/blob/main/docs/v1.2.5/RELEASE_NOTES_1.2.5.md). |
 | **1.2.4.2** | 2026-12-16 | Автообновление в 1 клик (плашка `UpdateBanner`, проверка каждые 6 ч, резервный `github.com` web fallback без лимитов API, сохранение проверенного EXE для защищённых папок), канал **«Релиз / Бета»** (GitHub Pre-Release основного репозитория + возврат Бета → Релиз), фиксы NRPT/DoH-гонок, `Browser Inject` UAC, ротирующихся SNI-пулов и диагностики `Doctor` (`IPv6`, `cloudcode-pa`) ([заметки](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/blob/main/docs/v1.2.4/RELEASE_NOTES_1.2.4.2.md)). |
 | **1.2.4.1** | 2026-12-16 | Устойчивый патчер для **Antigravity 2.41+**, **IDE** и **CLI (`agy` 1.5.30+)** с универсальными запасными правилами, предпроверка запущенных процессов перед патчем/откатом, прозрачные SHA-256 бэкапы, обезличенная диагностика ошибок и защита portable-запуска (ZIP/UNC/read-only, `%LOCALAPPDATA%` fallback, мониторы, локаль) ([v1.2.4.1](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/releases/tag/v1.2.4.1), [заметки](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/blob/main/docs/v1.2.4/RELEASE_NOTES_1.2.4.1.md)). |
@@ -301,7 +312,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\tools\test.ps1 -Mo
 | --- | --- |
 | [English README](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/blob/main/README.en.md) | [Индекс документации](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/blob/main/docs/INDEX.md) |
 | [История изменений (CHANGELOG)](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/blob/main/CHANGELOG.md) | [Архитектура и карта файлов](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/blob/main/docs/ARCHITECTURE.md) |
-| [Заметки к релизу 1.2.5](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/blob/main/docs/v1.2.5/RELEASE_NOTES_1.2.5.md) · [1.2.4.2](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/blob/main/docs/v1.2.4/RELEASE_NOTES_1.2.4.2.md) · [1.2.4.1](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/blob/main/docs/v1.2.4/RELEASE_NOTES_1.2.4.1.md) · [1.2.4](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/blob/main/docs/v1.2.4/RELEASE_NOTES_1.2.4.md) | [Инварианты владения и состояния моста](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/blob/main/src/OWNERSHIP.md) |
+| [Заметки к 1.2.5.1](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/blob/main/docs/v1.2.5.1/RELEASE_NOTES_1.2.5.1.md) · [1.2.5](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/blob/main/docs/v1.2.5/RELEASE_NOTES_1.2.5.md) · [1.2.4.2](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/blob/main/docs/v1.2.4/RELEASE_NOTES_1.2.4.2.md) · [1.2.4.1](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/blob/main/docs/v1.2.4/RELEASE_NOTES_1.2.4.1.md) · [1.2.4](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/blob/main/docs/v1.2.4/RELEASE_NOTES_1.2.4.md) | [Инварианты владения и состояния моста](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/blob/main/src/OWNERSHIP.md) |
 | [Обновления и бета-функции](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/blob/main/docs/BETA_AND_UPDATES_GUIDE.md) | [CLI, пути и переменные окружения](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/blob/main/docs/INTERFACES.md) |
 | [Проверка целостности и подписей](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/blob/main/docs/RELEASE_SIGNING_GUIDE.md) | [Сборка и упаковка](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/blob/main/docs/BUILD.md) · [Тестирование](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/blob/main/docs/TESTING.md) |
 | [Политика безопасности](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/blob/main/SECURITY.md) | [Спецификация Browser Inject 1.2.4](https://github.com/narechiyaprincess/Antigravity-Gemini-DNS/blob/main/docs/v1.2.4/PATCH_1_2_4_BROWSER_INJECT_SPEC.md) |

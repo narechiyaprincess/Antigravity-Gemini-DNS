@@ -14,12 +14,40 @@ namespace AGDNS {
   Panel betaAdvDivider;
   string betaCachedUpstreamProtected;
   bool betaCachedHasUpstream;
+  enum BetaQuickNoticeKind { None, SaveFailedEnable, SaveFailedDisable, SavedSyncFailed, StoppedUnsaved }
+  BetaQuickNoticeKind betaQuickNoticeKind;
+  string betaQuickNoticeDetail;
+  bool betaStoppedUnsaved;
+  string betaLastSyncError;
+#if TESTS
+  internal Func<AppSettings,bool> BetaSyncOverrideForTest;
+  internal bool BetaStoppedUnsavedForTest=>betaStoppedUnsaved;
+  internal bool StopBetaServicesForTest()=>StopBetaServicesFromUi();
+  internal void SetBetaServiceForTest(BetaServiceController ctrl){betaSvc=ctrl;}
+#endif
+  string FormatBetaQuickNotice(){
+   string d=betaQuickNoticeDetail??"";
+   return betaQuickNoticeKind switch{
+    BetaQuickNoticeKind.SaveFailedEnable=>L.F("Не сохранено: функция осталась выключена, служба не запускалась. ({0})",d),
+    BetaQuickNoticeKind.SaveFailedDisable=>L.F("Не сохранено: функция осталась включена, служба продолжает работать. ({0})",d),
+    BetaQuickNoticeKind.SavedSyncFailed=>L.T("Настройки сохранены, но локальная служба не обновилась. ")+d,
+    BetaQuickNoticeKind.StoppedUnsaved=>string.IsNullOrEmpty(d)
+     ?L.T("Службы остановлены. После перезапуска могут включиться снова")
+     :L.F("Службы остановлены. После перезапуска могут включиться снова ({0})",d),
+    _=>null
+   };
+  }
+  void SetBetaQuickNotice(BetaQuickNoticeKind kind,string detail){betaQuickNoticeKind=kind;betaQuickNoticeDetail=detail;}
+  void ClearBetaQuickNotice(){betaQuickNoticeKind=BetaQuickNoticeKind.None;betaQuickNoticeDetail=null;}
+  bool HasSavedBetaServiceFlag()=>settings.BetaFeaturesEnabled&&(settings.BetaLocalProxy||settings.BetaLocalDnsRelay||settings.BetaLoopbackDoor);
   void ShowBetaSettings(bool open){
    if(betaOpen==open)return;
    var pg=pages[TabSettings];
    pg.SuspendLayout();
    try{
     betaOpen=open;
+    // H14: keep an unresolved unsaved-stop warning visible across leaving and reopening Beta settings.
+    if(!open&&!betaStoppedUnsaved)ClearBetaQuickNotice();
     pg.AutoScrollPosition=Point.Empty;
     pg.AutoScrollMinSize=Size.Empty;
     settingsCardA.Visible=settingsCardB.Visible=resetSettingsRow.Visible=!open;
@@ -96,14 +124,91 @@ namespace AGDNS {
    }catch{}
   }
   void SyncBetaQuickTogglesFromSettings(){
+   tgBetaAutoReserve.Checked=settings.BetaAutoReserve;
+   tgBetaHideExperimental.Checked=settings.BetaHideExperimentalProfiles;
    tgBetaLogs.Checked=settings.BetaClientLogDiagnostics;
    tgBetaLocalProxy.Checked=settings.BetaLocalProxy;
    tgBetaDnsRelay.Checked=settings.BetaLocalDnsRelay;
    tgBetaBuildWatcher.Checked=settings.BetaBuildWatcher;
   }
+  void HandleQuickBetaToggle(ToggleRow row,Action<bool> set,bool affectsProfiles=false){
+   if(betaTogglesUpdating)return;
+   bool next=row.Checked,prev=!next;
+   set(next);
+   bool saved=SaveSettings(showAlert:false);
+   if(!saved){
+    set(prev);
+    betaTogglesUpdating=true;
+    try{row.Checked=prev;}finally{betaTogglesUpdating=false;}
+    string detail=BetaLogScrubber.Scrub(settings.LastSaveError??"SAVE_FAILED");
+    // H14: do not let a subsequent failed toggle mask an unresolved unsaved-stop warning.
+    if(!betaStoppedUnsaved)SetBetaQuickNotice(next?BetaQuickNoticeKind.SaveFailedEnable:BetaQuickNoticeKind.SaveFailedDisable,detail);
+    else betaQuickNoticeDetail=detail;
+    string msg=FormatBetaQuickNotice();
+    if(windowSession?.Interactive==true)Tell(msg);
+    Log(msg);
+    UpdateBetaToggleState();UpdateBetaProxySubtitle();UpdateBetaPreview();
+    if(affectsProfiles)RebuildProfilesPreservingSelection();
+    LayoutSettings();
+    return;
+   }
+   if(betaStoppedUnsaved){
+    // H14: clear the unsaved-stop state only when no beta service flag remains saved as enabled;
+    // otherwise keep stopped services stopped and preserve the next-launch warning.
+    if(!HasSavedBetaServiceFlag()){
+     betaStoppedUnsaved=false;
+     bool resolvedSync=SyncBetaServicesIfInteractive();
+     if(!resolvedSync)SetBetaQuickNotice(BetaQuickNoticeKind.SavedSyncFailed,betaLastSyncError??"");
+     else ClearBetaQuickNotice();
+    }else{
+     SetBetaQuickNotice(BetaQuickNoticeKind.StoppedUnsaved,betaQuickNoticeDetail);
+    }
+    UpdateBetaToggleState();UpdateBetaProxySubtitle();UpdateBetaPreview();
+    if(affectsProfiles)RebuildProfilesPreservingSelection();
+    LayoutSettings();
+    return;
+   }
+   bool synced=SyncBetaServicesIfInteractive();
+   if(!synced)SetBetaQuickNotice(BetaQuickNoticeKind.SavedSyncFailed,betaLastSyncError??"");
+   else ClearBetaQuickNotice();
+   UpdateBetaToggleState();UpdateBetaProxySubtitle();UpdateBetaPreview();
+   if(affectsProfiles)RebuildProfilesPreservingSelection();
+   LayoutSettings();
+  }
+  internal bool StopBetaServicesFromUi(){
+   bool prevProxy=settings.BetaLocalProxy,prevDns=settings.BetaLocalDnsRelay,prevDoor=settings.BetaLoopbackDoor;
+   betaTogglesUpdating=true;
+   try{
+    settings.BetaLocalProxy=false;settings.BetaLocalDnsRelay=false;settings.BetaLoopbackDoor=false;
+    SyncBetaQuickTogglesFromSettings();
+   }finally{betaTogglesUpdating=false;}
+   bool saved=SaveSettings(showAlert:false);
+   // H14: always stop running services immediately, even when persisting flags fails.
+   try{betaSvc?.StopAll();}catch{}
+   if(!saved){
+    betaTogglesUpdating=true;
+    try{
+     settings.BetaLocalProxy=prevProxy;settings.BetaLocalDnsRelay=prevDns;settings.BetaLoopbackDoor=prevDoor;
+     SyncBetaQuickTogglesFromSettings();
+    }finally{betaTogglesUpdating=false;}
+    betaStoppedUnsaved=true;
+    string detail=BetaLogScrubber.Scrub(settings.LastSaveError??"SAVE_FAILED");
+    SetBetaQuickNotice(BetaQuickNoticeKind.StoppedUnsaved,detail);
+    string notice=FormatBetaQuickNotice();
+    if(windowSession?.Interactive==true)Tell(notice);
+    Log(notice);
+   }else{
+    betaStoppedUnsaved=false;
+    bool synced=SyncBetaServicesIfInteractive();
+    if(!synced)SetBetaQuickNotice(BetaQuickNoticeKind.SavedSyncFailed,betaLastSyncError??"");
+    else ClearBetaQuickNotice();
+   }
+   UpdateBetaToggleState();UpdateBetaProxySubtitle();UpdateBetaPreview();LayoutSettings();
+   return saved;
+  }
   void WireBetaQuickToggleEvents(){
    void Wire(ToggleRow row,Action<bool> set){
-    row.CheckedChanged+=(_,__)=>{if(betaTogglesUpdating)return;set(row.Checked);SaveSettings();SyncBetaServicesIfInteractive();UpdateBetaProxySubtitle();UpdateBetaPreview();LayoutSettings();};
+    row.CheckedChanged+=(_,__)=>HandleQuickBetaToggle(row,set);
    }
    Wire(tgBetaLogs,v=>settings.BetaClientLogDiagnostics=v);
    Wire(tgBetaLocalProxy,v=>settings.BetaLocalProxy=v);
@@ -115,21 +220,36 @@ namespace AGDNS {
    if(!settings.BetaFeaturesEnabled)return;
    SyncBetaServicesIfInteractive();
   }
-  void SyncBetaServicesIfInteractive(){
-   if(windowSession?.Interactive!=true)return;
+  bool SyncBetaServicesIfInteractive(){
+   // H14: never silently restart stopped services while an unsaved stop is pending resolution.
+   if(betaStoppedUnsaved)return true;
+#if TESTS
+   if(BetaSyncOverrideForTest!=null){
+    try{
+     if(BetaSyncOverrideForTest(settings)){betaLastSyncError=null;return true;}
+     betaLastSyncError="SERVICE_SYNC_FAILED";
+    }catch(Exception ex){betaLastSyncError=BetaLogScrubber.Scrub(ex.Message);}
+    LogEvent(L.T("Локальные сервисы: ")+betaLastSyncError,"Beta service sync failed: "+betaLastSyncError,"ERR");
+    return false;
+   }
+#endif
+   if(windowSession?.Interactive!=true)return true;
    try{
     if(settings.BetaFeaturesEnabled&&(settings.BetaLocalProxy||settings.BetaLocalDnsRelay||settings.BetaLoopbackDoor||settings.BetaClientLogDiagnostics||settings.BetaBuildWatcher)){
      EnsureBetaService();
      betaSvc.Sync(settings);
-     var blocker=betaSvc.LastBlocker;
-     if(blocker!=null){
+     foreach(var blocker in betaSvc.CurrentBlockers){
       LogEvent(L.T("Локальные сервисы: ")+BetaPortDiagnostics.LocalizeHint(blocker),"Beta bind blocker: "+blocker.Slot+" "+blocker.Protocol+":"+blocker.Port+" "+blocker.Cause+" "+blocker.Hint,"WARN");
      }
     }else if(betaSvc!=null){
      betaSvc.StopAll();
     }
+    betaLastSyncError=null;
+    return true;
    }catch(Exception ex){
-    LogEvent(L.T("Локальные сервисы: ")+ex.Message,"Beta service error: "+ex.Message,"ERR");
+    betaLastSyncError=BetaLogScrubber.Scrub(ex.Message);
+    LogEvent(L.T("Локальные сервисы: ")+betaLastSyncError,"Beta service error: "+betaLastSyncError,"ERR");
+    return false;
    }
   }
   void OpenBetaCenterDialog(){
@@ -144,6 +264,19 @@ namespace AGDNS {
    },BetaClientSummary());
    dlg.ShowDialog(this);
    if(!IsDisposed){
+    if(dlg.StoppedUnsaved){
+     if(!betaStoppedUnsaved)betaQuickNoticeDetail=null;
+     betaStoppedUnsaved=true;
+     SetBetaQuickNotice(BetaQuickNoticeKind.StoppedUnsaved,betaQuickNoticeDetail);
+    }else if(dlg.Changed){
+     // H14: keep an unresolved unsaved-stop state if beta service flags remain saved as enabled.
+     if(!betaStoppedUnsaved||!HasSavedBetaServiceFlag()){
+      betaStoppedUnsaved=false;
+      ClearBetaQuickNotice();
+     }else{
+      SetBetaQuickNotice(BetaQuickNoticeKind.StoppedUnsaved,betaQuickNoticeDetail);
+     }
+    }
     betaTogglesUpdating=true;
     try{SyncBetaQuickTogglesFromSettings();}finally{betaTogglesUpdating=false;}
     UpdateBetaToggleState();UpdateBetaProxySubtitle();UpdateBetaPreview();LayoutSettings();
@@ -152,10 +285,10 @@ namespace AGDNS {
   void UpdateBetaProxySubtitle(){
    if(tgBetaLocalProxy==null)return;
    if(settings.BetaFeaturesEnabled&&betaSvc?.ProxyRunning==true&&betaSvc.ProxyPort>0){
-    tgBetaLocalProxy.Subtitle=$"127.0.0.1:{betaSvc.ProxyPort} · "+(L.En?"active":"активен");
+    tgBetaLocalProxy.Subtitle=L.F("127.0.0.1:{0} · активен",betaSvc.ProxyPort);
     tgBetaLocalProxy.SubtitleColor=Theme.Green;
-   }else if(settings.BetaFeaturesEnabled&&settings.BetaLocalProxy&&betaSvc?.LastBlocker?.Slot=="proxy"){
-    tgBetaLocalProxy.Subtitle=L.En?"Port busy or blocked":"Порт занят или недоступен";
+   }else if(settings.BetaFeaturesEnabled&&settings.BetaLocalProxy&&betaSvc?.CurrentBlockers.Any(b=>b.Slot=="proxy")==true){
+    tgBetaLocalProxy.Subtitle=L.T("Порт занят или недоступен");
     tgBetaLocalProxy.SubtitleColor=Theme.Amber;
    }else{
     tgBetaLocalProxy.Subtitle=L.T("Адрес 127.0.0.1:53129");
@@ -163,10 +296,10 @@ namespace AGDNS {
    }
    if(tgBetaDnsRelay!=null){
     if(settings.BetaFeaturesEnabled&&betaSvc?.DnsRelayRunning==true&&betaSvc.DnsRelayPort>0){
-     tgBetaDnsRelay.Subtitle=$"127.0.0.53:{betaSvc.DnsRelayPort} · "+(L.En?"active":"активен");
+     tgBetaDnsRelay.Subtitle=L.F("127.0.0.53:{0} · активен",betaSvc.DnsRelayPort);
      tgBetaDnsRelay.SubtitleColor=Theme.Green;
-    }else if(settings.BetaFeaturesEnabled&&settings.BetaLocalDnsRelay&&betaSvc?.LastBlocker?.Slot=="dns"){
-     tgBetaDnsRelay.Subtitle=L.En?"Port busy or blocked":"Порт занят или недоступен";
+    }else if(settings.BetaFeaturesEnabled&&settings.BetaLocalDnsRelay&&betaSvc?.CurrentBlockers.Any(b=>b.Slot=="dns")==true){
+     tgBetaDnsRelay.Subtitle=L.T("Порт занят или недоступен");
      tgBetaDnsRelay.SubtitleColor=Theme.Amber;
     }else{
      tgBetaDnsRelay.Subtitle=L.T("Адрес 127.0.0.53:53");
@@ -174,19 +307,28 @@ namespace AGDNS {
     }
    }
    if(betaProxyDirectLabel!=null){
-    bool directOnly=settings.BetaFeaturesEnabled&&!HasConfiguredBetaUpstream()&&!settings.BetaLocalDnsRelay;
-    betaProxyDirectLabel.Text=L.T("Внешний прокси не задан — трафик идёт напрямую");
-    betaProxyDirectLabel.Visible=directOnly;
+    bool proxyRequestedOrRunning=settings.BetaFeaturesEnabled&&(settings.BetaLocalProxy||betaSvc?.ProxyRunning==true);
+    bool unreadable=!string.IsNullOrWhiteSpace(settings?.BetaUpstreamProxyProtected)&&!HasConfiguredBetaUpstream();
+    if(proxyRequestedOrRunning&&unreadable){
+     betaProxyDirectLabel.Text=L.T("Укажите прокси заново или удалите адрес");
+     betaProxyDirectLabel.Visible=true;
+    }else if(proxyRequestedOrRunning&&!HasConfiguredBetaUpstream()){
+     betaProxyDirectLabel.Text=L.T("Без внешнего прокси подключение прямое");
+     betaProxyDirectLabel.Visible=true;
+    }else{
+     betaProxyDirectLabel.Text="";
+     betaProxyDirectLabel.Visible=false;
+    }
    }
   }
   void UpdateBetaTips(){
    betaTip.SetToolTip(tgBetaFeatures,L.T("Только на этом компьютере"));
-   betaTip.SetToolTip(tgBetaAutoReserve,L.T("При сбое AGDNS попробует другой DNS. До трёх раз за час."));
-   betaTip.SetToolTip(tgBetaHideExperimental,L.T("Убирает тестовые профили из списка DNS. Их можно вернуть."));
-   betaTip.SetToolTip(tgBetaLogs,L.En?"Read app logs without changing files.":"AGDNS только читает журналы приложений.");
-   betaTip.SetToolTip(tgBetaBuildWatcher,L.En?"Notify when a client changes version. No automatic patching.":"AGDNS сообщит о смене версии приложения. Патч нужно применить вручную.");
-   betaTip.SetToolTip(tgBetaLocalProxy,L.T("Для приложений, которым не хватает обычного DNS. Укажите адрес в настройках приложения."));
-   betaTip.SetToolTip(tgBetaDnsRelay,L.T("Отвечает на запросы доменов, не меняя DNS Windows. Укажите адрес в приложении."));
+   betaTip.SetToolTip(tgBetaAutoReserve,L.T("До 3 попыток в час. Возможен UAC"));
+   betaTip.SetToolTip(tgBetaHideExperimental,L.T("Текущий мост останется подключён"));
+   betaTip.SetToolTip(tgBetaLogs,L.T("Читать журналы без изменения файлов"));
+   betaTip.SetToolTip(tgBetaBuildWatcher,L.T("Сообщать об изменениях файлов"));
+   betaTip.SetToolTip(tgBetaLocalProxy,L.T("Укажите этот адрес в приложении"));
+   betaTip.SetToolTip(tgBetaDnsRelay,L.T("DNS Windows останется прежним"));
    betaTip.SetToolTip(openBetaCenterBtn,L.T("Настройки подключения, проверка приложений и отчёт"));
   }
   void UpdateBetaToggleState(){
@@ -198,17 +340,12 @@ namespace AGDNS {
    tgBetaDnsRelay.Enabled=on;
    tgBetaBuildWatcher.Enabled=on;
    openBetaCenterBtn.Enabled=on;
-   betaRow.RightValue=on?(L.En?"On":"Вкл."):(L.En?"Off":"Выкл.");
+   betaRow.RightValue=on?L.T("Вкл."):L.T("Выкл.");
    betaRow.AccessibleDescription=betaRow.RightValue;
    UpdateBetaProxySubtitle();
   }
   void OnBetaFeatureToggled(){
-   if(betaTogglesUpdating)return;
-   settings.BetaFeaturesEnabled=tgBetaFeatures.Checked;
-   SaveSettings();
-   SyncBetaServicesIfInteractive();
-   UpdateBetaToggleState();
-   RebuildProfilesPreservingSelection();
+   HandleQuickBetaToggle(tgBetaFeatures,v=>settings.BetaFeaturesEnabled=v,affectsProfiles:true);
   }
   void RebuildProfilesPreservingSelection(){
    string keep=Current?.SelectionId??settings.Profile;
@@ -217,7 +354,7 @@ namespace AGDNS {
    int idx=profiles.FindIndex(p=>p.SelectionId==keep);
    if(idx<0)idx=profiles.FindIndex(p=>p.SelectionId==settings.Profile);
    profileSelect.SetSelectedSilently(idx<0?Math.Max(0,Math.Min(keepSel,profiles.Count-1)):idx);
-   UpdateDetailsText();UpdatePrecisionProfile();MarkSelectedRow();
+   UpdateDetailsText();UpdatePrecisionProfile();MarkSelectedRow();UpdateButtons();
    if(betaOpen){UpdateBetaPreview();LayoutSettings();}
   }
   void RelabelBetaPage(){
@@ -248,23 +385,32 @@ namespace AGDNS {
   void UpdateBetaPreview(){
    if(betaPreviewLabel==null)return;
    var lines=new List<string>();
+   string notice=FormatBetaQuickNotice();
+   if(!string.IsNullOrEmpty(notice))lines.Add(notice);
    if(settings.BetaFeaturesEnabled){
     if(betaSvc!=null){
-     if(betaSvc.LoopbackDoorRunning)lines.Add(L.En?"Port 443 active":"Порт 443 активен");
-     if(betaSvc.LastBlocker!=null)lines.Add(BetaPortDiagnostics.LocalizeHint(betaSvc.LastBlocker));
+     if(betaSvc.LoopbackDoorRunning)lines.Add(L.T("Порт 443 активен"));
+     foreach(var blocker in betaSvc.CurrentBlockers){
+      string hint=BetaPortDiagnostics.LocalizeHint(blocker);
+      if(!string.IsNullOrWhiteSpace(hint))lines.Add(hint);
+     }
     }
     if(settings.BetaBuildWatcher&&betaSvc?.LastBuildAlerts?.Length>0){
-     lines.Add((L.En?"Updated apps: ":"Обновились приложения: ")+string.Join(", ",betaSvc.LastBuildAlerts));
+     lines.Add(L.T("Изменились файлы: ")+string.Join(", ",betaSvc.LastBuildAlerts));
     }
     if(settings.BetaClientLogDiagnostics&&windowSession?.Interactive==true){
      // G12: read cached background summary instead of scanning log files on the UI thread.
      var logs=betaSvc?.LastLogSummary??new BetaLogSummary();
-     var v=BetaStatusEngine.Evaluate(new BetaStatusInput{NowUtc=DateTime.UtcNow,BetaEnabled=true,ProxyWanted=settings.BetaLocalProxy,Logs=logs,Gate=betaSvc?.BuildSnapshot()});
+     var v=BetaStatusEngine.Evaluate(new BetaStatusInput{NowUtc=DateTime.UtcNow,BetaEnabled=true,ProxyWanted=settings.BetaLocalProxy,Logs=logs,Gate=BetaGateSnapshot.TryRead()});
      string label=BetaStatusLocalizer.Title(v);
      if(v.Code!="READY_UNPROVEN")lines.Add(label);
     }
    }
    betaPreviewLabel.Text=string.Join("\n",lines);
+   betaPreviewLabel.ForeColor=
+    betaQuickNoticeKind==BetaQuickNoticeKind.SaveFailedEnable||betaQuickNoticeKind==BetaQuickNoticeKind.SaveFailedDisable
+     ?Theme.Red
+     :(betaQuickNoticeKind==BetaQuickNoticeKind.StoppedUnsaved||betaQuickNoticeKind==BetaQuickNoticeKind.SavedSyncFailed?Theme.Amber:Theme.Muted);
   }
   string BetaClientSummary(){
    if(patchStatuses!=null&&patchStatuses.Count>0){

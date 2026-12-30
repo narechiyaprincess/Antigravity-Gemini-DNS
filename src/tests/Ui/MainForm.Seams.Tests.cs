@@ -54,7 +54,16 @@ namespace AGDNS {
   internal ToggleRow BetaFeaturesToggleForTest=>tgBetaFeatures;
   internal ToggleRow BetaAutoReserveToggleForTest=>tgBetaAutoReserve;
   internal ToggleRow BetaHideExperimentalToggleForTest=>tgBetaHideExperimental;
+  internal ToggleRow BetaLogsToggleForTest=>tgBetaLogs;
+  internal ToggleRow BetaLocalProxyToggleForTest=>tgBetaLocalProxy;
+  internal ToggleRow BetaDnsRelayToggleForTest=>tgBetaDnsRelay;
+  internal ToggleRow BetaBuildWatcherToggleForTest=>tgBetaBuildWatcher;
+  internal AppSettings SettingsForTest=>settings;
+  internal string BetaPreviewTextForTest=>betaPreviewLabel?.Text??"";
+  internal Color BetaPreviewInkForTest=>betaPreviewLabel?.ForeColor??Color.Empty;
   internal bool BetaProxyDirectVisibleForTest=>betaProxyDirectLabel!=null&&betaProxyDirectLabel.Visible;
+  internal string BetaProxyDirectLabelTextForTest=>betaProxyDirectLabel?.Text??"";
+  internal string BetaTooltipForTest(Control c)=>betaTip.GetToolTip(c)??"";
   internal bool BetaControlsInSettingsForTest=>betaRow.Parent==settingsCardB&&
    betaCard.Parent==pages[TabSettings]&&betaSafeCard.Parent==pages[TabSettings]&&betaAdvancedCard.Parent==pages[TabSettings]&&
    tgBetaFeatures.Parent==betaCard&&tgBetaAutoReserve.Parent==betaSafeCard&&tgBetaHideExperimental.Parent==betaSafeCard&&

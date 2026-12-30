@@ -598,15 +598,15 @@ namespace AGDNS {
     F12Check(!HealthMonitor.MatchesIpv6(new[]{"::1"},new[]{"::1"})&&!HealthMonitor.MatchesIpv6(new[]{"fc00::1"},new[]{"fc00::1"})&&!HealthMonitor.MatchesIpv6(new[]{ipA},new[]{ipA}),"MatchesIpv6 rejects non-public IPv6 and IPv4 even if present in expected");
    }
 
-   // F12-CS-5: All 11 active DNS-*-MOCK slots on synthetic Benchmark transport (zero network).
+   // F12-CS-5: All 12 active DNS-*-MOCK slots on synthetic Benchmark transport (zero network).
    {
-    string[] expectedSlots={"P9","P6","P16","P11","P13","P7","P1","P25","P10","P29","P27"};
+    string[] expectedSlots={"P9","P6","P16","P11","P13","P7","P1","P25","P10","P29","P27","P31"};
     var cat=ProfileCatalog.BuiltIn;
     var observedTemplates=new System.Collections.Concurrent.ConcurrentDictionary<string,System.Collections.Concurrent.ConcurrentBag<string>>(StringComparer.OrdinalIgnoreCase);
     var benchTx=new F12SlotBenchTransport(observedTemplates,ipA,ipB);
     var opts=new BenchOptions{Attempts=2,RequestTimeoutMs=1000,RetryTimeoutMs=500,TotalBudgetMs=5000,MaxParallel=4,AttemptGapMs=0};
     var run=Sync(()=>Program.InScopeAsync(true,false,false,()=>Benchmark.RunAsync(cat.Profiles,opts,benchTx,null,default,synthetic:true)));
-    F12Check(run.Results.Length==11&&expectedSlots.All(sl=>cat.Profiles.Any(p=>p.Slot==sl)),"all 11 DNS-*-MOCK slots present in catalog and benchmark run");
+    F12Check(run.Results.Length==12&&expectedSlots.All(sl=>cat.Profiles.Any(p=>p.Slot==sl)),"all 12 DNS-*-MOCK slots present in catalog and benchmark run");
     foreach(string slot in expectedSlots){
      var spec=cat.Profiles.Single(p=>p.Slot==slot);
      var res=run.Results.Single(r=>r.Slot==slot);
@@ -628,6 +628,7 @@ namespace AGDNS {
      else if(slot=="P27")slotOk=slotOk&&spec.Port==8443&&res.Template.Contains(":8443/");
      else if(slot=="P29")slotOk=slotOk&&expectedUri.AbsolutePath=="/rpc"&&res.Template.EndsWith("/rpc",StringComparison.Ordinal);
      else if(slot=="P25")slotOk=slotOk&&spec.Servers.SequenceEqual(cat.Find("P9").Servers)&&!string.Equals(spec.Template,cat.Find("P9").Template,StringComparison.OrdinalIgnoreCase);
+     else if(slot=="P31")slotOk=slotOk&&spec.Id=="ru.magicdns.ru"&&spec.Reserve&&spec.Experimental&&res.Servers.SequenceEqual(new[]{"170.168.16.84"});
      Console.WriteLine("DNS-"+slot+"-MOCK-CS "+(slotOk?"PASS":"FAIL")+" id="+spec.Id+" template="+spec.Template+" port="+spec.Port+" path="+expectedUri.AbsolutePath+" servers="+string.Join(",",res.Servers)+" verdict="+res.Verdict+" antibot="+res.AntiBotDetected);
      F12Check(slotOk,"DNS-"+slot+"-MOCK-CS ("+spec.Id+")");
     }

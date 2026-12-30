@@ -46,7 +46,7 @@ namespace AGDNS {
   public bool BetaDnsRotation=true;                 // race enabled custom DNS pool resolvers when BetaLocalDnsRelay is active
   public bool BetaStrictSystemRouting=false;        // skip ISP IP_UNICAST_IF pinning (cooperate with VPN split-tunnel/kill-switch)
   public bool BetaBuildWatcher=false;               // read-only client build-change & updater-busy watcher (never auto-patches)
-  public bool BetaBrowserExtension=false;           // clean-room AGDNS MV3 browser extension companion state
+  public bool BetaBrowserExtension=false;           // legacy flag kept false: MV3 extension and PAC are deferred and disabled
   public bool BetaKeepLogsCompact=true;             // 64 KiB rolling beta diagnostic log with duplicate collapse & scrubbing
   public string BetaUpstreamProxyProtected="";      // DPAPI-protected BYO HTTP CONNECT upstream proxy URI (never exported)
   public string BetaDirectBypassRules="";           // user-defined direct-bypass IP/CIDR/domain[:port] rules for local proxy
@@ -129,6 +129,7 @@ namespace AGDNS {
    Channel=UpdateChecker.ChannelStable;
    if(ProfileIdentityVersion<1){if(!string.IsNullOrWhiteSpace(CustomTemplate)&&string.Equals((Profile??"").Trim(),(CustomName??"").Trim(),StringComparison.OrdinalIgnoreCase))Profile=CustomProfileId;ProfileIdentityVersion=1;}
    BetaManualInstalls??=new List<string>();
+   BetaManualInstalls.RemoveAll(string.IsNullOrWhiteSpace);
    BetaUpstreamProxyProtected??="";BetaDirectBypassRules??="";BetaCustomDnsPool??="";
    BetaDisabledDnsProviders??="";BetaDnsProviderOrder??="";
    if(Profile==CustomProfileId&&!MainForm.TryParseCustom(CustomName,CustomServers,CustomTemplate,out _,out _,out _,out _))Profile=ProfileCatalog.BuiltIn.Default;
@@ -181,7 +182,16 @@ namespace AGDNS {
    }catch{}
   }
   public bool Save()=>TrySaveTo(FilePath);
+#if TESTS
+  internal Func<string,bool> SaveOverrideForTest;
+#endif
   internal bool TrySaveTo(string path){
+#if TESTS
+   if(SaveOverrideForTest!=null){
+    try{bool ok=SaveOverrideForTest(path);LastSaveError=ok?null:"SYNTHETIC_SAVE_FAILURE";return ok;}
+    catch(Exception e) when(e is IOException||e is UnauthorizedAccessException||e is System.Security.SecurityException){LastSaveError=e.GetType().Name;return false;}
+   }
+#endif
    try{SaveTo(path);LastSaveError=null;return true;}
    catch(Exception e) when(e is IOException||e is UnauthorizedAccessException||e is System.Security.SecurityException){LastSaveError=e.GetType().Name;return false;}
   }

@@ -25,10 +25,11 @@ namespace AGDNS {
   string editingId;
   bool busy;
   bool futureVersionBlocked;
+  bool loadOk = true;
   int verifySerial;
   CancellationTokenSource verifyCts;
   Label headerLabel;
-  Panel listCard, editCard, footerPanel, spacer1, spacer2;
+  Panel listCard, editCard, footerPanel, spacer1;
   TableLayoutPanel editGrid, rowTop, rowBot;
   public bool Changed { get; private set; }
 
@@ -71,6 +72,7 @@ namespace AGDNS {
    listBox.Dock = DockStyle.Fill;
    listBox.ItemHeight = 24;
    listBox.Font = Theme.FontSupport();
+   listBox.AccessibleName = L.T("Свои DNS-профили");
    listBox.EmptyText = L.T("Нет сохранённых профилей");
    listBox.SelectedIndexChanged += (_, __) => OnSelectItem();
    listCard.Controls.Add(listBox);
@@ -98,28 +100,23 @@ namespace AGDNS {
    grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
    editCard.Controls.Add(grid);
 
-   lblStatus.Dock = DockStyle.Top;
-   lblStatus.AutoSize = true;
-   lblStatus.MinimumSize = new Size(0, 36);
-   lblStatus.Padding = new Padding(2, 6, 2, 6);
+   lblStatus.Dock = DockStyle.Bottom;
+   lblStatus.AutoSize = false;
+   lblStatus.Height = 36;
+   lblStatus.Padding = new Padding(14, 6, 14, 4);
+   lblStatus.TextAlign = ContentAlignment.MiddleLeft;
    lblStatus.Font = Theme.FontSecondary();
    lblStatus.ForeColor = Theme.Muted;
    lblStatus.BackColor = Theme.Bg;
    lblStatus.UseMnemonic = false;
    lblStatus.Text = L.T("Выберите профиль для правки или введите новый. Нажмите «Проверить» для теста L1–L4 без записи.");
-   body.ClientSizeChanged += (_, __) => {
-    int w = Math.Max(80, body.ClientSize.Width - body.Padding.Horizontal - 4);
-    lblStatus.MaximumSize = new Size(w, 0);
-   };
 
    spacer1 = new Panel { Dock = DockStyle.Top, Height = 8, BackColor = Theme.Bg };
-   spacer2 = new Panel { Dock = DockStyle.Top, Height = 4, BackColor = Theme.Bg };
-   body.Controls.Add(lblStatus);
-   body.Controls.Add(spacer2);
    body.Controls.Add(editCard);
    body.Controls.Add(spacer1);
    body.Controls.Add(listCard);
    Controls.Add(body);
+   Controls.Add(lblStatus);
 
    // Action bars
    footerPanel = new Panel { Dock = DockStyle.Bottom, Height = 86, Padding = new Padding(12, 4, 12, 10), BackColor = Theme.Bg };
@@ -136,7 +133,7 @@ namespace AGDNS {
     b.Margin = new Padding(3, 2, 3, 2);
     b.Click += (_, __) => onClick();
    }
-   StyleBtn(btnNew, L.T("Новый"), Theme.Raised, Theme.Text, ClearEditor);
+   StyleBtn(btnNew, L.T("Новый"), Theme.Raised, Theme.Text, () => { if (!handlingSelection && ConfirmDiscardSwitchIfInteractive()) ClearEditor(); });
    StyleBtn(btnTest, L.T("Проверить"), Theme.Soft, Theme.Text, () => { _ = VerifyCurrentAsync(); });
    StyleBtn(btnSave, L.T("Сохранить"), Theme.Accent, Theme.ActionOn, SaveCurrent);
    StyleBtn(btnDelete, L.T("Удалить"), Theme.Danger, Theme.ActionOn, DeleteSelected);
@@ -164,8 +161,10 @@ namespace AGDNS {
    BuildDialogChrome();
    headerLabel.BringToFront();
    footer.BringToFront();
+   lblStatus.BringToFront();
    body.BringToFront();
    CaptureDialogFonts(this);
+   WireDirtyTracking();
    LayoutContents();
    KeyPreview = true;
    ResumeLayout(true);
@@ -189,19 +188,31 @@ namespace AGDNS {
    }
    if (listCard != null) listCard.Height = S(104);
    listBox.ItemHeight = S(24);
-   if (editCard != null) { editCard.Height = S(232); editCard.Padding = new Padding(S(10), S(8), S(10), S(8)); }
+   if (editCard != null) { editCard.Height = S(244); editCard.Padding = new Padding(S(10), S(8), S(10), S(8)); }
    if (editGrid != null && editGrid.RowStyles.Count >= 8) {
     for (int r = 0; r < 8; r += 2) {
-     editGrid.RowStyles[r].Height = S(18);
+     editGrid.RowStyles[r].Height = S(21);
      editGrid.RowStyles[r + 1].Height = S(34);
     }
    }
    if (spacer1 != null) spacer1.Height = S(8);
-   if (spacer2 != null) spacer2.Height = S(4);
    if (footerPanel != null) { footerPanel.Height = S(86); footerPanel.Padding = new Padding(S(12), S(4), S(12), S(10)); }
    if (rowTop != null) rowTop.Height = S(34);
    if (rowBot != null) rowBot.Height = S(34);
-   body.Padding = new Padding(S(14), S(4), S(14), 0);
+   body.Padding = new Padding(S(14), S(4), S(14), S(4));
+   UpdateStatusLayout();
+  }
+
+  void UpdateStatusLayout() {
+   if (lblStatus == null) return;
+   float k = Theme.ScaleOf(this);
+   int S(int v) => Math.Max(1, (int)Math.Round(v * k));
+   int padX = S(14), padTop = S(6), padBot = S(4);
+   int wrapW = Math.Max(80, ClientSize.Width - 2 * padX);
+   int th = TextRenderer.MeasureText(lblStatus.Text ?? "", lblStatus.Font, new Size(wrapW, int.MaxValue / 4), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height;
+   lblStatus.Padding = new Padding(padX, padTop, padX, padBot);
+   int nextH = Math.Max(S(36), th + padTop + padBot + S(4));
+   if (lblStatus.Height != nextH) lblStatus.Height = nextH;
   }
 
   protected override void OnShown(EventArgs e) {
@@ -229,7 +240,30 @@ namespace AGDNS {
    return base.ProcessCmdKey(ref msg, keyData);
   }
 
+  bool dirty, handlingSelection;
+  int syncingDepth, lastSelectedIndex = -1;
+  bool Syncing => syncingDepth > 0;
+  void MarkEditorClean() => dirty = false;
+  void WireDirtyTracking() {
+   void Watch(DarkTextField f) { f.Box.TextChanged += (_, __) => { if (!Syncing) dirty = true; }; }
+   Watch(txtName); Watch(txtTemplate); Watch(txtServers); Watch(txtNote);
+  }
+  bool ConfirmDiscardDirtyIfInteractive(string message = null) {
+   if (!dirty || busy || futureVersionBlocked) return true;
+   string msg = message ?? L.T("Есть несохранённые изменения профиля. Закрыть без сохранения?");
+#if TESTS
+   if (ConfirmDiscardForTest != null) return ConfirmDiscardForTest(msg);
+#endif
+   return CompactDialog.Confirm(this, Text, msg,
+    L.T("Отбросить"), L.T("Вернуться"), danger: true, defaultNo: true);
+  }
+  bool ConfirmDiscardSwitchIfInteractive() =>
+   ConfirmDiscardDirtyIfInteractive(L.T("Есть несохранённые изменения профиля. Переключиться без сохранения?"));
+
   protected override void OnFormClosing(FormClosingEventArgs e) {
+   if (e.CloseReason == CloseReason.UserClosing && dirty && !busy && !futureVersionBlocked && Visible) {
+    if (!ConfirmDiscardDirtyIfInteractive()) { e.Cancel = true; return; }
+   }
    verifyCts?.Cancel();
    verifyCts?.Dispose();
    verifyCts = null;
@@ -239,6 +273,7 @@ namespace AGDNS {
   void SetStatus(string text, Color color) {
    lblStatus.Text = text ?? "";
    lblStatus.ForeColor = color;
+   UpdateStatusLayout();
   }
 
   void UpdateButtons() {
@@ -254,55 +289,105 @@ namespace AGDNS {
    btnSave.Enabled = canEdit;
    btnDelete.Enabled = canEdit && hasSel;
    btnImport.Enabled = canEdit;
-   btnExport.Enabled = !busy && items.Count > 0;
+   btnExport.Enabled = !busy && loadOk;
    btnReset.Enabled = canEdit && items.Count > 0;
    btnClose.Enabled = !busy;
   }
 
   void ReloadList(string selectId = null) {
-   items = CustomProfileStore.Load(storePath);
-   string note = CustomProfileStore.LastLoadNote;
+   var read = CustomProfileStore.Read(storePath);
+   items = read.Profiles ?? new List<CustomProfileEntry>();
+   loadOk = read.Ok;
+   string note = read.Ok ? null : (read.Code ?? "READ_FAILED");
    futureVersionBlocked = string.Equals(note, "FUTURE_VERSION", StringComparison.OrdinalIgnoreCase);
    var lines = new List<string>(items.Count);
    foreach (var item in items) {
     string pins = item.Servers != null && item.Servers.Length > 0 ? " [" + string.Join(", ", item.Servers) + "]" : " [" + L.T("авто-IP") + "]";
     lines.Add(item.Name + "  ·  " + item.Template + pins);
    }
-   listBox.SetItems(lines);
-   if (!string.IsNullOrEmpty(selectId)) {
-    int idx = items.FindIndex(x => string.Equals(x.Id, selectId, StringComparison.OrdinalIgnoreCase));
-    if (idx >= 0) listBox.SelectedIndex = idx;
-   } else if (items.Count == 0) {
-    ClearEditor();
-   }
+   syncingDepth++;
+   try {
+    listBox.SetItems(lines);
+    if (!string.IsNullOrEmpty(selectId)) {
+     int idx = items.FindIndex(x => string.Equals(x.Id, selectId, StringComparison.OrdinalIgnoreCase));
+     if (idx >= 0) listBox.SelectedIndex = idx;
+    } else if (items.Count == 0) {
+     ClearEditor();
+    }
+    lastSelectedIndex = listBox.SelectedIndex;
+   } finally { syncingDepth--; }
    if (futureVersionBlocked) {
     SetStatus(L.T("Файл профилей создан более новой версией программы."), Theme.Red);
+   } else if (read.CollisionCount > 0) {
+    SetStatus(L.F("Сохранены, но отключены профили с совпадением имён или адресов со встроенным каталогом ({0}): ", read.CollisionCount) + string.Join(", ", read.CollisionIds), Theme.Amber);
    } else if (!string.IsNullOrEmpty(note) && note != "OK") {
-    SetStatus((L.En ? "Profiles store notice: " : "Предупреждение файла профилей: ") + note, Theme.Amber);
+    string friendly = note switch {
+     "STORE_BUSY" => L.T("Хранилище профилей занято другим процессом."),
+     "REPARSE_REJECTED" => L.T("Обнаружена небезопасная ссылка (reparse point)"),
+     "FILE_TOO_LARGE" => L.T("Файл профилей превышает допустимый размер."),
+     _ => L.T("Не удалось прочитать файл профилей. Проверьте доступ и повторите.")
+    };
+    SetStatus(friendly + " (" + note + ")", Theme.Amber);
    }
    UpdateButtons();
   }
 
   void OnSelectItem() {
+   if (Syncing || handlingSelection) return;
    int idx = listBox.SelectedIndex;
-   if (idx < 0 || idx >= items.Count) { UpdateButtons(); return; }
+   if (idx == lastSelectedIndex) { UpdateButtons(); return; }
+   if (idx < 0 || idx >= items.Count) {
+    if (!dirty) lastSelectedIndex = -1;
+    UpdateButtons();
+    return;
+   }
+   if (dirty && !busy && !futureVersionBlocked) {
+    handlingSelection = true;
+    bool discard;
+    try { discard = ConfirmDiscardSwitchIfInteractive(); }
+    finally { handlingSelection = false; }
+    if (!discard) { RevertSelection(lastSelectedIndex); return; }
+   }
+   ApplySelectedItem(idx);
+  }
+
+  void RevertSelection(int targetIdx) {
+   syncingDepth++;
+   try {
+    listBox.SelectedIndex = (targetIdx >= 0 && targetIdx < items.Count) ? targetIdx : -1;
+    lastSelectedIndex = listBox.SelectedIndex;
+   } finally { syncingDepth--; }
+   UpdateButtons();
+  }
+
+  void ApplySelectedItem(int idx) {
    var e = items[idx];
-   editingId = e.Id;
-   txtName.Text = e.Name;
-   txtTemplate.Text = e.Template;
-   txtServers.Text = string.Join(", ", e.Servers ?? Array.Empty<string>());
-   txtNote.Text = e.Note ?? "";
-   SetStatus(L.T("Выбран профиль: ") + e.Id, Theme.Muted);
+   syncingDepth++;
+   try {
+    editingId = e.Id;
+    lastSelectedIndex = idx;
+    txtName.Text = e.Name;
+    txtTemplate.Text = e.Template;
+    txtServers.Text = string.Join(", ", e.Servers ?? Array.Empty<string>());
+    txtNote.Text = e.Note ?? "";
+    MarkEditorClean();
+   } finally { syncingDepth--; }
+   SetStatus(L.T("Выбран профиль: ") + e.Name, Theme.Muted);
    UpdateButtons();
   }
 
   void ClearEditor() {
-   editingId = null;
-   listBox.SelectedIndex = -1;
-   txtName.Text = "";
-   txtTemplate.Text = "";
-   txtServers.Text = "";
-   txtNote.Text = "";
+   syncingDepth++;
+   try {
+    editingId = null;
+    lastSelectedIndex = -1;
+    listBox.SelectedIndex = -1;
+    txtName.Text = "";
+    txtTemplate.Text = "";
+    txtServers.Text = "";
+    txtNote.Text = "";
+    MarkEditorClean();
+   } finally { syncingDepth--; }
    SetStatus(L.T("Режим добавления нового профиля."), Theme.Muted);
    UpdateButtons();
   }
@@ -315,6 +400,7 @@ namespace AGDNS {
     return;
    }
    Changed = true;
+   MarkEditorClean();
    editingId = res.Entry?.Id;
    ReloadList(editingId);
    SetStatus(L.T("Профиль сохранён: ") + (res.Entry?.Name ?? ""), Theme.Green);
@@ -349,14 +435,16 @@ namespace AGDNS {
     var result = await Task.Run(() => CustomProfileStore.VerifyProfileAsync(normalized.Template, normalized.Servers, token));
     if (IsDisposed || mySerial != verifySerial) return;
     if (result.Ok && (normalized.Servers == null || normalized.Servers.Length == 0) && result.ValidatedServers.Length > 0 && string.IsNullOrWhiteSpace(txtServers.Text)) {
-     txtServers.Text = string.Join(", ", result.ValidatedServers.Take(4));
+     syncingDepth++;
+     try { txtServers.Text = string.Join(", ", result.ValidatedServers.Take(4)); }
+     finally { syncingDepth--; }
     }
     Color tone = !result.Ok ? Theme.Red : (result.AntiBotDetected || result.RateLimited || result.HttpWarning) ? Theme.Amber : Theme.Green;
     SetStatus(result.LayerSummary + " — " + result.Detail, tone);
    } catch (OperationCanceledException) {
     if (!IsDisposed && mySerial == verifySerial) SetStatus(L.T("Проверка отменена или превышен таймаут."), Theme.Amber);
    } catch (Exception ex) {
-    if (!IsDisposed && mySerial == verifySerial) SetStatus(ex.Message, Theme.Red);
+    if (!IsDisposed && mySerial == verifySerial) SetStatus(BetaLogScrubber.Scrub(ex.Message), Theme.Red);
    } finally {
     if (mySerial == verifySerial) {
      busy = false;
@@ -366,18 +454,37 @@ namespace AGDNS {
   }
 
   void ExportFile() {
-   if (busy || items.Count == 0) return;
-   using var dlg = new SaveFileDialog {
-    Title = L.T("Экспорт своих DNS-профилей"),
-    Filter = "JSON (*.json)|*.json",
-    FileName = "agdns-custom-profiles.json",
-    RestoreDirectory = true
-   };
-   if (dlg.ShowDialog(this) != DialogResult.OK) return;
+   if (busy) return;
+   if (!loadOk) {
+    SetStatus(L.T("Не удалось прочитать список профилей — экспорт отменён."), Theme.Red);
+    return;
+   }
+   string selectedPath;
+#if TESTS
+   if (ExportDialogPathForTest != null) selectedPath = ExportDialogPathForTest;
+   else
+#endif
+   {
+    using var dlg = new SaveFileDialog {
+     Title = L.T("Экспорт своих DNS-профилей"),
+     Filter = "JSON (*.json)|*.json",
+     FileName = "agdns-custom-profiles.json",
+     RestoreDirectory = true
+    };
+    if (dlg.ShowDialog(this) != DialogResult.OK) return;
+    selectedPath = dlg.FileName;
+   }
    try {
-    string full = Path.GetFullPath(dlg.FileName);
+    string full = Path.GetFullPath(selectedPath);
     PatcherNativeIo.VerifyNoReparseInPath(full, allowMissingTail: true);
-    byte[] data = new System.Text.UTF8Encoding(false).GetBytes(CustomProfileStore.ExportJson(storePath));
+    if (!CustomProfileStore.TryExportJson(out string json, out string loadErr, storePath)) {
+     string msg = loadErr == "FUTURE_VERSION"
+      ? L.T("Файл профилей создан более новой версией программы.")
+      : L.T("Не удалось прочитать список профилей — экспорт отменён.") + (string.IsNullOrEmpty(loadErr) ? "" : " (" + loadErr + ")");
+     SetStatus(msg, Theme.Red);
+     return;
+    }
+    byte[] data = new System.Text.UTF8Encoding(false).GetBytes(json);
     string tmp = full + "." + Guid.NewGuid().ToString("N") + ".tmp";
     try {
      using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough)) {
@@ -389,7 +496,7 @@ namespace AGDNS {
     } finally { try { if (File.Exists(tmp)) File.Delete(tmp); } catch { } }
     SetStatus(L.T("Профили экспортированы."), Theme.Green);
    } catch (Exception ex) {
-    SetStatus(ex.Message, Theme.Red);
+    SetStatus(L.T("Не удалось экспортировать профили: ") + BetaLogScrubber.Scrub(ex.Message), Theme.Red);
    }
   }
 
@@ -419,7 +526,7 @@ namespace AGDNS {
     ReloadList();
     SetStatus(res.Message, Theme.Green);
    } catch (Exception ex) {
-    SetStatus(ex.Message, Theme.Red);
+    SetStatus(L.T("Не удалось импортировать профили: ") + BetaLogScrubber.Scrub(ex.Message), Theme.Red);
    }
   }
 
@@ -433,5 +540,21 @@ namespace AGDNS {
    ReloadList();
    SetStatus(res.Message, Theme.Amber);
   }
+#if TESTS
+  internal string ExportDialogPathForTest;
+  internal Func<string, bool> ConfirmDiscardForTest;
+  internal bool ExportEnabledForTest => btnExport.Enabled;
+  internal string StatusForTest => lblStatus.Text;
+  [System.ComponentModel.Browsable(false), System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+  internal int SelectedIndexForTest { get => listBox.SelectedIndex; set => listBox.SelectedIndex = value; }
+  [System.ComponentModel.Browsable(false), System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+  internal string NameTextForTest { get => txtName.Text; set => txtName.Text = value; }
+  internal bool DirtyForTest => dirty;
+  internal string EditingIdForTest => editingId;
+  internal DarkListBox ListBoxForTest => listBox;
+  internal void ClearEditorForTest() => ClearEditor();
+  internal void ClickNewForTest() { if (!handlingSelection && ConfirmDiscardSwitchIfInteractive()) ClearEditor(); }
+  internal void ExportFileForTest() => ExportFile();
+#endif
  }
 }

@@ -46,10 +46,10 @@
 |---|---|
 | `--beta-diag` / `--beta-log-scan` | Разовое чтение журналов клиентов по вашей явной команде (игнорирует фоновый переключатель `BetaClientLogDiagnostics` для UI/отчётов). Обе команды пишут пояснение в `stderr`; `--beta-diag` дополнительно возвращает `LogReadMode` и `LogReadNotice` в JSON (схема `stdout` у `--beta-log-scan` не меняется). |
 | `--beta-targets` / `--beta-egress` | Инвентаризация установок / сведения о сетевых интерфейсах и прокси. |
-| `--beta-pac-preview` | В 1.2.5 печатает только отметку `BETA_EXTENSION_DEFERRED_1_2_5` (активный PAC отложен, скрипт не выдаётся). |
-| `--beta-check-bypass <host[:port]>` | Совпадение даёт exit 0, отсутствие совпадения — 1. Проверьте также массив Errors. |
-| `--beta-report-save <path>` | Записывает отчёт, существующий файл может быть заменён. Выбирайте новый путь. |
-| `--beta-native-host` | Служебный цикл Native Messaging через stdin/stdout. В 1.2.5 эксперимент отложен: `set_mode=proxy` отклоняется, статус всегда `off`. Не используйте для проверки доступности браузера. |
+| `--beta-pac-preview` | В 1.2.5.1 печатает только отметку `BETA_EXTENSION_DEFERRED_1_2_5` (активный PAC отложен, скрипт не выдаётся). |
+| `--beta-check-bypass <host[:port]>` | Совпадение даёт exit 0, отсутствие совпадения — 1, отклонённая цель — 2 (`INVALID_TARGET`). Проверьте также массив Errors. |
+| `--beta-report-save <path>` | Записывает отчёт, существующий файл может быть заменён. Выбирайте новый путь. В 1.2.5.1 CLI собирает отчёт без объекта запущенных служб. Значения False и 0 в этом файле сами по себе не подтверждают остановку служб в GUI. |
+| `--beta-native-host` | Служебный цикл Native Messaging через stdin/stdout. В 1.2.5.1 эксперимент отложен: `set_mode=proxy` отклоняется, статус всегда `off`. Не используйте для проверки доступности браузера. |
 
 Служебные (вызывает только сам продукт): `--network-worker [--session]`, `--integration`,
 `--operation-id <32hex> --not-after-ms <ms> [--prepared-revision <64hex> --prepared-until-ms <ms> --route-expected <64hex>]`,

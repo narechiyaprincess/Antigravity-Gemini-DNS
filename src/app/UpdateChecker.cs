@@ -242,7 +242,6 @@ namespace AGDNS {
   public const string LatestReleaseApiUrl="https://api.github.com/repos/narechiyaprincess/Antigravity-Gemini-DNS/releases/latest";
   public const string MainRepoReleasesListApiUrl="https://api.github.com/repos/narechiyaprincess/Antigravity-Gemini-DNS/releases?per_page=10";
   // Optional secondary zero-commit binary-only beta repository (works alongside main-repo Pre-Releases).
-  public const string BetaRepoUrl="https://github.com/narechiyaprincess/AGDNS-beta";
   public const string BetaReleasesPageUrl="https://github.com/narechiyaprincess/AGDNS-beta/releases";
   public const string BetaReleasesAtomWebUrl="https://github.com/narechiyaprincess/AGDNS-beta/releases.atom";
   public const string BetaReleasesApiUrl="https://api.github.com/repos/narechiyaprincess/AGDNS-beta/releases?per_page=10";
@@ -496,10 +495,15 @@ namespace AGDNS {
    if(!DateTime.TryParse(settings.LastUpdateCheckUtc,CultureInfo.InvariantCulture,DateTimeStyles.RoundtripKind,out DateTime checkedUtc))
     return new UpdateCheckResult{State=UpdateState.NotChecked,CurrentVersion=cur,Channel=activeChannel};
    if(checkedUtc.Kind!=DateTimeKind.Utc)checkedUtc=checkedUtc.ToUniversalTime();
-   var evaluated=EvaluateVersions(cur,settings.LastUpdateLatestVersion,SafeReleaseUrl(settings.LastUpdateReleaseUrl,activeChannel),checkedUtc);
+   bool cachedPre=settings.LastUpdateIsPrerelease||IsPrereleaseVersion(settings.LastUpdateLatestVersion);
+   bool cachedBetaUrl=IsFromSecondaryBetaFeed(new UpdateCheckResult{ReleaseUrl=settings.LastUpdateReleaseUrl??""},null)
+    ||IsFromSecondaryBetaFeed(new UpdateCheckResult{ReleaseUrl=settings.LastUpdateAssetUrl??""},null)
+    ||IsFromSecondaryBetaFeed(new UpdateCheckResult{ReleaseUrl=settings.LastUpdateChecksumUrl??""},null);
+   if(cachedPre||(activeChannel==ChannelStable&&cachedBetaUrl))
+    return new UpdateCheckResult{State=UpdateState.NotChecked,CurrentVersion=cur,Channel=activeChannel};
+   var evaluated=EvaluateVersions(cur,settings.LastUpdateLatestVersion,SafeReleaseUrl(settings.LastUpdateReleaseUrl,activeChannel),checkedUtc,activeChannel);
    if(evaluated.State==UpdateState.Error)return new UpdateCheckResult{State=UpdateState.NotChecked,CurrentVersion=cur,Channel=activeChannel};
    bool isPre=settings.LastUpdateIsPrerelease||IsPrereleaseVersion(evaluated.LatestVersion);
-   if(activeChannel==ChannelStable&&isPre)return new UpdateCheckResult{State=UpdateState.NotChecked,CurrentVersion=cur,Channel=activeChannel};
    evaluated.IsPrerelease=isPre;
    evaluated.AssetName=(settings.LastUpdateAssetName??"").Trim();
    evaluated.AssetUrl=SafeDownloadUrl(settings.LastUpdateAssetUrl,activeChannel);
@@ -522,9 +526,11 @@ namespace AGDNS {
    string url=SafeReleaseUrl(releaseUrl,channel);
    if(!TryParseVersion(cur,out _,out _)||!TryParseVersion(lat,out _,out _))
     return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,LatestVersion=lat,ReleaseUrl=url,CheckedUtc=checkedUtc,ErrorCode="INVALID_VERSION",Channel=NormalizeChannel(channel)};
+   bool isPre=IsPrereleaseVersion(lat);
+   if(isPre&&NormalizeChannel(channel)!=ChannelBeta)
+    return new UpdateCheckResult{State=UpdateState.Error,CurrentVersion=cur,LatestVersion=lat,ReleaseUrl=url,CheckedUtc=checkedUtc,ErrorCode="NO_STABLE_RELEASE",Channel=ChannelStable,IsPrerelease=true};
    int cmp=CompareVersions(cur,lat);
    UpdateState state=cmp<0?UpdateState.UpdateAvailable:cmp==0?UpdateState.UpToDate:UpdateState.AheadOfRelease;
-   bool isPre=IsPrereleaseVersion(lat);
    return new UpdateCheckResult{State=state,CurrentVersion=cur,LatestVersion=lat,ReleaseUrl=url,CheckedUtc=checkedUtc,Channel=isPre?ChannelBeta:NormalizeChannel(channel),IsPrerelease=isPre};
   }
 
@@ -1404,6 +1410,7 @@ namespace AGDNS {
       cachedOnNotModified.State!=UpdateState.Error&&
       cachedOnNotModified.State!=UpdateState.NotChecked&&
       !string.IsNullOrWhiteSpace(cachedOnNotModified.LatestVersion)&&
+      (feed.AllowPrerelease||(!cachedOnNotModified.IsPrerelease&&!cachedOnNotModified.IsBeta&&!IsPrereleaseVersion(cachedOnNotModified.LatestVersion)&&!IsFromSecondaryBetaFeed(cachedOnNotModified,null)))&&
       TryParseVersion(cur,out _,out _)&&
       TryParseVersion(cachedOnNotModified.LatestVersion,out _,out _);
      if(hasValidCache)

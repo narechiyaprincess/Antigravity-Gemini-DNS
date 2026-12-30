@@ -5,7 +5,7 @@ using System.Text;
 using System.Text.Json;
 
 namespace AGDNS {
- // Read-only CLI suite for Beta diagnostics, PAC preview, bypass testing, and MV3 Native Messaging dispatch.
+ // Read-only CLI suite for Beta diagnostics and bypass testing; MV3 extension and active PAC are deferred and disabled.
  public static class BetaCli {
 #if TESTS
   internal static Func<string[]> LogDiscoveryOverrideForTests;
@@ -18,50 +18,80 @@ namespace AGDNS {
   }
 
   public static bool IsCommand(string[] args) =>
-   args != null && args.Length > 0 && args[0].StartsWith("--beta-", StringComparison.OrdinalIgnoreCase);
+   args != null && args.Any(a => a.StartsWith("--beta-", StringComparison.OrdinalIgnoreCase));
+
+  static string FindCommand(string[] args) =>
+   args?.FirstOrDefault(a => a.StartsWith("--beta-", StringComparison.OrdinalIgnoreCase))?.ToLowerInvariant() ?? "";
 
   public static void Validate(string[] args) {
    if (args == null || args.Length == 0) throw new ArgumentException("Missing beta command.");
-   string cmd = args[0].ToLowerInvariant();
+   string cmd = FindCommand(args);
+   if (string.IsNullOrEmpty(cmd)) throw new ArgumentException("Unknown beta command: " + args[0]);
+   var rest = args.Where(a => !string.Equals(a, cmd, StringComparison.OrdinalIgnoreCase)).ToArray();
    switch (cmd) {
     case "--beta-diag":
     case "--beta-log-scan":
     case "--beta-targets":
     case "--beta-pac-preview":
     case "--beta-egress":
-     if (args.Length > 2 || (args.Length == 2 && !string.Equals(args[1], "--en", StringComparison.OrdinalIgnoreCase)))
+     if (rest.Length > 1 || (rest.Length == 1 && !string.Equals(rest[0], "--en", StringComparison.OrdinalIgnoreCase)))
       throw new ArgumentException("Unexpected arguments for " + cmd);
      return;
     case "--beta-check-bypass":
     case "--beta-report-save": {
      string val = null;
      bool seenEn = false;
-     for (int i = 1; i < args.Length; i++) {
-      if (string.Equals(args[i], "--en", StringComparison.OrdinalIgnoreCase)) {
+     for (int i = 0; i < rest.Length; i++) {
+      if (string.Equals(rest[i], "--en", StringComparison.OrdinalIgnoreCase)) {
        if (seenEn) throw new ArgumentException("Duplicate --en argument for " + cmd);
        seenEn = true;
-      } else if (args[i].StartsWith("--", StringComparison.Ordinal)) {
-       throw new ArgumentException("Unexpected option for " + cmd + ": " + args[i]);
+      } else if (rest[i].StartsWith("--", StringComparison.Ordinal)) {
+       throw new ArgumentException("Unexpected option for " + cmd + ": " + rest[i]);
       } else if (val == null) {
-       val = args[i];
+       val = rest[i];
       } else {
-       throw new ArgumentException("Unexpected extra argument for " + cmd + ": " + args[i]);
+       throw new ArgumentException("Unexpected extra argument for " + cmd + ": " + rest[i]);
       }
      }
      if (string.IsNullOrWhiteSpace(val))
       throw new ArgumentException(cmd + " requires exactly one value argument.");
      return;
     }
-    case "--beta-native-host":
+    case "--beta-native-host": {
+     // MV3/PAC are deferred and disabled; only allow the legacy Chromium origin (+ optional --parent-window=<hwnd>)
+     // so leftover native-messaging bindings stay read-only and reject firefox or unexpected extra arguments.
+     bool seenOrigin = false;
+     bool seenParent = false;
+     foreach (var a in rest) {
+      if (a.Contains("firefox", StringComparison.OrdinalIgnoreCase))
+       throw new ArgumentException("Unsupported legacy firefox argument for " + cmd);
+      if (a.StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase)) {
+       string extId = a.Substring("chrome-extension://".Length);
+       if (extId.EndsWith("/", StringComparison.Ordinal)) extId = extId.Substring(0, extId.Length - 1);
+       if (seenOrigin || string.IsNullOrWhiteSpace(extId) || extId.Any(c => char.IsWhiteSpace(c) || c == '/' || c == '\\' || c == '?' || c == '#'))
+        throw new ArgumentException("Invalid or duplicate origin argument for " + cmd);
+       seenOrigin = true;
+      } else if (a.StartsWith("--parent-window=", StringComparison.OrdinalIgnoreCase)) {
+       string hwnd = a.Substring("--parent-window=".Length);
+       if (seenParent || !ulong.TryParse(hwnd, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out _))
+        throw new ArgumentException("Invalid --parent-window argument for " + cmd);
+       seenParent = true;
+      } else {
+       throw new ArgumentException("Unexpected argument for " + cmd + ": " + a);
+      }
+     }
+     if (!seenOrigin)
+      throw new ArgumentException(cmd + " requires a chrome-extension:// origin argument.");
      return;
+    }
     default:
-     throw new ArgumentException("Unknown beta command: " + args[0]);
+     throw new ArgumentException("Unknown beta command: " + cmd);
    }
   }
 
   public static int Run(string[] args) {
    Validate(args);
-   string cmd = args[0].ToLowerInvariant();
+   string cmd = FindCommand(args);
    if (cmd == "--beta-native-host") return BetaBrowserExtension.RunNativeHostLoop(args);
    var settings = AppSettings.TryReadWithoutSideEffects(AppSettings.FilePath);
    switch (cmd) {
@@ -74,17 +104,23 @@ namespace AGDNS {
      var now = DateTime.UtcNow;
      var logPaths = DiscoverLogsForCli();
      var logs = BetaLogAnalyzer.ScanFiles(logPaths, now);
+     var gate = BetaGateSnapshot.TryRead();
+     bool gateFresh = gate != null && !BetaGateSnapshot.IsStale(gate, now);
+     string gateState = !gateFresh ? "unknown" : (gate.ProxyPort > 0 || gate.DnsRelayPort > 0 || gate.LoopbackDoorActive ? "running" : "stopped");
      var verdict = BetaStatusEngine.Evaluate(new BetaStatusInput {
       NowUtc = now,
       BetaEnabled = settings.BetaFeaturesEnabled,
       ProxyWanted = settings.BetaLocalProxy,
+      ServiceHealthy = !(settings.BetaLocalProxy && gateFresh && gate.ProxyPort <= 0),
+      InternetReachableByUi = null,
       Logs = logs,
       // F23: CLI shares the same gate evidence as UI/report instead of skipping cutoff checks.
-      Gate = BetaGateSnapshot.TryRead()
+      Gate = gate
      });
      var payload = new {
       Version = AppInfo.Version,
       settings.BetaFeaturesEnabled,
+      GateStatus = gateState,
       LogReadMode = "explicit-one-shot-command",
       LogReadNotice = logReadNotice,
       Verdict = verdict,
@@ -139,7 +175,7 @@ namespace AGDNS {
      return 0;
     }
     case "--beta-check-bypass": {
-     string valueArg = args.Skip(1).First(a => !string.Equals(a, "--en", StringComparison.OrdinalIgnoreCase));
+     string valueArg = args.First(a => !string.Equals(a, cmd, StringComparison.OrdinalIgnoreCase) && !string.Equals(a, "--en", StringComparison.OrdinalIgnoreCase));
      string target = valueArg.Trim();
      if (!BetaBypassMatcher.TryParseHostPort(target, out string host, out int port)) {
       Console.WriteLine(JsonSerializer.Serialize(new { Target = target, Error = "INVALID_TARGET" }, Program.JsonOptions));
@@ -151,11 +187,10 @@ namespace AGDNS {
      return matched ? 0 : 1;
     }
     case "--beta-report-save": {
-     string valueArg = args.Skip(1).First(a => !string.Equals(a, "--en", StringComparison.OrdinalIgnoreCase));
+     string valueArg = args.First(a => !string.Equals(a, cmd, StringComparison.OrdinalIgnoreCase) && !string.Equals(a, "--en", StringComparison.OrdinalIgnoreCase));
      string full = Path.GetFullPath(valueArg);
-     PatcherNativeIo.VerifyNoReparseInPath(full, allowMissingTail: true);
      string text = BetaReportBuilder.BuildRedactedReport(settings, null);
-     File.WriteAllText(full, text, new UTF8Encoding(true));
+     BetaAtomicFile.WriteUtf8Atomic(full, text, withBom: false);
      Console.WriteLine("BETA_REPORT_SAVED " + BetaLogScrubber.Scrub(full));
      return 0;
     }

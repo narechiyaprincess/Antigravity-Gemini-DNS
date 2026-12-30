@@ -18,7 +18,7 @@ $fatalError = $null
 $hostUnchanged = $null
 $baselineReady = $false
 $scratch = $null
-$global:TotalCount=0; $global:PassCount=0; $global:FailCount=0; $global:DefectCount=0
+$global:TotalCount=0; $global:PassCount=0; $global:FailCount=0; $global:DefectCount=0; $global:SkipCount=0
 $global:TestResults = [System.Collections.Generic.List[PSObject]]::new()
 $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $shellDiagnostic = [ordered]@{Executable=[Diagnostics.Process]::GetCurrentProcess().MainModule.FileName; Version=$PSVersionTable.PSVersion.ToString(); Is64Bit=[Environment]::Is64BitProcess; InheritedPSModulePath=$env:PSModulePath; EffectivePSModulePath=$null; UtilityModule=$null}
@@ -58,6 +58,7 @@ $global:TotalCount = 0
 $global:PassCount = 0
 $global:FailCount = 0
 $global:DefectCount = 0
+$global:SkipCount = 0
 $global:TestResults.Clear()
 $global:SharedSelfTestRun = $null
 $global:SharedPolicyContractRun = $null
@@ -140,6 +141,7 @@ Write-Host ""
     }
 
     if ($Tier -eq 'All' -or $Tier -eq '12') {
+        if ($env:AGDNS_SKIP_UI_STRESS -eq '1') { $global:SkipCount++ }
         & (Join-Path $PSScriptRoot 't12_ui_v3.ps1') -ScratchPath (Join-Path $scratch 't12')
         Write-Host ""
     }
@@ -199,6 +201,7 @@ Write-Host " Test Execution Summary & Verification Report                       
 Write-Host "======================================================================" -ForegroundColor Cyan
 Write-Host "Total Tests Run : $($global:TotalCount)" -ForegroundColor White
 Write-Host "Passed Tests    : $($global:PassCount)" -ForegroundColor Green
+Write-Host "Skipped Tests   : $($global:SkipCount)" -ForegroundColor DarkGray
 Write-Host "Defect Findings : $($global:DefectCount) (Known defects reproduced and isolated)" -ForegroundColor Yellow
 Write-Host "Failed (Other)  : $($global:FailCount - $global:DefectCount)" -ForegroundColor $(if($global:FailCount - $global:DefectCount -gt 0){"Red"}else{"Green"})
 Write-Host "Execution Time  : $($startTime.Elapsed.TotalSeconds.ToString('F2')) seconds" -ForegroundColor Gray
@@ -228,7 +231,7 @@ $receiptObj = [PSCustomObject]@{
     Shell           = $shellDiagnostic
     RequestedTier   = $Tier
     RequestedFeature= $Feature
-    SkipCount       = 0
+    SkipCount       = $global:SkipCount
     TimestampUtc    = [DateTime]::UtcNow.ToString('o')
     DurationSeconds = $startTime.Elapsed.TotalSeconds
     TotalTests      = $global:TotalCount

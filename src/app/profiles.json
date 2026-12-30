@@ -27,9 +27,9 @@
     ".ggpht.com",
     ".recaptcha.net"
   ],
-  "version": "2026.12.24.1",
-  "updated": "2026-12-24",
-  "policy": "A server IP is pinned only after: (1) the host name resolved identically by the system resolver and public DoH cross-checks, (2) TLS on the provider NAME validated with the default certificate chain, (3) an RFC 8484 DoH query was answered. Tier A profiles and selected stable Tier B endpoints form the primary pool (Tier B remains experimental with explicit user choice only and no automatic failover); remaining Tier B mirrors/variants stay in the reserve pool; Tier C (quarantine) and Tier X (excluded, including DNS-AI) are removed from active selection with historical P-IDs reserved in retired.",
+  "version": "2026.12.28.1",
+  "updated": "2026-12-28",
+  "policy": "A server IP is pinned only after: (1) the host name resolved identically by the system resolver and public DoH cross-checks, (2) TLS on the provider NAME validated with the default certificate chain, (3) an RFC 8484 DoH query was answered. Tier A profiles and selected stable Tier B endpoints form the primary pool (Tier B remains experimental with explicit user choice only and no automatic failover); remaining Tier B mirrors/variants stay in the reserve pool; Tier C (quarantine) stays in retired, and excluded/untrusted providers are purged completely without reusing historical slots.",
   "profiles": [
     {
       "id": "free.pereval.top",
@@ -42,27 +42,27 @@
         "153.80.200.170"
       ],
       "reserve": false,
-      "origin": "catalog candidate 2026-11-26; security audit Rev3 Tier A; default in 1.2.5; live re-checked 2026-12-24 (153.80.200.170 -> SNI proxy 162.35.36.52; 8/8 HTTP/2 OK, gemini/app 200 OK, no AAAA/HTTPS)",
+      "origin": "catalog candidate 2026-11-26; security audit Rev3 Tier A; default in 1.2.5.1; live re-checked 2026-12-28 (153.80.200.170 -> SNI proxy 162.35.36.52; 8/8 HTTP/2 OK 289-292 ms, daily/ 404, gemini/app 302 /sorry, no AAAA/HTTPS)",
       "bootstrap": {
-        "date": "2026-12-24",
+        "date": "2026-12-28",
         "resolved": [
           "153.80.200.170"
         ],
-        "crossCheck": "system resolver + Cloudflare DoH + .NET HTTP/2 DoH & SNI/HTTP probe 2026-12-24",
+        "crossCheck": "system resolver + Cloudflare DoH + Google DoH + .NET HTTP/2 DoH & SNI/HTTP probe 2026-12-28",
         "pinned": [
           "153.80.200.170"
         ],
         "excluded": [],
-        "tls": "CN=pereval.top, exp 2027-02-08, h2, TLS_OK_HTTP_200_404",
+        "tls": "CN=pereval.top, exp 2027-02-08, h2, TLS_OK_HTTP_302_404",
         "replaced": []
       },
-      "note": "Tier A (по умолчанию). Перевал Smart DNS (amak-tech/pereval, Apache-2.0). 24.12.2026: 153.80.200.170 → SNI-прокси 162.35.36.52 (обновился с 144.31.159.229), 8/8 доменов HTTP/2 OK (daily 501 мс), gemini.google.com/app → HTTP 200 без /sorry, без утечек AAAA/HTTPS. Legacy-зеркало в резерве: pereval.portbuddy.tech.",
-      "noteEn": "Tier A (default). Pereval Smart DNS (amak-tech/pereval, Apache-2.0). 2026-12-24 check: 153.80.200.170 -> SNI proxy 162.35.36.52 (rotated from 144.31.159.229), 8/8 domains HTTP/2 OK (daily 501 ms), gemini.google.com/app -> HTTP 200 without /sorry, no AAAA/HTTPS leaks. Legacy mirror in reserve: pereval.portbuddy.tech.",
+      "note": "Tier A (по умолчанию). Перевал Smart DNS (amak-tech/pereval, Apache-2.0). 28.12.2026: 153.80.200.170 → SNI-прокси 162.35.36.52, 8/8 доменов HTTP/2 OK (289–292 мс), daily/ → HTTP 404, gemini/app → 302 /sorry (временный антибот на общем egress), без утечек AAAA/HTTPS. Legacy-зеркало в резерве: pereval.portbuddy.tech.",
+      "noteEn": "Tier A (default). Pereval Smart DNS (amak-tech/pereval, Apache-2.0). 2026-12-28: 153.80.200.170 -> SNI proxy 162.35.36.52, 8/8 domains HTTP/2 OK (289-292 ms), daily/ -> HTTP 404, gemini/app -> 302 /sorry (shared egress anti-bot), no AAAA/HTTPS leaks. Legacy mirror in reserve: pereval.portbuddy.tech.",
       "evidence": {
         "schema": 1,
         "level": "LIMITED_EVIDENCE",
         "operatorClaim": "Pereval DNS / amak-tech (Tier A; open repository & Free/Pro docs)",
-        "reviewedOn": "2026-12-24",
+        "reviewedOn": "2026-12-28",
         "endpointPublication": "EXACT",
         "pinPublication": "UNPUBLISHED",
         "conflict": null,
@@ -102,7 +102,8 @@
         "historicalReferences": [
           "Security-first DNS audit Rev3 (2026-12-08)",
           "Live catalog audit 1.2.5 (2026-12-19)",
-          "Live catalog audit 1.2.5 (2026-12-24)"
+          "Live catalog audit 1.2.5 (2026-12-24)",
+          "Live catalog audit 1.2.5.1 (2026-12-28)"
         ],
         "limits": [
           "No independent audit of production server retention or egress logs.",
@@ -122,30 +123,30 @@
         "31.58.216.201"
       ],
       "reserve": false,
-      "origin": "bootstrap 2026-10-11; security audit Rev3 Tier A; live re-checked 2026-12-24 (live DNS: 143.20.64.55; secondary pin 31.58.216.201 alive; both 8/8 HTTP/2 OK, gemini/app 200 OK, no AAAA/HTTPS)",
+      "origin": "bootstrap 2026-10-11; security audit Rev3 Tier A; live re-checked 2026-12-28 (live DNS: 143.20.64.55; secondary pin 31.58.216.201 alive; cert renewed to 2027-03-25; both 8/8 HTTP/2 OK 136-166 ms, no AAAA/HTTPS)",
       "bootstrap": {
-        "date": "2026-12-24",
+        "date": "2026-12-28",
         "resolved": [
           "143.20.64.55"
         ],
-        "crossCheck": "system resolver + Cloudflare DoH + .NET HTTP/2 DoH & SNI/HTTP probe 2026-12-24 (live DNS: 143.20.64.55; secondary pin 31.58.216.201 verified live 8/8)",
+        "crossCheck": "system resolver + Cloudflare DoH + Google DoH + .NET HTTP/2 DoH & SNI/HTTP probe 2026-12-28 (live DNS: 143.20.64.55; secondary pin 31.58.216.201 verified live 8/8)",
         "pinned": [
           "143.20.64.55",
           "31.58.216.201"
         ],
         "excluded": [],
-        "tls": "CN=dns.bezmezhau.com, exp 2027-01-25, h2, TLS_OK_HTTP_204_404",
+        "tls": "CN=dns.bezmezhau.com, exp 2027-03-25, h2, TLS_OK_HTTP_302_404",
         "replaced": [
           "181.215.40.49"
         ]
       },
-      "note": "Tier A. Основной DoH-узел Bezmezhau (DoT отделён от DoH; 143.20.64.55 и 31.58.216.201). 24.12.2026: оба прошли 8/8 доменов по HTTP/2 (daily 440–448 мс), без AAAA/HTTPS, gemini.google.com/app → HTTP 200. Для РФ оператор рекомендует sync.bezmezhau.com. Политика 30.11.2026 допускает техжурналы.",
-      "noteEn": "Tier A. Primary Bezmezhau DoH node (DoT is separate from DoH; 143.20.64.55 and 31.58.216.201). 2026-12-24: both passed 8/8 domains over HTTP/2 (daily 440-448 ms), no AAAA/HTTPS, gemini.google.com/app -> HTTP 200. RF users may prefer sync.bezmezhau.com. Privacy policy (2026-11-30) permits technical logs.",
+      "note": "Tier A. Основной DoH-узел Bezmezhau (DoT отделён от DoH; 143.20.64.55 и 31.58.216.201). 28.12.2026: сертификат продлён до 25.03.2027, оба прошли 8/8 HTTP/2 (136–166 мс), без AAAA/HTTPS, daily/ → HTTP 404, gemini/app → 302 /sorry. Для РФ оператор рекомендует sync.bezmezhau.com. Политика 30.11.2026 допускает техжурналы.",
+      "noteEn": "Tier A. Primary Bezmezhau DoH node (DoT is separate from DoH; 143.20.64.55 and 31.58.216.201). 2026-12-28: cert renewed to 2027-03-25, both passed 8/8 HTTP/2 (136-166 ms), no AAAA/HTTPS, daily/ -> HTTP 404, gemini/app -> 302 /sorry. RF users may prefer sync.bezmezhau.com. Privacy policy (2026-11-30) permits technical logs.",
       "evidence": {
         "schema": 1,
         "level": "LIMITED_EVIDENCE",
         "operatorClaim": "Bezmezhau (Tier A; public privacy policy 2026-11-30 & setup docs)",
-        "reviewedOn": "2026-12-24",
+        "reviewedOn": "2026-12-28",
         "endpointPublication": "EXACT",
         "pinPublication": "UNPUBLISHED",
         "conflict": null,
@@ -186,7 +187,8 @@
           "Bundled catalog review (2026-11)",
           "Security-first DNS audit Rev3 (2026-12-08)",
           "Live catalog audit 1.2.5 (2026-12-19)",
-          "Live catalog audit 1.2.5 (2026-12-24)"
+          "Live catalog audit 1.2.5 (2026-12-24)",
+          "Live catalog audit 1.2.5.1 (2026-12-28)"
         ],
         "limits": [
           "Privacy policy permits technical logs with client IP visibility; not strict no-logs.",
@@ -206,28 +208,28 @@
         "178.18.158.197"
       ],
       "reserve": false,
-      "origin": "added 2026-12-01; security audit Rev3 Tier A; live re-checked 2026-12-24 (live DNS rotated to 185.236.10.189, cert renewed to 2027-03-22; both pins 8/8 HTTP/2 OK, gemini/app 200 OK, no AAAA/HTTPS)",
+      "origin": "added 2026-12-01; security audit Rev3 Tier A; live re-checked 2026-12-28 (live DNS: 185.236.10.189; secondary pin 178.18.158.197 alive; both 8/8 HTTP/2 OK 180-320 ms, all egress TLS OK, no AAAA/HTTPS)",
       "bootstrap": {
-        "date": "2026-12-24",
+        "date": "2026-12-28",
         "resolved": [
           "185.236.10.189"
         ],
-        "crossCheck": "system resolver + Cloudflare DoH + .NET HTTP/2 DoH & SNI/HTTP probe 2026-12-24 (live DNS: 185.236.10.189; secondary pin 178.18.158.197 verified live 8/8)",
+        "crossCheck": "system resolver + Cloudflare DoH + Google DoH + .NET HTTP/2 DoH & SNI/HTTP probe 2026-12-28 (live DNS: 185.236.10.189; secondary pin 178.18.158.197 verified live 8/8)",
         "pinned": [
           "185.236.10.189",
           "178.18.158.197"
         ],
         "excluded": [],
-        "tls": "CN=sync.bezmezhau.com, exp 2027-03-22, h2, TLS_OK_HTTP_200_404",
+        "tls": "CN=sync.bezmezhau.com, exp 2027-03-22, h2, TLS_OK_HTTP_302_404",
         "replaced": []
       },
-      "note": "Tier A (РФ-узел Bezmezhau). 24.12.2026: live DNS отдаёт 185.236.10.189 (вынесен первым), 178.18.158.197 также жив; сертификат продлён до 22.03.2027. Оба прошли 8/8 доменов по HTTP/2 без AAAA/HTTPS (egress 46.183.16.72 / 185.236.9.171), gemini/app → HTTP 200.",
-      "noteEn": "Tier A (RF Bezmezhau node). 2026-12-24: live DNS returns 185.236.10.189 (listed first), 178.18.158.197 stays live; cert renewed to 2027-03-22. Both passed 8/8 HTTP/2 domains without AAAA/HTTPS (egress 46.183.16.72 / 185.236.9.171), gemini/app -> HTTP 200.",
+      "note": "Tier A (РФ-узел Bezmezhau). 28.12.2026: live DNS отдаёт 185.236.10.189, 178.18.158.197 также жив (180–195 мс); сертификат до 22.03.2027. Оба прошли 8/8 HTTP/2 без AAAA/HTTPS (egress 46.183.16.7/.72, 185.236.9.171, 194.110.174.253 — TLS OK), daily/ → HTTP 404, gemini/app → 302 /sorry.",
+      "noteEn": "Tier A (RF Bezmezhau node). 2026-12-28: live DNS returns 185.236.10.189, 178.18.158.197 stays live (180-195 ms); cert exp 2027-03-22. Both passed 8/8 HTTP/2 without AAAA/HTTPS (egress 46.183.16.7/.72, 185.236.9.171, 194.110.174.253 TLS OK), daily/ -> HTTP 404, gemini/app -> 302 /sorry.",
       "evidence": {
         "schema": 1,
         "level": "LIMITED_EVIDENCE",
         "operatorClaim": "Bezmezhau regional node (Tier A; same operator as dns.bezmezhau.com)",
-        "reviewedOn": "2026-12-24",
+        "reviewedOn": "2026-12-28",
         "endpointPublication": "EXACT",
         "pinPublication": "UNPUBLISHED",
         "conflict": "Live DNS rotated from 178.18.158.197 to 185.236.10.189 on 2026-12-08.",
@@ -247,7 +249,8 @@
         "historicalReferences": [
           "Security-first DNS audit Rev3 (2026-12-08)",
           "Live catalog audit 1.2.5 (2026-12-19)",
-          "Live catalog audit 1.2.5 (2026-12-24)"
+          "Live catalog audit 1.2.5 (2026-12-24)",
+          "Live catalog audit 1.2.5.1 (2026-12-28)"
         ],
         "limits": [
           "Shares operator with dns.bezmezhau.com (separate server and proxy IP pool); technical logs permitted by privacy policy.",
@@ -268,14 +271,14 @@
       ],
       "reserve": false,
       "experimental": true,
-      "origin": "catalog candidate 2026-11-26; security audit Rev3 Tier B (primary, experimental); live re-checked 2026-12-24 (both 109.120.187.249 and 217.144.190.216 8/8 HTTP/2 OK, daily 145-423 ms, gemini/app 200 OK, no AAAA/HTTPS)",
+      "origin": "catalog candidate 2026-11-26; security audit Rev3 Tier B (primary, experimental); live re-checked 2026-12-28 (both 109.120.187.249 and 217.144.190.216 8/8 HTTP/2 OK 124-183 ms, gemini/app HTTP 200, no AAAA/HTTPS)",
       "bootstrap": {
-        "date": "2026-12-24",
+        "date": "2026-12-28",
         "resolved": [
           "109.120.187.249",
           "217.144.190.216"
         ],
-        "crossCheck": "system resolver + Cloudflare DoH + .NET HTTP/2 DoH & SNI/HTTP probe 2026-12-24",
+        "crossCheck": "system resolver + Cloudflare DoH + Google DoH + .NET HTTP/2 DoH & SNI/HTTP probe 2026-12-28",
         "pinned": [
           "109.120.187.249",
           "217.144.190.216"
@@ -284,13 +287,13 @@
         "tls": "CN=dns.magicdns.ru, exp 2027-03-11, h2, TLS_OK_HTTP_200_404",
         "replaced": []
       },
-      "note": "Tier B (основной пул, без автопереключения). Самый быстрый узел по замеру 24.12.2026: 109.120.187.249 (145 мс) и 217.144.190.216, оба 8/8 HTTP/2 OK, gemini/app → HTTP 200, без AAAA/HTTPS (cert до 11.03.2027). Зеркала /dns-query и :8443 для api.magicinfo.art тоже живые, но скрыты как дубли.",
-      "noteEn": "Tier B (primary pool, no auto-failover). Fastest node in 2026-12-24 probe: 109.120.187.249 (145 ms) and 217.144.190.216, both 8/8 HTTP/2 OK, gemini/app -> HTTP 200, no AAAA/HTTPS (cert exp 2027-03-11). Duplicate api.magicinfo.art /dns-query and :8443 mirrors also live, kept retired.",
+      "note": "Tier B (основной пул, без автопереключения). 28.12.2026: 109.120.187.249 (FI, 124–131 мс) и 217.144.190.216 (DE, 159–183 мс) — оба 8/8 HTTP/2 OK, gemini/app → HTTP 200 без /sorry, daily/ → HTTP 404, без AAAA/HTTPS (cert до 11.03.2027). Новый RU-релей ru.magicdns.ru добавлен в экспериментальный резерв (P31).",
+      "noteEn": "Tier B (primary pool, no auto-failover). 2026-12-28: 109.120.187.249 (FI, 124-131 ms) and 217.144.190.216 (DE, 159-183 ms), both 8/8 HTTP/2 OK, gemini/app -> HTTP 200 without /sorry, daily/ -> HTTP 404, no AAAA/HTTPS (cert exp 2027-03-11). New RU-relay ru.magicdns.ru added to the experimental reserve (P31).",
       "evidence": {
         "schema": 1,
         "level": "LIMITED_EVIDENCE",
         "operatorClaim": "MagicDNS (Tier B; published endpoints, contacts & DNS log policy)",
-        "reviewedOn": "2026-12-24",
+        "reviewedOn": "2026-12-28",
         "endpointPublication": "EXACT",
         "pinPublication": "UNPUBLISHED",
         "conflict": null,
@@ -310,7 +313,8 @@
         "historicalReferences": [
           "Security-first DNS audit Rev3 (2026-12-08)",
           "Live catalog audit 1.2.5 (2026-12-19)",
-          "Live catalog audit 1.2.5 (2026-12-24)"
+          "Live catalog audit 1.2.5 (2026-12-24)",
+          "Live catalog audit 1.2.5.1 (2026-12-28)"
         ],
         "limits": [
           "Tier B primary (experimental, no auto-failover): DNS policy does not establish lack of SNI-egress logging; no production audit.",
@@ -330,27 +334,27 @@
       ],
       "reserve": false,
       "experimental": true,
-      "origin": "added 2026-12-01; security audit Rev3 Tier B (primary, experimental); live re-checked 2026-12-24 (91.218.247.249 8/8 HTTP/2 OK, cold TLS 4573 ms / warm 50 ms, AAAA 2a01:ecc0:400:463::2)",
+      "origin": "added 2026-12-01; security audit Rev3 Tier B (primary, experimental); live re-checked 2026-12-28 (91.218.247.249 8/8 HTTP/2 OK 109-179 ms, 6/8 AAAA, 0 HTTPS, daily/ 404, gemini/app 302 /sorry)",
       "bootstrap": {
-        "date": "2026-12-24",
+        "date": "2026-12-28",
         "resolved": [
           "91.218.247.249"
         ],
-        "crossCheck": "system resolver + Cloudflare DoH + .NET HTTP/2 DoH probe 2026-12-24",
+        "crossCheck": "system resolver + Cloudflare DoH + Google DoH + .NET HTTP/2 DoH & SNI/HTTP probe 2026-12-28",
         "pinned": [
           "91.218.247.249"
         ],
         "excluded": [],
-        "tls": "CN=luma.dagami.ru, exp 2027-02-25, h2, TLS_OK_HTTP_204_404",
+        "tls": "CN=luma.dagami.ru, exp 2027-02-25, h2, TLS_OK_HTTP_302_404",
         "replaced": []
       },
-      "note": "Tier B (основной пул, без автопереключения). Dagami Luma (91.218.247.249). 24.12.2026: 8/8 HTTP/2 OK (холодный TLS ~4.5 с, тёплый ответ 50 мс, cert до 25.02.2027), отдаёт AAAA 2a01:ecc0:400:463::2. Действует политика Dagami от 02.11.2026.",
-      "noteEn": "Tier B (primary pool, no auto-failover). Dagami Luma (91.218.247.249). 2026-12-24: 8/8 HTTP/2 OK (cold TLS ~4.5 s, warm reply 50 ms, cert exp 2027-02-25); returns AAAA 2a01:ecc0:400:463::2. Dagami 2026-11-02 privacy policy applies.",
+      "note": "Tier B (основной пул, без автопереключения). Dagami Luma (91.218.247.249). 28.12.2026: 8/8 HTTP/2 OK (109–179 мс, cert до 25.02.2027), daily/ → HTTP 404, gemini/app → 302 /sorry; отдаёт AAAA для 6/8 доменов (учитывайте при активном IPv6). Действует политика Dagami от 02.11.2026.",
+      "noteEn": "Tier B (primary pool, no auto-failover). Dagami Luma (91.218.247.249). 2026-12-28: 8/8 HTTP/2 OK (109-179 ms, cert exp 2027-02-25), daily/ -> HTTP 404, gemini/app -> 302 /sorry; returns AAAA for 6/8 domains (watch on active IPv6). Dagami 2026-11-02 privacy policy applies.",
       "evidence": {
         "schema": 1,
         "level": "LIMITED_EVIDENCE",
         "operatorClaim": "Dagami DNS Luma node (Tier B; same operator & privacy policy as dns.dagami.ru)",
-        "reviewedOn": "2026-12-24",
+        "reviewedOn": "2026-12-28",
         "endpointPublication": "EXACT",
         "pinPublication": "UNPUBLISHED",
         "conflict": null,
@@ -370,7 +374,8 @@
         "historicalReferences": [
           "Security-first DNS audit Rev3 (2026-12-08)",
           "Live catalog audit 1.2.5 (2026-12-19)",
-          "Live catalog audit 1.2.5 (2026-12-24)"
+          "Live catalog audit 1.2.5 (2026-12-24)",
+          "Live catalog audit 1.2.5.1 (2026-12-28)"
         ],
         "limits": [
           "Tier B primary (experimental, no auto-failover): separate ingress does not mean a separate operator; same Dagami privacy policy applies.",
@@ -391,32 +396,32 @@
       ],
       "reserve": true,
       "experimental": true,
-      "origin": "bootstrap 2026-10-26; security audit Rev3 Tier B (reserve); live re-checked 2026-12-24 (both 188.114.96.1/97.1 8/8 HTTP/2 OK, daily 195-199 ms -> 147.45.157.50, no AAAA/HTTPS, gemini/app 302 /sorry)",
+      "origin": "bootstrap 2026-10-26; security audit Rev3 Tier B (reserve); live re-checked 2026-12-28 (both 188.114.96.1/97.1 8/8 HTTP/2 OK 108-686 ms -> 147.45.157.50, no AAAA/HTTPS, daily/ 404, gemini/app 302 /sorry)",
       "bootstrap": {
-        "date": "2026-12-24",
+        "date": "2026-12-28",
         "resolved": [
           "188.114.96.1",
           "188.114.97.1"
         ],
-        "crossCheck": "system resolver + Cloudflare DoH + .NET HTTP/2 DoH & SNI/HTTP probe 2026-12-24",
+        "crossCheck": "system resolver + Cloudflare DoH + Google DoH + .NET HTTP/2 DoH & SNI/HTTP probe 2026-12-28",
         "pinned": [
           "188.114.96.1",
           "188.114.97.1"
         ],
         "excluded": [],
-        "tls": "CN=zapret.moe, exp 2027-03-18, h2, TLS_OK_HTTP_204_404",
+        "tls": "CN=zapret.moe, exp 2027-03-18, h2, TLS_OK_HTTP_302_404",
         "replaced": [
           "38.180.241.191",
           "83.217.211.149"
         ]
       },
-      "note": "Tier B (резерв, без автопереключения). Zapret DNS (Cloudflare Anycast 188.114.96.1 / 188.114.97.1 → 147.45.157.50). 24.12.2026: 8/8 HTTP/2 OK (daily 195–199 мс), без AAAA/HTTPS (cert до 18.03.2027), GET gemini/app → 302 /sorry.",
-      "noteEn": "Tier B (reserve, no auto-failover). Zapret DNS (Cloudflare Anycast 188.114.96.1 / 188.114.97.1 -> 147.45.157.50). 2026-12-24: 8/8 HTTP/2 OK (daily 195-199 ms), no AAAA/HTTPS (cert exp 2027-03-18), GET gemini/app -> 302 /sorry.",
+      "note": "Tier B (резерв, без автопереключения). Zapret DNS (Cloudflare Anycast 188.114.96.1 / 188.114.97.1 → 147.45.157.50). 28.12.2026: 8/8 HTTP/2 OK (108–686 мс), без AAAA/HTTPS (cert до 18.03.2027), daily/ → HTTP 404, gemini/app → 302 /sorry.",
+      "noteEn": "Tier B (reserve, no auto-failover). Zapret DNS (Cloudflare Anycast 188.114.96.1 / 188.114.97.1 -> 147.45.157.50). 2026-12-28: 8/8 HTTP/2 OK (108-686 ms), no AAAA/HTTPS (cert exp 2027-03-18), daily/ -> HTTP 404, gemini/app -> 302 /sorry.",
       "evidence": {
         "schema": 1,
         "level": "LIMITED_EVIDENCE",
         "operatorClaim": "Zapret DNS (Tier B; public status & docs, independent of zapret author)",
-        "reviewedOn": "2026-12-24",
+        "reviewedOn": "2026-12-28",
         "endpointPublication": "EXACT",
         "pinPublication": "UNPUBLISHED",
         "conflict": "Updated bundled pins to 188.114.96.1/188.114.97.1 after legacy 83.217.211.149 and 38.180.241.191 migrations; on 2026-12-08 proxy rotated to 147.45.157.50 (Antigravity OK, gemini.google.com HTTP 302 anti-bot).",
@@ -447,7 +452,8 @@
           "Bundled catalog review (2026-11)",
           "Security-first DNS audit Rev3 (2026-12-08)",
           "Live catalog audit 1.2.5 (2026-12-19)",
-          "Live catalog audit 1.2.5 (2026-12-24)"
+          "Live catalog audit 1.2.5 (2026-12-24)",
+          "Live catalog audit 1.2.5.1 (2026-12-28)"
         ],
         "limits": [
           "Tier B limited reserve: independent audit not established; gemini.google.com showed HTTP 302 anti-bot on proxy 147.45.157.50.",
@@ -465,14 +471,14 @@
         "164.5.224.81"
       ],
       "reserve": true,
-      "origin": "release 1.0.0; security audit Rev3 Tier A (reserve); live re-checked 2026-12-24 (both pins 8/8 HTTP/2 OK 180-311 ms, HTTP/1.1 505; cloudcode-pa/antigravity-pa direct Google; proxy 48.102.233.174 timed out; leaks AAAA 2a12:bec4:1bb0:2a30::2)",
-      "note": "Tier A (резерв, MIT). 24.12.2026: оба DoH-узла (179.254.166.171, 164.5.224.81) отвечают по HTTP/2 (180–311 мс, cert до 08.01.2027), но прокси 48.102.233.174 снова дал таймаут, cloudcode-pa/antigravity-pa идут на прямые IP Google, отдаётся AAAA.",
-      "noteEn": "Tier A (reserve, MIT). 2026-12-24: both DoH pins (179.254.166.171, 164.5.224.81) answer HTTP/2 (180-311 ms, cert exp 2027-01-08), but proxy 48.102.233.174 timed out again, cloudcode-pa/antigravity-pa return direct Google IPs, and AAAA is leaked.",
+      "origin": "release 1.0.0; security audit Rev3 Tier A (reserve); live re-checked 2026-12-28 (both pins DoH h2 OK 88-140 ms, cert exp 2027-01-08; 4/8 proxied, aicode/cc-pa/ag-pa/ag direct Google; proxy 48.102.233.174 timed out again; 8/8 AAAA leaks)",
+      "note": "Tier A (резерв, MIT). 28.12.2026: оба DoH-узла (179.254.166.171, 164.5.224.81) отвечают по HTTP/2 (88–140 мс, cert истекает 08.01.2027), но прокси 48.102.233.174 снова дал таймаут (3-й аудит подряд), aicode/cloudcode-pa/antigravity-pa/antigravity идут на прямые IP Google, 8/8 утечек AAAA.",
+      "noteEn": "Tier A (reserve, MIT). 2026-12-28: both DoH pins (179.254.166.171, 164.5.224.81) answer HTTP/2 (88-140 ms, cert exp 2027-01-08), but proxy 48.102.233.174 timed out again (3rd consecutive audit), aicode/cloudcode-pa/antigravity-pa/antigravity return direct Google IPs, and 8/8 AAAA records leak.",
       "evidence": {
         "schema": 1,
         "level": "LIMITED_EVIDENCE",
         "operatorClaim": "Malw / ImMALWARE (Tier A; public code & setup docs)",
-        "reviewedOn": "2026-12-24",
+        "reviewedOn": "2026-12-28",
         "endpointPublication": "EXACT",
         "pinPublication": "PARTIAL",
         "conflict": null,
@@ -505,7 +511,8 @@
           "Bundled catalog review (2026-11)",
           "Security-first DNS audit Rev3 (2026-12-08)",
           "Live catalog audit 1.2.5 (2026-12-19)",
-          "Live catalog audit 1.2.5 (2026-12-24)"
+          "Live catalog audit 1.2.5 (2026-12-24)",
+          "Live catalog audit 1.2.5.1 (2026-12-28)"
         ],
         "limits": [
           "Some servers are community-provided; independent infrastructure audit not established.",
@@ -526,27 +533,27 @@
         "153.80.200.170"
       ],
       "reserve": true,
-      "origin": "added 2026-12-08 (Rev3 C02); reserve alias of free.pereval.top (same IP 153.80.200.170 and proxy 162.35.36.52); live re-checked 2026-12-24 (8/8 HTTP/2 OK, gemini/app 200 OK)",
+      "origin": "added 2026-12-08 (Rev3 C02); reserve alias of free.pereval.top (same IP 153.80.200.170 and proxy 162.35.36.52); live re-checked 2026-12-28 (8/8 HTTP/2 OK 290-294 ms, daily/ 404, gemini/app 302 /sorry)",
       "bootstrap": {
-        "date": "2026-12-24",
+        "date": "2026-12-28",
         "resolved": [
           "153.80.200.170"
         ],
-        "crossCheck": "system resolver + Cloudflare DoH + .NET HTTP/2 DoH & SNI/HTTP probe 2026-12-24",
+        "crossCheck": "system resolver + Cloudflare DoH + Google DoH + .NET HTTP/2 DoH & SNI/HTTP probe 2026-12-28",
         "pinned": [
           "153.80.200.170"
         ],
         "excluded": [],
-        "tls": "CN=pereval.top, exp 2027-02-08, h2, TLS_OK_HTTP_200_404",
+        "tls": "CN=pereval.top, exp 2027-02-08, h2, TLS_OK_HTTP_302_404",
         "replaced": []
       },
-      "note": "Tier A (резерв, legacy-алиас Перевала). Тот же сервер 153.80.200.170 и SNI-прокси 162.35.36.52, что у free.pereval.top. 24.12.2026: 8/8 HTTP/2 OK (daily 506 мс), gemini/app HTTP 200, без AAAA/HTTPS.",
-      "noteEn": "Tier A (reserve, official legacy Pereval alias). Same server 153.80.200.170 and SNI proxy 162.35.36.52 as free.pereval.top. 2026-12-24: 8/8 HTTP/2 OK (daily 506 ms), gemini/app HTTP 200, no AAAA/HTTPS.",
+      "note": "Tier A (резерв, legacy-алиас Перевала). Тот же сервер 153.80.200.170 и SNI-прокси 162.35.36.52, что у free.pereval.top. 28.12.2026: 8/8 HTTP/2 OK (290–294 мс), daily/ → HTTP 404, gemini/app → 302 /sorry, без AAAA/HTTPS.",
+      "noteEn": "Tier A (reserve, official legacy Pereval alias). Same server 153.80.200.170 and SNI proxy 162.35.36.52 as free.pereval.top. 2026-12-28: 8/8 HTTP/2 OK (290-294 ms), daily/ -> HTTP 404, gemini/app -> 302 /sorry, no AAAA/HTTPS.",
       "evidence": {
         "schema": 1,
         "level": "LIMITED_EVIDENCE",
         "operatorClaim": "Pereval DNS / amak-tech (Tier A; official legacy DoH URL)",
-        "reviewedOn": "2026-12-24",
+        "reviewedOn": "2026-12-28",
         "endpointPublication": "EXACT",
         "pinPublication": "UNPUBLISHED",
         "conflict": null,
@@ -566,7 +573,8 @@
         "historicalReferences": [
           "Security-first DNS audit Rev3 C02 (2026-12-08)",
           "Live catalog audit 1.2.5 (2026-12-19)",
-          "Live catalog audit 1.2.5 (2026-12-24)"
+          "Live catalog audit 1.2.5 (2026-12-24)",
+          "Live catalog audit 1.2.5.1 (2026-12-28)"
         ],
         "limits": [
           "Shares server 153.80.200.170 and operator with free.pereval.top (not independent provider redundancy).",
@@ -586,29 +594,29 @@
       ],
       "reserve": true,
       "experimental": true,
-      "origin": "catalog candidate 2026-11-26; security audit Rev3 Tier B (reserve); live re-checked 2026-12-24 (rotated pin from dead 48.102.213.179 EOF to live 91.218.247.249; cold 3855 ms, warm 202 ms, cert exp 2027-02-07)",
+      "origin": "catalog candidate 2026-11-26; security audit Rev3 Tier B (reserve); live re-checked 2026-12-28 (91.218.247.249 8/8 HTTP/2 OK 735-787 ms, no AAAA/HTTPS, daily/ 404, gemini/app 302 /sorry)",
       "bootstrap": {
-        "date": "2026-12-24",
+        "date": "2026-12-28",
         "resolved": [
           "91.218.247.249"
         ],
-        "crossCheck": "system resolver + Cloudflare DoH + .NET HTTP/2 DoH probe 2026-12-24 (old pin 48.102.213.179 failed EOF twice)",
+        "crossCheck": "system resolver + Cloudflare DoH + Google DoH + .NET HTTP/2 DoH & SNI/HTTP probe 2026-12-28",
         "pinned": [
           "91.218.247.249"
         ],
         "excluded": [],
-        "tls": "CN=dns.dagami.ru, exp 2027-02-07, h2, TLS_OK",
+        "tls": "CN=dns.dagami.ru, exp 2027-02-07, h2, TLS_OK_HTTP_302_404",
         "replaced": [
           "48.102.213.179"
         ]
       },
-      "note": "Tier B (резерв, без автопереключения). 24.12.2026: адрес обновлён с мёртвого 48.102.213.179 (EOF) на рабочий 91.218.247.249 (общий с luma.dagami.ru; холодный TLS ~3.9 с, тёплый ответ 202 мс, cert до 07.02.2027). Действует политика Dagami от 02.11.2026.",
-      "noteEn": "Tier B (reserve, no auto-failover). 2026-12-24: pin updated from dead 48.102.213.179 (EOF) to live 91.218.247.249 (shared with luma.dagami.ru; cold TLS ~3.9 s, warm reply 202 ms, cert exp 2027-02-07). Dagami 2026-11-02 privacy policy applies.",
+      "note": "Tier B (резерв, без автопереключения). Dagami DNS (91.218.247.249, общий с luma.dagami.ru). 28.12.2026: 8/8 HTTP/2 OK (735–787 мс, cert до 07.02.2027), без AAAA/HTTPS, daily/ → HTTP 404, gemini/app → 302 /sorry. Действует политика Dagami от 02.11.2026.",
+      "noteEn": "Tier B (reserve, no auto-failover). Dagami DNS (91.218.247.249, shared with luma.dagami.ru). 2026-12-28: 8/8 HTTP/2 OK (735-787 ms, cert exp 2027-02-07), no AAAA/HTTPS, daily/ -> HTTP 404, gemini/app -> 302 /sorry. Dagami 2026-11-02 privacy policy applies.",
       "evidence": {
         "schema": 1,
         "level": "LIMITED_EVIDENCE",
         "operatorClaim": "Dagami DNS (Tier B; privacy policy 2026-11-02 discloses daily stats/logs)",
-        "reviewedOn": "2026-12-24",
+        "reviewedOn": "2026-12-28",
         "endpointPublication": "EXACT",
         "pinPublication": "UNPUBLISHED",
         "conflict": null,
@@ -638,7 +646,8 @@
         "historicalReferences": [
           "Operator DoH documentation review (dagami.ru)",
           "Security-first DNS audit Rev3 (2026-12-08)",
-          "Live catalog audit 1.2.5 (2026-12-24)"
+          "Live catalog audit 1.2.5 (2026-12-24)",
+          "Live catalog audit 1.2.5.1 (2026-12-28)"
         ],
         "limits": [
           "Tier B limited reserve: operator privacy policy discloses daily statistics and connection logging.",
@@ -660,14 +669,14 @@
       ],
       "reserve": true,
       "experimental": true,
-      "origin": "added 2026-12-08 (Rev3 C06); live re-checked 2026-12-24 (both pins 8/8 HTTP/2 OK, daily 223-323 ms, gemini/app 200 OK, no AAAA/HTTPS)",
+      "origin": "added 2026-12-08 (Rev3 C06); live re-checked 2026-12-28 (both pins 8/8 HTTP/2 OK 91-134 ms, gemini/app HTTP 200, no AAAA/HTTPS)",
       "bootstrap": {
-        "date": "2026-12-24",
+        "date": "2026-12-28",
         "resolved": [
           "109.120.187.249",
           "217.144.190.216"
         ],
-        "crossCheck": "system resolver + Cloudflare DoH + .NET HTTP/2 DoH & SNI/HTTP probe 2026-12-24",
+        "crossCheck": "system resolver + Cloudflare DoH + Google DoH + .NET HTTP/2 DoH & SNI/HTTP probe 2026-12-28",
         "pinned": [
           "109.120.187.249",
           "217.144.190.216"
@@ -676,13 +685,13 @@
         "tls": "CN=dns.magicdns.ru, exp 2027-02-24, h2, TLS_OK_HTTP_200_404",
         "replaced": []
       },
-      "note": "Tier B (резерв, путь /rpc). Зеркало MagicDNS с альтернативным путём /rpc (109.120.187.249, 217.144.190.216). 24.12.2026: 8/8 HTTP/2 OK (daily 223–323 мс), gemini/app → HTTP 200, без AAAA/HTTPS (cert до 24.02.2027).",
-      "noteEn": "Tier B (reserve, /rpc path). MagicDNS mirror using /rpc path (109.120.187.249, 217.144.190.216). 2026-12-24: 8/8 HTTP/2 OK (daily 223-323 ms), gemini/app -> HTTP 200, no AAAA/HTTPS (cert exp 2027-02-24).",
+      "note": "Tier B (резерв, путь /rpc). Зеркало MagicDNS с альтернативным путём /rpc (109.120.187.249, 217.144.190.216). 28.12.2026: 8/8 HTTP/2 OK (91–134 мс), gemini/app → HTTP 200, daily/ → HTTP 404, без AAAA/HTTPS (cert до 24.02.2027).",
+      "noteEn": "Tier B (reserve, /rpc path). MagicDNS mirror using /rpc path (109.120.187.249, 217.144.190.216). 2026-12-28: 8/8 HTTP/2 OK (91-134 ms), gemini/app -> HTTP 200, daily/ -> HTTP 404, no AAAA/HTTPS (cert exp 2027-02-24).",
       "evidence": {
         "schema": 1,
         "level": "LIMITED_EVIDENCE",
         "operatorClaim": "MagicDNS /rpc DoH mirror (Tier B; same operator as dns.magicdns.ru)",
-        "reviewedOn": "2026-12-24",
+        "reviewedOn": "2026-12-28",
         "endpointPublication": "EXACT",
         "pinPublication": "UNPUBLISHED",
         "conflict": null,
@@ -701,7 +710,8 @@
         "observations": [],
         "historicalReferences": [
           "Security-first DNS audit Rev3 C06 (2026-12-08)",
-          "Live catalog audit 1.2.5 (2026-12-24)"
+          "Live catalog audit 1.2.5 (2026-12-24)",
+          "Live catalog audit 1.2.5.1 (2026-12-28)"
         ],
         "limits": [
           "Tier B limited reserve: same operator and backend as dns.magicdns.ru.",
@@ -723,14 +733,14 @@
       ],
       "reserve": true,
       "experimental": true,
-      "origin": "added 2026-12-08 (Rev3 C04); live re-checked 2026-12-24 (both pins 8/8 HTTP/2 OK, daily 152-195 ms, gemini/app 200 OK, no AAAA/HTTPS)",
+      "origin": "added 2026-12-08 (Rev3 C04); live re-checked 2026-12-28 (both pins 8/8 HTTP/2 OK 125-175 ms, gemini/app HTTP 200, no AAAA/HTTPS)",
       "bootstrap": {
-        "date": "2026-12-24",
+        "date": "2026-12-28",
         "resolved": [
           "109.120.187.249",
           "217.144.190.216"
         ],
-        "crossCheck": "system resolver + Cloudflare DoH + .NET HTTP/2 DoH & SNI/HTTP probe 2026-12-24",
+        "crossCheck": "system resolver + Cloudflare DoH + Google DoH + .NET HTTP/2 DoH & SNI/HTTP probe 2026-12-28",
         "pinned": [
           "109.120.187.249",
           "217.144.190.216"
@@ -739,13 +749,13 @@
         "tls": "CN=dns.magicdns.ru, exp 2027-03-11, h2, TLS_OK_HTTP_200_404",
         "replaced": []
       },
-      "note": "Tier B (резерв, порт 8443). Альтернативный порт MagicDNS (109.120.187.249, 217.144.190.216) при фильтрации 443. 24.12.2026: 8/8 HTTP/2 OK (daily 152–195 мс), gemini/app → HTTP 200, без AAAA/HTTPS.",
-      "noteEn": "Tier B (reserve, port 8443). MagicDNS alternate port 8443 (109.120.187.249, 217.144.190.216) for networks filtering 443. 2026-12-24: 8/8 HTTP/2 OK (daily 152-195 ms), gemini/app -> HTTP 200, no AAAA/HTTPS.",
+      "note": "Tier B (резерв, порт 8443). Альтернативный порт MagicDNS (109.120.187.249, 217.144.190.216) при фильтрации 443. 28.12.2026: 8/8 HTTP/2 OK (125–175 мс), gemini/app → HTTP 200, daily/ → HTTP 404, без AAAA/HTTPS.",
+      "noteEn": "Tier B (reserve, port 8443). MagicDNS alternate port 8443 (109.120.187.249, 217.144.190.216) for networks filtering 443. 2026-12-28: 8/8 HTTP/2 OK (125-175 ms), gemini/app -> HTTP 200, daily/ -> HTTP 404, no AAAA/HTTPS.",
       "evidence": {
         "schema": 1,
         "level": "LIMITED_EVIDENCE",
         "operatorClaim": "MagicDNS alt-port 8443 (Tier B; same operator as dns.magicdns.ru)",
-        "reviewedOn": "2026-12-24",
+        "reviewedOn": "2026-12-28",
         "endpointPublication": "EXACT",
         "pinPublication": "UNPUBLISHED",
         "conflict": null,
@@ -764,10 +774,69 @@
         "observations": [],
         "historicalReferences": [
           "Security-first DNS audit Rev3 C04 (2026-12-08)",
-          "Live catalog audit 1.2.5 (2026-12-24)"
+          "Live catalog audit 1.2.5 (2026-12-24)",
+          "Live catalog audit 1.2.5.1 (2026-12-28)"
         ],
         "limits": [
           "Tier B limited reserve: same operator and backend as dns.magicdns.ru; non-443 ports may be filtered on some networks.",
+          "Catalog qualification does not authorize operator trust, pin rotation, TLS bypass or application/account/model readiness."
+        ]
+      }
+    },
+    {
+      "id": "ru.magicdns.ru",
+      "slot": "P31",
+      "aliases": [
+        "magicdns-ru"
+      ],
+      "template": "https://ru.magicdns.ru/dns-query",
+      "servers": [
+        "170.168.16.84"
+      ],
+      "reserve": true,
+      "experimental": true,
+      "origin": "added 2026-12-28 (official MagicDNS RU-relay backup announced 2026-12-22); live check 2026-12-28: 170.168.16.84 8/8 HTTP/2 OK 104-295 ms, gemini/app HTTP 200, no AAAA/HTTPS",
+      "bootstrap": {
+        "date": "2026-12-28",
+        "resolved": [
+          "170.168.16.84"
+        ],
+        "crossCheck": "system resolver + Cloudflare DoH + Google DoH + .NET HTTP/2 DoH & SNI/HTTP probe 2026-12-28",
+        "pinned": [
+          "170.168.16.84"
+        ],
+        "excluded": [],
+        "tls": "CN=ru.magicdns.ru, exp 2027-03-21, h2, TLS_OK_HTTP_200_404",
+        "replaced": []
+      },
+      "note": "Tier B (экспериментальный резерв, RU-релей, без автопереключения). Официальный запасной вход MagicDNS от 22.12.2026 (170.168.16.84, порт 53 закрыт). Оператор предупреждает, что сервер слабее основных узлов — используйте только если они недоступны. 28.12.2026: 8/8 HTTP/2 OK (104–295 мс), gemini/app → HTTP 200 без /sorry, daily/ → HTTP 404, без AAAA/HTTPS (cert до 21.03.2027); разовое наблюдение, доступность зависит от сети.",
+      "noteEn": "Tier B (experimental reserve, RU-relay, no auto-failover). Official MagicDNS backup ingress announced 2026-12-22 (170.168.16.84, port 53 closed). Operator warns the server is weaker than primary nodes — use only if they are unreachable. 2026-12-28: 8/8 HTTP/2 OK (104-295 ms), gemini/app -> HTTP 200 without /sorry, daily/ -> HTTP 404, no AAAA/HTTPS (cert exp 2027-03-21); single-day observation, availability varies by network.",
+      "evidence": {
+        "schema": 1,
+        "level": "LIMITED_EVIDENCE",
+        "operatorClaim": "MagicDNS RU-relay backup (Tier B; same operator as dns.magicdns.ru)",
+        "reviewedOn": "2026-12-28",
+        "endpointPublication": "EXACT",
+        "pinPublication": "UNPUBLISHED",
+        "conflict": null,
+        "sources": [
+          {
+            "url": "https://magicdns.ru/",
+            "retrievedOn": "2026-12-28",
+            "sourceDate": "2026-12-22",
+            "sourceDateKind": "PUBLICATION",
+            "method": "DOC_ONLY",
+            "claim": "Publishes https://ru.magicdns.ru/dns-query as a weaker backup RU-relay (IPv4 170.168.16.84 for Windows 11 DoH; port 53 closed).",
+            "endpoint": "https://ru.magicdns.ru/dns-query",
+            "pins": []
+          }
+        ],
+        "observations": [],
+        "historicalReferences": [
+          "Live catalog audit 1.2.5.1 (2026-12-28)"
+        ],
+        "limits": [
+          "Tier B limited reserve: operator warns the RU-relay server is weaker and intended only when primary nodes fail; shares operator with dns.magicdns.ru.",
           "Catalog qualification does not authorize operator trust, pin rotation, TLS bypass or application/account/model readiness."
         ]
       }
@@ -779,7 +848,7 @@
       "slot": "P2",
       "aliases": [],
       "date": "2026-10-26",
-      "reason": "Removed from built-in catalog. Re-checked 2026-12-19 (DNS rotated to 111.88.96.56/57; .54/.55 also respond): still returns 0.0.0.0 sinkhole for generativelanguage.googleapis.com and aistudio.google.com, and direct Google IPs for all Antigravity domains (only proxies gemini.google.com/geminiweb-pa)."
+      "reason": "Removed from built-in catalog. Re-checked 2026-12-28 (111.88.96.56/57): returns direct Google IPs for 6/8 Antigravity domains (only proxies gemini.google.com/geminiweb-pa -> 188.68.214.146) and leaks 8/8 AAAA."
     },
     {
       "id": "dns.comss.one",
@@ -788,25 +857,7 @@
         "comss"
       ],
       "date": "2026-11-26",
-      "reason": "Quarantined/retired (re-confirmed 2026-12-24, live DNS: 45.8.146.108, 91.107.124.176, 94.250.253.55): DoH responds quickly, but returns direct Google IPs (172.217.11x.4) for daily/cloudcode/antigravity — free AI SNI-proxy routing is discontinued."
-    },
-    {
-      "id": "dns.dns-ai.ru",
-      "slot": "P5",
-      "aliases": [
-        "dns-ai"
-      ],
-      "date": "2026-12-08",
-      "reason": "Retired per project owner decision (Security Audit Rev3 §4.1, Trust X). ID/slot/alias preserved only for config migration, diagnostics, and cleanup; never connect or use in fallback."
-    },
-    {
-      "id": "cf.dns-ai.ru",
-      "slot": "P14",
-      "aliases": [
-        "dns-ai-cf"
-      ],
-      "date": "2026-12-08",
-      "reason": "Retired per project owner decision (Security Audit Rev3 §4.1, Trust X). ID/slot/alias preserved only for config migration, diagnostics, and cleanup; never connect or use in fallback."
+      "reason": "Quarantined/retired (re-confirmed 2026-12-28, live DNS: 45.8.146.108, 91.107.124.176, 94.250.253.55): DoH responds quickly, but returns direct Google IPs for 8/8 Antigravity/Gemini domains — free AI SNI-proxy routing is discontinued."
     },
     {
       "id": "dns.wlrus.cfd",
@@ -815,7 +866,7 @@
         "wlrus"
       ],
       "date": "2026-12-08",
-      "reason": "Retired (Security Audit Rev3, Trust X): reliable operator documentation/policy not established and persistent timeouts; ID/slot/alias preserved for config cleanup."
+      "reason": "Retired (Security Audit Rev3, Trust X): reliable operator documentation/policy not established; re-checked 2026-12-28 — TLS handshake timed out on both 138.124.254.134 and 95.85.240.254."
     },
     {
       "id": "d.webshiftvpn.ru",
@@ -824,7 +875,7 @@
         "webshift"
       ],
       "date": "2026-12-08",
-      "reason": "Admission blocked pending independent ownership/egress verification (Security Audit Rev3 §4.1): re-checked 2026-12-19 — live DNS still resolves to 31.31.207.68, overlapping historical DNS-AI relay (also denied in XopoIII/chai catalog for region refusal)."
+      "reason": "Admission blocked pending independent ownership/egress verification (Security Audit Rev3 §4.1): re-checked 2026-12-28 — live DNS still resolves to 31.31.207.68, overlapping a previously excluded untrusted relay (also denied in XopoIII/chai catalog for region refusal)."
     },
     {
       "id": "geohide.ru",
@@ -842,7 +893,7 @@
         "geohide-eu"
       ],
       "date": "2026-12-08",
-      "reason": "Quarantined (Trust C; re-checked 2026-12-24): severe instability across rotated 7-IP pool; only 45.131.64.204 answered intermittently (cloudcode-pa direct Google, HTTPS RC:5, gemini/app 302 /sorry)."
+      "reason": "Quarantined (Trust C; re-checked 2026-12-28): 143.20.64.192 timed out; 31.25.239.132/37.221.93.128/45.131.64.204 returned 7/8 proxied, but cloudcode-pa is direct Google, AAAA leaks, gemini/app 302 /sorry, and retention policy remains insufficient."
     },
     {
       "id": "dns.geohide.ru",
@@ -860,7 +911,7 @@
         "geohide-us"
       ],
       "date": "2026-12-08",
-      "reason": "Quarantined (Security Audit Rev3, Trust C): insufficient regional management/retention policy and live TLS timeouts/EOF on 2026-12-08; hidden from selector and auto-connect."
+      "reason": "Quarantined (Security Audit Rev3, Trust C; re-checked 2026-12-28): TLS EOF on both 107.175.76.134 and 192.255.159.240; hidden from selector and auto-connect."
     },
     {
       "id": "dns.commonnet.work",
@@ -878,7 +929,7 @@
         "astracat"
       ],
       "date": "2026-12-08",
-      "reason": "Quarantined (Security Audit Rev3, Trust C): insufficient privacy/route policy and live TLS EOF on 2026-12-08; hidden from selector and auto-connect."
+      "reason": "Quarantined (Security Audit Rev3, Trust C; re-checked 2026-12-28): TLS EOF on 135.106.217.200; hidden from selector and auto-connect."
     },
     {
       "id": "dns.astracat.network",
@@ -896,7 +947,7 @@
         "dagami-doh"
       ],
       "date": "2026-12-19",
-      "reason": "Retired after consecutive TLS handshake EOF/timeout failures on port 443 (2026-12-08, 2026-12-19, 2026-12-24 twice) on 31.76.52.235; use luma.dagami.ru (P13) or dns.dagami.ru (P10)."
+      "reason": "Retired after consecutive TLS handshake EOF/timeout failures on port 443 (2026-12-08, 2026-12-19, 2026-12-24 twice, 2026-12-28) on 31.76.52.235; use luma.dagami.ru (P13) or dns.dagami.ru (P10)."
     },
     {
       "id": "5u35p8m9i7.cloudflare-gateway.com",
@@ -914,7 +965,7 @@
         "dagami-ad"
       ],
       "date": "2026-12-19",
-      "reason": "Removed from active reserve 2026-12-19 (cleanup of duplicate endpoints): shares exact ingress IP 48.102.213.179 and egress 91.218.247.249 with dns.dagami.ru; ad-filtering adds no value for scoped Google AI NRPT."
+      "reason": "Removed from active reserve 2026-12-19 (cleanup of duplicate endpoints): previously shared ingress IP 48.102.213.179 (later rotated to 91.218.247.249) with dns.dagami.ru; ad-filtering adds no value for scoped Google AI NRPT."
     },
     {
       "id": "api.magicinfo.art",
@@ -943,7 +994,7 @@
         "doh.dagami.ru:2053"
       ],
       "date": "2026-12-24",
-      "reason": "Retired after repeated TLS EOF/timeout failures on 31.76.52.235:2053 (2026-12-08 timeout, 2026-12-24 unexpected EOF twice; port 443 also EOF). Use luma.dagami.ru (P13) or dns.dagami.ru (P10) on 91.218.247.249 instead."
+      "reason": "Retired after repeated TLS EOF/timeout failures on 31.76.52.235:2053 (2026-12-08, 2026-12-24 twice, 2026-12-28; port 443 also timed out). Use luma.dagami.ru (P13) or dns.dagami.ru (P10) on 91.218.247.249 instead."
     }
   ],
   "pending": [
@@ -992,7 +1043,7 @@
       "id": "api.magicdns.ru",
       "template": "https://api.magicdns.ru/dns-query",
       "resolved": [],
-      "reason": "Not added (checked 2026-12-01): NXDOMAIN; use dns.magicdns.ru or api.magicinfo.art."
+      "reason": "Not added (checked 2026-12-01): NXDOMAIN; use dns.magicdns.ru, api.magicinfo.art-rpc, dns.magicdns.ru-8443, or ru.magicdns.ru."
     },
     {
       "id": "dns.bezmezhau.ru",
@@ -1003,10 +1054,8 @@
     {
       "id": "dns.mafioznik.xyz",
       "template": "https://dns.mafioznik.xyz/dns-query",
-      "resolved": [
-        "103.27.157.38"
-      ],
-      "reason": "Not added. DoH for Google domains fails."
+      "resolved": [],
+      "reason": "Not added (re-checked 2026-12-28): NXDOMAIN across sys/CF/Google resolvers (previously 103.27.157.38)."
     },
     {
       "id": "free.shecan.ir",
@@ -1015,7 +1064,7 @@
         "185.51.200.2",
         "178.22.122.100"
       ],
-      "reason": "Not added (re-checked 2026-12-19): cert renewed to 2027-03-06, but returns direct Google IPs for 8/8 Antigravity/Gemini domains, leaks AAAA, and carries regional risk."
+      "reason": "Not added (re-checked 2026-12-28): returns direct Google IPs for 7-8/8 Antigravity/Gemini domains (only gemweb proxied on one IP), leaks 8/8 AAAA, and carries regional risk."
     },
     {
       "id": "w.quic.best",
@@ -1036,13 +1085,28 @@
         "78.157.42.100",
         "78.157.42.101"
       ],
-      "reason": "Not added (checked 2026-12-19): TLS ECONNRESET on both IPs and regional Iranian operator risk."
+      "reason": "Not added (re-checked 2026-12-28): TLS unexpected EOF on 78.157.42.100 and regional Iranian operator risk."
     },
     {
       "id": "dns.403.online",
       "template": "https://dns.403.online/dns-query",
       "resolved": [],
       "reason": "Not added (checked 2026-12-19): NXDOMAIN across sys/CF/Google resolvers."
+    },
+    {
+      "id": "dns.keyoneday.ru",
+      "template": "https://dns.keyoneday.ru/dns-query",
+      "resolved": [
+        "172.67.177.195",
+        "104.21.31.142"
+      ],
+      "reason": "Not added (checked 2026-12-28): DoH over Cloudflare returns 2.58.127.63 for 8/8 hosts, but SNI proxy 2.58.127.63:443 fails TLS handshake (SSLEOFError) on both gemini.google.com and daily-cloudcode-pa.googleapis.com; /dns.html redirects to commercial account login without a public DNS privacy policy."
+    },
+    {
+      "id": "dns.gonestore.ru",
+      "template": "https://dns.gonestore.ru/dns-query",
+      "resolved": [],
+      "reason": "Not added (checked 2026-12-28): NXDOMAIN across sys/CF/Google resolvers; root domain gonestore.ru also fails to resolve."
     }
   ]
 }

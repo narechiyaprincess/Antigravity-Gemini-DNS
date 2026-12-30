@@ -75,7 +75,42 @@ foreach ($p in $cat.profiles) {
 Assert-Condition ($allPublic -and $allHttps) 'T5_C03' 'Every pinned server is a public IPv4 and every template is an https URL with a host name' 'R13-CAT'
 
 $byId = @{}; foreach ($p in $cat.profiles) { $byId[$p.id] = $p }
-Assert-Condition ($byId['dns.bezmezhau.com'].template -eq 'https://dns.bezmezhau.com/dns-query' -and $byId['free.pereval.top'].template -eq 'https://free.pereval.top/dns-query' -and $byId['pereval.portbuddy.tech'].template -eq 'https://pereval.portbuddy.tech/dns-query' -and $byId['dns.zapret.moe'].template -eq 'https://dns.zapret.moe/dns-query' -and -not $byId.ContainsKey('dns.dns-ai.ru') -and -not $byId.ContainsKey('cf.dns-ai.ru') -and -not $byId.ContainsKey('5u35p8m9i7.cloudflare-gateway.com') -and -not $byId.ContainsKey('d.webshiftvpn.ru') -and -not $byId.ContainsKey('doh.dagami.ru') -and -not $byId.ContainsKey('doh.dagami.ru-2053') -and -not $byId.ContainsKey('dns.comss.one') -and -not $byId.ContainsKey('xbox-dns.ru') -and @($cat.retired | ForEach-Object { $_.id }).Count -eq 19) 'T5_C04' 'Audited Tier A/B profiles use published DoH templates; DNS-AI, CF Gateway P30, duplicate mirrors, WebShift, timed-out doh.dagami.ru P20/P15, Tier C quarantine, Comss and Xbox DNS are retired' 'R13-CAT'
+function Test-T5CatalogCore($Catalog) {
+    $lookup = @{}; foreach ($p in @($Catalog.profiles)) { $lookup[$p.id] = $p }
+    $purged = @('P5', 'P14')
+    $activeSlotLeak = @($Catalog.profiles | Where-Object { $purged -contains [string]$_.slot }).Count
+    $retiredSlotLeak = @($Catalog.retired | Where-Object { $purged -contains [string]$_.slot }).Count
+    return [bool]($lookup['dns.bezmezhau.com'].template -eq 'https://dns.bezmezhau.com/dns-query' -and
+        $lookup['free.pereval.top'].template -eq 'https://free.pereval.top/dns-query' -and
+        $lookup['pereval.portbuddy.tech'].template -eq 'https://pereval.portbuddy.tech/dns-query' -and
+        $lookup['dns.zapret.moe'].template -eq 'https://dns.zapret.moe/dns-query' -and
+        $lookup['ru.magicdns.ru'].template -eq 'https://ru.magicdns.ru/dns-query' -and
+        $activeSlotLeak -eq 0 -and $retiredSlotLeak -eq 0 -and
+        -not $lookup.ContainsKey('5u35p8m9i7.cloudflare-gateway.com') -and
+        -not $lookup.ContainsKey('d.webshiftvpn.ru') -and
+        -not $lookup.ContainsKey('doh.dagami.ru') -and
+        -not $lookup.ContainsKey('doh.dagami.ru-2053') -and
+        -not $lookup.ContainsKey('dns.comss.one') -and
+        -not $lookup.ContainsKey('xbox-dns.ru') -and
+        @($Catalog.retired | ForEach-Object { $_.id }).Count -eq 17)
+}
+Assert-Condition (Test-T5CatalogCore $cat) 'T5_C04' 'Audited Tier A/B profiles use published DoH templates; excluded slots P5/P14 are absent from active and retired entries; CF Gateway P30, duplicate mirrors, WebShift, timed-out doh.dagami.ru P20/P15, Tier C quarantine, Comss and Xbox DNS are retired' 'R13-CAT'
+$slotScopeOk = $true; $slotScopeDetail = @()
+foreach ($probe in @(
+    @{ Section = 'profiles'; Slot = 'P5' },
+    @{ Section = 'profiles'; Slot = 'P14' },
+    @{ Section = 'retired'; Slot = 'P5' },
+    @{ Section = 'retired'; Slot = 'P14' }
+)) {
+    $slotCopy = Get-Content -LiteralPath $catPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $slotEntry = if ($probe.Section -eq 'profiles') { @($slotCopy.profiles)[0] } else { @($slotCopy.retired)[0] }
+    $slotIdBefore = [string]$slotEntry.id
+    $slotEntry.slot = [string]$probe.Slot
+    if ([string]$slotEntry.id -cne $slotIdBefore -or (Test-T5CatalogCore $slotCopy)) {
+        $slotScopeOk = $false; $slotScopeDetail += ($probe.Section + '/' + $probe.Slot + '/' + $slotIdBefore)
+    }
+}
+Assert-Condition $slotScopeOk 'T5_C04_SLOT_SCOPE' 'Synthetic catalog copies with an existing id re-slotted as P5/P14 fail active and retired slot checks (original catalog passes)' 'R13-CAT' -FailureMessage ($slotScopeDetail -join ', ')
 
 Assert-Condition ($byId.ContainsKey('api.magicinfo.art-rpc') -and $byId['api.magicinfo.art-rpc'].reserve -eq $true -and $byId['api.magicinfo.art-rpc'].experimental -eq $true -and ($cat.pending | Where-Object { $_.id -eq 'router.comss.one' -and $_.reason }) -and ($cat.pending | Where-Object { $_.id -eq 'frd4wvnobp.cloudflare-gateway.com' -and $_.reason })) 'T5_C05' 'Distinct Tier B fallbacks are verified in reserve pool (experimental) while unrouted/direct-Google endpoints stay pending with recorded reasons' 'R13-CAT'
 
@@ -83,7 +118,7 @@ $p123 = @{ 'dns.malw.link' = '179.254.166.171,164.5.224.81'; 'dns.bezmezhau.com'
 $pinsKept = $true; foreach ($k in $p123.Keys) { if (($byId[$k].servers -join ',') -ne $p123[$k]) { $pinsKept = $false } }
 Assert-Condition $pinsKept 'T5_C06' 'P1/P6 pins are preserved and P16 carries its live-verified dual pins' 'R13-CAT'
 
-$bootstrapped = @('dns.bezmezhau.com', 'free.pereval.top', 'sync.bezmezhau.com', 'pereval.portbuddy.tech', 'dns.dagami.ru', 'dns.magicdns.ru', 'dns.zapret.moe', 'api.magicinfo.art-rpc') | ForEach-Object { $byId[$_] }
+$bootstrapped = @('dns.bezmezhau.com', 'free.pereval.top', 'sync.bezmezhau.com', 'pereval.portbuddy.tech', 'dns.dagami.ru', 'dns.magicdns.ru', 'dns.zapret.moe', 'api.magicinfo.art-rpc', 'ru.magicdns.ru') | ForEach-Object { $byId[$_] }
 $provenance = $true
 foreach ($p in $bootstrapped) { if (-not $p.bootstrap.date -or -not $p.bootstrap.crossCheck -or -not $p.bootstrap.tls -or @($p.bootstrap.resolved).Count -eq 0 -or (@($p.servers | Where-Object { $_ -notin @($p.bootstrap.pinned) }).Count -gt 0) -or (@($p.bootstrap.pinned | Where-Object { $_ -notin @($p.bootstrap.resolved) -and $p.bootstrap.crossCheck -notmatch [regex]::Escape($_) }).Count -gt 0)) { $provenance = $false } }
 Assert-Condition $provenance 'T5_C07' 'Each bootstrapped pin is a resolved address with recorded date, cross-check and TLS evidence' 'R13-CAT'

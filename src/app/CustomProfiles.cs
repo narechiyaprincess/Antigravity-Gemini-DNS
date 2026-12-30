@@ -56,6 +56,14 @@ namespace AGDNS {
   public int ImportedCount;
  }
 
+ public sealed class CustomProfileReadResult {
+  public bool Ok;
+  public string Code;
+  public List<CustomProfileEntry> Profiles = new List<CustomProfileEntry>();
+  public int CollisionCount;
+  public string[] CollisionIds = Array.Empty<string>();
+ }
+
  public static class CustomProfileStore {
   public const string ExportSchema = "agdns-custom-profiles";
   public const int CurrentSchema = 1;
@@ -256,37 +264,80 @@ namespace AGDNS {
     string full = Path.GetFullPath(path);
     PatcherNativeIo.VerifyNoReparseInPath(full, allowMissingTail: true);
     return false;
+   } catch (OutOfMemoryException) {
+    throw;
    } catch {
     return true;
    }
   }
 
-  static void QuarantineCorrupt(string path, string reason) {
+  const long MaxQuarantineBytes = 4L * 1024 * 1024;
+
+  static bool TryReadBoundedBytes(string path, long maxBytes, out byte[] bytes) {
+   bytes = null;
+   using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+   if (fs.Length > maxBytes) return false;
+   using var ms = new MemoryStream((int)Math.Min(fs.Length, 64 * 1024));
+   byte[] buf = new byte[16 * 1024];
+   long total = 0;
+   int n;
+   while ((n = fs.Read(buf, 0, buf.Length)) > 0) {
+    total += n;
+    if (total > maxBytes) return false;
+    ms.Write(buf, 0, n);
+   }
+   bytes = ms.ToArray();
+   return true;
+  }
+
+  static bool QuarantineCorrupt(string path, string reason) {
    try {
-    if (!File.Exists(path)) return;
-    string dir = Path.GetDirectoryName(path) ?? ".";
+    if (!File.Exists(path)) return true;
+    if (RejectReparse(path)) return false;
+    string dir = Path.GetDirectoryName(Path.GetFullPath(path)) ?? ".";
     string baseName = Path.GetFileName(path);
-    byte[] srcBytes = File.ReadAllBytes(path);
+    if (!TryReadBoundedBytes(path, MaxQuarantineBytes, out byte[] srcBytes)) return false;
     string srcSha = Convert.ToHexString(SHA256.HashData(srcBytes));
     // Avoid creating duplicate .broken-* copies on repeated read-only Load() calls for the same corrupt bytes.
     foreach (string existing in Directory.EnumerateFiles(dir, baseName + ".broken-*", SearchOption.TopDirectoryOnly)) {
      try {
-      byte[] exBytes = File.ReadAllBytes(existing);
-      if (exBytes.Length == srcBytes.Length && string.Equals(Convert.ToHexString(SHA256.HashData(exBytes)), srcSha, StringComparison.Ordinal)) {
-       return;
+      if (TryReadBoundedBytes(existing, MaxQuarantineBytes, out byte[] exBytes) &&
+          exBytes.Length == srcBytes.Length &&
+          string.Equals(Convert.ToHexString(SHA256.HashData(exBytes)), srcSha, StringComparison.Ordinal)) {
+       return true;
       }
-     } catch { }
+     } catch (OutOfMemoryException) { throw; }
+     catch { }
     }
     string stamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss");
-    string copy = path + ".broken-" + stamp;
-    File.Copy(path, copy, true);
-    File.AppendAllText(Path.Combine(dir, "settings-recovery.log"),
-     stamp + " CUSTOM_PROFILES_" + reason + " -> " + Path.GetFileName(copy) + Environment.NewLine);
-   } catch { }
+    string shortSha = srcSha.Substring(0, 8).ToLowerInvariant();
+    string copy = path + ".broken-" + stamp + "-" + shortSha;
+    for (int seq = 1; File.Exists(copy); seq++) {
+     copy = path + ".broken-" + stamp + "-" + shortSha + "-" + seq;
+    }
+    using (var dst = new FileStream(copy, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough)) {
+     dst.Write(srcBytes, 0, srcBytes.Length);
+     dst.Flush(true);
+    }
+    try {
+     File.AppendAllText(Path.Combine(dir, "settings-recovery.log"),
+      stamp + " CUSTOM_PROFILES_" + reason + " -> " + Path.GetFileName(copy) + Environment.NewLine);
+    } catch { }
+    return true;
+   } catch (OutOfMemoryException) {
+    throw;
+   } catch {
+    return false;
+   }
   }
 
-  static List<CustomProfileEntry> ParseValidated(string json, out string errorCode, bool skipBuiltInCollisions = false) {
+  static List<CustomProfileEntry> ParseValidated(string json, out string errorCode, bool skipBuiltInCollisions = false) =>
+   ParseValidated(json, out errorCode, out _, out _, skipBuiltInCollisions);
+
+  static List<CustomProfileEntry> ParseValidated(string json, out string errorCode, out List<JsonElement> preservedCollisions, out List<string> collisionIds, bool skipBuiltInCollisions = false) {
    errorCode = null;
+   preservedCollisions = new List<JsonElement>();
+   collisionIds = new List<string>();
    if (string.IsNullOrWhiteSpace(json)) { errorCode = "EMPTY"; return null; }
    if (Encoding.UTF8.GetByteCount(json) > MaxFileBytes) { errorCode = "FILE_TOO_LARGE"; return null; }
    try {
@@ -332,7 +383,12 @@ namespace AGDNS {
       // skip only that entry during Load/Mutate so other valid custom profiles are preserved intact.
       bool builtInCollision = skipBuiltInCollisions && TryCanonicalTemplate((tmpl ?? "").Trim(), out string cTmpl, out var cUri) &&
        (IsBuiltInTemplate(cTmpl) || IsBuiltInOrReservedName(string.IsNullOrWhiteSpace(name) ? cUri.IdnHost : name.Trim()) || IsBuiltInOrReservedName(id.Trim().ToLowerInvariant()));
-      if (builtInCollision) continue;
+      if (builtInCollision) {
+       // H06: preserve colliding user data verbatim instead of silently deleting it on the next Mutate().
+       preservedCollisions.Add(item.Clone());
+       collisionIds.Add(id.Trim());
+       continue;
+      }
       errorCode = "INVALID_ENTRY"; return null;
      }
      if (!string.IsNullOrWhiteSpace(created)) entry.CreatedUtc = created;
@@ -340,47 +396,55 @@ namespace AGDNS {
      list.Add(entry);
     }
     return list;
+   } catch (OutOfMemoryException) {
+    throw;
    } catch {
     errorCode = "BROKEN";
     return null;
    }
   }
 
-  public static List<CustomProfileEntry> Load(string path = null) {
+  static CustomProfileReadResult ReadFailed(string code) {
+   LastLoadNote = code;
+   return new CustomProfileReadResult { Ok = false, Code = code, Profiles = new List<CustomProfileEntry>() };
+  }
+
+  public static CustomProfileReadResult Read(string path = null) {
    string target = string.IsNullOrWhiteSpace(path) ? ActivePath : path;
    try {
-    if (!File.Exists(target)) { LastLoadNote = null; return new List<CustomProfileEntry>(); }
-    if (RejectReparse(target)) { LastLoadNote = "REPARSE_REJECTED"; return new List<CustomProfileEntry>(); }
+    if (!File.Exists(target)) { LastLoadNote = null; return new CustomProfileReadResult { Ok = true, Code = null }; }
+    if (RejectReparse(target)) return ReadFailed("REPARSE_REJECTED");
     using var mutex = OpenMutex(target);
     bool held = false;
     try {
      try { held = mutex.WaitOne(2000); } catch (AbandonedMutexException) { held = true; }
-     if (!held) { LastLoadNote = "STORE_BUSY"; return new List<CustomProfileEntry>(); }
-     if (!File.Exists(target)) { LastLoadNote = null; return new List<CustomProfileEntry>(); }
+     if (!held) return ReadFailed("STORE_BUSY");
+     if (!File.Exists(target)) { LastLoadNote = null; return new CustomProfileReadResult { Ok = true, Code = null }; }
      string text;
      using (var fs = new FileStream(target, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
       if (fs.Length > MaxFileBytes) {
        QuarantineCorrupt(target, "FILE_TOO_LARGE");
-       LastLoadNote = "FILE_TOO_LARGE";
-       return new List<CustomProfileEntry>();
+       return ReadFailed("FILE_TOO_LARGE");
       }
       using (var sr = new StreamReader(fs, new UTF8Encoding(false, true))) text = sr.ReadToEnd();
      }
-     var parsed = ParseValidated(text, out string err, skipBuiltInCollisions: true);
-     if (parsed != null) { LastLoadNote = null; return parsed; }
-     if (err == "FUTURE_VERSION") {
-      LastLoadNote = "FUTURE_VERSION";
-      return new List<CustomProfileEntry>();
+     var parsed = ParseValidated(text, out string err, out _, out var colIds, skipBuiltInCollisions: true);
+     if (parsed != null) {
+      LastLoadNote = colIds.Count > 0 ? "BUILTIN_COLLISION_PRESERVED" : null;
+      return new CustomProfileReadResult { Ok = true, Code = null, Profiles = parsed, CollisionCount = colIds.Count, CollisionIds = colIds.ToArray() };
      }
+     if (err == "FUTURE_VERSION") return ReadFailed("FUTURE_VERSION");
      QuarantineCorrupt(target, err ?? "BROKEN");
-     LastLoadNote = err ?? "BROKEN";
-     return new List<CustomProfileEntry>();
+     return ReadFailed(err ?? "BROKEN");
     } finally { if (held) mutex.ReleaseMutex(); }
+   } catch (OutOfMemoryException) {
+    throw;
    } catch {
-    LastLoadNote = "READ_FAILED";
-    return new List<CustomProfileEntry>();
+    return ReadFailed("READ_FAILED");
    }
   }
+
+  public static List<CustomProfileEntry> Load(string path = null) => Read(path).Profiles;
 
   public static CustomProfileEntry Find(string idOrName, string path = null) {
    if (string.IsNullOrWhiteSpace(idOrName)) return null;
@@ -399,16 +463,25 @@ namespace AGDNS {
     using var fs = new FileStream(target, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
     using var sha = SHA256.Create();
     return Convert.ToHexString(sha.ComputeHash(fs));
-   } catch { return "unreadable"; }
+   } catch (OutOfMemoryException) { throw; }
+   catch { return "unreadable"; }
   }
 
-  static void SaveUnlocked(string target, List<CustomProfileEntry> profiles) {
-   if (profiles.Count > MaxProfiles) throw new InvalidOperationException("TOO_MANY_PROFILES");
+  static void SaveUnlocked(string target, List<CustomProfileEntry> profiles, List<JsonElement> preservedCollisions = null) {
+   if (profiles.Count + (preservedCollisions?.Count ?? 0) > MaxProfiles) throw new InvalidOperationException("TOO_MANY_PROFILES");
    if (RejectReparse(target)) throw new UnauthorizedAccessException("REPARSE_REJECTED");
    string dir = Path.GetDirectoryName(Path.GetFullPath(target));
    if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
    if (RejectReparse(target)) throw new UnauthorizedAccessException("REPARSE_REJECTED");
-   string json = JsonSerializer.Serialize(new DocumentModel { Schema = ExportSchema, Version = CurrentSchema, Profiles = profiles }, Program.JsonOptions);
+   string json;
+   if (preservedCollisions == null || preservedCollisions.Count == 0) {
+    json = JsonSerializer.Serialize(new DocumentModel { Schema = ExportSchema, Version = CurrentSchema, Profiles = profiles }, Program.JsonOptions);
+   } else {
+    var combined = new List<object>(profiles.Count + preservedCollisions.Count);
+    foreach (var p in profiles) combined.Add(p);
+    foreach (var raw in preservedCollisions) combined.Add(raw);
+    json = JsonSerializer.Serialize(new { Schema = ExportSchema, Version = CurrentSchema, Profiles = combined }, Program.JsonOptions);
+   }
    byte[] bytes = Encoding.UTF8.GetBytes(json);
    if (bytes.Length > MaxFileBytes) throw new InvalidOperationException("FILE_TOO_LARGE");
    string tmp = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
@@ -443,6 +516,7 @@ namespace AGDNS {
      try { held = mutex.WaitOne(2000); } catch (AbandonedMutexException) { held = true; }
      if (!held) return new CustomProfileOpResult { Ok = false, Code = "STORE_BUSY", Message = L.T("Хранилище профилей занято другим процессом.") };
      List<CustomProfileEntry> current = new List<CustomProfileEntry>();
+     List<JsonElement> preservedCollisions = new List<JsonElement>();
      if (File.Exists(target)) {
       string text = null;
       string readErr = null;
@@ -451,15 +525,19 @@ namespace AGDNS {
        if (fs.Length > MaxFileBytes) readErr = "FILE_TOO_LARGE";
        else { using var sr = new StreamReader(fs, new UTF8Encoding(false, true)); text = sr.ReadToEnd(); }
       } catch (DecoderFallbackException) { readErr = "BAD_UTF8"; }
-      var parsed = readErr == null ? ParseValidated(text, out readErr, skipBuiltInCollisions: true) : null;
+      var parsed = readErr == null ? ParseValidated(text, out readErr, out preservedCollisions, out _, skipBuiltInCollisions: true) : null;
       if (parsed != null) current = parsed;
       else if (readErr == "FUTURE_VERSION") return new CustomProfileOpResult { Ok = false, Code = "FUTURE_VERSION", Message = L.T("Файл профилей создан более новой версией программы.") };
-      else QuarantineCorrupt(target, readErr ?? "BROKEN");
+      else if (!QuarantineCorrupt(target, readErr ?? "BROKEN")) {
+       return new CustomProfileOpResult { Ok = false, Code = "QUARANTINE_FAILED", Message = L.T("Не удалось сохранить резервную копию повреждённого файла профилей; исходный файл оставлен без изменений.") };
+      }
      }
      var result = edit(current);
-     if (result.Ok) SaveUnlocked(target, current);
+     if (result.Ok) SaveUnlocked(target, current, preservedCollisions);
      return result;
     } finally { if (held) mutex.ReleaseMutex(); }
+   } catch (OutOfMemoryException) {
+    throw;
    } catch (Exception ex) {
     return new CustomProfileOpResult { Ok = false, Code = "SAVE_FAILED", Message = ex.Message };
    }
@@ -494,9 +572,18 @@ namespace AGDNS {
    });
   }
 
+  public static bool TryExportJson(out string json, out string errorCode, string path = null) {
+   json = null; errorCode = null;
+   var read = Read(path);
+   if (!read.Ok) { errorCode = read.Code ?? "READ_FAILED"; return false; }
+   json = JsonSerializer.Serialize(new DocumentModel { Schema = ExportSchema, Version = CurrentSchema, Profiles = read.Profiles ?? new List<CustomProfileEntry>() }, Program.JsonOptions);
+   return true;
+  }
+
   public static string ExportJson(string path = null) {
-   var list = Load(path);
-   return JsonSerializer.Serialize(new DocumentModel { Schema = ExportSchema, Version = CurrentSchema, Profiles = list }, Program.JsonOptions);
+   if (!TryExportJson(out string json, out string errorCode, path))
+    throw new InvalidOperationException("CUSTOM_PROFILES_EXPORT_FAILED:" + (errorCode ?? "READ_FAILED"));
+   return json;
   }
 
   public static CustomProfileOpResult ImportJson(string json, bool replace = false, string path = null) {

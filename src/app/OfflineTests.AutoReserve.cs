@@ -4,7 +4,9 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace AGDNS {
@@ -779,9 +781,432 @@ namespace AGDNS {
    return fails;
   }
 
+  static void RunH08ConflictTests() {
+   void Assert(bool cond, string name, string detail = "") =>
+    Check(cond, "H08: " + name + (string.IsNullOrEmpty(detail) ? "" : " (" + detail + ")"));
+   void Pump(Func<bool> cond, string label) {
+    DateTime until = DateTime.UtcNow.AddSeconds(5);
+    while (!cond() && DateTime.UtcNow < until) { Application.DoEvents(); Thread.Sleep(5); }
+    Application.DoEvents();
+    Assert(cond(), label + " pump");
+   }
+   void Settle(int ms) {
+    DateTime until = DateTime.UtcNow.AddMilliseconds(ms);
+    while (DateTime.UtcNow < until) { Application.DoEvents(); Thread.Sleep(5); }
+    Application.DoEvents();
+   }
+   MainForm OpenActive(out HealthReport failure, out string targetId, out Func<int> mutateCount) {
+    var form = new MainForm(true);
+    form.Show(); Application.DoEvents();
+    var cur = ProfileCatalog.BuiltIn.Profiles.First(p => p.Id == form.CurrentProfileId);
+    var tgt = ProfileCatalog.BuiltIn.Profiles.First(p => p.Id != cur.Id && !p.Experimental);
+    string statusJson = JsonSerializer.Serialize(new {
+     State = "DNS active", Active = true, JournalPhase = "Active",
+     Servers = new[] { "212.109.195.91" }, Template = cur.Template, Targets = Program.Targets
+    });
+    form.JournalReader = () => "{\"Schema\":1,\"Phase\":\"Active\",\"Servers\":[\"212.109.195.91\"],\"Template\":\"" + cur.Template + "\"}";
+    int mut = 0;
+    form.MutateHook = (a, rep) => { mut++; return Task.CompletedTask; };
+    form.CanRepairSilently = () => false;
+    form.PresentForTest(statusJson);
+    form.SetFailoverForTest(false);
+    form.OpenBetaForTest();
+    form.BetaFeaturesToggleForTest.Checked = true; Application.DoEvents();
+    form.BetaAutoReserveToggleForTest.Checked = true; Application.DoEvents();
+    form.SelectTab(0); Application.DoEvents();
+    failure = new HealthReport { Kind = HealthKind.Drift, Code = HealthMonitor.ProviderDown, CanFix = true, Utc = DateTime.UtcNow };
+    targetId = tgt.Id;
+    mutateCount = () => mut;
+    return form;
+   }
+
+   // Initial selection: both flags enabled must choose offer mode, never AutoReserve.
+   using (var form = OpenActive(out var failure0, out string target0, out var mutates0)) {
+    form.SetFailoverForTest(true); Application.DoEvents();
+    bool? automaticSeen = null;
+    form.AlternativeSearchForTest = automatic => {
+     automaticSeen = automatic;
+     return Task.FromResult(new SwitchOutcome {
+      Kind = SwitchKind.Offer,
+      Offer = new SwitchOffer { ProfileId = target0, FromId = form.CurrentProfileId, Reason = HealthMonitor.ProviderDown },
+      Checked = 1
+     });
+    };
+    form.ApplyHealth(failure0); Application.DoEvents(); Settle(200);
+    Assert(automaticSeen == false && form.OfferActive && form.AutoReserveRuntime.Decisions == 0 && mutates0() == 0,
+     "initial_both_flags_choose_offer_not_auto",
+     $"automatic={automaticSeen} offer={form.OfferActive} decisions={form.AutoReserveRuntime.Decisions} mutates={mutates0()}");
+    form.Close();
+   }
+
+   void DelayedCase(string label, Action<MainForm> duringWait, bool expectOffer) {
+    using var form = OpenActive(out var failure, out string targetId, out var mutates);
+    var started = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var result = new TaskCompletionSource<SwitchOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+    bool? automaticSeen = null;
+    form.AlternativeSearchForTest = automatic => {
+     automaticSeen = automatic;
+     started.TrySetResult(true);
+     return result.Task;
+    };
+    form.ApplyHealth(failure);
+    Application.DoEvents();
+    Pump(() => started.Task.IsCompleted, label + " search started");
+    if (!started.Task.IsCompleted) { form.Close(); return; }
+    duringWait(form);
+    Application.DoEvents();
+    result.SetResult(new SwitchOutcome {
+     Kind = SwitchKind.Offer,
+     Offer = new SwitchOffer { ProfileId = targetId, FromId = form.CurrentProfileId, Reason = HealthMonitor.ProviderDown },
+     Checked = 1
+    });
+    Settle(300);
+    bool noDecision = form.AutoReserveRuntime.Decisions == 0 &&
+     !form.AutoReserveRuntime.Events.Any(e => e.Stage == ReserveStage.Decision || e.Stage == ReserveStage.Attempt || e.Stage == ReserveStage.ConfirmedSwitch);
+    Assert(automaticSeen == true && noDecision && mutates() == 0,
+     label + "_no_auto_decision_limit_or_connect",
+     $"automatic={automaticSeen} decisions={form.AutoReserveRuntime.Decisions} stage={form.AutoReserveRuntime.LastStage} mutates={mutates()} offer={form.OfferActive}");
+    if (expectOffer)
+     Assert(form.OfferActive && form.AutoReserveRuntime.LastStage == ReserveStage.Proposal,
+      label + "_offer_kept_without_decision", $"offer={form.OfferActive} stage={form.AutoReserveRuntime.LastStage} last={form.AutoReserveRuntime.LastCode}");
+    else
+     Assert(!form.OfferActive && form.AutoReserveRuntime.LastStage == ReserveStage.None,
+      label + "_no_offer_after_invalidated_context", $"offer={form.OfferActive} stage={form.AutoReserveRuntime.LastStage} last={form.AutoReserveRuntime.LastCode}");
+    form.Close();
+   }
+
+   DelayedCase("auto_failover_enabled_during_search", f => { f.SetFailoverForTest(true); }, expectOffer: true);
+   DelayedCase("beta_master_off_during_search", f => { f.BetaFeaturesToggleForTest.Checked = false; }, expectOffer: false);
+   DelayedCase("network_changed_during_search", f => { f.InvalidateNetworkEvidence(); }, expectOffer: false);
+   DelayedCase("manual_stop_during_search", f => { f.AutoReserveRuntime.Stop(); }, expectOffer: false);
+  }
+
+  static void RunH30ActiveHideTests() {
+   void Assert(bool cond, string name, string detail = "") =>
+    Check(cond, "H30: " + name + (string.IsNullOrEmpty(detail) ? "" : " (" + detail + ")"));
+   var catalog = ProfileCatalog.BuiltIn;
+   var p31 = catalog.Find("ru.magicdns.ru");
+   Assert(p31 != null && p31.Slot == "P31" && p31.Experimental && p31.Reserve &&
+     catalog.Profiles.Length == 12 && catalog.Profiles.Count(p => !p.Experimental) == 5,
+    "catalog baseline has 12 profiles, 5 non-experimental and experimental reserve P31");
+   bool en0 = L.En;
+   try {
+    L.En = false;
+    using var form = new MainForm(true);
+    form.Show(); Application.DoEvents();
+    Assert(form.ProfileLabels.Length == 12 && form.CurrentProfileId == ProfileCatalog.BuiltIn.Default,
+     "initial selector shows all 12 profiles with default selected", $"labels={form.ProfileLabels.Length} current={form.CurrentProfileId}");
+    int mutations = 0;
+    form.MutateHook = (a, rep) => { mutations++; return Task.CompletedTask; };
+    form.JournalReader = () => JsonSerializer.Serialize(new { Schema = 1, Phase = "Active", Servers = p31.Servers, Template = p31.Template, Targets = Program.Targets });
+    string status = JsonSerializer.Serialize(new { State = "DNS active", Active = true, JournalPhase = "Active", Servers = p31.Servers, Template = p31.Template, Targets = Program.Targets });
+    form.PresentForTest(status); Application.DoEvents();
+    Assert(form.BridgeActive && form.BridgeEnabled && form.BridgeText == L.T("Отключить мост") && form.CurrentProfileId == p31.Id,
+     "active P31 selects P31 while saved preference differs and exposes disconnect",
+     $"active={form.BridgeActive} enabled={form.BridgeEnabled} text={form.BridgeText} current={form.CurrentProfileId} saved={form.SettingsForTest.Profile}");
+    Assert(form.SettingsForTest.Profile != p31.Id, "fixture keeps saved selection different from active P31", "saved=" + form.SettingsForTest.Profile);
+    form.OpenBetaForTest();
+    form.BetaFeaturesToggleForTest.Checked = true; Application.DoEvents();
+    form.BetaHideExperimentalToggleForTest.Checked = true; Application.DoEvents();
+    var hiddenLabels = form.ProfileLabels;
+    Assert(hiddenLabels.Length == 6 && hiddenLabels.Any(l => l.Contains(p31.Id)) &&
+      hiddenLabels.All(l => !l.Contains("dns.zapret.moe") && !l.Contains("luma.dagami.ru")),
+     "hiding experimental keeps 5 normal profiles plus active P31 only", string.Join(" | ", hiddenLabels));
+    Assert(form.CurrentProfileId == p31.Id && form.BridgeActive && form.BridgeEnabled &&
+      form.BridgeText == L.T("Отключить мост") && mutations == 0,
+     "hiding preserves active P31 bridge, selection and disconnect without auto-switch",
+     $"current={form.CurrentProfileId} active={form.BridgeActive} enabled={form.BridgeEnabled} text={form.BridgeText} mutations={mutations}");
+    form.ProfileSelectForTest.ReserveExpanded = false;
+    form.ProfileSelectForTest.OpenForTest(); Application.DoEvents();
+    bool reserveExpanded = form.ProfileSelectForTest.ReserveExpanded;
+    int reserveRows = form.ProfileSelectForTest.DropdownRowCount;
+    form.ProfileSelectForTest.OpenForTest(); Application.DoEvents();
+    Assert(reserveExpanded && reserveRows == 6,
+     "opening profile dropdown expands reserve and lists active P31 among 6 rows", $"expanded={reserveExpanded} rows={reserveRows}");
+    form.SelectTab(1); Application.DoEvents();
+    var bench = form.BenchForTest;
+    var activeRow = bench.Rows.FirstOrDefault(r => r.Id == p31.Id);
+    Assert(activeRow != null && activeRow.Reserve && activeRow.Selected && activeRow.ActiveOnBridge,
+     "benchmark keeps active P31 row marked selected and active");
+    bench.ReserveExpanded = true; Application.DoEvents();
+    Assert(bench.DisplayRows.Length == 6 && bench.DisplayRows.Any(r => r.Id == p31.Id),
+     "opening benchmark reserve shows active P31", "rows=" + bench.DisplayRows.Length);
+    form.SelectTab(3); Application.DoEvents();
+    form.BetaHideExperimentalToggleForTest.Checked = false; Application.DoEvents();
+    Assert(form.ProfileLabels.Length == 12 && form.ProfileLabels.Any(l => l.Contains("dns.zapret.moe")) &&
+      form.ProfileLabels.Any(l => l.Contains(p31.Id)),
+     "showing experimental restores all 12 profiles", "labels=" + form.ProfileLabels.Length);
+    var shownRow = form.BenchForTest.Rows.FirstOrDefault(r => r.Id == p31.Id);
+    Assert(form.CurrentProfileId == p31.Id && form.BridgeActive && form.BridgeEnabled &&
+      form.BridgeText == L.T("Отключить мост") && mutations == 0 &&
+      form.BenchForTest.Rows.Count == 12 && shownRow != null && shownRow.Selected && shownRow.ActiveOnBridge,
+     "showing experimental keeps active P31 bridge and disconnect with zero auto-switch",
+     $"current={form.CurrentProfileId} active={form.BridgeActive} enabled={form.BridgeEnabled} text={form.BridgeText} mutations={mutations} bench={form.BenchForTest.Rows.Count}");
+    form.Close();
+   } finally { L.En = en0; }
+  }
+
+  static void RunH31AndH32Tests() {
+   void Assert(bool cond, string name, string detail = "") =>
+    Check(cond, name + (string.IsNullOrEmpty(detail) ? "" : " (" + detail + ")"));
+   var t0 = new DateTime(2026, 12, 29, 8, 0, 0, DateTimeKind.Utc);
+
+   // H31: exact sub-minute clock boundaries (9m59s/10m00s/10m01s, 59m59s/60m00s/60m01s), backwards clock, corrupt history, File.Replace retry.
+   {
+    var p = new AutoReservePolicy();
+    p.Approve("a", "b", 1);
+    Assert(p.Decide("a", "b", 1, ReserveEvidence.ConfirmedProviderFailure, true, t0) == null && p.Decisions == 1,
+     "H31: t=0 allowed");
+    Assert(p.Decide("a", "b", 1, ReserveEvidence.ConfirmedProviderFailure, true, t0.AddMinutes(10).AddSeconds(-1)) == "AUTORESERVE_COOLDOWN" && p.Decisions == 1,
+     "H31: 9m59s stays in cooldown without consuming slot");
+    Assert(p.Decide("a", "b", 1, ReserveEvidence.ConfirmedProviderFailure, true, t0.AddMinutes(10)) == null && p.Decisions == 2,
+     "H31: 10m00s allowed");
+    Assert(p.Decide("a", "b", 1, ReserveEvidence.ConfirmedProviderFailure, true, t0.AddMinutes(20).AddSeconds(1)) == null && p.Decisions == 3,
+     "H31: 20m01s (10m01s after #2) allowed");
+    Assert(p.Decide("a", "b", 1, ReserveEvidence.ConfirmedProviderFailure, true, t0.AddMinutes(60).AddSeconds(-1)) == "AUTORESERVE_CAP" && p.Decisions == 3,
+     "H31: 59m59s stays capped at 3");
+    Assert(p.Decide("a", "b", 1, ReserveEvidence.ConfirmedProviderFailure, true, t0.AddMinutes(60)) == null && p.Decisions == 3,
+     "H31: 60m00s prunes oldest slot and allows decision");
+    Assert(p.Decide("a", "b", 1, ReserveEvidence.ConfirmedProviderFailure, true, t0.AddMinutes(70).AddSeconds(-1)) == "AUTORESERVE_COOLDOWN",
+     "H31: 9m59s after 60m00s stays in cooldown");
+    Assert(p.Decide("a", "b", 1, ReserveEvidence.ConfirmedProviderFailure, true, t0.AddMinutes(70).AddSeconds(1)) == null,
+     "H31: 10m01s after 60m00s allowed");
+   }
+   {
+    var pBack = new AutoReservePolicy();
+    pBack.Approve("a", "b", 1);
+    pBack.Decide("a", "b", 1, ReserveEvidence.ConfirmedProviderFailure, true, t0);
+    pBack.Decide("a", "b", 1, ReserveEvidence.ConfirmedProviderFailure, true, t0.AddMinutes(10));
+    pBack.Decide("a", "b", 1, ReserveEvidence.ConfirmedProviderFailure, true, t0.AddMinutes(20));
+    string backBefore = pBack.Decide("a", "b", 1, ReserveEvidence.ConfirmedProviderFailure, true, t0.AddSeconds(-1));
+    string stillCap = pBack.Decide("a", "b", 1, ReserveEvidence.ConfirmedProviderFailure, true, t0.AddMinutes(59).AddSeconds(59));
+    Assert(backBefore != null && stillCap == "AUTORESERVE_CAP" && pBack.Decisions == 3,
+     "H31: backwards clock to t-1s keeps all 3 slots and 59m59s remains capped", $"back={backBefore} cap={stillCap}");
+   }
+   {
+    string h31Dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "agdns-h31-" + Guid.NewGuid().ToString("N"));
+    System.IO.Directory.CreateDirectory(h31Dir);
+    try {
+     foreach (var (name, raw) in new[] {
+      ("bad_ts", System.Text.Encoding.UTF8.GetBytes("{\"Schema\":1,\"TimestampsUtc\":[\"not-a-timestamp\"]}")),
+      ("bad_type", System.Text.Encoding.UTF8.GetBytes("{\"Schema\":1,\"TimestampsUtc\":\"oops\"}")),
+      ("bad_utf8", new byte[] { 0xFF, 0xFE, 0x80 })
+     }) {
+      string fp = System.IO.Path.Combine(h31Dir, name + ".json");
+      System.IO.File.WriteAllBytes(fp, raw);
+      var rt = new BetaAutoReserveRuntime();
+      rt.AttachStore(new AutoReserveStateStore(fp), t0);
+      rt.BeginAttempt("a", "b", 1);
+      string code = rt.Decide("a", "b", 1, 1, t0, true);
+      Assert(code == "AUTORESERVE_STORAGE_CORRUPT" && rt.StorageBlocked && rt.Decisions == 0,
+       "H31: corrupt history " + name + " fails closed", $"code={code}");
+     }
+    } finally { try { System.IO.Directory.Delete(h31Dir, true); } catch { } }
+   }
+   {
+    string h31RetryDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "agdns-h31-retry-" + Guid.NewGuid().ToString("N"));
+    System.IO.Directory.CreateDirectory(h31RetryDir);
+    try {
+     string fp = System.IO.Path.Combine(h31RetryDir, "state.json");
+     string initial = "{\"Schema\":1,\"TimestampsUtc\":[]}";
+     System.IO.File.WriteAllText(fp, initial, System.Text.Encoding.UTF8);
+
+     int calls = 0;
+     var storeOk = new AutoReserveStateStore(fp);
+     storeOk.ReplaceFileForTest = (src, dst) => {
+      calls++;
+      if (calls <= 2) throw new System.IO.IOException("sharing", unchecked((int)0x80070020));
+      System.IO.File.Replace(src, dst, destinationBackupFileName: null, ignoreMetadataErrors: true);
+     };
+     bool ok = storeOk.TryPersist(new[] { t0 });
+     var loaded = storeOk.Load(t0);
+     int leftoversOk = System.IO.Directory.GetFiles(h31RetryDir, "*.tmp").Length;
+     Assert(ok && !storeOk.Blocked && calls == 3 && loaded.Count == 1 && leftoversOk == 0,
+      "H31: TryPersist retries transient sharing violation and replaces file cleanly",
+      $"ok={ok} calls={calls} loaded={loaded.Count} tmp={leftoversOk}");
+
+     string beforeFail = System.IO.File.ReadAllText(fp, System.Text.Encoding.UTF8);
+     int failCalls = 0;
+     var storeFail = new AutoReserveStateStore(fp);
+     storeFail.ReplaceFileForTest = (src, dst) => {
+      failCalls++;
+      throw new System.IO.IOException("lock", unchecked((int)0x80070021));
+     };
+     bool failed = storeFail.TryPersist(new[] { t0, t0.AddMinutes(10) });
+     string afterFail = System.IO.File.ReadAllText(fp, System.Text.Encoding.UTF8);
+     int leftoversFail = System.IO.Directory.GetFiles(h31RetryDir, "*.tmp").Length;
+     Assert(!failed && storeFail.Blocked && storeFail.BlockedCode == "AUTORESERVE_STORAGE_UNAVAILABLE" &&
+            failCalls == 4 && afterFail == beforeFail && leftoversFail == 0,
+      "H31: exhausted sharing violations fail closed, preserve prior file and clean up tmp",
+      $"failed={failed} blocked={storeFail.Blocked} code={storeFail.BlockedCode} calls={failCalls} tmp={leftoversFail}");
+    } finally { try { System.IO.Directory.Delete(h31RetryDir, true); } catch { } }
+   }
+
+   // H32: unknown/experimental target refused, !partialBridge && checksPassed gate, rollback vs cancel distinct, pre-Decide re-check preserves hourly budget.
+   void Pump(Func<bool> cond) {
+    DateTime until = DateTime.UtcNow.AddSeconds(5);
+    while (!cond() && DateTime.UtcNow < until) { Application.DoEvents(); Thread.Sleep(5); }
+    Application.DoEvents();
+   }
+   void Settle(int ms) {
+    DateTime until = DateTime.UtcNow.AddMilliseconds(ms);
+    while (DateTime.UtcNow < until) { Application.DoEvents(); Thread.Sleep(5); }
+    Application.DoEvents();
+   }
+   MainForm OpenH32(out HealthReport failure, out ProfileSpec curSpec, out ProfileSpec tgtSpec, out Func<int> mutateCount) {
+    var form = new MainForm(true);
+    form.Show(); Application.DoEvents();
+    var cur = ProfileCatalog.BuiltIn.Profiles.First(p => p.Id == form.CurrentProfileId);
+    curSpec = cur;
+    tgtSpec = ProfileCatalog.BuiltIn.Profiles.First(p => p.Id != cur.Id && !p.Experimental);
+    string statusJson = JsonSerializer.Serialize(new {
+     State = "DNS active", Active = true, JournalPhase = "Active",
+     Servers = new[] { "212.109.195.91" }, Template = cur.Template, Targets = Program.Targets
+    });
+    string curTemplate = cur.Template;
+    form.JournalReader = () => "{\"Schema\":1,\"Phase\":\"Active\",\"Servers\":[\"212.109.195.91\"],\"Template\":\"" + curTemplate + "\"}";
+    int mut = 0;
+    form.MutateHook = (a, rep) => { mut++; return Task.CompletedTask; };
+    form.CanRepairSilently = () => false;
+    form.PresentForTest(statusJson);
+    form.SetFailoverForTest(false);
+    form.OpenBetaForTest();
+    form.BetaFeaturesToggleForTest.Checked = true; Application.DoEvents();
+    form.BetaAutoReserveToggleForTest.Checked = true; Application.DoEvents();
+    form.SelectTab(0); Application.DoEvents();
+    failure = new HealthReport { Kind = HealthKind.Drift, Code = HealthMonitor.ProviderDown, CanFix = true, Utc = DateTime.UtcNow };
+    mutateCount = () => mut;
+    return form;
+   }
+
+   // H32a: unknown target profile ID (targetProfile missing) does not consume decision slot or mutate.
+   using (var form = OpenH32(out var failUnk, out _, out _, out var mutUnk)) {
+    form.AlternativeSearchForTest = _ => Task.FromResult(new SwitchOutcome {
+     Kind = SwitchKind.Offer,
+     Offer = new SwitchOffer { ProfileId = "nonexistent.h32", FromId = form.CurrentProfileId, Reason = HealthMonitor.ProviderDown },
+     Checked = 1
+    });
+    form.ApplyHealth(failUnk); Application.DoEvents(); Settle(200);
+    Assert(!form.OfferActive && form.AutoReserveRuntime.Decisions == 0 && mutUnk() == 0,
+     "H32: unknown target profile ID never switches or spends decision budget",
+     $"offer={form.OfferActive} decisions={form.AutoReserveRuntime.Decisions} mut={mutUnk()}");
+    form.Close();
+   }
+
+   // H32b: experimental target profile (P31) is refused without consuming decision slot or mutating.
+   var p31Exp = ProfileCatalog.BuiltIn.Find("ru.magicdns.ru");
+   using (var form = OpenH32(out var failExp, out _, out _, out var mutExp)) {
+    form.AlternativeSearchForTest = _ => Task.FromResult(new SwitchOutcome {
+     Kind = SwitchKind.Offer,
+     Offer = new SwitchOffer { ProfileId = p31Exp.Id, FromId = form.CurrentProfileId, Reason = HealthMonitor.ProviderDown },
+     Checked = 1
+    });
+    form.ApplyHealth(failExp); Application.DoEvents(); Settle(200);
+    Assert(form.AutoReserveRuntime.Decisions == 0 && mutExp() == 0 &&
+           form.AutoReserveRuntime.Events.All(e => e.Stage != ReserveStage.Decision && e.Stage != ReserveStage.ConfirmedSwitch),
+     "H32: experimental target profile is refused without consuming hourly budget",
+     $"decisions={form.AutoReserveRuntime.Decisions} mut={mutExp()} stage={form.AutoReserveRuntime.LastStage}");
+    form.Close();
+   }
+
+   // H32c: SwitchToOfferedAsync(true) requires !partialBridge && checksPassed (neither alone confirms switch).
+   var rfFlags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+   void RunGateCase(string label, bool partial, bool checks, ReserveStage expectedStage, string expectedCode, bool expectKeptSelection) {
+    using var form = OpenH32(out var failG, out var curG, out var tgtG, out _);
+    form.SetOfferForTest(tgtG.Id);
+    var tForm = typeof(MainForm);
+    tForm.GetField("offeredFailure", rfFlags).SetValue(form, failG);
+    string ctx = (string)tForm.GetMethod("HealthContext", rfFlags).Invoke(form, null);
+    tForm.GetField("offeredContext", rfFlags).SetValue(form, ctx);
+    var offerObj = (SwitchOffer)tForm.GetField("offer", rfFlags).GetValue(form);
+    offerObj.Reason = HealthMonitor.ProviderDown;
+    form.MutateHook = (a, rep) => {
+     string tgtStatus = JsonSerializer.Serialize(new {
+      State = "DNS active", Active = true, JournalPhase = "Active", Partial = partial,
+      Servers = tgtG.Servers, Template = tgtG.Template, Targets = Program.Targets
+     });
+     form.JournalReader = () => "{\"Schema\":1,\"Phase\":\"Active\",\"Servers\":[\"212.109.195.91\"],\"Template\":\"" + tgtG.Template + "\"}";
+     form.PresentForTest(tgtStatus);
+     tForm.GetField("checksPassed", rfFlags).SetValue(form, checks);
+     return Task.CompletedTask;
+    };
+    var swTask = (Task)tForm.GetMethod("SwitchToOfferedAsync", rfFlags).Invoke(form, new object[] { true });
+    swTask.GetAwaiter().GetResult(); Application.DoEvents();
+    string expectedSel = expectKeptSelection ? tgtG.Id : curG.Id;
+    Assert(form.AutoReserveRuntime.LastStage == expectedStage &&
+           form.AutoReserveRuntime.LastCode == expectedCode &&
+           form.SettingsForTest.Profile == expectedSel,
+     label, $"stage={form.AutoReserveRuntime.LastStage} code={form.AutoReserveRuntime.LastCode} sel={form.SettingsForTest.Profile} exp={expectedSel}");
+    form.Close();
+   }
+   RunGateCase("H32: partialBridge=true with checksPassed=true fails and reverts selection", true, true, ReserveStage.Failed, "AUTORESERVE_SWITCH_FAILED", false);
+   RunGateCase("H32: partialBridge=false with checksPassed=false fails and reverts selection", false, false, ReserveStage.Failed, "AUTORESERVE_SWITCH_FAILED", false);
+   RunGateCase("H32: partialBridge=false with checksPassed=true confirms switch", false, true, ReserveStage.ConfirmedSwitch, "AUTORESERVE_SWITCH_CONFIRMED", true);
+
+   // H32d: rollback/failure vs cancel distinct + pre-Attempt context change preserves hourly budget (0 decisions, 0 attempts).
+   using (var form = OpenH32(out var failC, out var curC, out var tgtC, out var mutC)) {
+    form.SetOfferForTest(tgtC.Id);
+    var tForm = typeof(MainForm);
+    tForm.GetField("offeredFailure", rfFlags).SetValue(form, failC);
+    tForm.GetField("offeredContext", rfFlags).SetValue(form, "stale-context-mismatch");
+    var offerObj = (SwitchOffer)tForm.GetField("offer", rfFlags).GetValue(form);
+    offerObj.Reason = HealthMonitor.ProviderDown;
+    var swTask = (Task)tForm.GetMethod("SwitchToOfferedAsync", rfFlags).Invoke(form, new object[] { true });
+    swTask.GetAwaiter().GetResult(); Application.DoEvents();
+    Assert(form.AutoReserveRuntime.Decisions == 0 && mutC() == 0 &&
+           form.AutoReserveRuntime.LastStage == ReserveStage.Cancelled &&
+           form.AutoReserveRuntime.LastCode == "AUTORESERVE_CONTEXT_CHANGED" &&
+           form.AutoReserveRuntime.Events.All(e => e.Stage != ReserveStage.Attempt),
+     "H32: pre-attempt context change cancels without spending hourly slot or firing Attempt",
+     $"decisions={form.AutoReserveRuntime.Decisions} mut={mutC()} stage={form.AutoReserveRuntime.LastStage} code={form.AutoReserveRuntime.LastCode}");
+    form.Close();
+   }
+   void RunCancelVsFail(string label, string failCode, ReserveStage expectedStage, string expectedCode) {
+    using var form = OpenH32(out var failX, out var curX, out var tgtX, out _);
+    form.SetOfferForTest(tgtX.Id);
+    var tForm = typeof(MainForm);
+    tForm.GetField("offeredFailure", rfFlags).SetValue(form, failX);
+    string ctx = (string)tForm.GetMethod("HealthContext", rfFlags).Invoke(form, null);
+    tForm.GetField("offeredContext", rfFlags).SetValue(form, ctx);
+    var offerObj = (SwitchOffer)tForm.GetField("offer", rfFlags).GetValue(form);
+    offerObj.Reason = HealthMonitor.ProviderDown;
+    form.MutateHook = (a, rep) => { form.ShowFailureForTest(failCode); return Task.CompletedTask; };
+    var swTask = (Task)tForm.GetMethod("SwitchToOfferedAsync", rfFlags).Invoke(form, new object[] { true });
+    swTask.GetAwaiter().GetResult(); Application.DoEvents();
+    Assert(form.AutoReserveRuntime.LastStage == expectedStage &&
+           form.AutoReserveRuntime.LastCode == expectedCode &&
+           form.SettingsForTest.Profile == curX.Id,
+     label, $"stage={form.AutoReserveRuntime.LastStage} code={form.AutoReserveRuntime.LastCode} sel={form.SettingsForTest.Profile}");
+    form.Close();
+   }
+   RunCancelVsFail("H32: EXPLICIT_TRUST_DECLINED records Cancelled distinct from Failed", "EXPLICIT_TRUST_DECLINED", ReserveStage.Cancelled, "AUTORESERVE_CANCELLED");
+   RunCancelVsFail("H32: ENGINE_ERROR records Failed and rolls back selection", "ENGINE_ERROR", ReserveStage.Failed, "AUTORESERVE_SWITCH_FAILED");
+   using (var form = OpenH32(out var failBusy, out _, out var tgtBusy, out var mutBusy)) {
+    var started = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var gate = new TaskCompletionSource<SwitchOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+    form.AlternativeSearchForTest = _ => { started.TrySetResult(true); return gate.Task; };
+    form.ApplyHealth(failBusy); Application.DoEvents();
+    Pump(() => started.Task.IsCompleted);
+    form.InvalidateNetworkEvidence(); Application.DoEvents();
+    gate.SetResult(new SwitchOutcome {
+     Kind = SwitchKind.Offer,
+     Offer = new SwitchOffer { ProfileId = tgtBusy.Id, FromId = form.CurrentProfileId, Reason = HealthMonitor.ProviderDown },
+     Checked = 1
+    });
+    Settle(250);
+    Assert(form.AutoReserveRuntime.Decisions == 0 && mutBusy() == 0,
+     "H32: pre-Decide re-check after context invalidation preserves hourly budget",
+     $"decisions={form.AutoReserveRuntime.Decisions} mut={mutBusy()}");
+    form.Close();
+   }
+  }
+
   static void RunF14PersistenceAndStateTests() {
    var fails = CollectF14Failures();
    Check(fails.Count == 0, "R4 F14 (G07) persistence/rollback checks (" + fails.Count + " failed): " + string.Join(" | ", fails));
+   RunH08ConflictTests();
+   RunH30ActiveHideTests();
+   RunH31AndH32Tests();
   }
  }
 }

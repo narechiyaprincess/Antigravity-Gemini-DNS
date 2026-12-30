@@ -1520,7 +1520,7 @@ namespace AGDNS {
       txn.UpdatedUtc=DateTime.UtcNow.ToString("o");
       store.Persist();
 
-      WriteBytesAtomicWithReadback(ftxn.Path,item.PostBytes,ftxn.PostimageSha256,out string newFileId);
+      WriteBytesAtomicWithReadback(ftxn.Path,item.PostBytes,ftxn.PostimageSha256,out string newFileId,expectedDestinationSha256:curExisted?curSha:null,expectAbsent:!curExisted);
 #if TESTS
       ZapretWalFaultHook?.Invoke("after-file-write-before-verify|"+Path.GetFileName(ftxn.Path));
 #endif
@@ -1804,12 +1804,13 @@ namespace AGDNS {
      ZapretWalFaultHook?.Invoke("rollback-before-write|"+Path.GetFileName(fullPath));
 #endif
      if(!z.Existed){
+      if(!TryReadZapretFileSafe(fullPath,out bool stillExisted,out _,out string liveSha,out _,out _)||!stillExisted||!string.Equals(liveSha,curSha,StringComparison.Ordinal)){err="ZAPRET_TOCTOU_DESTINATION_MISMATCH";return false;}
       File.Delete(fullPath);
       if(File.Exists(fullPath)){err="ZAPRET_DELETE_VERIFY_FAILED";return false;}
      }else{
       byte[] preBody=new UTF8Encoding(false).GetBytes(z.OriginalContent??"");
       byte[] preBytes=z.OriginalHasBom?new byte[]{0xEF,0xBB,0xBF}.Concat(preBody).ToArray():preBody;
-      WriteBytesAtomicWithReadback(fullPath,preBytes,z.PreimageSha256,out _);
+      WriteBytesAtomicWithReadback(fullPath,preBytes,z.PreimageSha256,out _,expectedDestinationSha256:curSha);
      }
 #if TESTS
      ZapretWalFaultHook?.Invoke("rollback-after-write-before-journal|"+Path.GetFileName(fullPath));
@@ -1825,7 +1826,7 @@ namespace AGDNS {
 #if TESTS
     ZapretWalFaultHook?.Invoke("rollback-before-write|"+Path.GetFileName(fullPath));
 #endif
-    WriteBytesAtomicWithReadback(fullPath,surgicalBytes,surgicalSha,out _);
+    WriteBytesAtomicWithReadback(fullPath,surgicalBytes,surgicalSha,out _,expectedDestinationSha256:curSha);
 #if TESTS
     ZapretWalFaultHook?.Invoke("rollback-after-write-before-journal|"+Path.GetFileName(fullPath));
 #endif
@@ -1928,7 +1929,7 @@ namespace AGDNS {
    }
   }
 
-  static void WriteBytesAtomicWithReadback(string path,byte[] content,string expectedSha256,out string fileIdentity) {
+  static void WriteBytesAtomicWithReadback(string path,byte[] content,string expectedSha256,out string fileIdentity,string expectedDestinationSha256=null,bool expectAbsent=false) {
    string fullPath=Path.GetFullPath(path);
    PatcherNativeIo.VerifyNoReparseInPath(fullPath,allowMissingTail:true);
    string tmp=fullPath+"."+Guid.NewGuid().ToString("N")+".tmp";
@@ -1942,10 +1943,17 @@ namespace AGDNS {
     }
     for(int attempt=0;;attempt++){
      try{
+      if(expectAbsent&&File.Exists(fullPath))throw new IOException("ZAPRET_TOCTOU_DESTINATION_MISMATCH");
+      if(!expectAbsent&&!string.IsNullOrEmpty(expectedDestinationSha256)){
+       if(!File.Exists(fullPath))throw new IOException("ZAPRET_TOCTOU_DESTINATION_MISMATCH");
+       string liveDestSha;
+       try{liveDestSha=PatcherNativeIo.ComputeSha256Safe(fullPath);}catch(Exception rex){throw new IOException("ZAPRET_TOCTOU_DESTINATION_MISMATCH",rex);}
+       if(!string.Equals(liveDestSha,expectedDestinationSha256,StringComparison.Ordinal))throw new IOException("ZAPRET_TOCTOU_DESTINATION_MISMATCH");
+      }
       if(File.Exists(fullPath))File.Replace(tmp,fullPath,null,true);
       else File.Move(tmp,fullPath);
       break;
-     }catch(Exception ex) when((ex is IOException||ex is UnauthorizedAccessException)&&attempt<5){
+     }catch(Exception ex) when((ex is IOException||ex is UnauthorizedAccessException)&&attempt<5&&!(ex is IOException ie&&ie.Message=="ZAPRET_TOCTOU_DESTINATION_MISMATCH")){
       System.Threading.Thread.Sleep(25*(attempt+1));
      }
     }

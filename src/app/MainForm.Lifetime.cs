@@ -15,6 +15,12 @@ namespace AGDNS {
   [DllImport("dwmapi.dll")]static extern int DwmFlush();
   bool firstFramePublished,firstFrameCloaked;
   System.Windows.Forms.Timer startupTimer,trayClickTimer;
+  partial void LifetimeInteractiveForTests(ref bool? value);
+  partial void LifetimeAlertForTests(string message,ref bool handled);
+  partial void LifetimeConfirmForTests(string message,ref bool? decision);
+  bool LifetimeInteractive{get{bool? value=null;LifetimeInteractiveForTests(ref value);return value??windowSession.Interactive;}}
+  void LifetimeAlert(string message){bool handled=false;LifetimeAlertForTests(message,ref handled);if(!handled)CompactDialog.Alert(this,Text,message,danger:true);}
+  bool LifetimeConfirm(string message){bool? decision=null;LifetimeConfirmForTests(message,ref decision);return decision??CompactDialog.Confirm(this,Text,message,L.En?"Yes":"Да",L.En?"No":"Нет",danger:true,defaultNo:true);}
   protected override bool ShowWithoutActivation=>windowSession?.ShowWithoutActivation??false;
   void InitTray(bool visible=true){
    var menu=new ContextMenuStrip();
@@ -22,7 +28,7 @@ namespace AGDNS {
    var pad=new Padding(4,5,4,5);
    var open=trayOpen=new ToolStripMenuItem(L.T("Открыть окно")){ForeColor=Theme.Text,Padding=pad};open.Click+=(_,__)=>ShowWindow();
    trayStatus=new ToolStripMenuItem(L.T("Мост: проверяю…")){Enabled=false,ForeColor=Theme.Muted,Padding=pad};
-   trayToggle=new ToolStripMenuItem(L.T("Подключить мост")){ForeColor=Theme.Text,Padding=pad};trayToggle.Click+=async(_,__)=>{try{if(!busy&&known){if(altHostsActive&&!needsRestore){await RollbackConflictsFromUiAsync();return;}if(HasPendingScopeChange){ShowWindow();await Mutate("enable");}else await Mutate(needsRestore?"restore":"enable");}}catch(Exception e){Log("Ошибка: "+e.Message);}};
+   trayToggle=new ToolStripMenuItem(L.T("Подключить мост")){ForeColor=Theme.Text,Padding=pad};trayToggle.Click+=async(_,__)=>{try{if(!busy&&known){if(altHostsActive&&!needsRestore){await RollbackConflictsFromUiAsync();return;}if(HasBlockingPolicyConflict){ShowWindow();await RefreshStatus(conflictCheck:true);if(!IsDisposed&&!busy&&HasBlockingPolicyConflict)OpenBridgeDetails(false);return;}if(HasPendingScopeChange){ShowWindow();await Mutate("enable");}else await Mutate(needsRestore?"restore":"enable");}}catch(Exception e){Log("Ошибка: "+e.Message);}};
    trayFix=new ToolStripMenuItem(L.T("Починить мост")){ForeColor=Theme.Amber,Padding=pad,Visible=false};trayFix.Click+=async(_,__)=>{try{if(!busy&&known&&health!=null&&health.CanFix)await Mutate("enable",true);}catch(Exception e){Log("Ошибка: "+e.Message);}};
    var exit=trayExit=new ToolStripMenuItem(L.T("Выход")){ForeColor=Theme.Text,Padding=pad};exit.Click+=(_,__)=>{if(needsRestore)Log(L.T("Выход из программы: активные правила DNS сохраняются в Windows."));else if(altHostsActive)Log(L.T("Выход из программы: активные записи hosts (Альтернативный режим) сохраняются в Windows."));exiting=true;Close();};
    menu.Items.AddRange(new ToolStripItem[]{open,trayStatus,new ToolStripSeparator(),trayFix,trayToggle});
@@ -164,13 +170,13 @@ namespace AGDNS {
   internal bool AbortedBusyOnClose{get;private set;}
   void OnFormClosing(object s,FormClosingEventArgs e){
    SaveWindowPosition(showAlert:e.CloseReason==CloseReason.UserClosing);
-   if(PatchWriteBusy&&windowSession.Interactive&&e.CloseReason==CloseReason.UserClosing){
+   if(PatchWriteBusy&&LifetimeInteractive&&e.CloseReason==CloseReason.UserClosing){
     e.Cancel=true;exiting=false;
     if(!Visible)ShowWindow();
-    CompactDialog.Alert(this,Text,L.T("Идёт запись или восстановление файла патча. Дождитесь завершения операции, чтобы избежать повреждения файла."),danger:true);
+    LifetimeAlert(L.T("Идёт запись или восстановление файла патча. Дождитесь завершения операции, чтобы избежать повреждения файла."));
     return;
    }
-   if(windowSession.Interactive&&!exiting&&e.CloseReason==CloseReason.UserClosing&&settings.CloseToTray&&tray!=null){
+   if(LifetimeInteractive&&!exiting&&e.CloseReason==CloseReason.UserClosing&&settings.CloseToTray&&tray!=null){
     if(patchPreflightActive&&!PatchWriteBusy)patchCts?.Cancel();
     e.Cancel=true;Hide();
     if(!settings.TrayHintShown){settings.TrayHintShown=true;SaveSettings();try{tray.ShowBalloonTip(3000,"AGDNS",L.T("Программа осталась в трее. Выход — в меню значка."),ToolTipIcon.Info);}catch{}}
@@ -179,9 +185,9 @@ namespace AGDNS {
    // Windows shutdown or log-off is never held by a dialog: the operation is cancelled and its journal is recovered on the next start.
    bool activeUpdate=updateInstalling&&!updateLaunching;
    if(busy||benchRunning||elevatedBusy||activeUpdate){
-    if(windowSession.Interactive&&e.CloseReason==CloseReason.UserClosing){
+    if(LifetimeInteractive&&e.CloseReason==CloseReason.UserClosing){
      if(!Visible)ShowWindow();
-     if(!CompactDialog.Confirm(this,Text,L.T("Операция ещё идёт. Прервать её и закрыть программу?"),L.En?"Yes":"Да",L.En?"No":"Нет",danger:true,defaultNo:true)){e.Cancel=true;exiting=false;return;}
+     if(!LifetimeConfirm(L.T("Операция ещё идёт. Прервать её и закрыть программу?"))){e.Cancel=true;exiting=false;return;}
     }
     if(busy||elevatedBusy)AbortedBusyOnClose=true;
     reportCts?.Cancel();currentCts?.Cancel();benchCts?.Cancel();

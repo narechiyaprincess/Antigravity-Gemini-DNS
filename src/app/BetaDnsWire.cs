@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -625,7 +626,7 @@ namespace AGDNS {
   public async Task<byte[]> QueryAsync(Uri endpoint, IPAddress pinnedIp, byte[] query, TimeSpan timeout, int ifIndex, CancellationToken ct) {
    if (endpoint == null || endpoint.Scheme != Uri.UriSchemeHttps || query == null || query.Length < 12)
     throw new ArgumentException("Invalid DoH request.");
-   string key = endpoint.IdnHost + "|" + (pinnedIp?.ToString() ?? "") + "|" + ifIndex;
+   string key = endpoint.IdnHost + "|" + (pinnedIp?.ToString() ?? "") + "|" + ifIndex + "|" + (int)Math.Ceiling(timeout.TotalMilliseconds);
    var http = clients.GetOrAdd(key, _ => {
     var handler = new SocketsHttpHandler {
      AutomaticDecompression = DecompressionMethods.None,
@@ -647,7 +648,7 @@ namespace AGDNS {
    });
    string b64 = Convert.ToBase64String(query).TrimEnd('=').Replace('+', '-').Replace('/', '_');
    string baseUri = endpoint.GetLeftPart(UriPartial.Query);
-   string sep = endpoint.Query.Length > 0 ? "&" : "?";
+   string sep = endpoint.Query.Length > 0 ? (endpoint.Query == "?" ? "" : "&") : "?";
    using var req = new HttpRequestMessage(HttpMethod.Get, baseUri + sep + "dns=" + b64) {
     Version = HttpVersion.Version20,
     VersionPolicy = HttpVersionPolicy.RequestVersionOrLower
@@ -687,16 +688,21 @@ namespace AGDNS {
  // Multi-provider racing pool with reference cross-verification, DPI-stub filtering, TTL-capped caching,
  // control-domain prefix learning, and custom DNS validation (UDP IPv4 / https:// DoH / tls:// DoT).
  internal sealed class BetaResolverPool : IDisposable {
-  sealed class CachedAnswer { public byte[] Wire; public BetaAnswerVerdict Verdict; public DateTime StoredUtc; public uint OriginalTtl; public string ProviderId; }
+  sealed class CachedAnswer { public byte[] Wire; public BetaAnswerVerdict Verdict; public DateTime StoredUtc; public uint OriginalTtl; public string ProviderId; public string ConfigKey; public int Generation; }
   sealed class CachedChoice { public string ProviderId; public DateTime ExpiresUtc; }
 
   readonly ConcurrentDictionary<string, CachedAnswer> answerCache = new ConcurrentDictionary<string, CachedAnswer>(StringComparer.Ordinal);
   readonly ConcurrentDictionary<string, CachedChoice> choiceCache = new ConcurrentDictionary<string, CachedChoice>(StringComparer.OrdinalIgnoreCase);
   readonly ConcurrentDictionary<string, HashSet<string>> learnedPrefixes = new ConcurrentDictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
   readonly HashSet<IPAddress> dpiStubs = new HashSet<IPAddress>();
+  readonly object configLock = new object();
   readonly BetaDohClient doh = new BetaDohClient();
   readonly BetaDotClient dot = new BetaDotClient();
+  string activeConfigKey;
   int epoch;
+#if TESTS
+  internal Func<BetaResolverEntry, byte[], TimeSpan, int, CancellationToken, Task<byte[]>> QueryProviderOverrideForTest;
+#endif
 
   public static readonly TimeSpan AnswerTtl = TimeSpan.FromSeconds(30);
   public static readonly TimeSpan StaleWindow = TimeSpan.FromMinutes(5);
@@ -705,6 +711,7 @@ namespace AGDNS {
 
   public int Epoch => Volatile.Read(ref epoch);
   public void InvalidateAll() {
+   lock (configLock) activeConfigKey = null;
    Interlocked.Increment(ref epoch);
    answerCache.Clear();
    choiceCache.Clear();
@@ -714,6 +721,23 @@ namespace AGDNS {
    try { doh.Dispose(); } catch { }
   }
 
+  static string ProviderConfigKey(BetaResolverEntry[] providers) =>
+   string.Join("\n", providers.Select(p => (p.Id ?? "") + "|" + (int)p.Kind + "|" + (p.Endpoint ?? "") + "|" + (p.Slot ?? "")));
+
+  int EnterConfig(string key) {
+   lock (configLock) {
+    if (!string.Equals(activeConfigKey, key, StringComparison.Ordinal)) {
+     activeConfigKey = key;
+     // H03: changing the allowed provider set is a new resolver configuration generation.
+     Interlocked.Increment(ref epoch);
+     answerCache.Clear();
+     choiceCache.Clear();
+     learnedPrefixes.Clear();
+    }
+    return Volatile.Read(ref epoch);
+   }
+  }
+
   public void SetDpiStubs(IEnumerable<IPAddress> stubs) {
    lock (dpiStubs) {
     dpiStubs.Clear();
@@ -721,10 +745,21 @@ namespace AGDNS {
    }
   }
 
+  static string SafeCustomDnsToken(string token) {
+   string raw = (token ?? "").Trim();
+   if (raw.Length == 0) return "";
+   if (!raw.Contains("://", StringComparison.Ordinal)) return raw.Length > 80 ? raw.Substring(0, 80) : raw;
+   if (Uri.TryCreate(raw, UriKind.Absolute, out var uri) && !string.IsNullOrWhiteSpace(uri.IdnHost))
+    return uri.Scheme.ToLowerInvariant() + "://" + uri.IdnHost.ToLowerInvariant() + (uri.IsDefaultPort ? "" : ":" + uri.Port);
+   return "<url>";
+  }
+
   public static BetaResolverEntry[] ParseCustomEntries(string raw, out string[] errors) {
    var list = new List<BetaResolverEntry>();
    var errs = new List<string>();
    var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+   var dohKeys = new HashSet<string>(StringComparer.Ordinal);
+   var dohHosts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
    if (!string.IsNullOrWhiteSpace(raw)) {
     var tokens = raw.Split(new[] { ' ', '\t', '\r', '\n', ',', ';' }, StringSplitOptions.RemoveEmptyEntries);
     foreach (var t in tokens) {
@@ -739,21 +774,43 @@ namespace AGDNS {
      if (Uri.TryCreate(token, UriKind.Absolute, out var uri)) {
       if (uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(uri.IdnHost) &&
           string.IsNullOrEmpty(uri.UserInfo) && !IPAddress.TryParse(uri.IdnHost, out var hostIp)) {
-       list.Add(new BetaResolverEntry("custom-doh-" + uri.IdnHost, uri.IdnHost, BetaResolverKind.Doh, uri.AbsoluteUri, Array.Empty<IPAddress>()));
+       string host = uri.IdnHost.ToLowerInvariant();
+       int port = uri.IsDefaultPort || uri.Port <= 0 ? 443 : uri.Port;
+       if (port < 1 || port > 65535) { errs.Add("INVALID_PORT:" + SafeCustomDnsToken(token)); continue; }
+       string path = string.IsNullOrEmpty(uri.AbsolutePath) ? "/" : uri.AbsolutePath;
+       string query = uri.Query ?? "";
+       string endpoint = "https://" + host + (port == 443 ? "" : ":" + port.ToString(CultureInfo.InvariantCulture)) + path + query;
+       string key = host + "|" + port.ToString(CultureInfo.InvariantCulture) + "|" + path + "|" + query;
+       if (dohKeys.Contains(key)) continue;
+       if (dohHosts.ContainsKey(host)) {
+        // One legacy host-based ID per DoH host; a distinct second endpoint on the same host would be ambiguous
+        // (and an old deny by custom-doh-<host> could silently stop applying to it). Refuse both entries explicitly.
+        errs.Add("AMBIGUOUS_DOH_HOST:" + host);
+        list.RemoveAll(e => e.Kind == BetaResolverKind.Doh && string.Equals(e.Id, "custom-doh-" + host, StringComparison.OrdinalIgnoreCase));
+        continue;
+       }
+       string id = "custom-doh-" + host;
+       if (list.Any(e => e.Kind == BetaResolverKind.Doh && string.Equals(e.Id, id, StringComparison.OrdinalIgnoreCase))) {
+        errs.Add("AMBIGUOUS_DOH_HOST:" + host);
+        continue;
+       }
+       dohKeys.Add(key);
+       dohHosts[host] = key;
+       list.Add(new BetaResolverEntry(id, host, BetaResolverKind.Doh, endpoint, Array.Empty<IPAddress>()));
        continue;
       }
       if (uri.Scheme.Equals("tls", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(uri.IdnHost) &&
           string.IsNullOrEmpty(uri.UserInfo)) {
        int port = uri.IsDefaultPort || uri.Port <= 0 ? 853 : uri.Port;
-       if (port < 1 || port > 65535) { errs.Add("INVALID_PORT:" + token); continue; }
+       if (port < 1 || port > 65535) { errs.Add("INVALID_PORT:" + SafeCustomDnsToken(token)); continue; }
        IPAddress[] fixedIps = Array.Empty<IPAddress>();
        string hostFmt = uri.IdnHost;
        if (IPAddress.TryParse(uri.IdnHost, out var dotIp)) {
         if (dotIp.AddressFamily == AddressFamily.InterNetwork) {
-         if (!BetaDnsWire.IsPublicUsableIpv4(dotIp)) { errs.Add("NON_PUBLIC_IP:" + token); continue; }
+         if (!BetaDnsWire.IsPublicUsableIpv4(dotIp)) { errs.Add("NON_PUBLIC_IP:" + SafeCustomDnsToken(token)); continue; }
          hostFmt = dotIp.ToString();
         } else if (dotIp.AddressFamily == AddressFamily.InterNetworkV6) {
-         if (!IsPublicUsableIpv6(dotIp)) { errs.Add("NON_PUBLIC_IP:" + token); continue; }
+         if (!IsPublicUsableIpv6(dotIp)) { errs.Add("NON_PUBLIC_IP:" + SafeCustomDnsToken(token)); continue; }
          hostFmt = "[" + dotIp + "]";
         }
         fixedIps = new[] { dotIp };
@@ -762,7 +819,7 @@ namespace AGDNS {
        continue;
       }
      }
-     errs.Add("INVALID_CUSTOM_DNS:" + token);
+     errs.Add("INVALID_CUSTOM_DNS:" + SafeCustomDnsToken(token));
     }
    }
    errors = errs.ToArray();
@@ -848,11 +905,14 @@ namespace AGDNS {
     .ToArray();
   }
 
-  public byte[] TryGetCached(byte[] query, DateTime nowUtc, out BetaAnswerVerdict verdict, out string providerId) {
+  public byte[] TryGetCached(byte[] query, DateTime nowUtc, out BetaAnswerVerdict verdict, out string providerId, string configKey = null, int? generation = null) {
    verdict = BetaAnswerVerdict.Unknown; providerId = null;
    string key = Convert.ToHexString(BetaDnsWire.ZeroTransactionIdKey(query));
    if (!answerCache.TryGetValue(key, out var item)) return null;
+   if (generation.HasValue && item.Generation != generation.Value) return null;
+   if (configKey != null && !string.Equals(item.ConfigKey, configKey, StringComparison.Ordinal)) return null;
    var age = nowUtc - item.StoredUtc;
+   if (age < TimeSpan.Zero) return null; // H26: backward clock jump must not extend cache entry lifetime indefinitely.
    var freshMax = TimeSpan.FromSeconds(Math.Min(AnswerTtl.TotalSeconds, Math.Max(1, item.OriginalTtl)));
    bool validFresh = age <= freshMax;
    bool validStale = item.Verdict == BetaAnswerVerdict.Substituted && age <= StaleWindow;
@@ -864,12 +924,15 @@ namespace AGDNS {
    return aged;
   }
 
-  public void StoreAnswer(byte[] query, byte[] wire, BetaAnswerVerdict verdict, string providerId, DateTime nowUtc) {
+  public void StoreAnswer(byte[] query, byte[] wire, BetaAnswerVerdict verdict, string providerId, DateTime nowUtc, string configKey = null, int? generation = null) {
    if (query == null || wire == null || wire.Length < 12) return;
    if ((wire[2] & 0x80) == 0) return;
    int rcode = wire[3] & 0x0F;
    if (rcode != 0) return; // G09: never cache negative/error DNS replies.
    if (!BetaDnsWire.IsWellFormedResponse(wire)) return; // F17: never cache a malformed packet.
+   if (!BetaDnsWire.TryReadQuestion(query, out string expQ, out ushort expType, out ushort expClass, out _) ||
+       !BetaDnsWire.TryReadQuestion(wire, out string ansQ, out ushort ansType, out ushort ansClass, out _) ||
+       !string.Equals(expQ, ansQ, StringComparison.OrdinalIgnoreCase) || expType != ansType || expClass != ansClass) return; // H26: question mismatch never enters cache.
    uint ttl = BetaDnsWire.MinTtl(wire);
    if (ttl == 0) return; // G09: respect TTL=0 (do not cache).
    string key = Convert.ToHexString(BetaDnsWire.ZeroTransactionIdKey(query));
@@ -878,7 +941,7 @@ namespace AGDNS {
     if (oldFresh && old.Verdict == BetaAnswerVerdict.Substituted && verdict != BetaAnswerVerdict.Substituted) return;
    }
    var stored = verdict == BetaAnswerVerdict.Substituted ? (byte[])wire.Clone() : BetaDnsWire.RewriteTtls(wire, 0, PassthroughCapTtl);
-   answerCache[key] = new CachedAnswer { Wire = stored, Verdict = verdict, StoredUtc = nowUtc, OriginalTtl = ttl, ProviderId = providerId };
+   answerCache[key] = new CachedAnswer { Wire = stored, Verdict = verdict, StoredUtc = nowUtc, OriginalTtl = ttl, ProviderId = providerId, ConfigKey = configKey, Generation = generation ?? Volatile.Read(ref epoch) };
    if (verdict == BetaAnswerVerdict.Substituted && BetaDnsWire.TryReadQuestion(query, out string qn, out ushort qt, out _, out _)) {
     choiceCache[qn + "|" + qt] = new CachedChoice { ProviderId = providerId, ExpiresUtc = nowUtc + ChoiceTtl };
    }
@@ -898,6 +961,10 @@ namespace AGDNS {
   }
 
   public async Task<byte[]> QueryProviderAsync(BetaResolverEntry entry, byte[] query, TimeSpan budget, int ifIndex, CancellationToken ct) {
+#if TESTS
+   if (QueryProviderOverrideForTest != null)
+    return await QueryProviderOverrideForTest(entry, query, budget, ifIndex, ct).ConfigureAwait(false);
+#endif
    if (entry.Kind == BetaResolverKind.Udp) {
     var ip = entry.FixedIps.FirstOrDefault() ?? IPAddress.Parse(entry.Endpoint);
     return await BetaNetPin.SendUdpAsync(ip, query, budget, ifIndex, ct).ConfigureAwait(false);
@@ -951,11 +1018,12 @@ namespace AGDNS {
    byte[] query, BetaResolverEntry[] providers, BetaResolverEntry[] references, bool rotate, int ifIndex, TimeSpan budget, CancellationToken ct) {
    // F18 (G09): an empty/denied pool must never be answered from the warm cache.
    if (providers == null || providers.Length == 0) throw new InvalidOperationException("NO_BETA_RESOLVERS");
-   var cached = TryGetCached(query, DateTime.UtcNow, out var cv, out var cp);
+   string configKey = ProviderConfigKey(providers);
+   int snapEpoch = EnterConfig(configKey);
+   var cached = TryGetCached(query, DateTime.UtcNow, out var cv, out var cp, configKey, snapEpoch);
    if (cached != null) return (cached, cv, cp);
    var ordered = rotate ? providers : new[] { providers[0] };
    ushort txId = BetaDnsWire.ReadTransactionId(query);
-   int snapEpoch = Epoch;
    using var raceCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
    Task<IPAddress[]> refTask = null;
    if (rotate && references != null && references.Length > 0 && ordered.Length > 0) {
@@ -1002,7 +1070,7 @@ namespace AGDNS {
       if (v == BetaAnswerVerdict.Substituted) {
        LearnProxyPrefixes(s.Provider.Id, s.Addrs);
        try { raceCts.Cancel(); } catch { }
-       if (snapEpoch == Epoch) StoreAnswer(query, s.Wire, v, s.Provider.Id, DateTime.UtcNow);
+       if (snapEpoch == Epoch) StoreAnswer(query, s.Wire, v, s.Provider.Id, DateTime.UtcNow, configKey, snapEpoch);
        return (s.Wire, v, s.Provider.Id);
       }
      }
@@ -1018,11 +1086,17 @@ namespace AGDNS {
       refAddrs = await refTask.ConfigureAwait(false);
      }
      if (refDoneObserved && r.Rcode == 0 && r.Addrs.Length > 0) {
-      var v = refAddrs.Length > 0 ? Classify(r.Provider.Id, r.Addrs, refAddrs) : BetaAnswerVerdict.Unknown;
+      if (refAddrs.Length == 0) {
+       // H25: without reference resolvers, Unknown with a valid non-empty answer is already the max achievable rank.
+       try { raceCts.Cancel(); } catch { }
+       if (snapEpoch == Epoch) StoreAnswer(query, r.Wire, BetaAnswerVerdict.Unknown, r.Provider.Id, DateTime.UtcNow, configKey, snapEpoch);
+       return (r.Wire, BetaAnswerVerdict.Unknown, r.Provider.Id);
+      }
+      var v = Classify(r.Provider.Id, r.Addrs, refAddrs);
       if (v == BetaAnswerVerdict.Substituted) {
        LearnProxyPrefixes(r.Provider.Id, r.Addrs);
        try { raceCts.Cancel(); } catch { }
-       if (snapEpoch == Epoch) StoreAnswer(query, r.Wire, v, r.Provider.Id, DateTime.UtcNow);
+       if (snapEpoch == Epoch) StoreAnswer(query, r.Wire, v, r.Provider.Id, DateTime.UtcNow, configKey, snapEpoch);
        return (r.Wire, v, r.Provider.Id);
       }
      }
@@ -1046,18 +1120,25 @@ namespace AGDNS {
    }
    var chosen = best.Value;
    if (chosen.Verdict == BetaAnswerVerdict.Substituted) LearnProxyPrefixes(chosen.Provider.Id, chosen.Addrs);
-   if (snapEpoch == Epoch && chosen.Rcode == 0) StoreAnswer(query, chosen.Wire, chosen.Verdict, chosen.Provider.Id, DateTime.UtcNow);
+   if (snapEpoch == Epoch && chosen.Rcode == 0) StoreAnswer(query, chosen.Wire, chosen.Verdict, chosen.Provider.Id, DateTime.UtcNow, configKey, snapEpoch);
    return (chosen.Wire, chosen.Verdict, chosen.Provider.Id);
   }
 
-  public static BetaResolverEntry[] BuildPoolFromCatalog(AppSettings settings) {
+  public static BetaResolverEntry[] BuildPoolFromCatalog(AppSettings settings) =>
+   BuildPoolFromCatalog(settings, out _);
+
+  public static BetaResolverEntry[] BuildPoolFromCatalog(AppSettings settings, out string[] customErrors) {
+   customErrors = Array.Empty<string>();
    var list = new List<BetaResolverEntry>();
-   foreach (var p in ProfileCatalog.BuiltIn.Profiles.Where(x => !x.Reserve && !x.Experimental).Take(5)) {
+   // H27: the local DNS pool has an explicit primary non-experimental boundary and never inherits
+   // the bridge reserve/experimental pool (notably P31), retired/pending entries, or hidden references.
+   var localSlots = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "P9", "P6", "P16" };
+   foreach (var p in ProfileCatalog.BuiltIn.Profiles.Where(x => !x.Reserve && !x.Experimental && localSlots.Contains(x.Slot ?? ""))) {
     var ips = (p.Servers ?? Array.Empty<string>()).Select(s => IPAddress.TryParse(s, out var ip) ? ip : null).Where(ip => ip != null).ToArray();
     list.Add(new BetaResolverEntry(p.Id, p.Label, BetaResolverKind.Doh, p.Template, ips, false, p.Slot, p.Aliases));
    }
    if (!string.IsNullOrWhiteSpace(settings?.BetaCustomDnsPool)) {
-    list.AddRange(ParseCustomEntries(settings.BetaCustomDnsPool, out _));
+    list.AddRange(ParseCustomEntries(settings.BetaCustomDnsPool, out customErrors));
    }
    return ApplyDenyAndOrder(list, settings?.BetaDisabledDnsProviders, settings?.BetaDnsProviderOrder);
   }

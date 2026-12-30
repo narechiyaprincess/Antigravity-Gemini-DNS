@@ -1019,7 +1019,7 @@ namespace AGDNS {
     DisplayName: "x64 · Экран региона (agy)",
     Description: "Полное снятие региональных проверок CLI и hub-сервера Antigravity IDE в agy.exe (x64).",
     MinVersion: "1.0.0",
-    MaxVersion: "1.99.99",
+    MaxVersion: "1.5.24",
     Kind: PatchKind.BinaryFixedLength,
     ByteSites: ImmutableArray.Create(
      new PatchByteSite(
